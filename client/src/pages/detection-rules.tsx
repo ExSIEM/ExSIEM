@@ -1,0 +1,782 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import {
+  Plus, Search, Target, Trash2, Edit, RefreshCw, Loader2, Shield, AlertTriangle,
+  CheckCircle, XCircle, Eye, FlaskConical, ShieldCheck, Radar, Filter, Database,
+  ChevronDown, ChevronUp,
+} from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
+
+interface DetectionRule {
+  id: string;
+  tenantId: string;
+  name: string;
+  description?: string;
+  category: string;
+  severity: string;
+  ruleLogic?: any;
+  ruleType: string;
+  dataSource?: string[];
+  matchPattern?: string;
+  threshold?: any;
+  timeWindow?: number;
+  mitreAttackIds?: string[];
+  isEnabled: boolean;
+  falsePositiveRate?: number;
+  confidence?: number;
+  autoCreateOffense?: boolean;
+  createdBy?: string;
+  lastTriggered?: string;
+  triggerCount?: number;
+  createdAt?: string;
+}
+
+const CATEGORIES = [
+  { value: "malware",            label: "Malware" },
+  { value: "intrusion",          label: "Intrusion" },
+  { value: "data_exfiltration",  label: "Data Exfiltration" },
+  { value: "policy_violation",   label: "Policy Violation" },
+  { value: "anomaly",            label: "Anomaly" },
+  { value: "custom",             label: "Custom" },
+];
+
+const RULE_TYPES = [
+  { value: "signature",    label: "Signature" },
+  { value: "behavioral",   label: "Behavioral" },
+  { value: "statistical",  label: "Statistical" },
+  { value: "ml",           label: "Machine Learning" },
+  { value: "correlation",  label: "Correlation" },
+  { value: "regex",        label: "Regex" },
+];
+
+const SEVERITIES = ["critical", "high", "medium", "low"];
+
+const DATA_SOURCES = [
+  "windows_event_log", "syslog", "firewall", "endpoint", "network", "cloud",
+  "email", "dns", "proxy", "authentication", "edr", "xdr", "ids_ips",
+];
+
+const severityColors: Record<string, string> = {
+  critical:      "bg-red-500 text-white",
+  high:          "bg-orange-500 text-white",
+  medium:        "bg-yellow-500 text-black",
+  low:           "bg-blue-500 text-white",
+  informational: "bg-gray-500 text-white",
+};
+
+const categoryIcons: Record<string, React.ComponentType<{ className?: string }>> = {
+  malware:           ShieldCheck,
+  intrusion:         Radar,
+  data_exfiltration: Database,
+  policy_violation:  AlertTriangle,
+  anomaly:           Filter,
+  custom:            Shield,
+};
+
+// Real-world sample logs for testing
+const SAMPLE_LOGS: Record<string, string> = {
+  malware: [
+    "EventID=4688 NewProcessName=C:\\Windows\\Temp\\malware.exe CommandLine=malware.exe --silent SubjectUserName=jdoe",
+    "alert ransomware detected files encrypted C:\\Users\\Public wannacry ransom note",
+    "process mimikatz.exe spawned by cmd.exe user=administrator hash=abc123",
+  ].join("\n"),
+  intrusion: [
+    "EventID=4625 TargetUserName=administrator FailureReason=bad_password IpAddress=203.0.113.45 LogonType=3",
+    "Failed password for root from 192.168.1.100 port 22 ssh2",
+    "EventID=4624 LogonType=10 TargetUserName=svcaccount IpAddress=10.10.10.5",
+  ].join("\n"),
+  data_exfiltration: [
+    "traffic bytes_out=52428800 dest_ip=185.220.101.42 dest_port=443 action=allow user=jsmith",
+    "EventID=4663 ObjectName=C:\\Finance\\payroll.xlsx AccessMask=0x2 SubjectUserName=contractor",
+    "smtp from=internal@corp.com to=personal@gmail.com attachment_size=25600000",
+  ].join("\n"),
+  policy_violation: [
+    "EventID=4732 MemberName=jdoe GroupName=Administrators SubjectUserName=helpdesk",
+    "usb_insert device=USB_Kingston serial=ABC123 user=contractor hostname=ws-01",
+    "EventID=4624 LogonType=2 TargetUserName=admin IpAddress=192.168.1.50 Workstation=USER-PC",
+  ].join("\n"),
+  anomaly: [
+    "auth user=svcaccount srcip=10.0.0.1 country=CN time=03:14:22 result=success",
+    "traffic bytes_out=104857600 dst=185.199.108.153 dst_port=443 proto=tcp time=02:30:00",
+    "login user=jdoe srcip=203.0.113.99 country=RU time=00:05:11 result=success",
+  ].join("\n"),
+  custom: [
+    "EventID=4625 TargetUserName=administrator FailureReason=bad_password IpAddress=10.0.0.1",
+    "action=deny src=192.168.1.100 dst=8.8.8.8 proto=tcp dport=22",
+    "process=cmd.exe parent=winword.exe user=user1 cmdline=\"powershell -enc JABz\"",
+  ].join("\n"),
+};
+
+function PatternTester({ pattern, category }: { pattern: string; category: string }) {
+  const [input, setInput] = useState(SAMPLE_LOGS[category] ?? "");
+  const [tested, setTested] = useState(false);
+
+  let regex: RegExp | null = null;
+  try { regex = new RegExp(pattern, "i"); } catch { /* invalid */ }
+
+  const results = tested
+    ? input.split("\n").filter(Boolean).map(line => ({
+        line,
+        match: regex ? regex.test(line) : false,
+      }))
+    : [];
+
+  return (
+    <div className="space-y-3 mt-4 border-t pt-4">
+      <Label className="text-sm font-medium">Test Pattern</Label>
+      {!regex && pattern && (
+        <p className="text-xs text-red-500">Invalid regex pattern</p>
+      )}
+      <Textarea
+        value={input}
+        onChange={e => { setInput(e.target.value); setTested(false); }}
+        placeholder="Paste log lines to test..."
+        className="font-mono text-xs"
+        rows={5}
+      />
+      <Button size="sm" variant="outline" onClick={() => setTested(true)} disabled={!regex}>
+        <FlaskConical className="h-4 w-4 mr-2" />
+        Test Pattern
+      </Button>
+      {tested && results.length > 0 && (
+        <div className="space-y-1">
+          {results.map((r, i) => (
+            <div key={i} className={`flex items-start gap-2 text-xs p-2 rounded font-mono ${
+              r.match ? "bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-300"
+                      : "bg-gray-50 dark:bg-gray-800 text-gray-500"
+            }`}>
+              {r.match
+                ? <CheckCircle className="h-3 w-3 mt-0.5 text-green-500 shrink-0" />
+                : <XCircle className="h-3 w-3 mt-0.5 text-gray-400 shrink-0" />}
+              <span className="truncate">{r.line}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const defaultForm = () => ({
+  name: "",
+  description: "",
+  category: "intrusion",
+  severity: "high",
+  ruleType: "signature",
+  dataSource: [] as string[],
+  matchPattern: "",
+  timeWindow: 300,
+  threshold: { count: 1 },
+  mitreAttackIds: "",
+  isEnabled: true,
+  confidence: 80,
+  autoCreateOffense: true,
+  ruleLogic: {
+    conditions: [{ field: "message", operator: "contains", value: "" }],
+  },
+});
+
+export default function DetectionRules() {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterCategory, setFilterCategory] = useState<string>("all");
+  const [filterSeverity, setFilterSeverity] = useState<string>("all");
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [selectedRule, setSelectedRule] = useState<DetectionRule | null>(null);
+  const [testingRule, setTestingRule] = useState<DetectionRule | null>(null);
+  const [expandedRule, setExpandedRule] = useState<string | null>(null);
+  const [formData, setFormData] = useState(defaultForm());
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: rules = [], isLoading } = useQuery<DetectionRule[]>({
+    queryKey: ["/api/detection-rules"],
+    select: (data: any) => (Array.isArray(data) ? data : []),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (data: any) => {
+      const mitreIds = typeof data.mitreAttackIds === "string"
+        ? data.mitreAttackIds.split(",").map((s: string) => s.trim()).filter(Boolean)
+        : data.mitreAttackIds ?? [];
+      return apiJson("/api/detection-rules", "POST", {
+        ...data,
+        mitreAttackIds: mitreIds,
+        dataSource: data.dataSource ?? [],
+        threshold: data.threshold ?? { count: 1 },
+        ruleLogic: data.ruleLogic ?? { conditions: [] },
+        confidence: data.confidence != null ? String(data.confidence) : undefined,
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
+      toast({ title: "Rule created", description: "Detection rule has been created." });
+      setIsCreateOpen(false);
+      setFormData(defaultForm());
+    },
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to create rule.", variant: "destructive" });
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => {
+      const mitreIds = typeof data.mitreAttackIds === "string"
+        ? data.mitreAttackIds.split(",").map((s: string) => s.trim()).filter(Boolean)
+        : data.mitreAttackIds ?? [];
+      return apiJson(`/api/detection-rules/${id}`, "PATCH", {
+        ...data,
+        mitreAttackIds: mitreIds,
+        confidence: data.confidence != null ? String(data.confidence) : undefined,
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
+      toast({ title: "Rule updated", description: "Detection rule has been updated." });
+      setSelectedRule(null);
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to update rule.", variant: "destructive" });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => apiJson(`/api/detection-rules/${id}`, "DELETE"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
+      toast({ title: "Rule deleted" });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to delete rule.", variant: "destructive" });
+    },
+  });
+
+  const toggleMutation = useMutation({
+    mutationFn: ({ id, isEnabled }: { id: string; isEnabled: boolean }) =>
+      apiJson(`/api/detection-rules/${id}`, "PATCH", { isEnabled }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
+    },
+  });
+
+  const filteredRules = rules.filter((r: DetectionRule) => {
+    const matchSearch =
+      r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (r.description ?? "").toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (r.matchPattern ?? "").toLowerCase().includes(searchQuery.toLowerCase());
+    const matchCat = filterCategory === "all" || r.category === filterCategory;
+    const matchSev = filterSeverity === "all" || r.severity === filterSeverity;
+    return matchSearch && matchCat && matchSev;
+  });
+
+  const totalRules = rules.length;
+  const activeRules = rules.filter(r => r.isEnabled).length;
+  const critHighRules = rules.filter(r => r.severity === "critical" || r.severity === "high").length;
+
+  function openEdit(rule: DetectionRule) {
+    setSelectedRule(rule);
+    setFormData({
+      name: rule.name,
+      description: rule.description ?? "",
+      category: rule.category,
+      severity: rule.severity,
+      ruleType: rule.ruleType,
+      dataSource: rule.dataSource ?? [],
+      matchPattern: rule.matchPattern ?? "",
+      timeWindow: rule.timeWindow ?? 300,
+      threshold: rule.threshold ?? { count: 1 },
+      mitreAttackIds: (rule.mitreAttackIds ?? []).join(", "),
+      isEnabled: rule.isEnabled,
+      confidence: rule.confidence ?? 80,
+      autoCreateOffense: rule.autoCreateOffense ?? true,
+      ruleLogic: rule.ruleLogic ?? { conditions: [{ field: "message", operator: "contains", value: "" }] },
+    });
+  }
+
+  function RuleForm({ onSubmit, loading }: { onSubmit: (data: any) => void; loading: boolean }) {
+    const toggleDataSource = (ds: string) => {
+      setFormData(prev => ({
+        ...prev,
+        dataSource: prev.dataSource.includes(ds)
+          ? prev.dataSource.filter(s => s !== ds)
+          : [...prev.dataSource, ds],
+      }));
+    };
+
+    return (
+      <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+        <div className="grid grid-cols-2 gap-4">
+          <div className="col-span-2 space-y-1">
+            <Label>Rule Name *</Label>
+            <Input
+              value={formData.name}
+              onChange={e => setFormData(p => ({ ...p, name: e.target.value }))}
+              placeholder="e.g. Brute Force SSH Login Attempt"
+            />
+          </div>
+
+          <div className="col-span-2 space-y-1">
+            <Label>Description</Label>
+            <Textarea
+              value={formData.description}
+              onChange={e => setFormData(p => ({ ...p, description: e.target.value }))}
+              placeholder="What does this rule detect and why?"
+              rows={2}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <Label>Category *</Label>
+            <Select value={formData.category} onValueChange={v => setFormData(p => ({ ...p, category: v }))}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {CATEGORIES.map(c => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-1">
+            <Label>Severity *</Label>
+            <Select value={formData.severity} onValueChange={v => setFormData(p => ({ ...p, severity: v }))}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {SEVERITIES.map(s => <SelectItem key={s} value={s} className="capitalize">{s}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-1">
+            <Label>Rule Type *</Label>
+            <Select value={formData.ruleType} onValueChange={v => setFormData(p => ({ ...p, ruleType: v }))}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {RULE_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-1">
+            <Label>Time Window (seconds)</Label>
+            <Input
+              type="number"
+              min={1}
+              value={formData.timeWindow}
+              onChange={e => setFormData(p => ({ ...p, timeWindow: parseInt(e.target.value) || 300 }))}
+            />
+          </div>
+
+          <div className="col-span-2 space-y-1">
+            <Label>Match Pattern (Regex)</Label>
+            <Input
+              value={formData.matchPattern}
+              onChange={e => setFormData(p => ({ ...p, matchPattern: e.target.value }))}
+              placeholder="e.g. (EventID=4625|Failed password|authentication failure)"
+              className="font-mono text-sm"
+            />
+            <p className="text-xs text-gray-500">Case-insensitive regex matched against raw log message</p>
+          </div>
+
+          {formData.matchPattern && (
+            <div className="col-span-2">
+              <PatternTester pattern={formData.matchPattern} category={formData.category} />
+            </div>
+          )}
+
+          <div className="col-span-2 space-y-1">
+            <Label>MITRE ATT&CK IDs (comma-separated)</Label>
+            <Input
+              value={formData.mitreAttackIds}
+              onChange={e => setFormData(p => ({ ...p, mitreAttackIds: e.target.value }))}
+              placeholder="e.g. T1110, T1110.001, T1078"
+            />
+          </div>
+
+          <div className="col-span-2 space-y-1">
+            <Label>Data Sources</Label>
+            <div className="flex flex-wrap gap-2">
+              {DATA_SOURCES.map(ds => (
+                <Badge
+                  key={ds}
+                  variant={formData.dataSource.includes(ds) ? "default" : "outline"}
+                  className="cursor-pointer text-xs"
+                  onClick={() => toggleDataSource(ds)}
+                >
+                  {ds.replace(/_/g, " ")}
+                </Badge>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <Label>Confidence Score (%)</Label>
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              value={formData.confidence}
+              onChange={e => setFormData(p => ({ ...p, confidence: parseInt(e.target.value) || 80 }))}
+            />
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div className="space-y-1">
+              <Label>Auto-Create Offense</Label>
+              <p className="text-xs text-gray-500">Create offense when rule triggers</p>
+            </div>
+            <Switch
+              checked={formData.autoCreateOffense}
+              onCheckedChange={v => setFormData(p => ({ ...p, autoCreateOffense: v }))}
+            />
+          </div>
+
+          <div className="flex items-center justify-between col-span-2">
+            <Label>Enabled</Label>
+            <Switch
+              checked={formData.isEnabled}
+              onCheckedChange={v => setFormData(p => ({ ...p, isEnabled: v }))}
+            />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button
+            onClick={() => onSubmit(formData)}
+            disabled={loading || !formData.name}
+          >
+            {loading && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+            {selectedRule ? "Update Rule" : "Create Rule"}
+          </Button>
+        </DialogFooter>
+      </div>
+    );
+  }
+
+  return (
+    <RoleGuard minimum="content_developer" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation title="Detection Rules" icon={Shield} />
+
+        <div className="container mx-auto py-6 px-4">
+          {/* Header */}
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white">Detection Rules</h1>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                Signature, behavioral, and ML-based threat detection rules
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] })}>
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Refresh
+              </Button>
+              <Button onClick={() => { setSelectedRule(null); setFormData(defaultForm()); setIsCreateOpen(true); }}>
+                <Plus className="h-4 w-4 mr-2" />
+                Create Rule
+              </Button>
+            </div>
+          </div>
+
+          {/* Stats */}
+          <div className="grid grid-cols-3 gap-4 mb-6">
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Total Rules</p>
+                    <p className="text-3xl font-bold text-blue-600">{totalRules}</p>
+                  </div>
+                  <Shield className="h-8 w-8 text-blue-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Active Rules</p>
+                    <p className="text-3xl font-bold text-green-600">{activeRules}</p>
+                  </div>
+                  <CheckCircle className="h-8 w-8 text-green-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Critical / High</p>
+                    <p className="text-3xl font-bold text-orange-600">{critHighRules}</p>
+                  </div>
+                  <AlertTriangle className="h-8 w-8 text-orange-500" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Filters */}
+          <Card className="mb-6">
+            <CardContent className="pt-4">
+              <div className="flex gap-3 flex-wrap">
+                <div className="relative flex-1 min-w-48">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                  <Input
+                    placeholder="Search rules, patterns..."
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    className="pl-10"
+                  />
+                </div>
+                <Select value={filterCategory} onValueChange={setFilterCategory}>
+                  <SelectTrigger className="w-44">
+                    <SelectValue placeholder="Category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Categories</SelectItem>
+                    {CATEGORIES.map(c => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={filterSeverity} onValueChange={setFilterSeverity}>
+                  <SelectTrigger className="w-40">
+                    <SelectValue placeholder="Severity" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Severities</SelectItem>
+                    {SEVERITIES.map(s => <SelectItem key={s} value={s} className="capitalize">{s}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Rules list */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Rules ({filteredRules.length})</CardTitle>
+              <CardDescription>Signature and behavioral detection rules with pattern matching</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {isLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                </div>
+              ) : filteredRules.length === 0 ? (
+                <div className="text-center py-12 text-gray-500">
+                  <Shield className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <p>No detection rules found</p>
+                  <Button className="mt-4" onClick={() => { setSelectedRule(null); setFormData(defaultForm()); setIsCreateOpen(true); }}>
+                    <Plus className="h-4 w-4 mr-2" />
+                    Create First Rule
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredRules.map((rule: DetectionRule) => {
+                    const CategoryIcon = categoryIcons[rule.category] ?? Shield;
+                    const isExpanded = expandedRule === rule.id;
+                    return (
+                      <Collapsible
+                        key={rule.id}
+                        open={isExpanded}
+                        onOpenChange={open => setExpandedRule(open ? rule.id : null)}
+                      >
+                        <div className="border rounded-lg">
+                          <div className="flex items-start gap-3 p-4">
+                            <CategoryIcon className="h-5 w-5 text-gray-400 mt-0.5 shrink-0" />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap mb-1">
+                                <span className="font-medium text-gray-900 dark:text-white">{rule.name}</span>
+                                <Badge className={severityColors[rule.severity]}>{rule.severity}</Badge>
+                                <Badge variant="outline">{rule.category.replace(/_/g, " ")}</Badge>
+                                <Badge variant="secondary">{rule.ruleType}</Badge>
+                                {!rule.isEnabled && <Badge variant="secondary" className="bg-gray-200">Disabled</Badge>}
+                              </div>
+                              {rule.description && (
+                                <p className="text-sm text-gray-600 dark:text-gray-400 mb-2 truncate">{rule.description}</p>
+                              )}
+                              <div className="flex items-center gap-4 text-xs text-gray-500 flex-wrap">
+                                {rule.matchPattern && (
+                                  <span className="font-mono bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded truncate max-w-48">
+                                    {rule.matchPattern}
+                                  </span>
+                                )}
+                                {rule.mitreAttackIds && rule.mitreAttackIds.length > 0 && (
+                                  <span className="flex items-center gap-1">
+                                    <Target className="h-3 w-3" />
+                                    {rule.mitreAttackIds.join(", ")}
+                                  </span>
+                                )}
+                                {rule.triggerCount != null && <span>Triggers: {rule.triggerCount}</span>}
+                                {rule.confidence != null && <span>Confidence: {rule.confidence}%</span>}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <Switch
+                                checked={rule.isEnabled}
+                                onCheckedChange={v => toggleMutation.mutate({ id: rule.id, isEnabled: v })}
+                                onClick={e => e.stopPropagation()}
+                              />
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={e => { e.stopPropagation(); setTestingRule(rule); }}
+                                title="Test rule"
+                              >
+                                <FlaskConical className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={e => { e.stopPropagation(); openEdit(rule); setIsCreateOpen(true); }}
+                                title="Edit rule"
+                              >
+                                <Edit className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  if (confirm(`Delete rule "${rule.name}"?`)) deleteMutation.mutate(rule.id);
+                                }}
+                                title="Delete rule"
+                                className="text-red-500 hover:text-red-700"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                              <CollapsibleTrigger asChild>
+                                <Button variant="ghost" size="icon">
+                                  {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                                </Button>
+                              </CollapsibleTrigger>
+                            </div>
+                          </div>
+
+                          <CollapsibleContent>
+                            <div className="border-t px-4 pb-4 pt-3 grid grid-cols-2 gap-3 text-sm">
+                              <div>
+                                <p className="text-xs font-medium text-gray-500 mb-1">Data Sources</p>
+                                <div className="flex flex-wrap gap-1">
+                                  {rule.dataSource && rule.dataSource.length > 0
+                                    ? rule.dataSource.map(ds => (
+                                        <Badge key={ds} variant="outline" className="text-xs">{ds.replace(/_/g, " ")}</Badge>
+                                      ))
+                                    : <span className="text-gray-400">Any</span>}
+                                </div>
+                              </div>
+                              <div>
+                                <p className="text-xs font-medium text-gray-500 mb-1">Time Window</p>
+                                <p>{rule.timeWindow ? `${rule.timeWindow}s (${Math.round(rule.timeWindow / 60)}m)` : "N/A"}</p>
+                              </div>
+                              <div>
+                                <p className="text-xs font-medium text-gray-500 mb-1">Auto-Create Offense</p>
+                                <p>{rule.autoCreateOffense ? "Yes" : "No"}</p>
+                              </div>
+                              <div>
+                                <p className="text-xs font-medium text-gray-500 mb-1">Last Triggered</p>
+                                <p>{rule.lastTriggered ? new Date(rule.lastTriggered).toLocaleString() : "Never"}</p>
+                              </div>
+                              {rule.matchPattern && (
+                                <div className="col-span-2">
+                                  <p className="text-xs font-medium text-gray-500 mb-1">Match Pattern</p>
+                                  <code className="block font-mono text-xs bg-gray-100 dark:bg-gray-800 p-2 rounded break-all">
+                                    {rule.matchPattern}
+                                  </code>
+                                </div>
+                              )}
+                            </div>
+                          </CollapsibleContent>
+                        </div>
+                      </Collapsible>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Create / Edit Dialog */}
+        <Dialog open={isCreateOpen} onOpenChange={open => { setIsCreateOpen(open); if (!open) setSelectedRule(null); }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>{selectedRule ? "Edit Detection Rule" : "Create Detection Rule"}</DialogTitle>
+            </DialogHeader>
+            <RuleForm
+              onSubmit={data => {
+                if (selectedRule) {
+                  updateMutation.mutate({ id: selectedRule.id, data });
+                } else {
+                  createMutation.mutate(data);
+                }
+              }}
+              loading={createMutation.isPending || updateMutation.isPending}
+            />
+          </DialogContent>
+        </Dialog>
+
+        {/* Pattern Tester Dialog */}
+        <Dialog open={!!testingRule} onOpenChange={open => { if (!open) setTestingRule(null); }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <FlaskConical className="h-5 w-5" />
+                Test: {testingRule?.name}
+              </DialogTitle>
+            </DialogHeader>
+            {testingRule && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <span className="text-gray-500">Category:</span>{" "}
+                    <Badge variant="outline">{testingRule.category.replace(/_/g, " ")}</Badge>
+                  </div>
+                  <div>
+                    <span className="text-gray-500">Severity:</span>{" "}
+                    <Badge className={severityColors[testingRule.severity]}>{testingRule.severity}</Badge>
+                  </div>
+                  <div>
+                    <span className="text-gray-500">Type:</span>{" "}
+                    <Badge variant="secondary">{testingRule.ruleType}</Badge>
+                  </div>
+                  <div>
+                    <span className="text-gray-500">MITRE:</span>{" "}
+                    {testingRule.mitreAttackIds?.join(", ") || "N/A"}
+                  </div>
+                </div>
+                {testingRule.matchPattern ? (
+                  <PatternTester pattern={testingRule.matchPattern} category={testingRule.category} />
+                ) : (
+                  <div className="border rounded-lg p-4 bg-yellow-50 dark:bg-yellow-900/20">
+                    <p className="text-sm text-yellow-700 dark:text-yellow-300 flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      This rule has no match pattern. It may use behavioral or ML-based detection that runs
+                      server-side in the real-time pipeline.
+                    </p>
+                  </div>
+                )}
+                <div className="border-t pt-4">
+                  <p className="text-xs text-gray-500">
+                    Sample logs are pre-loaded based on category. Paste additional logs to test against the pattern.
+                  </p>
+                </div>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      </div>
+    </RoleGuard>
+  );
+}

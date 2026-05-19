@@ -450,7 +450,7 @@ export default function CorrelationRules() {
 
           <Card data-testid="card-rules-list">
             <CardHeader>
-              <CardTitle>Detection Rules ({filteredRules.length})</CardTitle>
+              <CardTitle>Correlation Rules ({filteredRules.length})</CardTitle>
               <CardDescription>Correlation rules for threat detection and alerting</CardDescription>
             </CardHeader>
             <CardContent>

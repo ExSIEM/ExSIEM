@@ -44,6 +44,7 @@ const StorageSettings     = lazy(() => import("@/pages/storage-settings"));
 const RetentionSettings   = lazy(() => import("@/pages/retention-settings"));
 const SIEMAlerts          = lazy(() => import("@/pages/siem-alerts"));
 const CorrelationRules    = lazy(() => import("@/pages/correlation-rules"));
+const DetectionRules      = lazy(() => import("@/pages/detection-rules"));
 const DataFields          = lazy(() => import("@/pages/data-fields"));
 const LogSources          = lazy(() => import("@/pages/log-sources"));
 const Integrations        = lazy(() => import("@/pages/integrations"));
@@ -213,6 +214,7 @@ function Router() {
       <Route path="/retention-settings" component={RetentionSettings} />
       <Route path="/siem-alerts" component={SIEMAlerts} />
       <Route path="/correlation-rules" component={CorrelationRules} />
+      <Route path="/detection-rules" component={DetectionRules} />
       <Route path="/data-fields" component={DataFields} />
       <Route path="/log-sources" component={LogSources} />
       <Route path="/integrations" component={Integrations} />

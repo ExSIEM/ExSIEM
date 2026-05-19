@@ -919,6 +919,21 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     }
   }
 
+  // Unrecognized field=value patterns → message:contains the literal "field=value" string.
+  // This handles Windows EventID=4625, key=value syslog pairs, CEF field=value, etc.
+  // Only fires when the field is NOT in KV_ALLOWED_FIELDS (already handled above).
+  if (orKvMap.size === 0) {
+    const unkKvRx = /\b([A-Za-z]\w+)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g;
+    for (const m of baseSegment.matchAll(unkKvRx)) {
+      const field = m[1].toLowerCase();
+      if (!KV_ALLOWED_FIELDS.has(field)) {
+        const val = m[2] ?? m[3] ?? m[4] ?? "";
+        // Reconstruct the raw token (e.g. "EventID=4625") for message keyword search
+        filters.push({ field: "message", operator: "contains", value: `${m[1]}=${val}` });
+      }
+    }
+  }
+
   // ── Keyword search (OR / AND) ──
   // Quoted phrases: if the entire base segment is a quoted phrase (e.g. "failed login"),
   // extract it directly as a message:contains filter — bypassing word-list security-term strips.
@@ -1842,7 +1857,6 @@ function normalizeField(field: string): string {
     source_ip: "sourceIp",
     destination_ip: "destinationIp",
     dest_ip: "destinationIp",
-    src_ip: "sourceIp",
     // ECS shorthand aliases → normalized_payload JSONB paths
     "process.name":           "np.process.name",
     "process.pid":            "np.process.pid",
