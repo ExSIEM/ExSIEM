@@ -1212,10 +1212,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       case "sort": {
         const rawSortArg = parts[1] || "timestamp";
-        // Support +field (asc), -field (desc) prefix syntax, e.g. | sort +threatScore | sort -timestamp
-        const direction = rawSortArg.startsWith("+") ? "asc"
-          : rawSortArg.startsWith("-") ? "desc"
-          : (parts[2] || "desc").toLowerCase();
+        // +field or plain field → asc; -field → desc; explicit "asc"/"desc" keyword overrides
+        const direction = rawSortArg.startsWith("-") ? "desc"
+          : rawSortArg.startsWith("+") ? "asc"
+          : (parts[2] || "asc").toLowerCase();
         const field = normalizeField(rawSortArg.replace(/^[+-]/, ""));
         pipes.push({ type: "sort", args: { field, direction } });
         break;
