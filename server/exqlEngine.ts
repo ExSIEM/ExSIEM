@@ -713,8 +713,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "message", operator: "contains", value: sigShortcut[1] });
   }
 
-  // score:N or score:>N — risk/threat score filter
-  const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i);
+  // score:N or score:>N or threat_score>N or threat_score:N — risk/threat score filter
+  const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
+    ?? baseSegment.match(/\bthreat_?score\s*([><=!]{1,2})\s*(\d+)/i)
+    ?? baseSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i);
   if (scoreShortcut) {
     const op = (scoreShortcut[1] || ">=") as any;
     filters.push({ field: "threatScore", operator: op || ">=", value: scoreShortcut[2] });
@@ -868,7 +870,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     "source", "level", "category", "sourceip", "destinationip", "user", "action",
     "protocol", "hostname", "severity", "status", "entity", "port", "type",
     "criticality", "risklevel", "assignedto", "ruletype",
-    "threatscore", "riskscore", "confidence", "message",
+    "threatscore", "threat_score", "riskscore", "confidence", "message",
+    "issecurityrelevant", "is_security_relevant", "storagetier",
   ]);
 
   // Helper to extract kv value from regex groups (double-quoted, single-quoted, unquoted)
@@ -1810,6 +1813,16 @@ function normalizeField(field: string): string {
     ipaddress: "ipAddress",
     ostype: "operatingSystem",
     os: "operatingSystem",
+    // snake_case → camelCase for DB columns
+    is_security_relevant: "isSecurityRelevant",
+    issecurityrelevant: "isSecurityRelevant",
+    threat_score: "threatScore",
+    storage_tier: "storageTier",
+    ai_priority_score: "aiPriorityScore",
+    source_ip: "sourceIp",
+    destination_ip: "destinationIp",
+    dest_ip: "destinationIp",
+    src_ip: "sourceIp",
     // ECS shorthand aliases → normalized_payload JSONB paths
     "process.name":           "np.process.name",
     "process.pid":            "np.process.pid",
@@ -2707,9 +2720,12 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // For stats/multistats pools, use parsed.limit (default 500) not requestedLimit (head arg),
         // so "| stats ... | head 3" still fetches a full representative sample for grouping.
         const statsPoolBase = Math.max(requestedLimit, parsed.limit);
+        // computedWheres without stats: need a large pool because the where filters
+        // run on in-memory eval output, and the top N rows may not contain matching values
+        const computedWheresNoStats = computedWheres.length > 0 && !aggPipe;
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
-          : statsWithComputedWherePool || eventstatsWherePool
+          : statsWithComputedWherePool || eventstatsWherePool || computedWheresNoStats
             ? 200000
           : inMemStatsPipeAhead || dedupIsComputedField
             // in-memory stats on computed fields (eval/rex/bin) needs a large representative sample
@@ -5095,12 +5111,17 @@ function buildCondition(table: any, filter: Filter): any {
   // Timestamp columns cannot be cast to ::numeric directly — use EXTRACT(EPOCH FROM …) for numeric comparisons
   const TIMESTAMP_FIELDS = new Set(["timestamp", "createdAt", "created_at", "updatedAt", "updated_at", "aiTriagedAt", "ai_triaged_at", "lastLoginAt", "last_login_at", "lockedUntil", "locked_until"]);
   const isTimestampField = TIMESTAMP_FIELDS.has(validField) || TIMESTAMP_FIELDS.has(filter.field);
+  // Boolean columns need explicit casting to avoid string comparison against boolean column
+  const BOOLEAN_FIELDS = new Set(["isSecurityRelevant", "isActive", "isEnabled"]);
+  const isBoolField = BOOLEAN_FIELDS.has(validField);
   switch (filter.operator) {
     case "=":
       if (filter.value === null || filter.value === "null") return sql`${col} IS NULL`;
+      if (isBoolField) return sql`${col} = ${filter.value.toLowerCase() === "true"}`;
       return eq(col, filter.value);
     case "!=":
       if (filter.value === null || filter.value === "null") return sql`${col} IS NOT NULL`;
+      if (isBoolField) return sql`${col} != ${filter.value.toLowerCase() === "true"}`;
       return ne(col, filter.value);
     // For numeric DB columns (threatScore, port, etc.) cast to ::numeric to support decimal literals.
     // For text/varchar columns with non-numeric values, use plain text comparison instead.

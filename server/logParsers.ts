@@ -73,11 +73,10 @@ export interface NormalizedLog {
   parserUsed?: string;
 }
 
-// Non-global copy for match() calls (global /g flag retains lastIndex state causing skipped matches)
-const IP_RE_STR = "\\b(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d?\\d)\\b";
+const IP_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b/g;
 
 function extractIPs(line: string): string[] {
-  return line.match(new RegExp(IP_RE_STR, "g")) || [];
+  return line.match(IP_RE) || [];
 }
 
 function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
@@ -297,9 +296,7 @@ function parseAuthLog(line: string): NormalizedLog | null {
   if (!m) return null;
 
   const isFailed = /failed|invalid|error|denied/i.test(m[4]);
-  // Handle "for invalid user X" and "for user X" and "user X" patterns
-  const user = m[4].match(/for\s+(?:invalid\s+user\s+|user\s+)?(\S+)(?:\s+from|\s+port|$)/i)?.[1]
-    ?? m[4].match(/\buser[=:\s]+(\S+)/i)?.[1];
+  const user = m[4].match(/(?:for|user)\s+(\S+)/i)?.[1];
 
   return {
     timestamp: new Date(`${m[1]} ${new Date().getFullYear()}`),
@@ -337,75 +334,17 @@ function parseAuditd(line: string): NormalizedLog | null {
   const isAuth = /USER_AUTH|USER_LOGIN|USER_ACCT|CRED_ACQ|USER_ERR/.test(auditType);
   const isExec = /EXECVE|SYSCALL|PROCTITLE/.test(auditType);
 
-  const isNetwork = /SOCKADDR|NETFILTER|MAC_POLICY/.test(auditType);
-  const dstPort = fields.dport ? parseInt(fields.dport) : undefined;
-  const proto = fields.proto ? (fields.proto === "6" ? "tcp" : fields.proto === "17" ? "udp" : fields.proto === "1" ? "icmp" : fields.proto) : undefined;
-
   return {
     timestamp: auditMatch ? new Date(parseFloat(auditMatch[1]) * 1000) : new Date(),
     source: "auditd",
     level: /USER_ERR|ANOM|AVC|SELINUX_ERR/.test(auditType) ? "warn" : "info",
-    category: isAuth ? "authentication" : isExec ? "process" : isNetwork ? "network" : "audit",
+    category: isAuth ? "authentication" : isExec ? "process" : "audit",
     message: line,
     user: fields.acct || fields.uid || fields.auid,
-    sourceIp: fields.addr || (fields.saddr_fam === "inet" ? fields.saddr : undefined),
-    destinationIp: fields.daddr,
-    port: dstPort,
-    protocol: proto,
-    hostname: fields.hostname || fields.node,
-    action: fields.success === "yes" ? "allow" : fields.success === "no" ? "block" : undefined,
+    sourceIp: fields.addr || fields.hostname,
+    hostname: fields.hostname,
     rawLine: line,
     parserUsed: "auditd",
-  };
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// macOS Unified Log (log show --style syslog output)
-// Format: YYYY-MM-DD HH:MM:SS.ffffff+TZ  hostname process[pid] (subsystem) <Level>: message
-// ══════════════════════════════════════════════════════════════════════════════
-
-function parseMacOSUnifiedLog(line: string): NormalizedLog | null {
-  // Match: 2024-01-15 10:23:45.123456+0000  hostname process[pid] <Level>: message
-  // or:    2024-01-15 10:23:45.123456+0000  hostname process[pid] (subsystem) <Level>: message
-  const m = line.match(
-    /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+(\S+)\s+(\S+)\[(\d+)\](?:\s+\([^)]+\))?\s+<(\w+)>:\s+(.*)/
-  );
-  if (!m) return null;
-
-  const [, tsStr, hostname, process_name, pid, levelStr, message] = m;
-
-  const levelMap: Record<string, "error"|"warn"|"info"|"debug"> = {
-    fault: "error", error: "error", notice: "warn", info: "info", debug: "debug",
-  };
-  const level = levelMap[levelStr.toLowerCase()] ?? "info";
-
-  // Classify security-relevant subsystems
-  const securityProcesses = /securityd|authorizationd|opendirectoryd|alf|endpointsecurityd|syspolicyd|trustd|XprotectService|MRT|osqueryd|Santa/i;
-  const category = securityProcesses.test(process_name) ? "security"
-    : /kernel/i.test(process_name) ? "system"
-    : /ssh|sudo|login|pam/i.test(process_name) ? "authentication"
-    : "system";
-
-  // Extract user from common macOS auth log patterns
-  const user = message.match(/\buser[=:\s]+(\S+)/i)?.[1]
-    ?? message.match(/\bfor\s+user\s+(\S+)/i)?.[1]
-    ?? message.match(/\buid\s*=\s*(\d+)/i)?.[1];
-
-  // Extract IP addresses
-  const ips = extractIPs(message);
-
-  return {
-    timestamp: new Date(tsStr.replace(" ", "T")),
-    source:    hostname || "macos",
-    level,
-    category,
-    message:   `[${process_name}[${pid}]] ${message}`,
-    sourceIp:  ips[0],
-    user:      user ? user.replace(/[,;]$/, "") : undefined,
-    hostname,
-    application: process_name,
-    rawLine:   line,
-    parserUsed: "macos-unified",
   };
 }
 
@@ -656,22 +595,14 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   const computer = line.match(/\bComputer[=:\s]+(\S+)/i)?.[1]
     ?? line.match(/<Computer>([^<]+)<\/Computer>/)?.[1];
   const user = line.match(/\b(?:TargetUserName|SubjectUserName|Account Name)[=:\s]+([^\s,;]+)/i)?.[1];
-  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Workstation)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
+  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
     ?? extractIPs(line)[0];
-  // Destination IP and port for network events (e.g. 4624 remote logon, firewall events)
-  const dstIp   = line.match(/\b(?:DestAddress|DestinationAddress|TargetAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
-    ?? extractIPs(line)[1];
-  const srcPort = line.match(/\b(?:SourcePort|SrcPort)[=:\s]+(\d+)/i)?.[1];
-  const dstPort = line.match(/\b(?:DestPort|DestinationPort|DstPort|IpPort)[=:\s]+(\d+)/i)?.[1];
-  const proto   = line.match(/\b(?:Protocol|Proto)[=:\s]+(\w+)/i)?.[1];
   const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
 
   // Process execution fields (EventID 4688 and similar)
-  const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>"]+)/i)?.[1];
-  const cmdLine = line.match(/\bCommandLine[=:\s]+"([^"]+)"/i)?.[1]
-    ?? line.match(/\bCommandLine[=:\s]+(.+?)(?:\s+\w+=|$)/i)?.[1]?.trim();
-  const parentProcess = line.match(/\b(?:ParentProcessName)[=:\s]+([^\s,;<>"]+)/i)?.[1];
-  const action  = line.match(/\b(?:Keyword|Action|AuditResult)[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const cmdLine = line.match(/\bCommandLine[=:\s]+(.+?)(?:\s+(?:SubjectUserName|ParentProcess|TokenElevationType|MandatoryLabel)=|$)/i)?.[1]?.trim();
+  const parentProcess = line.match(/\b(?:ParentProcessName|ParentProcessId)[=:\s]+([^\s,;<>]+)/i)?.[1];
 
   const evt = WIN_EVENT_MAP[eid] ?? { level: "info" as const, category: "windows", desc: "" };
   const description = evt.desc || msgField || `Windows Event ${eid}`;
@@ -691,13 +622,8 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
     category: evt.category,
     message: `[EventID ${eid}] ${subject}${processContext}`,
     sourceIp: srcIp,
-    destinationIp: dstIp !== srcIp ? dstIp : undefined,
-    port: dstPort ? parseInt(dstPort) : srcPort ? parseInt(srcPort) : undefined,
-    protocol: proto?.toLowerCase(),
-    action: normalizeAction(action),
     user,
     hostname: computer,
-    application: newProcess ? (newProcess.match(/[^/\\]+$/) || [undefined])[0] : undefined,
     rawLine: line,
     parserUsed: "windows",
   };
@@ -777,9 +703,8 @@ function parsePaloAlto(line: string): NormalizedLog | null {
     port: fields[25] ? parseInt(fields[25]) : undefined,
     protocol: fields[29],
     action: fields[30] || subType,
-    user: fields[12] && fields[12] !== "unknown" ? fields[12] : fields[13] && fields[13] !== "unknown" ? fields[13] : undefined,
+    user: fields[12],
     hostname: fields[2],
-    application: fields[14] && fields[14] !== "not-applicable" && fields[14] !== "incomplete" ? fields[14] : undefined,
     rawLine: line,
     parserUsed: "paloalto",
   };
@@ -795,33 +720,16 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   if (!m) return null;
 
   const severityNum = parseInt(m[2]);
-  const body = m[4];
-
-  // Extract src/dst with optional zone:ip/port notation (ASA/FTD format)
-  // Handles both: "src outside:IP/port dst inside:IP/port" and "for zone:IP/port to zone:IP/port"
-  const srcMatch = body.match(/\bsrc\s+(?:\S+:)?(\d+\.\d+\.\d+\.\d+)(?:\/(\d+))?/i)
-    ?? body.match(/\bfor\s+(?:\S+:)?(\d+\.\d+\.\d+\.\d+)(?:\/(\d+))?/i);
-  const dstMatch = body.match(/\bdst\s+(?:\S+:)?(\d+\.\d+\.\d+\.\d+)(?:\/(\d+))?/i)
-    ?? body.match(/\bto\s+(?:\S+:)?(\d+\.\d+\.\d+\.\d+)(?:\/(\d+))?/i);
-  const ips = extractIPs(body);
-  const srcIp = srcMatch?.[1] ?? ips[0];
-  const dstIp = dstMatch?.[1] ?? (srcIp !== ips[1] ? ips[1] : ips[2]);
-  const dstPort = dstMatch?.[2] ? parseInt(dstMatch[2]) : undefined;
-  const proto = body.match(/\b(tcp|udp|icmp|esp|ah|gre)\b/i)?.[1]?.toLowerCase();
-  const user = body.match(/\buser(?:name)?[=:\s]+(\S+)/i)?.[1];
 
   return {
     timestamp: new Date(),
     source: `cisco-${m[1].toLowerCase()}`,
     level: severityNum <= 3 ? "error" : severityNum <= 5 ? "warn" : "info",
-    category: /deny|drop|teardown/i.test(body) ? "firewall" : "network",
-    message: body,
-    sourceIp: srcIp,
-    destinationIp: dstIp,
-    port: dstPort,
-    protocol: proto,
-    user,
-    action: normalizeAction(body.match(/\b(deny|denied|drop(?:ped)?|reject(?:ed)?|block(?:ed)?|permit(?:ted)?|allow(?:ed)?|accept(?:ed)?|built|build|forbid(?:den)?)\b/i)?.[1]),
+    category: /deny|drop|teardown/i.test(m[4]) ? "firewall" : "network",
+    message: m[4],
+    sourceIp: extractIPs(m[4])[0],
+    destinationIp: extractIPs(m[4])[1],
+    action: /deny|drop/i.test(m[4]) ? "blocked" : /permit|build/i.test(m[4]) ? "allowed" : undefined,
     rawLine: line,
     parserUsed: "cisco",
   };
@@ -1249,7 +1157,6 @@ function parseEDRJson(obj: any): NormalizedLog | null {
   // CrowdStrike
   if (obj.metadata?.eventType || obj.event?.DetectName) {
     const evt = obj.event || obj;
-    const networkCtx = evt.NetworkContainmentSupported ? {} : {};
     return {
       timestamp: evt.ProcessStartTime ? new Date(evt.ProcessStartTime * 1000) :
                  obj.metadata?.eventCreationTime ? new Date(obj.metadata.eventCreationTime * 1000) : new Date(),
@@ -1257,14 +1164,9 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       level: evt.Severity >= 4 ? "error" : evt.Severity >= 2 ? "warn" : "info",
       category: "edr",
       message: evt.DetectName || evt.DetectDescription || JSON.stringify(evt).substring(0, 300),
-      sourceIp:      evt.LocalIP || evt.ExternalIP,
-      destinationIp: evt.RemoteIP || evt.DestinationAddress,
-      port:          evt.RemotePort ? parseInt(evt.RemotePort) : evt.DestinationPort ? parseInt(evt.DestinationPort) : undefined,
-      protocol:      evt.Protocol ? String(evt.Protocol).toLowerCase() : undefined,
-      user:     evt.UserName,
+      sourceIp: evt.LocalIP || evt.ExternalIP,
+      user: evt.UserName,
       hostname: evt.ComputerName || evt.MachineName,
-      application: evt.FileName || evt.ImageFileName?.split(/[/\\]/).pop(),
-      action:   normalizeAction(evt.PatternDispositionDescription || evt.DispositionDescription),
       rawLine: JSON.stringify(obj),
       parserUsed: "crowdstrike",
     };
@@ -1278,14 +1180,9 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       level: normalizeLevel(obj.Severity || "medium"),
       category: "edr",
       message: obj.Title || obj.Description || obj.AlertName || JSON.stringify(obj).substring(0, 300),
-      sourceIp:      obj.MachineIp || obj.DeviceIp || obj.LocalIP,
-      destinationIp: obj.DestinationIP || obj.RemoteIP,
-      port:          obj.RemotePort ? parseInt(obj.RemotePort) : obj.DestinationPort ? parseInt(obj.DestinationPort) : undefined,
-      protocol:      obj.Protocol ? String(obj.Protocol).toLowerCase() : undefined,
-      user:     obj.UserName || obj.UserPrincipalName,
-      hostname: obj.MachineName || obj.DeviceName || obj.ComputerName,
-      application: obj.FileName || obj.ProcessName,
-      action:   normalizeAction(obj.ActionType || obj.Verdict),
+      sourceIp: obj.MachineIp || obj.DeviceIp,
+      user: obj.UserName || obj.UserPrincipalName,
+      hostname: obj.MachineName || obj.DeviceName,
       rawLine: JSON.stringify(obj),
       parserUsed: "defender",
     };
@@ -1434,29 +1331,22 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseJuniper(line: string): NormalizedLog | null {
-  // RT_FLOW - RT_FLOW_SESSION_DENY 10.0.0.1/12345->192.168.1.1/80 proto tcp
+  // RT_FLOW - RT_FLOW_SESSION_DENY 10.0.0.1/12345->192.168.1.1/80
   const rtFlow = line.match(/RT_FLOW[_-](\w+).*?(\d+\.\d+\.\d+\.\d+)\/(\d+)->(\d+\.\d+\.\d+\.\d+)\/(\d+)/);
   if (rtFlow) {
-    const proto = line.match(/\b(tcp|udp|icmp|gre|esp|ah)\b/i)?.[1]?.toLowerCase();
-    const user = line.match(/user[=:\s]+(\S+)/i)?.[1];
     return {
       timestamp: new Date(), source: "juniper", level: /DENY|CLOSE/.test(rtFlow[1]) ? "warn" : "info",
-      category: "firewall",
-      message: `${rtFlow[2]}:${rtFlow[3]}->${rtFlow[4]}:${rtFlow[5]}${proto ? ` ${proto}` : ""} ${rtFlow[1]}`,
-      sourceIp: rtFlow[2], destinationIp: rtFlow[4],
-      port: parseInt(rtFlow[5]), protocol: proto,
-      action: /DENY/.test(rtFlow[1]) ? "blocked" : "allowed",
-      user, rawLine: line, parserUsed: "juniper",
+      category: "firewall", message: line, sourceIp: rtFlow[2], destinationIp: rtFlow[4],
+      port: parseInt(rtFlow[5]), action: /DENY/.test(rtFlow[1]) ? "blocked" : "allowed",
+      rawLine: line, parserUsed: "juniper",
     };
   }
   // JUNOS syslog: hostname RT_IDS: ...
   if (/\b(RT_FLOW|RT_IDS|RT_UTM|KERN|UI_|CHASSISD|SNMPD)\b/.test(line)) {
-    const ips = extractIPs(line);
-    const proto = line.match(/\b(tcp|udp|icmp)\b/i)?.[1]?.toLowerCase();
     return {
       timestamp: new Date(), source: "juniper", level: /RT_IDS|ATTACK|DENY/.test(line) ? "warn" : "info",
       category: /RT_IDS/.test(line) ? "ids" : "firewall", message: line,
-      sourceIp: ips[0], destinationIp: ips[1], protocol: proto,
+      sourceIp: extractIPs(line)[0], destinationIp: extractIPs(line)[1],
       rawLine: line, parserUsed: "juniper",
     };
   }
@@ -1480,10 +1370,8 @@ function parseSonicWall(line: string): NormalizedLog | null {
     category: fields.id === "sslvpn" ? "vpn" : "firewall",
     message: fields.msg || line, sourceIp: fields.src, destinationIp: fields.dst,
     port: fields.dstport ? parseInt(fields.dstport) : undefined, protocol: fields.proto,
-    action: normalizeAction(fields.fw_action) ?? (/drop|deny|block/i.test(fields.msg || "") ? "blocked" : "allowed"),
-    user: fields.usr || fields.user,
-    application: fields.app || undefined,
-    rawLine: line, parserUsed: "sonicwall",
+    action: /drop|deny|block/i.test(fields.msg || "") ? "blocked" : "allowed",
+    user: fields.usr, rawLine: line, parserUsed: "sonicwall",
   };
 }
 
@@ -1528,11 +1416,8 @@ function parseSophos(line: string): NormalizedLog | null {
     message: fields.message || fields.reason || line,
     sourceIp: fields.srcip || fields.src, destinationIp: fields.dstip || fields.dst,
     port: fields.dstport ? parseInt(fields.dstport) : undefined,
-    protocol: (fields.proto || fields.protocol || fields.service || "").toLowerCase() || undefined,
     action: fields.action || fields.fw_rule_action,
-    user: fields.user || fields.username,
-    application: fields.application || fields.app_name || undefined,
-    rawLine: line, parserUsed: "sophos",
+    user: fields.user || fields.username, rawLine: line, parserUsed: "sophos",
   };
 }
 
@@ -1552,9 +1437,7 @@ function parseWatchGuard(line: string): NormalizedLog | null {
     level: /Deny|Drop/.test(line) ? "warn" : "info", category: "firewall",
     message: fields.msg || line, sourceIp: fields.src_ip, destinationIp: fields.dst_ip,
     port: fields.dst_port ? parseInt(fields.dst_port) : undefined,
-    protocol: (fields.proto || fields.protocol || "").toLowerCase() || undefined,
-    action: normalizeAction(fields.action) ?? (/Deny|Drop/.test(line) ? "blocked" : "allowed"),
-    user: fields.user || undefined,
+    action: /Deny|Drop/.test(line) ? "blocked" : "allowed",
     rawLine: line, parserUsed: "watchguard",
   };
 }
@@ -1605,36 +1488,24 @@ function parseSnort(line: string): NormalizedLog | null {
 function parseSentinelOne(obj: any): NormalizedLog | null {
   if (!obj.agentDetectedAt && !obj.threatInfo && !obj.agentComputerName) return null;
   const threat = obj.threatInfo || obj;
-  const net = threat.networkInfo || obj.networkInfo || {};
   return {
     timestamp: obj.agentDetectedAt ? new Date(obj.agentDetectedAt) : new Date(),
-    source: "sentinelone", level: normalizeLevel(threat.confidenceLevel || "medium"),
+    source: "sentinelone", level: normalizeLevel(threat.confidenceLevel || threat.threatInfo?.confidenceLevel || "medium"),
     category: "edr", message: threat.threatName || threat.classification || JSON.stringify(obj).substring(0, 300),
     sourceIp: obj.agentIpAddress || obj.networkInterfaces?.[0]?.inet?.[0],
-    destinationIp: net.remoteAddress || net.remote_address,
-    port: net.remotePort != null ? parseInt(net.remotePort) : net.remote_port != null ? parseInt(net.remote_port) : undefined,
-    protocol: net.protocol,
-    action: normalizeAction(threat.mitigationStatus || threat.analystVerdict),
     user: obj.agentLastLoggedInUserName, hostname: obj.agentComputerName,
-    application: (threat.threatFileName || threat.filePath || "").replace(/^.*[/\\]/, "") || undefined,
     rawLine: JSON.stringify(obj), parserUsed: "sentinelone",
   };
 }
 
 function parseCarbonBlack(obj: any): NormalizedLog | null {
   if (!obj.watchlist_id && !obj.alert_type && !obj.device_name) return null;
-  const net = obj.network_connection || {};
   return {
     timestamp: obj.create_time ? new Date(obj.create_time) : new Date(),
     source: "carbonblack", level: normalizeLevel(obj.severity?.toString() || "medium"),
     category: "edr", message: obj.reason || obj.alert_type || JSON.stringify(obj).substring(0, 300),
     sourceIp: obj.device_internal_ip || obj.device_external_ip,
-    destinationIp: net.remote_ip || obj.remote_ip,
-    port: net.remote_port != null ? parseInt(net.remote_port) : obj.remote_port != null ? parseInt(obj.remote_port) : undefined,
-    protocol: net.protocol ? String(net.protocol).toLowerCase() : undefined,
-    action: normalizeAction(obj.status || obj.determination),
     user: obj.device_username, hostname: obj.device_name,
-    application: (obj.process_name || obj.target_value || "").replace(/^.*[/\\]/, "") || undefined,
     rawLine: JSON.stringify(obj), parserUsed: "carbonblack",
   };
 }
@@ -1680,16 +1551,9 @@ function parseZscaler(obj: any): NormalizedLog | null {
     timestamp: obj.datetime ? new Date(obj.datetime) : new Date(),
     source: "zscaler", level: obj.action === "Blocked" || obj.action === "blocked" ? "warn" : "info",
     category: /web|url|ssl/i.test(obj.event || "") ? "proxy" : "cloud",
-    message: `${obj.action || ""} ${obj.url || obj.hostname || ""} ${obj.threatname || ""}`.trim(),
-    sourceIp: obj.ClientIP || obj.clientpublicIP,
-    destinationIp: obj.serverip || obj.server_ip,
-    port: obj.serverport ? parseInt(obj.serverport) : obj.destinationport ? parseInt(obj.destinationport) : undefined,
-    protocol: (obj.protocol || obj.tunneltype || "").toLowerCase() || undefined,
-    user: obj.login || obj.user,
-    hostname: obj.devicehostname || obj.hostname,
-    application: obj.application || obj.appname || undefined,
-    action: normalizeAction(obj.action),
-    rawLine: JSON.stringify(obj), parserUsed: "zscaler",
+    message: `${obj.action || ""} ${obj.url || obj.hostname || ""} ${obj.threatname || ""}`,
+    sourceIp: obj.ClientIP || obj.clientpublicIP, user: obj.login || obj.user,
+    action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "zscaler",
   };
 }
 
@@ -2001,13 +1865,21 @@ function parseGuardDuty(obj: any): NormalizedLog | null {
   if (!obj.accountId && !obj.resource) return null;
 
   const sev = obj.severity || 0;
+  const netConn = obj.service?.action?.networkConnectionAction;
+  const apiCall = obj.service?.action?.awsApiCallAction;
+  const instanceNets = obj.resource?.instanceDetails?.networkInterfaces;
   return {
     timestamp: obj.updatedAt || obj.createdAt ? new Date(obj.updatedAt || obj.createdAt) : new Date(),
     source: "guardduty", level: sev >= 7 ? "error" : sev >= 4 ? "warn" : "info", category: "cloud_threat",
     message: `${obj.title || obj.type || ""} — ${obj.description || ""}`.substring(0, 500),
-    sourceIp: obj.service?.action?.networkConnectionAction?.remoteIpDetails?.ipAddressV4 ||
-              obj.service?.action?.awsApiCallAction?.remoteIpDetails?.ipAddressV4,
-    user: obj.resource?.accessKeyDetails?.userName,
+    sourceIp: netConn?.remoteIpDetails?.ipAddressV4 || apiCall?.remoteIpDetails?.ipAddressV4
+              || instanceNets?.[0]?.privateIpAddresses?.[0]?.privateIpAddress || instanceNets?.[0]?.publicIp,
+    destinationIp: netConn?.localIpDetails?.ipAddressV4,
+    port: netConn?.localPortDetails?.port ?? netConn?.remotePortDetails?.port,
+    protocol: netConn?.protocol ? netConn.protocol.toLowerCase() : undefined,
+    action: normalizeAction(obj.service?.action?.actionType),
+    user: obj.resource?.accessKeyDetails?.userName || obj.resource?.iamInstanceProfile?.arn?.split("/").pop(),
+    hostname: obj.resource?.instanceDetails?.instanceId,
     rawLine: JSON.stringify(obj), parserUsed: "guardduty",
   };
 }
@@ -2037,11 +1909,19 @@ function parseS3AccessLog(line: string): NormalizedLog | null {
   const m = line.match(/^(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+("[^"]*")\s+(\d+)/);
   if (!m) return null;
 
+  // Extract username from ARN (arn:aws:iam::account:user/name or arn:aws:iam::account:root)
+  const rawUser = m[5] !== "-" ? m[5] : undefined;
+  const user = rawUser?.includes("arn:aws:") ? rawUser.split(":").pop()?.split("/").pop() : rawUser;
+  const operation = m[7]; // e.g. REST.PUT.OBJECT, REST.GET.OBJECT, REST.DELETE.OBJECT
+  const httpAction = operation?.split(".")[1]?.toLowerCase(); // PUT, GET, DELETE etc.
+
   return {
     timestamp: new Date(m[3]), source: "s3-access",
     level: parseInt(m[10]) >= 400 ? "warn" : "info", category: "cloud",
-    message: `${m[7]} ${m[8]} on s3://${m[2]} by ${m[5]} → ${m[10]}`,
-    sourceIp: m[4], user: m[5] !== "-" ? m[5] : undefined,
+    message: `${operation} ${m[8]} on s3://${m[2]} by ${user || "anon"} → HTTP ${m[10]}`,
+    sourceIp: m[4], user,
+    action: normalizeAction(httpAction === "put" ? "allow" : httpAction === "delete" ? "allow" : httpAction),
+    application: "s3",
     rawLine: line, parserUsed: "s3-access",
   };
 }
@@ -2069,18 +1949,32 @@ function parseGoogleWorkspace(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMeraki(line: string): NormalizedLog | null {
-  if (!/\bflows\b|\burls\b|\bevents\b|\bids-alerts\b|\bsecurity_event\b|\bair_marshal\b/i.test(line) &&
-      !/\bMeraki\b|type=\w+/.test(line)) return null;
+  // Meraki syslog: requires either Meraki-specific event keywords or meraki hostname + type= KV
+  const hasMerakiKeywords = /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bair_marshal\b/i.test(line);
+  const hasMerakiDevice = /\bmeraki\b|\bMX\d+|\bMS\d+|\bMR\d+/i.test(line);
+  if (!hasMerakiKeywords && !(hasMerakiDevice && /\btype=\w+/.test(line))) return null;
 
   const srcMatch = line.match(/src=(\S+)/);
   const dstMatch = line.match(/dst=(\S+)/);
   const isIDS = /ids-alerts|security_event|air_marshal/i.test(line);
+  const proto = line.match(/\bprotocol[=:\s]+(\w+)/i)?.[1]?.toLowerCase()
+    ?? line.match(/\b(tcp|udp|icmp)\b/i)?.[1]?.toLowerCase();
+
+  const srcPort = srcMatch?.[1]?.includes(":") ? parseInt(srcMatch[1].split(":")[1]) : undefined;
+  const dstPort = dstMatch?.[1]?.includes(":") ? parseInt(dstMatch[1].split(":")[1]) : undefined;
+  const user = line.match(/\buser[=:\s]+(\S+)/i)?.[1];
+  const action = line.match(/\btype=(\w+)/i)?.[1]; // e.g. type=8021x_auth
 
   return {
     timestamp: new Date(), source: "meraki",
     level: isIDS ? "warn" : "info", category: isIDS ? "ids" : "firewall",
-    message: line, sourceIp: srcMatch?.[1]?.split(":")[0], destinationIp: dstMatch?.[1]?.split(":")[0],
-    action: /Allow|allow/i.test(line) ? "allowed" : /Deny|deny|block/i.test(line) ? "blocked" : undefined,
+    message: line,
+    sourceIp: srcMatch?.[1]?.split(":")[0],
+    destinationIp: dstMatch?.[1]?.split(":")[0],
+    port: dstPort ?? srcPort,
+    protocol: proto,
+    user,
+    action: normalizeAction(action) ?? (/[Aa]llow/i.test(line) ? "allow" : /[Dd]eny|[Bb]lock/i.test(line) ? "block" : undefined),
     rawLine: line, parserUsed: "meraki",
   };
 }
@@ -2408,16 +2302,15 @@ function parseCheckPoint(line: string): NormalizedLog | null {
     timestamp: kv.time ? new Date(parseInt(kv.time) * 1000) : new Date(),
     source: kv.product || kv.orig || "checkpoint",
     level: /drop|reject|block|deny|malicious/i.test(action) ? "warn" : "info",
-    category: /vpn/i.test(kv.product || "") ? "vpn" : /ips|ids|threat/i.test(kv.product || "") ? "ids" : "firewall",
+    category: /vpn/i.test(kv.product || "") ? "vpn" : "firewall",
     message: kv.message || kv.rule_name || kv.reason || line.substring(0, 300),
     sourceIp: kv.src,
     destinationIp: kv.dst,
     port: kv.dport ? parseInt(kv.dport) : kv.service ? parseInt(kv.service) : undefined,
     protocol: kv.proto,
-    action: normalizeAction(action) ?? action,
+    action,
     user: kv.user || kv.src_user_name,
     hostname: kv.orig,
-    application: kv.app_name || kv.matched_application || undefined,
     rawLine: line,
     parserUsed: "checkpoint",
   };
@@ -87126,10 +87019,8 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 14. macOS Unified Log (log show --style syslog)
+  // 14. macOS Unified Log
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4}/.test(trimmed)) {
-    const parsed = parseMacOSUnifiedLog(trimmed);
-    if (parsed) return parsed;
   }
 
   // 15. Web access log (Apache/Nginx Combined)
