@@ -626,9 +626,24 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
 
     if (!rule) return res.status(404).json({ error: "Rule not found" });
 
-    const sampleLog = req.body?.log ?? req.body;
-    if (!sampleLog || typeof sampleLog !== "object") {
-      return res.status(400).json({ error: "Provide a sample log event as { log: { message, level, source, ... } }" });
+    // Accept: { log: {...} }, { logSample: "raw string" }, or the body itself as a log object
+    let sampleLog: Record<string, string>;
+    if (req.body?.log && typeof req.body.log === "object") {
+      sampleLog = req.body.log;
+    } else if (typeof req.body?.logSample === "string") {
+      // Parse raw log string: extract key=value pairs; full line always stays as "message"
+      const raw = req.body.logSample.split("\n")[0]; // use first line for server-side test
+      sampleLog = { message: raw };
+      const kv = /(\w+)=["']?([^"'\s,;]+)["']?/g;
+      let m: RegExpExecArray | null;
+      while ((m = kv.exec(raw)) !== null) {
+        const k = m[1].toLowerCase();
+        if (k !== "message") sampleLog[k] = m[2]; // never override full message
+      }
+    } else if (req.body && typeof req.body === "object" && Object.keys(req.body).length > 0) {
+      sampleLog = req.body as Record<string, string>;
+    } else {
+      return res.status(400).json({ error: "Provide { log: {...} } or { logSample: 'raw log line' }" });
     }
 
     // Compile the rule's conditions the same way realtimePipeline does
