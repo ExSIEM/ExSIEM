@@ -89,7 +89,7 @@ const getRiskColor = (level: string) => {
   switch (level) {
     case "critical": return "bg-red-600 text-white";
     case "high": return "bg-orange-600 text-white";
-    case "medium": return "bg-yellow-600 text-white";
+    case "medium": return "bg-yellow-600 text-gray-900";
     case "low": return "bg-green-600 text-white";
     default: return "bg-gray-600 text-white";
   }
@@ -598,12 +598,12 @@ export default function EntityProfilingPage() {
 
       <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6">
         <Tabs defaultValue="profiles" className="space-y-4">
-          <TabsList className="bg-gray-900 border border-gray-800">
-            <TabsTrigger value="profiles" className="data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
+          <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+            <TabsTrigger value="profiles" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
               <Shield className="h-4 w-4 mr-2" />
               Entity Profiles
             </TabsTrigger>
-            <TabsTrigger value="configuration" className="data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
+            <TabsTrigger value="configuration" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
               <Settings className="h-4 w-4 mr-2" />
               Configuration
             </TabsTrigger>

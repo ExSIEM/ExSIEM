@@ -90,7 +90,7 @@ const frameworkColors: Record<string, string> = {
   'nist_csf': "bg-orange-500 text-white",
   'nist-csf': "bg-orange-500 text-white",
   'iso27001': "bg-red-500 text-white",
-  'gdpr': "bg-yellow-500 text-white",
+  'gdpr': "bg-yellow-500 text-gray-900",
   'cis_controls': "bg-teal-500 text-white",
   'custom': "bg-gray-500 text-white"
 };
@@ -191,7 +191,7 @@ export default function Compliance() {
       case 'completed':
         return <Badge className="bg-green-500 text-white"><CheckCircle className="h-3 w-3 mr-1" />Completed</Badge>;
       case 'generating':
-        return <Badge className="bg-yellow-500 text-white"><Clock className="h-3 w-3 mr-1" />Generating</Badge>;
+        return <Badge className="bg-yellow-500 text-gray-900"><Clock className="h-3 w-3 mr-1" />Generating</Badge>;
       case 'failed':
         return <Badge className="bg-red-500 text-white"><XCircle className="h-3 w-3 mr-1" />Failed</Badge>;
       default:

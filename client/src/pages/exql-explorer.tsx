@@ -287,7 +287,7 @@ export default function ExQLExplorer() {
               <TabsList className="bg-slate-800/50 border border-slate-700/50 h-8">
                 {["shortcuts", "pipes", "sources", "operators"].map(t => (
                   <TabsTrigger key={t} value={t}
-                    className="text-xs capitalize data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400 h-7">
+                    className="text-xs capitalize text-slate-400 data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400 h-7">
                     {t}
                   </TabsTrigger>
                 ))}

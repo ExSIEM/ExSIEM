@@ -291,7 +291,7 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
     switch (v) {
       case "HIGH RISK": return "bg-red-500 text-white";
       case "SUSPICIOUS": return "bg-orange-500 text-white";
-      case "LOW RISK": return "bg-yellow-500 text-white";
+      case "LOW RISK": return "bg-yellow-500 text-gray-900";
       case "CLEAN": return "bg-green-500 text-white";
       default: return "bg-gray-500 text-white";
     }

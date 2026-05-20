@@ -95,22 +95,22 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
             <>
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <div className="flex items-center gap-1 text-gray-400">
-                  <Shield className="h-3 w-3" /> IOCs: <span className="text-white font-medium">{formatDays(tenantPolicy.iocRetentionDays || 90)}</span>
+                  <Shield className="h-3 w-3" /> IOCs: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.iocRetentionDays || 90)}</span>
                 </div>
                 <div className="flex items-center gap-1 text-gray-400">
-                  <Database className="h-3 w-3" /> Logs: <span className="text-white font-medium">{formatDays(tenantPolicy.logRetentionDays || 90)}</span>
+                  <Database className="h-3 w-3" /> Logs: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.logRetentionDays || 90)}</span>
                 </div>
                 <div className="flex items-center gap-1 text-gray-400">
-                  <Bell className="h-3 w-3" /> Alerts: <span className="text-white font-medium">{formatDays(tenantPolicy.alertRetentionDays || 180)}</span>
+                  <Bell className="h-3 w-3" /> Alerts: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.alertRetentionDays || 180)}</span>
                 </div>
                 <div className="flex items-center gap-1 text-gray-400">
-                  <AlertTriangle className="h-3 w-3" /> Offenses: <span className="text-white font-medium">{formatDays(tenantPolicy.offenseRetentionDays || 365)}</span>
+                  <AlertTriangle className="h-3 w-3" /> Offenses: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.offenseRetentionDays || 365)}</span>
                 </div>
                 <div className="flex items-center gap-1 text-gray-400">
-                  <FileText className="h-3 w-3" /> Reports: <span className="text-white font-medium">{formatDays(tenantPolicy.reportRetentionDays || 730)}</span>
+                  <FileText className="h-3 w-3" /> Reports: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.reportRetentionDays || 730)}</span>
                 </div>
                 <div className="flex items-center gap-1 text-gray-400">
-                  <Brain className="h-3 w-3" /> AI: <span className="text-white font-medium">{formatDays(tenantPolicy.aiInsightRetentionDays || 365)}</span>
+                  <Brain className="h-3 w-3" /> AI: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.aiInsightRetentionDays || 365)}</span>
                 </div>
               </div>
               <div className="flex items-center gap-2 text-xs">
