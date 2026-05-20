@@ -255,6 +255,10 @@ function Router() {
       <Route path="/settings" component={Integrations} />
       <Route path="/reports" component={Compliance} />
       <Route path="/playbooks" component={SoarPlaybooks} />
+      <Route path="/audit-logs" component={SecurityAuditLogs} />
+      <Route path="/security-audit" component={SecurityAuditLogs} />
+      <Route path="/dark-web-monitor" component={DarkWebMonitoring} />
+      <Route path="/operations-dashboard" component={OperationsDashboard} />
       <Route path="/executive-dashboard" component={ExecutiveDashboard} />
       <Route path="/supply-chain" component={SupplyChain} />
       <Route path="/zero-trust" component={ZeroTrust} />
