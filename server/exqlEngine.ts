@@ -744,6 +744,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "source", operator: "contains", value: val });
   }
 
+  // message:"text" or msg:"text" or message:word — search in the message/log body field
+  const msgShortcut = baseSegment.match(/\b(?:message|msg|log(?:text)?):(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/i);
+  if (msgShortcut) {
+    const val = msgShortcut[1] || msgShortcut[2] || msgShortcut[3];
+    filters.push({ field: "message", operator: "contains", value: val });
+  }
+
   // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
   // NOT level:X negates the filter (level != X)
   const levelShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
@@ -975,6 +982,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):\S+/gi, "")
     .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
+    .replace(/\b(?:message|msg|log(?:text)?):(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\bcat(?:egory)?:\S+/gi, "")
     .replace(/\bproto(?:col)?:\S+/gi, "")
@@ -1012,6 +1020,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bhost:\S+/gi, "")
     .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
     .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
+    .replace(/\b(?:message|msg|log(?:text)?):(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):\S+/gi, "")
     .replace(/\bport:[\d,]+-[\d,]+/g, "").replace(/\bport:[\d,]+/g, "")
@@ -5208,22 +5217,35 @@ function buildCondition(table: any, filter: Filter): any {
     // For text/varchar columns with non-numeric values, use plain text comparison instead.
     // Timestamp columns use EXTRACT(EPOCH FROM …) for numeric comparisons.
     case ">": {
-      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) > ${filter.value}::numeric`;
+      if (isTimestampField) {
+        // Date string (ISO format) → direct timestamp cast; epoch seconds → epoch extraction
+        const isDateStr = /^\d{4}-\d{2}-\d{2}/.test(filter.value);
+        return isDateStr ? sql`${col} > ${filter.value}::timestamp` : sql`EXTRACT(EPOCH FROM ${col}) > ${filter.value}::numeric`;
+      }
       const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
       return isNum ? sql`${col}::numeric > ${filter.value}::numeric` : sql`${col} > ${filter.value}`;
     }
     case "<": {
-      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) < ${filter.value}::numeric`;
+      if (isTimestampField) {
+        const isDateStr = /^\d{4}-\d{2}-\d{2}/.test(filter.value);
+        return isDateStr ? sql`${col} < ${filter.value}::timestamp` : sql`EXTRACT(EPOCH FROM ${col}) < ${filter.value}::numeric`;
+      }
       const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
       return isNum ? sql`${col}::numeric < ${filter.value}::numeric` : sql`${col} < ${filter.value}`;
     }
     case ">=": {
-      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) >= ${filter.value}::numeric`;
+      if (isTimestampField) {
+        const isDateStr = /^\d{4}-\d{2}-\d{2}/.test(filter.value);
+        return isDateStr ? sql`${col} >= ${filter.value}::timestamp` : sql`EXTRACT(EPOCH FROM ${col}) >= ${filter.value}::numeric`;
+      }
       const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
       return isNum ? sql`${col}::numeric >= ${filter.value}::numeric` : sql`${col} >= ${filter.value}`;
     }
     case "<=": {
-      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) <= ${filter.value}::numeric`;
+      if (isTimestampField) {
+        const isDateStr = /^\d{4}-\d{2}-\d{2}/.test(filter.value);
+        return isDateStr ? sql`${col} <= ${filter.value}::timestamp` : sql`EXTRACT(EPOCH FROM ${col}) <= ${filter.value}::numeric`;
+      }
       const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
       return isNum ? sql`${col}::numeric <= ${filter.value}::numeric` : sql`${col} <= ${filter.value}`;
     }
