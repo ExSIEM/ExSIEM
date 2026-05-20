@@ -251,6 +251,10 @@ function Router() {
       <Route path="/soc-metrics" component={SOCMetrics} />
       <Route path="/community-intel" component={CommunityIntel} />
       <Route path="/mitre-coverage" component={MitreCoverage} />
+      <Route path="/mitre-attack" component={MitreCoverage} />
+      <Route path="/settings" component={Integrations} />
+      <Route path="/reports" component={Compliance} />
+      <Route path="/playbooks" component={SoarPlaybooks} />
       <Route path="/executive-dashboard" component={ExecutiveDashboard} />
       <Route path="/supply-chain" component={SupplyChain} />
       <Route path="/zero-trust" component={ZeroTrust} />
