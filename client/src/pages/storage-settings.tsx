@@ -432,7 +432,7 @@ export default function StorageSettingsPage() {
         <div className="max-w-6xl mx-auto space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl font-semibold text-white" data-testid="page-title">Storage Settings</h1>
+              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">Storage Settings</h1>
               <p className="text-gray-400 mt-1">Manage storage buckets and global policies for log data</p>
             </div>
           </div>
@@ -522,7 +522,7 @@ export default function StorageSettingsPage() {
                     </DialogTrigger>
                     <DialogContent className="max-w-2xl bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 max-h-[90vh] overflow-y-auto">
                       <DialogHeader>
-                        <DialogTitle className="text-white">{editingBucket ? 'Edit Storage Bucket' : 'Add Storage Bucket'}</DialogTitle>
+                        <DialogTitle className="text-gray-900 dark:text-white">{editingBucket ? 'Edit Storage Bucket' : 'Add Storage Bucket'}</DialogTitle>
                         <DialogDescription>Configure a cloud storage bucket for log data</DialogDescription>
                       </DialogHeader>
                       
@@ -660,7 +660,7 @@ export default function StorageSettingsPage() {
                             </div>
 
                             <div className="border-t border-gray-700 pt-4">
-                              <h4 className="text-sm font-medium text-white mb-3">Credentials</h4>
+                              <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">Credentials</h4>
                               
                               {bucketForm.storageBackend === 'gcs' && (
                                 <div className="space-y-2">

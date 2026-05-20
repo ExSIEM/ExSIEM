@@ -17,7 +17,7 @@ import type { Express } from "express";
 export const socAnalystMetrics = pgTable("soc_analyst_metrics", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
-  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }),
+  userId: varchar("user_id"),
   periodStart: timestamp("period_start").notNull(),
   periodEnd: timestamp("period_end").notNull(),
   periodType: text("period_type", {
@@ -50,7 +50,7 @@ export const socAnalystMetrics = pgTable("soc_analyst_metrics", {
 export const socAchievements = pgTable("soc_achievements", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
-  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }),
+  userId: varchar("user_id"),
   achievementId: text("achievement_id").notNull(),
   achievementName: text("achievement_name").notNull(),
   description: text("description"),
@@ -293,7 +293,7 @@ async function ensureTables(): Promise<void> {
     CREATE TABLE IF NOT EXISTS soc_analyst_metrics (
       id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
       tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
-      user_id varchar REFERENCES users(id) ON DELETE CASCADE,
+      user_id varchar,
       period_start timestamp NOT NULL,
       period_end timestamp NOT NULL,
       period_type text NOT NULL DEFAULT 'all_time',
@@ -321,7 +321,7 @@ async function ensureTables(): Promise<void> {
     CREATE TABLE IF NOT EXISTS soc_achievements (
       id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
       tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
-      user_id varchar REFERENCES users(id) ON DELETE CASCADE,
+      user_id varchar,
       achievement_id text NOT NULL,
       achievement_name text NOT NULL,
       description text,
@@ -529,17 +529,23 @@ export function registerSOCGamificationRoutes(app: Express): void {
         }
       }
 
-      // Enrich with user names from demo analyst names
+      // Enrich with user names — look up real users, fall back to demo names
+      const realUserIds = rows.map(r => r.userId).filter((id): id is string => !!id && !id.startsWith("demo_"));
+      const realUsers = realUserIds.length > 0
+        ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, email: users.email }).from(users).where(inArray(users.id, realUserIds))
+        : [];
+      const userMap = new Map(realUsers.map(u => [u.id, [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || u.id]));
+
       const leaderboard = rows.map((row, index) => {
         const metrics = rowToMetrics(row);
         const rankInfo = getRankForScore(metrics.score);
 
-        // Extract name from userId if demo user
-        let displayName = row.userId;
+        let displayName: string = row.userId ?? "Unknown";
         const demoMatch = DEMO_ANALYSTS.find(a =>
-          row.userId.includes(a.name.toLowerCase().replace(/\s+/g, "_"))
+          (row.userId ?? "").includes(a.name.toLowerCase().replace(/\s+/g, "_"))
         );
         if (demoMatch) displayName = demoMatch.name;
+        else if (userMap.has(row.userId)) displayName = userMap.get(row.userId)!;
 
         return {
           position: index + 1,
@@ -830,7 +836,14 @@ export function registerSOCGamificationRoutes(app: Express): void {
       const totalScore = rows.reduce((s: number, r: any) => s + (r.score ?? 0), 0);
 
       const top = rows.reduce((best: any, r: any) => (r.score > best.score ? r : best), rows[0]);
-      const topDemoMatch = DEMO_ANALYSTS.find(a => top.userId.includes(a.name.toLowerCase().replace(/\s+/g, "_")));
+      const topDemoMatch = DEMO_ANALYSTS.find(a => (top.userId ?? "").includes(a.name.toLowerCase().replace(/\s+/g, "_")));
+
+      // Look up real user name for top performer
+      let topDisplayName: string = topDemoMatch?.name || top.userId || "Unknown";
+      if (!topDemoMatch && top.userId && !top.userId.startsWith("demo_")) {
+        const [topUser] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email }).from(users).where(eq(users.id, top.userId));
+        if (topUser) topDisplayName = [topUser.firstName, topUser.lastName].filter(Boolean).join(" ") || topUser.email || top.userId;
+      }
 
       // Generate 7-day coverage grid (analysts active per hour)
       const coverageGrid: { day: string; hour: number; count: number }[] = [];
@@ -868,7 +881,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         totalScore,
         topPerformer: {
           userId: top.userId,
-          displayName: topDemoMatch?.name || top.userId,
+          displayName: topDisplayName,
           score: top.score,
           rank: top.rank,
         },
