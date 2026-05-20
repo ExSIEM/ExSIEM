@@ -577,11 +577,23 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // action:value — broad set of action values used in real security logs
+  const _actionNorm: Record<string, string> = {
+    blocked: "block", allowed: "allow", denied: "deny", permitted: "permit",
+    dropped: "drop", passed: "pass", rejected: "reject", accepted: "accept",
+    connected: "connect", disconnected: "disconnect", created: "create",
+    deleted: "delete", executed: "execute", quarantined: "quarantine",
+    failed: "fail", succeeded: "success", successful: "success",
+    logon_failed: "login_failed",
+  };
   const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
   if (actionShortcutAll.length === 1) {
-    filters.push({ field: "action", operator: "=", value: actionShortcutAll[0][1] });
+    const rawAct = actionShortcutAll[0][1].toLowerCase();
+    filters.push({ field: "action", operator: "=", value: _actionNorm[rawAct] ?? rawAct });
   } else if (actionShortcutAll.length > 1) {
-    const actVals = [...new Set(actionShortcutAll.map(m => m[1].toLowerCase()))];
+    const actVals = [...new Set(actionShortcutAll.map(m => {
+      const v = m[1].toLowerCase();
+      return _actionNorm[v] ?? v;
+    }))];
     filters.push({ field: "action", operator: "in", value: actVals.join(",") });
   }
 
