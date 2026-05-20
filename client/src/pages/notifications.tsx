@@ -240,7 +240,7 @@ export default function Notifications() {
           </div>
           <Button 
             onClick={() => setShowForm(true)}
-            className="bg-yellow-600 hover:bg-yellow-700 text-white"
+            className="bg-yellow-600 hover:bg-yellow-700 text-gray-900 font-medium"
           >
             <Plus className="h-4 w-4 mr-2" />
             Add Channel

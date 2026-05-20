@@ -871,20 +871,20 @@ export default function SOCMetrics() {
 
         {/* Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="bg-gray-800 border border-gray-700 mb-6">
-            <TabsTrigger value="leaderboard" className="data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+          <TabsList className="bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 mb-6">
+            <TabsTrigger value="leaderboard" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
               <Trophy className="w-4 h-4 mr-2" />
               Leaderboard
             </TabsTrigger>
-            <TabsTrigger value="mystats" className="data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+            <TabsTrigger value="mystats" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
               <BarChart3 className="w-4 h-4 mr-2" />
               My Stats
             </TabsTrigger>
-            <TabsTrigger value="achievements" className="data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+            <TabsTrigger value="achievements" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
               <Award className="w-4 h-4 mr-2" />
               Achievements
             </TabsTrigger>
-            <TabsTrigger value="team" className="data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+            <TabsTrigger value="team" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
               <Users className="w-4 h-4 mr-2" />
               Team Performance
             </TabsTrigger>

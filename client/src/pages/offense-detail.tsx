@@ -172,7 +172,7 @@ function KillChainStrip({ offense }: { offense: Offense }) {
     ? "bg-red-600 text-white border-red-700 shadow-red-500/50"
     : offense.severity === "high"
     ? "bg-orange-500 text-white border-orange-600 shadow-orange-400/50"
-    : "bg-yellow-500 text-white border-yellow-600 shadow-yellow-400/50";
+    : "bg-yellow-500 text-gray-900 border-yellow-600 shadow-yellow-400/50";
 
   return (
     <Card className="border-0 bg-gray-900 dark:bg-gray-950 shadow-xl mb-4">

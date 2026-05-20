@@ -98,38 +98,38 @@ export default function UnifiedDashboard() {
         </div>
 
         <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
-          <TabsList className="bg-gray-900 border border-gray-800 p-1">
+          <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 p-1">
             <TabsTrigger 
               value="overview" 
-              className="data-[state=active]:bg-blue-600 data-[state=active]:text-white text-gray-400"
+              className="text-gray-600 dark:text-gray-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white"
             >
               <LayoutDashboard className="h-4 w-4 mr-2" />
               Threat Overview
             </TabsTrigger>
             <TabsTrigger 
               value="operations" 
-              className="data-[state=active]:bg-blue-600 data-[state=active]:text-white text-gray-400"
+              className="text-gray-600 dark:text-gray-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white"
             >
               <Activity className="h-4 w-4 mr-2" />
               Operations
             </TabsTrigger>
             <TabsTrigger 
               value="security" 
-              className="data-[state=active]:bg-blue-600 data-[state=active]:text-white text-gray-400"
+              className="text-gray-600 dark:text-gray-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white"
             >
               <Shield className="h-4 w-4 mr-2" />
               Security
             </TabsTrigger>
             <TabsTrigger 
               value="soc" 
-              className="data-[state=active]:bg-blue-600 data-[state=active]:text-white text-gray-400"
+              className="text-gray-600 dark:text-gray-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white"
             >
               <Users className="h-4 w-4 mr-2" />
               SOC
             </TabsTrigger>
             <TabsTrigger 
               value="roi" 
-              className="data-[state=active]:bg-blue-600 data-[state=active]:text-white text-gray-400"
+              className="text-gray-600 dark:text-gray-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white"
             >
               <DollarSign className="h-4 w-4 mr-2" />
               ROI & Cost

@@ -281,7 +281,7 @@ export default function IOCManagement() {
   const getTLPColor = (tlp: string) => {
     switch (tlp) {
       case 'red': return 'bg-red-600 text-white';
-      case 'amber': return 'bg-amber-500 text-white';
+      case 'amber': return 'bg-amber-500 text-gray-900';
       case 'green': return 'bg-green-600 text-white';
       case 'white': return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
       default: return 'bg-gray-100 text-gray-800';

@@ -487,20 +487,20 @@ export default function StorageSettingsPage() {
           )}
 
           <Tabs defaultValue="buckets" className="space-y-6">
-            <TabsList className="bg-gray-900 border border-gray-800">
-              <TabsTrigger value="buckets" data-testid="tab-buckets">
+            <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+              <TabsTrigger value="buckets" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-buckets">
                 <FolderOpen className="h-4 w-4 mr-2" />
                 Storage Buckets
               </TabsTrigger>
-              <TabsTrigger value="security" data-testid="tab-security">
+              <TabsTrigger value="security" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-security">
                 <Shield className="h-4 w-4 mr-2" />
                 Security & Encryption
               </TabsTrigger>
-              <TabsTrigger value="tiering" data-testid="tab-tiering">
+              <TabsTrigger value="tiering" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-tiering">
                 <Archive className="h-4 w-4 mr-2" />
                 Tiering & Retention
               </TabsTrigger>
-              <TabsTrigger value="format" data-testid="tab-format">
+              <TabsTrigger value="format" className="text-gray-700 dark:text-gray-300 data-[state=active]:text-gray-900 dark:data-[state=active]:text-white" data-testid="tab-format">
                 <Settings className="h-4 w-4 mr-2" />
                 Storage Format
               </TabsTrigger>
