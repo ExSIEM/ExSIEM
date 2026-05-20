@@ -44,12 +44,12 @@ const createUserSchema = insertUserSchema.extend({
   email: z.string().email("Valid email is required"),
   firstName: z.string().min(1, "First name is required"),
   lastName: z.string().min(1, "Last name is required"),
-  role: z.enum(["admin", "content_developer", "analyst"]),
+  role: z.enum(["admin", "content_developer", "analyst", "viewer"]),
   password: z.string().min(8, "Password must be at least 8 characters").optional(),
 });
 
 const updateUserSchema = createUserSchema.partial().extend({
-  role: z.enum(["admin", "content_developer", "analyst"]).optional()
+  role: z.enum(["admin", "content_developer", "analyst", "viewer"]).optional()
 });
 
 type CreateUserForm = z.infer<typeof createUserSchema>;
@@ -243,7 +243,7 @@ export default function Users() {
       email: user.email || "",
       firstName: user.firstName || "",
       lastName: user.lastName || "",
-      role: (user.role || "analyst") as "admin" | "content_developer" | "analyst"
+      role: (user.role || "analyst") as "admin" | "content_developer" | "analyst" | "viewer"
     });
   };
 
