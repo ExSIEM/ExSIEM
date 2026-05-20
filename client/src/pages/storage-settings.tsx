@@ -771,7 +771,7 @@ export default function StorageSettingsPage() {
                         <div className="border-t border-gray-700 pt-4 space-y-4">
                           <div className="flex items-center justify-between">
                             <div>
-                              <Label className="text-white">Primary Bucket</Label>
+                              <Label className="text-gray-900 dark:text-white">Primary Bucket</Label>
                               <p className="text-sm text-gray-400">Make this the default bucket for this role</p>
                             </div>
                             <Switch
@@ -782,7 +782,7 @@ export default function StorageSettingsPage() {
                           </div>
                           <div className="flex items-center justify-between">
                             <div>
-                              <Label className="text-white">Enable Encryption</Label>
+                              <Label className="text-gray-900 dark:text-white">Enable Encryption</Label>
                               <p className="text-sm text-gray-400">Encrypt data stored in this bucket</p>
                             </div>
                             <Switch
@@ -793,7 +793,7 @@ export default function StorageSettingsPage() {
                           </div>
                           <div className="flex items-center justify-between">
                             <div>
-                              <Label className="text-white">Enable Compression</Label>
+                              <Label className="text-gray-900 dark:text-white">Enable Compression</Label>
                               <p className="text-sm text-gray-400">Compress data before storage</p>
                             </div>
                             <Switch
@@ -911,7 +911,7 @@ export default function StorageSettingsPage() {
                                     </AlertDialogTrigger>
                                     <AlertDialogContent className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                                       <AlertDialogHeader>
-                                        <AlertDialogTitle className="text-white">Delete Storage Bucket</AlertDialogTitle>
+                                        <AlertDialogTitle className="text-gray-900 dark:text-white">Delete Storage Bucket</AlertDialogTitle>
                                         <AlertDialogDescription>
                                           Are you sure you want to delete "{bucket.name}"? This will not delete the actual cloud bucket, 
                                           but will remove it from the system configuration.

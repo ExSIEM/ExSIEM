@@ -211,7 +211,7 @@ export function NotificationSettings() {
                 )}
               </div>
               <div>
-                <Label className="text-white">Notification Sound</Label>
+                <Label className="text-gray-900 dark:text-white">Notification Sound</Label>
                 <p className="text-xs text-gray-400">Play sound with notifications</p>
               </div>
             </div>
