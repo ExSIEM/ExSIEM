@@ -820,7 +820,7 @@ export default function BreachCalculator() {
             <div className="p-2 rounded-lg bg-red-500/20 border border-red-500/30">
               <DollarSign className="w-5 h-5 text-red-400" />
             </div>
-            <h1 className="text-2xl font-bold text-white">Regulatory Breach Impact Calculator</h1>
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Regulatory Breach Impact Calculator</h1>
           </div>
           <p className="text-gray-400 ml-12">Estimate your regulatory fine exposure when a breach is detected</p>
         </div>
@@ -1009,7 +1009,7 @@ export default function BreachCalculator() {
                 <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 mb-4">
                   <DollarSign className="w-12 h-12 text-red-400" />
                 </div>
-                <h3 className="text-xl font-semibold text-white mb-2">No Assessment Selected</h3>
+                <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">No Assessment Selected</h3>
                 <p className="text-gray-400 mb-6 max-w-sm">
                   Select an existing breach assessment from the left, or create a new one to calculate your regulatory fine exposure.
                 </p>

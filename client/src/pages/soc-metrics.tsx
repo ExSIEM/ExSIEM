@@ -852,7 +852,7 @@ export default function SOCMetrics() {
             <div className="p-2 rounded-lg bg-yellow-500/20 border border-yellow-500/30">
               <Trophy className="w-5 h-5 text-yellow-400" />
             </div>
-            <h1 className="text-2xl font-bold text-white">SOC Analyst Metrics & Gamification</h1>
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">SOC Analyst Metrics & Gamification</h1>
           </div>
           <p className="text-gray-400 ml-12">Track performance, earn achievements, and compete with your team</p>
         </div>

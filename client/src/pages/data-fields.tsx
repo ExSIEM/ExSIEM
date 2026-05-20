@@ -337,7 +337,7 @@ export default function DataFields() {
       <div className="container mx-auto p-6">
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h1 className="text-3xl font-bold text-white flex items-center gap-3">
+            <h1 className="text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
               <Database className="h-8 w-8 text-blue-400" />
               Data Fields
             </h1>
