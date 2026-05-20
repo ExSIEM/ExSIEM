@@ -58,13 +58,19 @@ interface UsageMetrics {
 }
 
 interface BillingInfo {
-  currentPlan: string;
-  billingCycle: string;
-  nextBillingDate: string;
-  currentCharges: number;
-  estimatedTotal: number;
-  paymentMethod: string;
-  status: string;
+  // API field names
+  plan?: string;
+  planName?: string;
+  billingCycle?: string;
+  pricePerMonth?: number;
+  status?: string;
+  message?: string;
+  // legacy field names (component compatibility)
+  currentPlan?: string;
+  nextBillingDate?: string;
+  currentCharges?: number;
+  estimatedTotal?: number;
+  paymentMethod?: string;
 }
 
 interface Invoice {
@@ -79,11 +85,14 @@ interface Invoice {
 interface TenantUsage {
   tenantId: string;
   tenantName: string;
-  logsProcessed: number;
-  storageUsedGb: number;
-  aiQueries: number;
-  activeUsers: number;
-  monthlyCharge: number;
+  logsThisMonth: number;
+  estimatedCost: number;
+  // legacy aliases — some API versions use these names
+  logsProcessed?: number;
+  storageUsedGb?: number;
+  aiQueries?: number;
+  activeUsers?: number;
+  monthlyCharge?: number;
 }
 
 const CHART_COLORS = ["#06b6d4", "#8b5cf6", "#ec4899", "#f59e0b", "#10b981"];
@@ -142,10 +151,11 @@ export default function BillingDashboard() {
     }).format(amount);
   };
 
-  const formatNumber = (num: number) => {
-    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
-    if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
-    return num.toString();
+  const formatNumber = (num: number | undefined | null) => {
+    const n = num ?? 0;
+    if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+    return n.toString();
   };
 
   return (
@@ -205,7 +215,7 @@ export default function BillingDashboard() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-gray-500 dark:text-gray-400">Current Charges</p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.currentCharges || 0)}</p>
+                      <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.currentCharges ?? 0)}</p>
                       <p className="text-sm text-gray-500 mt-1">Billing period to date</p>
                     </div>
                     <div className="p-3 bg-blue-500/20 rounded-lg">
@@ -220,7 +230,7 @@ export default function BillingDashboard() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm text-gray-500 dark:text-gray-400">Estimated Total</p>
-                      <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.estimatedTotal || 0)}</p>
+                      <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.estimatedTotal ?? 0)}</p>
                       <div className="flex items-center gap-1 mt-1">
                         <TrendingUp className="h-3 w-3 text-green-400" />
                         <span className="text-sm text-green-400">+8.5%</span>
@@ -348,7 +358,7 @@ export default function BillingDashboard() {
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
                   <div>
                     <p className="text-sm text-gray-500 dark:text-gray-400">Plan</p>
-                    <p className="text-lg font-semibold text-gray-900 dark:text-white">{billingInfo?.currentPlan}</p>
+                    <p className="text-lg font-semibold text-gray-900 dark:text-white">{billingInfo?.planName ?? billingInfo?.currentPlan}</p>
                   </div>
                   <div>
                     <p className="text-sm text-gray-500 dark:text-gray-400">Status</p>
@@ -483,8 +493,10 @@ export default function BillingDashboard() {
                     </thead>
                     <tbody>
                       {tenantUsage.map((tenant, idx) => {
-                        const totalCharge = tenantUsage.reduce((sum, t) => sum + t.monthlyCharge, 0);
-                        const share = ((tenant.monthlyCharge / totalCharge) * 100).toFixed(1);
+                        const charge = tenant.estimatedCost ?? tenant.monthlyCharge ?? 0;
+                        const logs = tenant.logsThisMonth ?? tenant.logsProcessed ?? 0;
+                        const totalCharge = tenantUsage.reduce((sum, t) => sum + (t.estimatedCost ?? t.monthlyCharge ?? 0), 0);
+                        const share = totalCharge > 0 ? ((charge / totalCharge) * 100).toFixed(1) : "0.0";
                         return (
                           <tr key={tenant.tenantId} className="border-b border-gray-100 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800/50">
                             <td className="py-3 px-4">
@@ -493,11 +505,11 @@ export default function BillingDashboard() {
                                 <span className="text-gray-900 dark:text-white font-medium">{tenant.tenantName}</span>
                               </div>
                             </td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(tenant.logsProcessed)}</td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.storageUsedGb} GB</td>
+                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(logs)}</td>
+                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.storageUsedGb ?? 0} GB</td>
                             <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(tenant.aiQueries)}</td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.activeUsers}</td>
-                            <td className="text-right py-3 px-4 text-gray-900 dark:text-white font-semibold">{formatCurrency(tenant.monthlyCharge)}</td>
+                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.activeUsers ?? 0}</td>
+                            <td className="text-right py-3 px-4 text-gray-900 dark:text-white font-semibold">{formatCurrency(charge)}</td>
                             <td className="text-right py-3 px-4">
                               <Badge variant="outline" className="text-gray-600 dark:text-gray-300 border-gray-400 dark:border-gray-600">
                                 {share}%
@@ -511,19 +523,19 @@ export default function BillingDashboard() {
                       <tr className="bg-gray-100 dark:bg-gray-800/50">
                         <td className="py-3 px-4 font-semibold text-gray-900 dark:text-white">Total</td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {formatNumber(tenantUsage.reduce((sum, t) => sum + t.logsProcessed, 0))}
+                          {formatNumber(tenantUsage.reduce((sum, t) => sum + (t.logsThisMonth ?? t.logsProcessed ?? 0), 0))}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {tenantUsage.reduce((sum, t) => sum + t.storageUsedGb, 0)} GB
+                          {tenantUsage.reduce((sum, t) => sum + (t.storageUsedGb ?? 0), 0)} GB
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {formatNumber(tenantUsage.reduce((sum, t) => sum + t.aiQueries, 0))}
+                          {formatNumber(tenantUsage.reduce((sum, t) => sum + (t.aiQueries ?? 0), 0))}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">
-                          {tenantUsage.reduce((sum, t) => sum + t.activeUsers, 0)}
+                          {tenantUsage.reduce((sum, t) => sum + (t.activeUsers ?? 0), 0)}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-cyan-600 dark:text-cyan-400">
-                          {formatCurrency(tenantUsage.reduce((sum, t) => sum + t.monthlyCharge, 0))}
+                          {formatCurrency(tenantUsage.reduce((sum, t) => sum + (t.estimatedCost ?? t.monthlyCharge ?? 0), 0))}
                         </td>
                         <td className="text-right py-3 px-4 font-semibold text-gray-900 dark:text-white">100%</td>
                       </tr>
@@ -547,7 +559,7 @@ export default function BillingDashboard() {
                       contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
                       formatter={(value: number) => [formatCurrency(value), "Monthly Charge"]}
                     />
-                    <Bar dataKey="monthlyCharge" radius={[0, 4, 4, 0]}>
+                    <Bar dataKey="estimatedCost" radius={[0, 4, 4, 0]}>
                       {tenantUsage.map((entry, index) => (
                         <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} />
                       ))}
