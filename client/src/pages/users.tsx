@@ -347,6 +347,7 @@ export default function Users() {
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
+                            <SelectItem value="viewer">Viewer (Read Only)</SelectItem>
                             <SelectItem value="analyst">Analyst</SelectItem>
                             <SelectItem value="content_developer">Content Developer</SelectItem>
                             <SelectItem value="admin">Administrator</SelectItem>
@@ -633,6 +634,7 @@ export default function Users() {
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
+                        <SelectItem value="viewer">Viewer (Read Only)</SelectItem>
                         <SelectItem value="analyst">Analyst</SelectItem>
                         <SelectItem value="content_developer">Content Developer</SelectItem>
                         <SelectItem value="admin">Administrator</SelectItem>
