@@ -564,8 +564,8 @@ function StorageOverview({ storage }: { storage: StorageNode[] | undefined }) {
   return (
     <div className="space-y-3">
       {storage.map((node) => {
-        const hasData = node.diskUsedGb !== null && node.diskTotalGb !== null;
-        const pct = hasData ? Math.min(100, ((node.diskUsedGb!) / (node.diskTotalGb!)) * 100) : 0;
+        const hasData = node.diskUsedGb != null && node.diskTotalGb != null && node.diskTotalGb > 0;
+        const pct = hasData ? Math.min(100, ((node.diskUsedGb as number) / (node.diskTotalGb as number)) * 100) : 0;
         const barColor = getDiskBarColor(pct);
 
         return (
@@ -580,7 +580,7 @@ function StorageOverview({ storage }: { storage: StorageNode[] | undefined }) {
                   />
                 </div>
                 <span className="text-xs text-gray-400 tabular-nums whitespace-nowrap w-28 text-right">
-                  {node.diskUsedGb!.toFixed(1)} / {node.diskTotalGb!.toFixed(1)} GB
+                  {(node.diskUsedGb ?? 0).toFixed(1)} / {(node.diskTotalGb ?? 0).toFixed(1)} GB
                 </span>
               </>
             ) : (

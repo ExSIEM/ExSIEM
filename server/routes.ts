@@ -2333,7 +2333,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { logType = 'all', timeRange = '24h' } = req.query;
 
       // Query real log analytics from database
-      const analytics = generateLogAnalytics(logType as string, timeRange as string, tenantId);
+      const analytics = await generateLogAnalytics(logType as string, timeRange as string, tenantId);
 
       res.json(analytics);
     } catch (error: any) {

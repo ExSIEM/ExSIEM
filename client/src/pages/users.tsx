@@ -44,7 +44,8 @@ const createUserSchema = insertUserSchema.extend({
   email: z.string().email("Valid email is required"),
   firstName: z.string().min(1, "First name is required"),
   lastName: z.string().min(1, "Last name is required"),
-  role: z.enum(["admin", "content_developer", "analyst"])
+  role: z.enum(["admin", "content_developer", "analyst"]),
+  password: z.string().min(8, "Password must be at least 8 characters").optional(),
 });
 
 const updateUserSchema = createUserSchema.partial().extend({
@@ -97,13 +98,16 @@ export default function Users() {
     }
   }
 
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+
   const createForm = useForm<CreateUserForm>({
     resolver: zodResolver(createUserSchema),
     defaultValues: {
       email: "",
       firstName: "",
       lastName: "",
-      role: "analyst"
+      role: "analyst",
+      password: "",
     }
   });
 
@@ -348,6 +352,32 @@ export default function Users() {
                             <SelectItem value="admin">Administrator</SelectItem>
                           </SelectContent>
                         </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={createForm.control}
+                    name="password"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Initial Password <span className="text-xs text-muted-foreground">(optional)</span></FormLabel>
+                        <FormControl>
+                          <div className="relative">
+                            <Input
+                              type={showCreatePassword ? "text" : "password"}
+                              placeholder="Leave blank to set later"
+                              {...field}
+                            />
+                            <button
+                              type="button"
+                              className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                              onClick={() => setShowCreatePassword(!showCreatePassword)}
+                            >
+                              {showCreatePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                          </div>
+                        </FormControl>
                         <FormMessage />
                       </FormItem>
                     )}

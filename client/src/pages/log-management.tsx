@@ -147,7 +147,8 @@ export default function LogManagementPage() {
       });
       
       const response = await apiRequest(`/api/logs/management?${params}`, 'GET');
-      return response.json();
+      const data = await response.json();
+      return Array.isArray(data) ? data : (data.logs ?? []);
     },
     refetchInterval: isStreamingActive ? 5000 : false
   });
@@ -299,7 +300,7 @@ export default function LogManagementPage() {
                   <CardTitle className="text-sm font-medium">Total Logs</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-2xl font-bold">{analytics.totalLogs.toLocaleString()}</div>
+                  <div className="text-2xl font-bold">{(analytics.totalLogs ?? 0).toLocaleString()}</div>
                 </CardContent>
               </Card>
               
@@ -309,7 +310,7 @@ export default function LogManagementPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="text-2xl font-bold text-red-600">
-                    {(analytics.errorRate * 100).toFixed(2)}%
+                    {((analytics.errorRate ?? 0) * 100).toFixed(2)}%
                   </div>
                 </CardContent>
               </Card>
@@ -331,7 +332,7 @@ export default function LogManagementPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="text-2xl font-bold">
-                    {Object.keys(analytics.logsByComponent).length}
+                    {Object.keys(analytics.logsByComponent ?? {}).length}
                   </div>
                 </CardContent>
               </Card>

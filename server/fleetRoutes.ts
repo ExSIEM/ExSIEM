@@ -177,7 +177,14 @@ export function registerFleetRoutes(app: Express): void {
         ORDER BY node_id, sampled_at DESC
       `);
 
-      return res.json(result.rows);
+      return res.json(result.rows.map((r: any) => ({
+        nodeId: r.node_id,
+        nodeName: r.node_name,
+        diskUsedGb: r.disk_used_gb,
+        diskTotalGb: r.disk_total_gb,
+        logsTotal: r.logs_total,
+        sampledAt: r.sampled_at,
+      })));
     } catch (error: any) {
       log.error("Error fetching fleet storage:", { error: error?.message });
       return res.status(500).json({ error: "Internal server error" });

@@ -192,6 +192,7 @@ function Router() {
       <Route path="/security-dashboard" component={SecurityDashboard} />
       <Route path="/log-search" component={LogSearch} />
       <Route path="/exql" component={ExQLExplorer} />
+      <Route path="/exql-explorer" component={ExQLExplorer} />
       <Route path="/saved-searches" component={SavedSearchesPage} />
       <Route path="/threat-intel" component={ThreatIntelHub} />
       <Route path="/log-management" component={LogManagement} />
