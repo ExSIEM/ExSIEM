@@ -437,7 +437,7 @@ export default function Users() {
                 <div>
                   <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Analysts</p>
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                    {(users as UserWithRole[]).filter((u) => u.role === 'analyst').length}
+                    {(users as UserWithRole[]).filter((u) => u.role !== 'admin').length}
                   </p>
                 </div>
               </div>
@@ -519,7 +519,7 @@ export default function Users() {
                       </TableCell>
                       <TableCell>
                         <Badge variant={user.role === 'admin' ? 'default' : user.role === 'content_developer' ? 'outline' : 'secondary'}>
-                          {user.role === 'admin' ? 'Administrator' : user.role === 'content_developer' ? 'Content Dev' : 'Analyst'}
+                          {user.role === 'admin' ? 'Administrator' : user.role === 'content_developer' ? 'Content Dev' : user.role === 'viewer' ? 'Viewer' : 'Analyst'}
                         </Badge>
                       </TableCell>
                       <TableCell>
