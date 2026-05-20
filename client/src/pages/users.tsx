@@ -436,7 +436,7 @@ export default function Users() {
               <div className="flex items-center space-x-2">
                 <UserIcon className="h-5 w-5 text-purple-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Analysts</p>
+                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Non-Admin Users</p>
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">
                     {(users as UserWithRole[]).filter((u) => u.role !== 'admin').length}
                   </p>
