@@ -15,6 +15,49 @@ import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash }
 
 const fedLog = createChildLogger("federated");
 
+async function ensureFederatedTables(): Promise<void> {
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS federated_instances (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id varchar NOT NULL,
+        name text NOT NULL,
+        description text,
+        base_url text NOT NULL,
+        api_key text NOT NULL,
+        is_active boolean DEFAULT true,
+        last_seen_at timestamp,
+        last_ping_ms integer,
+        version text,
+        instance_tenant_id text,
+        tags jsonb,
+        created_at timestamp DEFAULT now(),
+        updated_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS federated_search_results (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id varchar NOT NULL,
+        query_id varchar NOT NULL,
+        instance_id varchar REFERENCES federated_instances(id) ON DELETE CASCADE,
+        instance_name text,
+        result_type text NOT NULL,
+        result_data jsonb NOT NULL,
+        relevance_score real,
+        created_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_instances_tenant ON federated_instances(tenant_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_instances_active ON federated_instances(is_active)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_query ON federated_search_results(query_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_tenant ON federated_search_results(tenant_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_instance ON federated_search_results(instance_id)`);
+  } catch (err) {
+    fedLog.warn("ensureFederatedTables error (non-fatal)", { err: String(err) });
+  }
+}
+
 // ── Drizzle schema (inline) ───────────────────────────────────────────────────
 
 export const federatedInstances = pgTable("federated_instances", {
@@ -471,6 +514,9 @@ async function queryLocalData(
 // ── REST routes ────────────────────────────────────────────────────────────────
 
 export function registerFederatedRoutes(app: import("express").Express): void {
+  // Ensure tables exist on startup (idempotent)
+  ensureFederatedTables().catch(err => fedLog.warn("Table init failed", { err: String(err) }));
+
   // Register the unauthenticated external endpoint first
   registerExternalFederatedEndpoint(app);
 

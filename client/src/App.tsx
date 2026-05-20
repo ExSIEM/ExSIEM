@@ -228,6 +228,7 @@ function Router() {
       <Route path="/dark-web-monitoring" component={DarkWebMonitoring} />
       <Route path="/ueba" component={Ueba} />
       <Route path="/billing" component={BillingDashboard} />
+      <Route path="/billing-dashboard" component={BillingDashboard} />
       <Route path="/security-audit-logs" component={SecurityAuditLogs} />
       <Route path="/api-keys" component={ApiKeys} />
       <Route path="/ip-access-rules" component={IpAccessRules} />
