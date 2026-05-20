@@ -234,6 +234,7 @@ function Router() {
       <Route path="/backup-dashboard" component={BackupDashboard} />
       <Route path="/entity-profiling" component={EntityProfiling} />
       <Route path="/soc-view" component={SocDashboard} />
+      <Route path="/soc-dashboard" component={SocDashboard} />
       <Route path="/soc" component={SocRedirect} />
       <Route path="/cases" component={Cases} />
       <Route path="/cases/:id" component={CaseDetail} />

@@ -350,7 +350,7 @@ export default function SecurityAuditLogs() {
                               </Badge>
                             </TableCell>
                             <TableCell className="text-gray-700 dark:text-gray-300 text-sm">{event.source || "—"}</TableCell>
-                            <TableCell className="text-gray-700 dark:text-gray-300 text-sm">{event.userId || "—"}</TableCell>
+                            <TableCell className="text-gray-700 dark:text-gray-300 text-sm">{event.details?.email || event.details?.username || event.userId || "—"}</TableCell>
                             <TableCell className="text-gray-700 dark:text-gray-300 text-sm font-mono text-xs">{event.ipAddress || "—"}</TableCell>
                             <TableCell>
                               {event.outcome === "success" ? (

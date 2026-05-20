@@ -92,7 +92,7 @@ export function NotificationSettings() {
         )}
 
         <div className="space-y-4">
-          <h4 className="text-sm font-medium text-gray-300">Alert Types</h4>
+          <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">Alert Types</h4>
 
           <div className="grid gap-4">
             <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
@@ -101,7 +101,7 @@ export function NotificationSettings() {
                   <AlertTriangle className="h-4 w-4 text-red-400" />
                 </div>
                 <div>
-                  <Label className="text-white">Critical Alerts</Label>
+                  <Label className="text-gray-900 dark:text-white">Critical Alerts</Label>
                   <p className="text-xs text-gray-400">Immediate notifications for critical severity threats</p>
                 </div>
               </div>
@@ -118,7 +118,7 @@ export function NotificationSettings() {
                   <Shield className="h-4 w-4 text-orange-400" />
                 </div>
                 <div>
-                  <Label className="text-white">High Severity Threats</Label>
+                  <Label className="text-gray-900 dark:text-white">High Severity Threats</Label>
                   <p className="text-xs text-gray-400">Alerts for high-severity security incidents</p>
                 </div>
               </div>
@@ -135,7 +135,7 @@ export function NotificationSettings() {
                   <Zap className="h-4 w-4 text-purple-400" />
                 </div>
                 <div>
-                  <Label className="text-white">Playbook Executions</Label>
+                  <Label className="text-gray-900 dark:text-white">Playbook Executions</Label>
                   <p className="text-xs text-gray-400">Notify when automated playbooks run</p>
                 </div>
               </div>
@@ -152,7 +152,7 @@ export function NotificationSettings() {
                   <Globe className="h-4 w-4 text-cyan-400" />
                 </div>
                 <div>
-                  <Label className="text-white">Dark Web Alerts</Label>
+                  <Label className="text-gray-900 dark:text-white">Dark Web Alerts</Label>
                   <p className="text-xs text-gray-400">Alerts when credentials are found on dark web</p>
                 </div>
               </div>
@@ -169,7 +169,7 @@ export function NotificationSettings() {
                   <User className="h-4 w-4 text-yellow-400" />
                 </div>
                 <div>
-                  <Label className="text-white">UEBA Anomalies</Label>
+                  <Label className="text-gray-900 dark:text-white">UEBA Anomalies</Label>
                   <p className="text-xs text-gray-400">User behavior anomaly detections</p>
                 </div>
               </div>
@@ -186,7 +186,7 @@ export function NotificationSettings() {
                   <Server className="h-4 w-4 text-green-400" />
                 </div>
                 <div>
-                  <Label className="text-white">System Health</Label>
+                  <Label className="text-gray-900 dark:text-white">System Health</Label>
                   <p className="text-xs text-gray-400">Platform health and performance alerts</p>
                 </div>
               </div>
