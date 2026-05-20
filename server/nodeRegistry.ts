@@ -161,7 +161,22 @@ export function registerNodeRegistryRoutes(app: Express): void {
         ORDER BY registered_at DESC
       `);
 
-      return res.json(result.rows);
+      return res.json(result.rows.map((r: any) => ({
+        id: r.id,
+        nodeName: r.node_name,
+        nodeType: r.node_type,
+        ipAddress: r.ip_address,
+        port: r.port,
+        status: r.status,
+        epsCurrent: Number(r.eps_current ?? 0),
+        epsPeak: Number(r.eps_peak ?? 0),
+        logsForwardedTotal: Number(r.logs_forwarded_total ?? 0),
+        version: r.version,
+        lastHeartbeat: r.last_heartbeat,
+        registeredAt: r.registered_at,
+        metadata: r.metadata,
+        secondsSinceHeartbeat: r.seconds_since_heartbeat,
+      })));
     } catch (error: any) {
       log.error("Error fetching nodes:", { error: error?.message });
       return res.status(500).json({ error: "Internal server error" });
