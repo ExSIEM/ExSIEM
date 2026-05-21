@@ -60,6 +60,9 @@ const widgetConfigSchema = z.object({
       warning: z.number().default(70),
       critical: z.number().default(90),
     }).default({ warning: 70, critical: 90 }),
+    // New widget type fields
+    metric: z.string().optional(),
+    days: z.number().min(1).max(90).optional(),
   }),
   filters: z.object({
     severity: z.array(z.string()).default([]),
@@ -481,6 +484,86 @@ export function WidgetConfigurationModal({
                                 </Badge>
                               ))}
                             </div>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    )}
+
+                    {isConfigurable('metric') && (
+                      <FormField
+                        control={form.control}
+                        name="configuration.metric"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Metric</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value || 'open_offenses'}>
+                              <FormControl>
+                                <SelectTrigger data-testid="select-metric">
+                                  <SelectValue placeholder="Select metric to display" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="open_offenses">Open Offenses</SelectItem>
+                                <SelectItem value="critical_alerts">Critical Alerts</SelectItem>
+                                <SelectItem value="ioc_count">IOC Count</SelectItem>
+                                <SelectItem value="total_logs_24h">Total Logs (24h)</SelectItem>
+                                <SelectItem value="active_users">Active Users</SelectItem>
+                                <SelectItem value="blocked_ips">Blocked IPs</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    )}
+
+                    {isConfigurable('days') && (
+                      <FormField
+                        control={form.control}
+                        name="configuration.days"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Time Window (Days)</FormLabel>
+                            <Select
+                              onValueChange={(v) => field.onChange(parseInt(v))}
+                              defaultValue={String(field.value || 7)}
+                            >
+                              <FormControl>
+                                <SelectTrigger data-testid="select-days">
+                                  <SelectValue placeholder="Select time window" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="7">Last 7 days</SelectItem>
+                                <SelectItem value="14">Last 14 days</SelectItem>
+                                <SelectItem value="30">Last 30 days</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    )}
+
+                    {isConfigurable('groupBy') && (
+                      <FormField
+                        control={form.control}
+                        name="configuration.groupBy"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Group By</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value || 'severity'}>
+                              <FormControl>
+                                <SelectTrigger data-testid="select-group-by">
+                                  <SelectValue placeholder="Select grouping" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="severity">Severity</SelectItem>
+                                <SelectItem value="category">Category</SelectItem>
+                              </SelectContent>
+                            </Select>
                             <FormMessage />
                           </FormItem>
                         )}
