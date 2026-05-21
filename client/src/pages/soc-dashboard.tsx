@@ -158,7 +158,7 @@ export default function SocDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-black text-gray-900 dark:text-white p-6">
+      <div className="min-h-screen bg-gray-950 text-white p-6">
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-4">
             <Skeleton className="h-9 w-20 bg-gray-800" />
@@ -215,7 +215,7 @@ export default function SocDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-black text-gray-900 dark:text-white p-6" data-testid="soc-dashboard">
+    <div className="min-h-screen bg-gray-950 text-white p-6" data-testid="soc-dashboard">
       {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-4">
@@ -233,7 +233,7 @@ export default function SocDashboard() {
             <h1 className="text-3xl font-bold bg-gradient-to-r from-cyan-400 to-blue-400 bg-clip-text text-transparent">
               Security Operations Center
             </h1>
-            <p className="text-gray-400 mt-2">Real-time threat detection and response dashboard</p>
+            <p className="text-gray-500 dark:text-gray-400 mt-2">Real-time threat detection and response dashboard</p>
           </div>
         </div>
         <Button 

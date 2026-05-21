@@ -260,7 +260,7 @@ export default function RetentionSettings() {
               <Calendar className="h-6 w-6 text-cyan-400" />
               Data Retention Settings
             </h1>
-            <p className="text-gray-400 mt-1">
+            <p className="text-gray-500 dark:text-gray-400 mt-1">
               Configure global and tenant-specific data retention policies
             </p>
           </div>

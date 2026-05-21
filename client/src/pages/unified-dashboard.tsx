@@ -81,7 +81,7 @@ export default function UnifiedDashboard() {
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Dashboard</h1>
-            <p className="text-gray-400 mt-1">Unified security operations center</p>
+            <p className="text-gray-500 dark:text-gray-400 mt-1">Unified security operations center</p>
           </div>
           <div className="flex items-center gap-3">
             <WebSocketStatus />

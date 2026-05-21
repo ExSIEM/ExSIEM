@@ -854,7 +854,7 @@ export default function SOCMetrics() {
             </div>
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">SOC Analyst Metrics & Gamification</h1>
           </div>
-          <p className="text-gray-400 ml-12">Track performance, earn achievements, and compete with your team</p>
+          <p className="text-gray-500 dark:text-gray-400 ml-12">Track performance, earn achievements, and compete with your team</p>
         </div>
 
         {/* My stats hero card */}
