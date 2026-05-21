@@ -92,6 +92,7 @@ const SocDashboard        = lazy(() => import("@/pages/soc-dashboard"));
 const SigmaRules          = lazy(() => import("@/pages/sigma-rules"));
 const SuppressionRules    = lazy(() => import("@/pages/suppression-rules"));
 const SsoConfig           = lazy(() => import("@/pages/sso-config"));
+const ScheduledReports    = lazy(() => import("@/pages/scheduled-reports"));
 
 function PageLoader() {
   return (
@@ -274,6 +275,7 @@ function Router() {
       <Route path="/sigma-rules" component={SigmaRules} />
       <Route path="/suppression-rules" component={SuppressionRules} />
       <Route path="/sso-config" component={SsoConfig} />
+      <Route path="/scheduled-reports" component={ScheduledReports} />
       <Route path="/about" component={UpdateCenter} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />

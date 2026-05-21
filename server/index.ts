@@ -71,6 +71,7 @@ import { retryPendingPings } from "./registrationPing";
 import { seedDefaultPolicies } from "./aiTaskPolicies";
 import { getHardwareProfile } from "./aiHarnessProfiler";
 import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
+import { initReportScheduler } from "./reportScheduler";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -252,6 +253,11 @@ async function startServer(): Promise<void> {
       );
       getHardwareProfile().catch((err: any) =>
         startLog.warn("[AI Harness] Hardware profile warm-up skipped", { error: err?.message })
+      );
+
+      // Initialize scheduled report delivery system
+      initReportScheduler().catch((err: any) =>
+        startLog.warn("[Report Scheduler] Init skipped", { error: err?.message })
       );
     }
 
