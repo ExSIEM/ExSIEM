@@ -199,7 +199,7 @@ function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
       <CardContent>
         <div className="space-y-3 max-h-64 overflow-y-auto">
           {threatEvents.length === 0 ? (
-            <div className="flex items-center justify-center h-32 text-gray-400">
+            <div className="flex items-center justify-center h-32 text-gray-500 dark:text-gray-400">
               <div className="text-center">
                 <Shield className="h-10 w-10 mx-auto mb-2 opacity-50" />
                 <p className="text-sm">No recent security events</p>
@@ -277,7 +277,7 @@ function AttackPatternChart({ stats }: { stats?: DashboardStats }) {
       <CardContent>
         <div className="h-64">
           {entries.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-gray-400">
+            <div className="flex items-center justify-center h-full text-gray-500 dark:text-gray-400">
               <div className="text-center">
                 <Target className="h-10 w-10 mx-auto mb-2 opacity-50" />
                 <p className="text-sm">No offense data</p>

@@ -163,7 +163,7 @@ export default function SecurityAuditLogs() {
       <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
         <div className="text-center">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-400 mx-auto mb-4"></div>
-          <p className="text-gray-400">Loading security audit logs...</p>
+          <p className="text-gray-500 dark:text-gray-400">Loading security audit logs...</p>
         </div>
       </div>
     );
@@ -259,7 +259,7 @@ export default function SecurityAuditLogs() {
               <CardHeader className="pb-3">
                 <div className="flex flex-col md:flex-row md:items-center gap-3">
                   <div className="relative flex-1">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                     <Input
                       placeholder="Search events by type, description, source, IP..."
                       value={searchQuery}
@@ -268,7 +268,7 @@ export default function SecurityAuditLogs() {
                     />
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Filter className="h-4 w-4 text-gray-400 hidden md:block" />
+                    <Filter className="h-4 w-4 text-gray-500 dark:text-gray-400 hidden md:block" />
                     <Select value={severityFilter} onValueChange={(v) => { setSeverityFilter(v); setEventsPage(1); }}>
                       <SelectTrigger className="w-[130px] bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-900 dark:text-gray-100">
                         <SelectValue placeholder="Severity" />
@@ -490,7 +490,7 @@ export default function SecurityAuditLogs() {
                                   Suspicious
                                 </Badge>
                               ) : (
-                                <span className="text-gray-400 text-xs">—</span>
+                                <span className="text-gray-500 dark:text-gray-400 text-xs">—</span>
                               )}
                             </TableCell>
                             <TableCell className="text-gray-700 dark:text-gray-300 text-sm max-w-[200px] truncate">

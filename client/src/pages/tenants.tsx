@@ -77,7 +77,7 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
         </Label>
         <div className="flex items-center gap-2">
           {tenantPolicy ? (
-            <Badge variant="outline" className={`text-xs ${isInherited ? 'border-gray-500 text-gray-400' : 'border-cyan-500 text-cyan-400'}`}>
+            <Badge variant="outline" className={`text-xs ${isInherited ? 'border-gray-500 text-gray-500 dark:text-gray-400' : 'border-cyan-500 text-cyan-600 dark:text-cyan-400'}`}>
               {isInherited ? 'Global Default' : tenantPolicy.name}
             </Badge>
           ) : (
@@ -94,22 +94,22 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
           {tenantPolicy ? (
             <>
               <div className="grid grid-cols-3 gap-2 text-xs">
-                <div className="flex items-center gap-1 text-gray-400">
+                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
                   <Shield className="h-3 w-3" /> IOCs: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.iocRetentionDays || 90)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-400">
+                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
                   <Database className="h-3 w-3" /> Logs: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.logRetentionDays || 90)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-400">
+                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
                   <Bell className="h-3 w-3" /> Alerts: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.alertRetentionDays || 180)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-400">
+                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
                   <AlertTriangle className="h-3 w-3" /> Offenses: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.offenseRetentionDays || 365)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-400">
+                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
                   <FileText className="h-3 w-3" /> Reports: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.reportRetentionDays || 730)}</span>
                 </div>
-                <div className="flex items-center gap-1 text-gray-400">
+                <div className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
                   <Brain className="h-3 w-3" /> AI: <span className="text-gray-900 dark:text-white font-medium">{formatDays(tenantPolicy.aiInsightRetentionDays || 365)}</span>
                 </div>
               </div>

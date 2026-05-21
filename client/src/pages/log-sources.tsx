@@ -515,7 +515,7 @@ export default function LogSources() {
                                     POST {window.location.origin}/api/siem/log-sources/{source.id}/webhook
                                   </code>
                                   <button
-                                    className="text-gray-400 hover:text-gray-600"
+                                    className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
                                     title="Copy webhook URL"
                                     onClick={() => {
                                       navigator.clipboard.writeText(`${window.location.origin}/api/siem/log-sources/${source.id}/webhook`);
@@ -799,7 +799,7 @@ export default function LogSources() {
                           {isCsvDragActive ? 'Drop your CSV file here' : 'Drag & drop your CSV file here'}
                         </p>
                         <p className="text-sm text-gray-500 mt-1">or click to browse</p>
-                        <p className="text-xs text-gray-400 mt-3">Only .csv files are accepted</p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">Only .csv files are accepted</p>
                       </>
                     )}
                   </div>

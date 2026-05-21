@@ -673,7 +673,7 @@ export default function DetectionRules() {
                                     ? rule.dataSource.map(ds => (
                                         <Badge key={ds} variant="outline" className="text-xs">{ds.replace(/_/g, " ")}</Badge>
                                       ))
-                                    : <span className="text-gray-400">Any</span>}
+                                    : <span className="text-gray-500 dark:text-gray-400">Any</span>}
                                 </div>
                               </div>
                               <div>

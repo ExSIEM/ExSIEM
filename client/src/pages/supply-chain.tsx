@@ -447,7 +447,7 @@ export default function SupplyChainPage() {
                       {statsLoading ? "—" : lastScanTime}
                     </p>
                     {lastScan && (
-                      <p className="text-xs text-gray-400 mt-0.5">
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
                         {lastScan.logs_analyzed.toLocaleString()} logs analyzed
                       </p>
                     )}
@@ -467,7 +467,7 @@ export default function SupplyChainPage() {
               </CardHeader>
               <CardContent>
                 {donutData.length === 0 ? (
-                  <div className="h-48 flex items-center justify-center text-gray-400 text-sm">
+                  <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
                     No active risks detected
                   </div>
                 ) : (
@@ -515,7 +515,7 @@ export default function SupplyChainPage() {
               </CardHeader>
               <CardContent>
                 {scanHistory.length === 0 ? (
-                  <div className="h-48 flex items-center justify-center text-gray-400 text-sm">
+                  <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
                     No scans recorded yet. Click "Scan Now" to run the first scan.
                   </div>
                 ) : (
@@ -619,11 +619,11 @@ export default function SupplyChainPage() {
                 </CardHeader>
                 <CardContent className="p-0">
                   {risksLoading ? (
-                    <div className="flex items-center justify-center py-16 gap-2 text-gray-400">
+                    <div className="flex items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
                       <Loader2 className="h-5 w-5 animate-spin" /> Loading risks...
                     </div>
                   ) : risks.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-400">
+                    <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
                       <CheckCircle className="h-10 w-10 text-green-400" />
                       <p className="font-medium text-gray-600 dark:text-gray-300">No risks found</p>
                       <p className="text-sm">
@@ -673,7 +673,7 @@ export default function SupplyChainPage() {
                                   {risk.evidence && Object.keys(risk.evidence).length > 0 ? (
                                     <EvidenceExpander evidence={risk.evidence} />
                                   ) : (
-                                    <span className="text-xs text-gray-400">—</span>
+                                    <span className="text-xs text-gray-500 dark:text-gray-400">—</span>
                                   )}
                                 </TableCell>
                                 <TableCell>
@@ -752,7 +752,7 @@ export default function SupplyChainPage() {
                         <Shield className="h-3.5 w-3.5" /> Custom (tenant-specific)
                       </h3>
                       {!allowlistData?.custom?.length ? (
-                        <p className="text-sm text-gray-400 py-4 text-center">
+                        <p className="text-sm text-gray-500 dark:text-gray-400 py-4 text-center">
                           No custom sources added yet.
                         </p>
                       ) : (
@@ -772,7 +772,7 @@ export default function SupplyChainPage() {
                                 <TableCell className="text-xs text-gray-500">
                                   {entry.description || "—"}
                                 </TableCell>
-                                <TableCell className="text-xs text-gray-400">
+                                <TableCell className="text-xs text-gray-500 dark:text-gray-400">
                                   {new Date(entry.created_at).toLocaleDateString()}
                                 </TableCell>
                                 <TableCell>
@@ -814,7 +814,7 @@ export default function SupplyChainPage() {
                 value={newHostname}
                 onChange={(e) => setNewHostname(e.target.value)}
               />
-              <p className="text-xs text-gray-400">
+              <p className="text-xs text-gray-500 dark:text-gray-400">
                 Enter the hostname only (no https:// or trailing slashes).
               </p>
             </div>
