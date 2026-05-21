@@ -333,7 +333,7 @@ export default function Compliance() {
           <Card className="mb-6">
             <CardContent className="pt-6">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                 <Input
                   placeholder="Search compliance reports..."
                   value={searchQuery}
@@ -357,7 +357,7 @@ export default function Compliance() {
                 </div>
               ) : filteredReports.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
-                  <FileText className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <FileText className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No compliance reports configured</p>
                   <p className="text-xs mt-1 mb-4">Generate a report from a framework above, or create a custom report</p>
                   <Button className="mt-2" onClick={() => setIsCreateOpen(true)}>

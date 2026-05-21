@@ -110,7 +110,7 @@ export default function InsightsPanel() {
             <div className="text-center py-8">
               <Brain className="w-12 h-12 text-gray-300 mx-auto mb-4" />
               <p className="text-gray-500">No insights available yet.</p>
-              <p className="text-sm text-gray-400">Upload security logs to start generating threat insights.</p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">Upload security logs to start generating threat insights.</p>
             </div>
           )}
         </div>
