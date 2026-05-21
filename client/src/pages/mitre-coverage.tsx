@@ -274,7 +274,7 @@ function GapsTable({ gaps }: { gaps: GapData[] }) {
     if (kev >= 8) return { label: "Critical", class: "bg-red-500/20 text-red-400 border-red-500/30" };
     if (kev >= 6) return { label: "High",     class: "bg-orange-500/20 text-orange-400 border-orange-500/30" };
     if (kev >= 4) return { label: "Medium",   class: "bg-yellow-500/20 text-yellow-400 border-yellow-500/30" };
-    return { label: "Low", class: "bg-gray-500/20 text-gray-400 border-gray-500/30" };
+    return { label: "Low", class: "bg-gray-500/20 text-gray-700 dark:text-gray-400 border-gray-500/30" };
   };
 
   return (

@@ -553,7 +553,7 @@ export default function SocCommandCenter() {
                 {/* Legend */}
                 <div className="flex gap-4 mt-2 justify-end flex-wrap">
                   {(["critical", "high", "medium", "low"] as const).map((sev) => (
-                    <div key={sev} className="flex items-center gap-1.5 text-xs capitalize text-gray-400">
+                    <div key={sev} className="flex items-center gap-1.5 text-xs capitalize text-gray-500 dark:text-gray-400">
                       <span className="inline-block w-3 h-2 rounded-sm" style={{ background: severityColor(sev) }} />
                       {sev}
                     </div>
@@ -639,7 +639,7 @@ export default function SocCommandCenter() {
                                   style={{ width: `${score}%` }}
                                 />
                               </div>
-                              <ChevronRight className="h-3.5 w-3.5 text-gray-400 flex-shrink-0" />
+                              <ChevronRight className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
                             </div>
                           </div>
                         </div>
@@ -670,7 +670,7 @@ export default function SocCommandCenter() {
                   <Skeleton className="h-32 w-full rounded-lg" />
                 ) : breachError && !breachData ? (
                   <div className="flex flex-col items-center py-8 text-center text-gray-500">
-                    <AlertCircle className="h-8 w-8 mb-2 text-gray-400" />
+                    <AlertCircle className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
                     <p className="text-sm">Breach likelihood data unavailable</p>
                   </div>
                 ) : (
@@ -702,7 +702,7 @@ export default function SocCommandCenter() {
                               />
                             </div>
                             {f.description && (
-                              <p className="text-xs text-gray-400 leading-tight">{f.description}</p>
+                              <p className="text-xs text-gray-500 dark:text-gray-400 leading-tight">{f.description}</p>
                             )}
                           </div>
                         ))}
@@ -830,7 +830,7 @@ export default function SocCommandCenter() {
                 <Skeleton className="h-48 w-full rounded-lg" />
               ) : categoryData.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-10 text-gray-500">
-                  <BarChart2 className="h-8 w-8 mb-2 text-gray-400" />
+                  <BarChart2 className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
                   <p className="text-sm">No offense data to display</p>
                 </div>
               ) : (
@@ -917,7 +917,7 @@ function MetricCard({
   const TrendIcon =
     trend === "up"   ? <TrendingUp   className="h-4 w-4 text-red-400" /> :
     trend === "down" ? <TrendingDown className="h-4 w-4 text-green-400" /> :
-                       <Minus         className="h-4 w-4 text-gray-400" />;
+                       <Minus         className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
 
   if (loading) return <SkeletonCard height="h-28" />;
 
@@ -990,7 +990,7 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
   if (rows.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-12 text-center text-gray-500">
-        <Activity className="h-8 w-8 mb-2 text-gray-400" />
+        <Activity className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
         <p className="text-sm font-medium">No attack source data</p>
         <p className="text-xs mt-1">Populate offense sources to see intelligence</p>
       </div>
@@ -1012,7 +1012,7 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
         <tbody className="divide-y divide-gray-50 dark:divide-gray-800/60">
           {rows.map((row) => (
             <tr key={row.source} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
-              <td className="px-3 py-2 font-mono text-gray-400">{row.rank}</td>
+              <td className="px-3 py-2 font-mono text-gray-500 dark:text-gray-400">{row.rank}</td>
               <td className="px-3 py-2 font-mono text-gray-700 dark:text-gray-300 max-w-[140px] truncate">{row.source}</td>
               <td className="px-3 py-2 capitalize text-gray-500">{row.type}</td>
               <td className="px-3 py-2 font-bold text-gray-800 dark:text-gray-200">{row.count}</td>
@@ -1075,7 +1075,7 @@ function AnalystWorkloadStrip({
           </div>
         );
       })}
-      <div className="ml-auto text-xs text-gray-400 self-center">
+      <div className="ml-auto text-xs text-gray-500 dark:text-gray-400 self-center">
         {total} total open
       </div>
     </div>

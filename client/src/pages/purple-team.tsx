@@ -218,21 +218,21 @@ function PurpleTeamInner() {
               <CardContent className="pt-4">
                 <div className="text-3xl font-bold text-green-600">{latestRun?.detectedCount ?? "—"}</div>
                 <div className="text-sm text-gray-500 mt-1">Detected</div>
-                <div className="text-xs text-gray-400 mt-1">of {latestRun?.totalScenariosRun ?? scenarios.length} scenarios</div>
+                <div className="text-xs text-gray-600 dark:text-gray-400 mt-1">of {latestRun?.totalScenariosRun ?? scenarios.length} scenarios</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-3xl font-bold text-red-600">{latestRun?.missedCount ?? "—"}</div>
                 <div className="text-sm text-gray-500 mt-1">Missed</div>
-                <div className="text-xs text-gray-400 mt-1">gaps to close</div>
+                <div className="text-xs text-gray-600 dark:text-gray-400 mt-1">gaps to close</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-3xl font-bold text-yellow-600">{latestRun?.partialCount ?? "—"}</div>
                 <div className="text-sm text-gray-500 mt-1">Partial</div>
-                <div className="text-xs text-gray-400 mt-1">detected but incomplete</div>
+                <div className="text-xs text-gray-600 dark:text-gray-400 mt-1">detected but incomplete</div>
               </CardContent>
             </Card>
           </div>
@@ -312,7 +312,7 @@ function PurpleTeamInner() {
                           {result && (
                             <div className="flex-shrink-0 text-right">
                               <div className={`text-lg font-bold ${coverageColor(result.coverageScore)}`}>{result.coverageScore}%</div>
-                              <div className="text-xs text-gray-400">{result.alertsFired} alert{result.alertsFired !== 1 ? "s" : ""}</div>
+                              <div className="text-xs text-gray-500 dark:text-gray-400">{result.alertsFired} alert{result.alertsFired !== 1 ? "s" : ""}</div>
                             </div>
                           )}
                         </div>
@@ -347,7 +347,7 @@ function PurpleTeamInner() {
                             </div>
                             <div className="flex-1">
                               <div className="font-medium text-sm">{tacticName}</div>
-                              <div className="text-xs text-gray-400 font-mono">{tacticId}</div>
+                              <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{tacticId}</div>
                             </div>
                             <div className={`text-2xl font-bold ${coverageColor(data.pct)}`}>{data.pct.toFixed(0)}%</div>
                           </div>
@@ -380,13 +380,13 @@ function PurpleTeamInner() {
                       </div>
                       <div className="flex-1">
                         <div className="text-sm font-medium">{run.totalScenariosRun} scenarios</div>
-                        <div className="text-xs text-gray-400">{new Date(run.startedAt).toLocaleString()}</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400">{new Date(run.startedAt).toLocaleString()}</div>
                       </div>
                       <div className="text-right">
                         <div className={`text-2xl font-bold ${coverageColor(run.overallCoverageScore)}`}>{run.overallCoverageScore?.toFixed(0)}%</div>
-                        <div className="text-xs text-gray-400">{run.detectedCount}✓ {run.partialCount}~ {run.missedCount}✗</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400">{run.detectedCount}✓ {run.partialCount}~ {run.missedCount}✗</div>
                       </div>
-                      <ChevronRight className="h-4 w-4 text-gray-400" />
+                      <ChevronRight className="h-4 w-4 text-gray-500 dark:text-gray-400" />
                     </div>
                   </CardContent>
                 </Card>

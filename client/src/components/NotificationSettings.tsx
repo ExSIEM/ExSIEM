@@ -207,7 +207,7 @@ export function NotificationSettings() {
                 {preferences.soundEnabled ? (
                   <Volume2 className="h-4 w-4 text-blue-400" />
                 ) : (
-                  <VolumeX className="h-4 w-4 text-gray-400" />
+                  <VolumeX className="h-4 w-4 text-gray-500 dark:text-gray-400" />
                 )}
               </div>
               <div>
@@ -228,7 +228,7 @@ export function NotificationSettings() {
             <Button 
               variant="outline" 
               onClick={handleTestNotification}
-              className="border-gray-700 text-gray-300"
+              className="border-gray-400 text-gray-700 dark:border-gray-700 dark:text-gray-300"
             >
               <Bell className="h-4 w-4 mr-2" />
               Send Test Notification

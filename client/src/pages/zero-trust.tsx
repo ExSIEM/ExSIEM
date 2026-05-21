@@ -294,7 +294,7 @@ export default function ZeroTrustPage() {
     return (
       <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
         <SIEMNavigation title="Zero Trust Posture Score" />
-        <div className="flex-1 flex items-center justify-center gap-3 text-gray-400">
+        <div className="flex-1 flex items-center justify-center gap-3 text-gray-500 dark:text-gray-400">
           <Loader2 className="h-6 w-6 animate-spin" />
           <span>Running Zero Trust assessment…</span>
         </div>
@@ -306,7 +306,7 @@ export default function ZeroTrustPage() {
     return (
       <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
         <SIEMNavigation title="Zero Trust Posture Score" />
-        <div className="flex-1 flex flex-col items-center justify-center gap-4 text-gray-400">
+        <div className="flex-1 flex flex-col items-center justify-center gap-4 text-gray-500 dark:text-gray-400">
           <AlertTriangle className="h-10 w-10 text-red-400" />
           <p>Failed to load Zero Trust assessment.</p>
           <Button onClick={() => assessMutation.mutate()} variant="outline">
@@ -397,7 +397,7 @@ export default function ZeroTrustPage() {
                         </p>
                         <p className={`text-sm font-bold leading-tight ${getScoreColor(score, max)}`}>
                           {score}
-                          <span className="text-xs font-normal text-gray-400">/{max}</span>
+                          <span className="text-xs font-normal text-gray-500 dark:text-gray-400">/{max}</span>
                         </p>
                       </div>
                     </div>
@@ -406,7 +406,7 @@ export default function ZeroTrustPage() {
                         <Badge className={`text-xs border-0 px-1.5 py-0.5 ${status.class}`}>
                           {status.label}
                         </Badge>
-                        <span className="text-xs text-gray-400">{pct}%</span>
+                        <span className="text-xs text-gray-500 dark:text-gray-400">{pct}%</span>
                       </div>
                       <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
                         <div
@@ -414,7 +414,7 @@ export default function ZeroTrustPage() {
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <p className="text-xs text-gray-400 leading-tight line-clamp-2">
+                      <p className="text-xs text-gray-500 dark:text-gray-400 leading-tight line-clamp-2">
                         {PILLAR_DESCRIPTIONS[pillar]}
                       </p>
                     </div>
@@ -452,7 +452,7 @@ export default function ZeroTrustPage() {
                 </CardHeader>
                 <CardContent className="p-0">
                   {!assessment.gaps?.length ? (
-                    <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-400">
+                    <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
                       <CheckCircle className="h-10 w-10 text-green-400" />
                       <p className="font-medium">No significant gaps identified</p>
                       <p className="text-sm">Your Zero Trust posture looks strong across all pillars.</p>
@@ -518,7 +518,7 @@ export default function ZeroTrustPage() {
                 </CardHeader>
                 <CardContent>
                   {!assessment.improvements?.length ? (
-                    <div className="flex flex-col items-center justify-center py-12 gap-2 text-gray-400">
+                    <div className="flex flex-col items-center justify-center py-12 gap-2 text-gray-500 dark:text-gray-400">
                       <TrendingUp className="h-10 w-10 text-green-400" />
                       <p className="font-medium">Excellent posture!</p>
                       <p className="text-sm">No significant improvements identified.</p>
@@ -588,7 +588,7 @@ export default function ZeroTrustPage() {
                   </CardHeader>
                   <CardContent>
                     {historicalChartData.length < 2 ? (
-                      <div className="h-48 flex items-center justify-center text-gray-400 text-sm">
+                      <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
                         Need at least 2 assessments to show a trend. Click "Reassess Now" periodically.
                       </div>
                     ) : (
@@ -655,7 +655,7 @@ export default function ZeroTrustPage() {
                   </CardHeader>
                   <CardContent className="p-0">
                     {history.length === 0 ? (
-                      <div className="py-12 text-center text-gray-400 text-sm">
+                      <div className="py-12 text-center text-gray-500 dark:text-gray-400 text-sm">
                         No assessments yet.
                       </div>
                     ) : (
