@@ -10287,6 +10287,132 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
+
+  // ─── AI Security Brief ────────────────────────────────────────────────────
+  app.get("/api/security-brief", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const period = (req.query.period as string) || "24h";
+      const periodMs = period === "7d" ? 7 * 86400000 : period === "48h" ? 2 * 86400000 : 86400000;
+      const since = new Date(Date.now() - periodMs);
+      const [alertStats, offenseStats, logVolume, topCategories, topRules] = await Promise.all([
+        db.execute(sql`SELECT COUNT(*) FILTER (WHERE severity = 'critical') as critical_count, COUNT(*) FILTER (WHERE severity = 'high') as high_count, COUNT(*) FILTER (WHERE status = 'open') as open_count, COUNT(*) as total_count FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since}`),
+        db.execute(sql`SELECT COUNT(*) FILTER (WHERE status = 'open') as open_count, COUNT(*) FILTER (WHERE severity = 'critical') as critical_count, COUNT(*) as total_count FROM offenses WHERE tenant_id = ${tenantId} AND created_at >= ${since}`),
+        db.execute(sql`SELECT COUNT(*) as log_count FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since}`),
+        db.execute(sql`SELECT category, COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} GROUP BY category ORDER BY cnt DESC LIMIT 5`),
+        db.execute(sql`SELECT rule_name, COUNT(*) as cnt FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since} AND rule_name IS NOT NULL GROUP BY rule_name ORDER BY cnt DESC LIMIT 5`),
+      ]);
+      const aRow = (alertStats.rows[0] as any) ?? {};
+      const oRow = (offenseStats.rows[0] as any) ?? {};
+      const lRow = (logVolume.rows[0] as any) ?? {};
+      const criticalAlerts = parseInt(aRow.critical_count ?? 0);
+      const highAlerts = parseInt(aRow.high_count ?? 0);
+      const openOffenses = parseInt(oRow.open_count ?? 0);
+      const totalLogs = parseInt(lRow.log_count ?? 0);
+      let threatLevel: "critical" | "high" | "elevated" | "nominal";
+      if (criticalAlerts > 5 || parseInt(oRow.critical_count ?? 0) > 2) threatLevel = "critical";
+      else if (criticalAlerts > 0 || highAlerts > 10) threatLevel = "high";
+      else if (highAlerts > 0 || openOffenses > 5) threatLevel = "elevated";
+      else threatLevel = "nominal";
+      let narrative = "";
+      const briefCtx = `Security period: ${period}. Stats: ${criticalAlerts} critical alerts, ${highAlerts} high alerts, ${openOffenses} open offenses, ${totalLogs.toLocaleString()} total logs. Top attack categories: ${(topCategories.rows as any[]).map((r: any) => r.category).join(", ")}.`;
+      const anthropicKey = process.env.ANTHROPIC_API_KEY;
+      if (anthropicKey) {
+        try {
+          const Anthropic = (await import("@anthropic-ai/sdk")).default;
+          const client = new Anthropic({ apiKey: anthropicKey });
+          const msg = await client.messages.create({ model: "claude-haiku-4-5-20251001", max_tokens: 400, messages: [{ role: "user", content: `You are a SIEM security analyst. Generate a concise 3-4 sentence executive security brief. Be specific and actionable. ${briefCtx} Mention threat level (${threatLevel}) and top 1-2 SOC priorities.` }] });
+          narrative = (msg.content[0] as any)?.text ?? "";
+        } catch { /* fallback */ }
+      }
+      if (!narrative) {
+        const msgs: Record<string, string> = { critical: `CRITICAL: ${criticalAlerts} critical alerts and ${oRow.critical_count ?? 0} critical offenses require immediate attention.`, high: `HIGH ALERT: ${criticalAlerts} critical and ${highAlerts} high alerts. ${openOffenses} offenses awaiting investigation.`, elevated: `ELEVATED: ${highAlerts} high alerts and ${openOffenses} open offenses. Ensure playbooks are current.`, nominal: `NOMINAL: No critical alerts in the past ${period}. ${totalLogs.toLocaleString()} events processed. Security posture is stable.` };
+        narrative = msgs[threatLevel] + ` Top categories: ${(topCategories.rows as any[]).slice(0,2).map((r: any) => r.category).join(", ") || "general"}.`;
+      }
+      res.json({ period, generatedAt: new Date(), threatLevel, narrative, stats: { totalLogs, criticalAlerts, highAlerts, openAlerts: parseInt(aRow.open_count ?? 0), totalAlerts: parseInt(aRow.total_count ?? 0), openOffenses, totalOffenses: parseInt(oRow.total_count ?? 0), criticalOffenses: parseInt(oRow.critical_count ?? 0) }, topCategories: (topCategories.rows as any[]).map((r: any) => ({ category: r.category, count: parseInt(r.cnt) })), topRules: (topRules.rows as any[]).map((r: any) => ({ ruleName: r.rule_name, count: parseInt(r.cnt) })) });
+    } catch (error: any) {
+      routeLog.error("Security brief error:", { error: error?.message });
+      res.status(500).json({ error: "Failed to generate security brief" });
+    }
+  });
+
+  // ─── IP Context Enrichment ────────────────────────────────────────────────
+  app.get("/api/enrich/ip/:ip", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { ip } = req.params;
+      if (!ip || !/^[\d.]{7,15}$/.test(ip)) return res.status(400).json({ error: "Invalid IP" });
+      const [iocHits, recentLogs, alertHits] = await Promise.all([
+        db.execute(sql`SELECT value, severity, tags, last_seen FROM ioc_entries WHERE tenant_id = ${tenantId} AND value = ${ip} LIMIT 1`),
+        db.execute(sql`SELECT timestamp, level, category, message, source FROM security_logs WHERE tenant_id = ${tenantId} AND (source_ip = ${ip} OR destination_ip = ${ip}) ORDER BY timestamp DESC LIMIT 10`),
+        db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId} AND source_ip = ${ip}`),
+      ]);
+      let geo: any = null;
+      try {
+        const gr = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
+        if (gr.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
+      } catch { /* geo unavailable */ }
+      const isPrivate = /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip === "127.0.0.1";
+      const ioc = iocHits.rows[0] as any; const aRow2 = alertHits.rows[0] as any;
+      res.json({ ip, isPrivate, geo, iocMatch: ioc ? { severity: ioc.severity, tags: ioc.tags, lastSeen: ioc.last_seen } : null, recentAlerts: { count: parseInt(aRow2?.cnt ?? 0), lastSeen: aRow2?.last_seen }, recentLogs: (recentLogs.rows as any[]).slice(0,5).map((r: any) => ({ timestamp: r.timestamp, level: r.level, category: r.category, source: r.source, messageSnippet: String(r.message ?? "").slice(0,120) })), enrichedAt: new Date() });
+    } catch (error: any) { routeLog.error("IP enrich error:", { error: error?.message }); res.status(500).json({ error: "Enrichment failed" }); }
+  });
+
+  // ─── Detection Rule Backtest ───────────────────────────────────────────────
+  app.post("/api/correlation-rules/:id/backtest", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const days = Math.min(parseInt(req.body?.days ?? 7), 90);
+      const since = new Date(Date.now() - days * 86400000);
+      const rr = await db.execute(sql`SELECT * FROM correlation_rules WHERE id = ${req.params.id} AND tenant_id = ${tenantId} LIMIT 1`);
+      if (!rr.rows.length) return res.status(404).json({ error: "Rule not found" });
+      const rule = rr.rows[0] as any;
+      const conditions = (typeof rule.conditions === "string" ? JSON.parse(rule.conditions) : rule.conditions) ?? [];
+      const ruleLogic2 = (typeof rule.rule_logic === "string" ? JSON.parse(rule.rule_logic) : rule.rule_logic) ?? {};
+      const threshold2 = ruleLogic2.threshold ?? 1;
+      let matchCount = 0; let sampleMatches2: any[] = [];
+      if (conditions.length > 0) {
+        const c = conditions[0];
+        const fm: Record<string, string> = { message: "message", sourceIp: "source_ip", level: "level", category: "category" };
+        const df = fm[c.field] ?? "message"; const pat2 = (c.value ?? "").replace(/'/g, "''");
+        const wc = c.operator === "regex" || c.operator === "matches" ? `${df} ~* '${pat2}'` : c.operator === "contains" ? `LOWER(${df}) LIKE LOWER('%${pat2}%')` : `${df} = '${pat2}'`;
+        try {
+          const cr = await db.execute(sql.raw(`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = '${tenantId}' AND timestamp >= '${since.toISOString()}' AND ${wc}`));
+          matchCount = parseInt((cr.rows[0] as any)?.cnt ?? 0);
+          const sr = await db.execute(sql.raw(`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = '${tenantId}' AND timestamp >= '${since.toISOString()}' AND ${wc} ORDER BY timestamp DESC LIMIT 5`));
+          sampleMatches2 = (sr.rows as any[]).map((r: any) => ({ timestamp: r.timestamp, source: r.source, messageSnippet: String(r.message ?? "").slice(0,150) }));
+        } catch { /* pattern error — skip */ }
+      }
+      const apd = matchCount / days; const whf = threshold2 > 0 ? Math.floor(matchCount / threshold2) : matchCount;
+      const rec2 = matchCount === 0 ? "No matches — tune conditions or add more data" : apd > 100 ? `Too noisy (${apd.toFixed(0)}/day) — raise threshold` : apd > 20 ? `High volume (${apd.toFixed(1)}/day) — consider raising threshold` : whf > 0 ? `Good coverage — ~${whf} alert(s) over ${days} days` : `Low activity — reduce threshold from ${threshold2}`;
+      res.json({ ruleId: req.params.id, ruleName: rule.name, period: `${days}d`, since: since.toISOString(), totalMatchingEvents: matchCount, avgEventsPerDay: parseFloat(apd.toFixed(2)), wouldHaveFired: whf, threshold: threshold2, sampleMatches: sampleMatches2, recommendation: rec2 });
+    } catch (error: any) { routeLog.error("Backtest error:", { error: error?.message }); res.status(500).json({ error: "Backtest failed", detail: error?.message }); }
+  });
+
+  // ─── Alert FP Feedback ────────────────────────────────────────────────────
+  app.post("/api/alerts/:id/feedback", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { isFalsePositive, reason } = req.body;
+      await db.execute(sql`UPDATE alerts SET metadata = jsonb_set(COALESCE(metadata, '{}' ::jsonb), '{feedback}', ${JSON.stringify({ isFalsePositive, reason, submittedAt: new Date(), submittedBy: (req as any).user?.email })}::jsonb) WHERE id = ${req.params.id} AND tenant_id = ${tenantId}`);
+      res.json({ success: true });
+    } catch (error: any) { res.status(500).json({ error: "Failed to record feedback" }); }
+  });
+
+  // ─── Rule Stats (FP rate) ─────────────────────────────────────────────────
+  app.get("/api/correlation-rules/:id/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [aS, fS] = await Promise.all([
+        db.execute(sql`SELECT COUNT(*) as total, MAX(created_at) as last_fired, COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours') as last_24h, COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days') as last_7d FROM alerts WHERE tenant_id = ${tenantId} AND correlation_rule_id = ${req.params.id}`),
+        db.execute(sql`SELECT COUNT(*) FILTER (WHERE (metadata->'feedback'->>'isFalsePositive')::boolean = true) as fp_count, COUNT(*) FILTER (WHERE metadata->'feedback' IS NOT NULL) as feedback_count FROM alerts WHERE tenant_id = ${tenantId} AND correlation_rule_id = ${req.params.id}`),
+      ]);
+      const a3 = aS.rows[0] as any; const f3 = fS.rows[0] as any;
+      const tot3 = parseInt(a3?.total ?? 0); const fp3 = parseInt(f3?.fp_count ?? 0); const fb3 = parseInt(f3?.feedback_count ?? 0);
+      res.json({ ruleId: req.params.id, totalAlerts: tot3, last24h: parseInt(a3?.last_24h ?? 0), last7d: parseInt(a3?.last_7d ?? 0), lastFired: a3?.last_fired, falsePositives: fp3, truePositives: fb3 - fp3, fpRate: fb3 > 0 ? parseFloat((fp3/fb3).toFixed(3)) : null });
+    } catch (error: any) { res.status(500).json({ error: "Failed to get rule stats" }); }
+  });
+
   // Seed default detection rules for all existing tenants (non-blocking)
   seedAllTenantsDetectionRules().catch(() => {});
 

@@ -32,6 +32,7 @@ import { db } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 
 const plog = createChildLogger("pipeline");
 
@@ -523,6 +524,47 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
   if (!tenantId) return;
 
   try {
+    // ── Check if the correlation rule itself is suppressed ──────────────────
+    // suppressedUntil is stored in rule_logic jsonb by the /suppress endpoint
+    try {
+      const [ruleRow] = await db.select({ ruleLogic: correlationRules.ruleLogic })
+        .from(correlationRules).where(eq(correlationRules.id, rule.id)).limit(1);
+      const ruleLogic = (ruleRow?.ruleLogic as any) || {};
+      if (ruleLogic.suppressedUntil) {
+        const suppressedUntil = new Date(ruleLogic.suppressedUntil);
+        if (suppressedUntil > new Date()) {
+          plog.info("Alert suppressed by rule-level suppression", {
+            ruleId: rule.id, suppressedUntil: suppressedUntil.toISOString(),
+          });
+          return;
+        }
+      }
+    } catch { /* non-blocking — proceed if check fails */ }
+
+    // ── Check alert-level suppression rules ──────────────────────────────────
+    try {
+      const suppressionRules = await getSuppressionRules(tenantId);
+      if (suppressionRules.length > 0) {
+        const alertData = {
+          message: triggerLog.message,
+          sourceIp: triggerLog.sourceIp,
+          category: triggerLog.category,
+          source: triggerLog.source,
+          level: triggerLog.level,
+        };
+        const { suppressed, rule: matchedRule } = shouldSuppress(alertData, suppressionRules);
+        if (suppressed && matchedRule) {
+          plog.info("Alert suppressed by suppression rule", {
+            suppressionRuleId: matchedRule.id,
+            suppressionRuleName: matchedRule.name,
+            tenantId,
+          });
+          recordSuppressionHit(matchedRule.id, tenantId);
+          return;
+        }
+      }
+    } catch { /* non-blocking — proceed if check fails */ }
+
     const fingerprint = alertFingerprint(rule, triggerLog);
 
     // INSERT … ON CONFLICT: if another worker already inserted this alert in the same

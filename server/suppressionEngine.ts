@@ -1,0 +1,269 @@
+/**
+ * Alert Suppression Rules
+ * Prevents known-false-positive patterns from generating alerts.
+ * Similar to Splunk's saved searches with suppression or QRadar's tuning.
+ *
+ * Storage: uses a dedicated suppression_rules table created inline with raw SQL,
+ * so no migration is needed. Rules are cached in memory and reloaded every 60s.
+ */
+
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+import { randomUUID } from "crypto";
+
+const log = createChildLogger("suppression-engine");
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export interface SuppressionCondition {
+  field: string;    // e.g. "sourceIp", "message", "category"
+  operator: "equals" | "contains" | "regex" | "startsWith";
+  value: string;
+}
+
+export interface SuppressionRule {
+  id: string;
+  name: string;
+  description: string;
+  tenantId: string;
+  conditions: SuppressionCondition[];
+  suppressDurationMinutes: number; // 0 = permanent
+  reason: string;
+  createdBy: string;
+  hitCount: number;
+  lastHitAt?: Date;
+  expiresAt?: Date;   // undefined = no expiry
+  isActive: boolean;
+  createdAt: Date;
+}
+
+// ── In-memory cache ───────────────────────────────────────────────────────────
+
+interface CacheEntry {
+  rules: SuppressionRule[];
+  loadedAt: number;
+}
+
+const ruleCache = new Map<string, CacheEntry>();
+const CACHE_TTL_MS = 60_000; // 60 seconds
+
+// ── DB table bootstrap ────────────────────────────────────────────────────────
+
+const SETTINGS_TABLE_ENSURE = `
+  CREATE TABLE IF NOT EXISTS suppression_rules (
+    id          TEXT PRIMARY KEY,
+    tenant_id   TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    conditions  JSONB NOT NULL DEFAULT '[]',
+    suppress_duration_minutes INTEGER NOT NULL DEFAULT 0,
+    reason      TEXT NOT NULL DEFAULT '',
+    created_by  TEXT NOT NULL DEFAULT 'system',
+    hit_count   INTEGER NOT NULL DEFAULT 0,
+    last_hit_at TIMESTAMPTZ,
+    expires_at  TIMESTAMPTZ,
+    is_active   BOOLEAN NOT NULL DEFAULT true,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_suppression_rules_tenant ON suppression_rules(tenant_id);
+`;
+
+let tableEnsured = false;
+
+async function ensureTable(): Promise<void> {
+  if (tableEnsured) return;
+  try {
+    await db.execute(sql.raw(SETTINGS_TABLE_ENSURE));
+    tableEnsured = true;
+  } catch (err: any) {
+    log.warn("Could not ensure suppression_rules table", { error: err?.message });
+  }
+}
+
+// ── Core matching logic ───────────────────────────────────────────────────────
+
+function matchCondition(
+  alert: Record<string, any>,
+  cond: SuppressionCondition
+): boolean {
+  const raw = alert[cond.field];
+  if (raw === undefined || raw === null) return false;
+  const val = String(raw);
+  switch (cond.operator) {
+    case "equals":     return val === cond.value;
+    case "contains":   return val.toLowerCase().includes(cond.value.toLowerCase());
+    case "startsWith": return val.toLowerCase().startsWith(cond.value.toLowerCase());
+    case "regex": {
+      try { return new RegExp(cond.value, "i").test(val); } catch { return false; }
+    }
+    default: return false;
+  }
+}
+
+/**
+ * Check if an alert should be suppressed.
+ * Returns the first matching active rule, or { suppressed: false }.
+ */
+export function shouldSuppress(
+  alert: { sourceIp?: string; message?: string; category?: string; [key: string]: any },
+  suppressionRules: SuppressionRule[]
+): { suppressed: boolean; rule?: SuppressionRule } {
+  const now = new Date();
+  for (const rule of suppressionRules) {
+    if (!rule.isActive) continue;
+    if (rule.expiresAt && rule.expiresAt < now) continue;
+    // AND logic — every condition must match
+    const allMatch = rule.conditions.every(cond => matchCondition(alert, cond));
+    if (allMatch) return { suppressed: true, rule };
+  }
+  return { suppressed: false };
+}
+
+// ── DB CRUD ───────────────────────────────────────────────────────────────────
+
+export async function getSuppressionRules(tenantId: string): Promise<SuppressionRule[]> {
+  await ensureTable();
+
+  const cached = ruleCache.get(tenantId);
+  if (cached && Date.now() - cached.loadedAt < CACHE_TTL_MS) {
+    return cached.rules;
+  }
+
+  try {
+    const result = await db.execute(sql`
+      SELECT id, tenant_id, name, description, conditions, suppress_duration_minutes,
+             reason, created_by, hit_count, last_hit_at, expires_at, is_active, created_at
+        FROM suppression_rules
+       WHERE tenant_id = ${tenantId}
+       ORDER BY created_at DESC
+    `);
+
+    const rows: any[] = (result as any).rows ?? (result as any) ?? [];
+    const rules: SuppressionRule[] = rows.map((r: any) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      name: r.name,
+      description: r.description ?? "",
+      conditions: Array.isArray(r.conditions) ? r.conditions : JSON.parse(r.conditions ?? "[]"),
+      suppressDurationMinutes: r.suppress_duration_minutes ?? 0,
+      reason: r.reason ?? "",
+      createdBy: r.created_by ?? "system",
+      hitCount: r.hit_count ?? 0,
+      lastHitAt: r.last_hit_at ? new Date(r.last_hit_at) : undefined,
+      expiresAt: r.expires_at ? new Date(r.expires_at) : undefined,
+      isActive: r.is_active ?? true,
+      createdAt: new Date(r.created_at),
+    }));
+
+    ruleCache.set(tenantId, { rules, loadedAt: Date.now() });
+    return rules;
+  } catch (err: any) {
+    log.warn("Failed to load suppression rules", { tenantId, error: err?.message });
+    return [];
+  }
+}
+
+export async function createSuppressionRule(
+  rule: Omit<SuppressionRule, "id" | "hitCount" | "lastHitAt" | "createdAt">
+): Promise<SuppressionRule> {
+  await ensureTable();
+
+  const id = randomUUID();
+  const expiresAt = rule.suppressDurationMinutes > 0
+    ? new Date(Date.now() + rule.suppressDurationMinutes * 60_000)
+    : null;
+
+  await db.execute(sql`
+    INSERT INTO suppression_rules
+      (id, tenant_id, name, description, conditions, suppress_duration_minutes,
+       reason, created_by, hit_count, expires_at, is_active)
+    VALUES
+      (${id}, ${rule.tenantId}, ${rule.name}, ${rule.description ?? ""},
+       ${JSON.stringify(rule.conditions)}::jsonb,
+       ${rule.suppressDurationMinutes ?? 0},
+       ${rule.reason}, ${rule.createdBy}, 0,
+       ${expiresAt ? expiresAt.toISOString() : null},
+       ${rule.isActive ?? true})
+  `);
+
+  // Invalidate cache
+  ruleCache.delete(rule.tenantId);
+
+  const created: SuppressionRule = {
+    ...rule,
+    id,
+    hitCount: 0,
+    expiresAt: expiresAt ?? undefined,
+    createdAt: new Date(),
+  };
+  log.info("Suppression rule created", { id, tenantId: rule.tenantId, name: rule.name });
+  return created;
+}
+
+export async function deleteSuppressionRule(id: string, tenantId: string): Promise<void> {
+  await ensureTable();
+  await db.execute(sql`
+    DELETE FROM suppression_rules WHERE id = ${id} AND tenant_id = ${tenantId}
+  `);
+  ruleCache.delete(tenantId);
+  log.info("Suppression rule deleted", { id, tenantId });
+}
+
+/** Increment hit counter — fire-and-forget */
+export function recordSuppressionHit(id: string, tenantId: string): void {
+  db.execute(sql`
+    UPDATE suppression_rules
+       SET hit_count = hit_count + 1, last_hit_at = NOW()
+     WHERE id = ${id} AND tenant_id = ${tenantId}
+  `).catch(err => log.warn("Failed to record suppression hit", { error: err?.message }));
+  ruleCache.delete(tenantId);
+}
+
+/**
+ * Suggest a suppression rule based on FP history for an alert.
+ * Looks at the alert's category and suggests conditions based on FP patterns.
+ */
+export async function suggestSuppressionRule(
+  alertId: string,
+  tenantId: string
+): Promise<Partial<SuppressionRule>> {
+  try {
+    await ensureTable();
+
+    const result = await db.execute(sql`
+      SELECT title, description, category
+        FROM alerts
+       WHERE id = ${alertId} AND tenant_id = ${tenantId}
+       LIMIT 1
+    `);
+    const rows: any[] = (result as any).rows ?? (result as any) ?? [];
+    const alert = rows[0];
+    if (!alert) return {};
+
+    const fpResult = await db.execute(sql`
+      SELECT COUNT(*) as cnt FROM alerts
+       WHERE tenant_id = ${tenantId}
+         AND category = ${alert.category}
+         AND status = 'false_positive'
+    `);
+    const fpRows: any[] = (fpResult as any).rows ?? (fpResult as any) ?? [];
+    const fpCount = fpRows[0]?.cnt ?? 0;
+
+    const conditions: SuppressionCondition[] = [];
+    if (alert.category) {
+      conditions.push({ field: "category", operator: "equals", value: alert.category });
+    }
+
+    return {
+      name: `Suppress ${alert.category || "alert"} (auto-suggested)`,
+      description: `Auto-suggested based on FP history. ${fpCount} previous FP(s) in this category.`,
+      conditions,
+      suppressDurationMinutes: 1440, // 24h default
+      reason: `False positive pattern detected in category: ${alert.category}`,
+    };
+  } catch (err: any) {
+    log.warn("Failed to suggest suppression rule", { alertId, error: err?.message });
+    return {};
+  }
+}
