@@ -1118,6 +1118,219 @@ function LoadingSkeleton() {
   );
 }
 
+// ─── Threat Actor Attribution Card ───────────────────────────────────────────
+
+interface ThreatActorMatch {
+  actor: {
+    id: string;
+    name: string;
+    aliases: string[];
+    origin: string;
+    originFlag: string;
+    motivation: string;
+    targetSectors: string[];
+    mitreTechniqueIds: string[];
+    description: string;
+    riskLevel: "critical" | "high" | "medium";
+  };
+  score: number;
+  matchingTechniques: string[];
+  confidence: "high" | "medium" | "low";
+}
+
+interface AttributionResult {
+  offenseId: string;
+  techniques: string[];
+  matches: ThreatActorMatch[];
+}
+
+const COUNTRY_EMOJI: Record<string, string> = {
+  RU: "🇷🇺", CN: "🇨🇳", KP: "🇰🇵", US: "🇺🇸",
+  UA: "🇺🇦", XX: "🌐", IR: "🇮🇷", KR: "🇰🇷",
+};
+
+function riskBadgeClass(level: string) {
+  if (level === "critical") return "bg-red-900/60 text-red-300 border-red-700";
+  if (level === "high")     return "bg-orange-900/60 text-orange-300 border-orange-700";
+  return "bg-yellow-900/60 text-yellow-300 border-yellow-700";
+}
+
+function confidenceBadgeClass(c: string) {
+  if (c === "high")   return "bg-green-900/50 text-green-300 border-green-700";
+  if (c === "medium") return "bg-blue-900/50 text-blue-300 border-blue-700";
+  return "bg-gray-800 text-gray-400 border-gray-600";
+}
+
+function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
+  const { data, isLoading, isError } = useQuery<AttributionResult>({
+    queryKey: [`/api/offenses/${offenseId}/attribution`],
+    queryFn: () => apiJson<AttributionResult>(`/api/offenses/${offenseId}/attribution`),
+    enabled: !!offenseId,
+  });
+
+  if (isLoading) {
+    return (
+      <Card className="bg-gray-900 border-gray-800">
+        <CardHeader className="pb-2 pt-4 px-4">
+          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+            <Target className="h-4 w-4 text-red-400" />
+            Threat Attribution
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="px-4 pb-4 space-y-2">
+          <Skeleton className="h-16 w-full bg-gray-800" />
+          <Skeleton className="h-16 w-full bg-gray-800" />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (isError || !data) return null;
+
+  const { matches, techniques } = data;
+
+  if (techniques.length === 0) {
+    return (
+      <Card className="bg-gray-900 border-gray-800">
+        <CardHeader className="pb-2 pt-4 px-4">
+          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+            <Target className="h-4 w-4 text-red-400" />
+            Threat Attribution
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="px-4 pb-4">
+          <p className="text-xs text-gray-500">No MITRE ATT&CK techniques associated with this offense — attribution unavailable.</p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (matches.length === 0) {
+    return (
+      <Card className="bg-gray-900 border-gray-800">
+        <CardHeader className="pb-2 pt-4 px-4">
+          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+            <Target className="h-4 w-4 text-red-400" />
+            Threat Attribution
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="px-4 pb-4">
+          <p className="text-xs text-gray-500">
+            {techniques.length} technique{techniques.length !== 1 ? "s" : ""} observed — no strong actor match found.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="bg-gray-900 border-gray-800">
+      <CardHeader className="pb-2 pt-4 px-4">
+        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <Target className="h-4 w-4 text-red-400" />
+          Threat Attribution
+          <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+            {techniques.length} technique{techniques.length !== 1 ? "s" : ""}
+          </Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="px-4 pb-4 space-y-3">
+        {matches.map((m, idx) => (
+          <div
+            key={m.actor.id}
+            className={`rounded-lg border p-3 space-y-2 ${
+              idx === 0
+                ? "border-red-800/60 bg-red-950/20"
+                : "border-gray-800 bg-gray-800/30"
+            }`}
+          >
+            {/* Actor header row */}
+            <div className="flex items-start gap-2">
+              <span className="text-xl leading-none select-none" title={m.actor.origin}>
+                {COUNTRY_EMOJI[m.actor.originFlag] ?? "🌐"}
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-bold text-white">{m.actor.id}</span>
+                  <span className="text-xs text-gray-400">{m.actor.name}</span>
+                  {idx === 0 && (
+                    <Badge className="text-xs px-1.5 py-0 bg-red-700 text-white border-0">
+                      Top Match
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  {m.actor.origin} · {m.actor.motivation.replace(/_/g, " ")}
+                </p>
+              </div>
+              {/* Score gauge */}
+              <div className="flex-shrink-0 text-right">
+                <div className="text-lg font-bold text-white leading-none">
+                  {Math.round(m.score)}
+                  <span className="text-xs text-gray-500 font-normal">/100</span>
+                </div>
+                <div className="text-xs text-gray-500">match</div>
+              </div>
+            </div>
+
+            {/* Score bar */}
+            <Progress value={m.score} className="h-1.5 bg-gray-700" />
+
+            {/* Badges row */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <Badge
+                variant="outline"
+                className={`text-xs px-1.5 py-0 ${riskBadgeClass(m.actor.riskLevel)}`}
+              >
+                {m.actor.riskLevel}
+              </Badge>
+              <Badge
+                variant="outline"
+                className={`text-xs px-1.5 py-0 ${confidenceBadgeClass(m.confidence)}`}
+              >
+                {m.confidence} confidence
+              </Badge>
+              <span className="text-xs text-gray-500 ml-auto">
+                {m.matchingTechniques.length}/{m.actor.mitreTechniqueIds.length} TTPs matched
+              </span>
+            </div>
+
+            {/* Matching techniques */}
+            {m.matchingTechniques.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {m.matchingTechniques.slice(0, 8).map((tid) => (
+                  <a
+                    key={tid}
+                    href={`https://attack.mitre.org/techniques/${tid.replace(".", "/")}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-mono px-1.5 py-0.5 rounded bg-gray-700/70 text-blue-300 hover:text-blue-200 hover:bg-gray-700 border border-gray-700 transition-colors"
+                  >
+                    {tid}
+                  </a>
+                ))}
+                {m.matchingTechniques.length > 8 && (
+                  <span className="text-xs text-gray-500 px-1.5 py-0.5">
+                    +{m.matchingTechniques.length - 8} more
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Actor aliases */}
+            {m.actor.aliases.length > 0 && (
+              <p className="text-xs text-gray-600">
+                Also known as: {m.actor.aliases.slice(0, 3).join(", ")}
+                {m.actor.aliases.length > 3 ? ` +${m.actor.aliases.length - 3} more` : ""}
+              </p>
+            )}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function OffenseDetail() {
@@ -1445,6 +1658,9 @@ export default function OffenseDetail() {
             </CardContent>
           </Card>
         )}
+
+        {/* ── Threat Actor Attribution ────────────────────────────────────── */}
+        <ThreatAttributionCard offenseId={id!} />
       </div>
     </div>
   );

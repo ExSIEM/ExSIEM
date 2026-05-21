@@ -65,6 +65,9 @@ import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
+import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
+import { testLdapConnection, syncLdapUsers } from './ldapSync';
+import { detectionRules, correlationRules } from '@shared/schema';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -4533,6 +4536,94 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ── Threat Actor Attribution ────────────────────────────────────────────────
+
+  // GET /api/threat-actors — list all known threat actors
+  app.get("/api/threat-actors", apiLimiter, isAuthenticated, async (_req, res) => {
+    try {
+      const { getAllThreatActors } = await import("./threatActorAttribution");
+      res.json(getAllThreatActors());
+    } catch (err: any) {
+      routeLog.error("Error listing threat actors:", { error: err?.message });
+      res.status(500).json({ message: "Failed to list threat actors" });
+    }
+  });
+
+  // GET /api/threat-actors/:id — get a specific threat actor
+  app.get("/api/threat-actors/:id", apiLimiter, isAuthenticated, async (req, res) => {
+    try {
+      const { getThreatActorById } = await import("./threatActorAttribution");
+      const actor = getThreatActorById(req.params.id);
+      if (!actor) return res.status(404).json({ message: "Threat actor not found" });
+      res.json(actor);
+    } catch (err: any) {
+      routeLog.error("Error fetching threat actor:", { error: err?.message });
+      res.status(500).json({ message: "Failed to fetch threat actor" });
+    }
+  });
+
+  // POST /api/threat-actors/attribute — attribute technique IDs to threat actors
+  app.post("/api/threat-actors/attribute", apiLimiter, isAuthenticated, async (req, res) => {
+    try {
+      const { mitreTechniqueIds } = req.body;
+      if (!Array.isArray(mitreTechniqueIds)) {
+        return res.status(400).json({ message: "mitreTechniqueIds must be an array" });
+      }
+      const { attributeThreatActors } = await import("./threatActorAttribution");
+      const matches = attributeThreatActors(mitreTechniqueIds);
+      res.json(matches);
+    } catch (err: any) {
+      routeLog.error("Error running threat attribution:", { error: err?.message });
+      res.status(500).json({ message: "Failed to run threat attribution" });
+    }
+  });
+
+  // GET /api/offenses/:id/attribution — get threat attribution for an offense
+  app.get("/api/offenses/:id/attribution", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const offense = await storage.getOffense(id);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
+
+      // Collect MITRE technique IDs from multiple sources:
+      // 1. offense.mitreTechniqueIds (if schema supports it)
+      // 2. alerts correlated into this offense
+      const techniques: string[] = [];
+
+      // From offense direct field (defensive — field may not exist on all offenses)
+      if (Array.isArray((offense as any).mitreTechniqueIds)) {
+        techniques.push(...(offense as any).mitreTechniqueIds);
+      }
+
+      // From correlated alerts (join via source_log_ids or offense id)
+      try {
+        const { alerts: alertsTable } = await import("@shared/schema");
+        const { eq: eqOp } = await import("drizzle-orm");
+        const alertRows = await db
+          .select({ mitreTechniqueIds: alertsTable.mitreTechniqueIds })
+          .from(alertsTable)
+          .where(eqOp(alertsTable.offenseId, id))
+          .limit(200);
+        for (const row of alertRows) {
+          if (Array.isArray(row.mitreTechniqueIds)) {
+            techniques.push(...row.mitreTechniqueIds);
+          }
+        }
+      } catch {
+        // alerts table join is best-effort
+      }
+
+      const uniqueTechniques = [...new Set(techniques)];
+      const { attributeThreatActors } = await import("./threatActorAttribution");
+      const matches = attributeThreatActors(uniqueTechniques);
+      res.json({ offenseId: id, techniques: uniqueTechniques, matches });
+    } catch (err: any) {
+      routeLog.error("Error fetching offense attribution:", { error: err?.message });
+      res.status(500).json({ message: "Failed to fetch attribution" });
+    }
+  });
+
   // Offense Logs API endpoint
   app.get("/api/offenses/:offenseId/logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -6502,6 +6593,162 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
+  // ── SAML 2.0 SSO Routes ────────────────────────────────────────────────────
+  // Register SAML strategy on startup
+  registerSamlStrategy();
+
+  // GET /api/auth/saml — redirect to IdP
+  app.get("/api/auth/saml", authLimiter, (req, res, next) => {
+    if (!isSamlEnabled()) return res.status(503).json({ message: "SAML SSO is not configured" });
+    passport.authenticate("saml")(req, res, next);
+  });
+
+  // POST /api/auth/saml/callback — handle IdP assertion
+  app.post("/api/auth/saml/callback", authLimiter, (req: any, res, next) => {
+    if (!isSamlEnabled()) return res.status(503).json({ message: "SAML SSO is not configured" });
+    passport.authenticate("saml", (err: any, user: any) => {
+      if (err || !user) {
+        routeLog.error("SAML authentication failed", { error: err?.message });
+        return res.redirect("/?error=saml_failed");
+      }
+      req.logIn(user, (loginErr: any) => {
+        if (loginErr) {
+          routeLog.error("SAML session login failed", { error: loginErr?.message });
+          return res.redirect("/?error=saml_session");
+        }
+        auditLog(SecurityEvents.LOGIN_SUCCESS, { method: "saml", userId: user.id }, req);
+        res.redirect("/");
+      });
+    })(req, res, next);
+  });
+
+  // GET /api/auth/saml/metadata — SP metadata XML
+  app.get("/api/auth/saml/metadata", (req, res) => {
+    const xml = getSamlMetadata();
+    if (xml === "SAML not configured") return res.status(503).json({ message: xml });
+    res.type("application/xml").send(xml);
+  });
+
+  // GET /api/auth/saml/config — return current SAML config (admin only)
+  app.get("/api/auth/saml/config", apiLimiter, isAuthenticated, requireAdmin, (req, res) => {
+    res.json(getSamlConfig());
+  });
+
+  // POST /api/auth/saml/config — update SAML config (informational; real config is via env vars)
+  app.post("/api/auth/saml/config", apiLimiter, isAuthenticated, requireAdmin, (req: any, res) => {
+    res.json({
+      message: "SAML configuration is managed via environment variables. Restart the server after updating.",
+      requiredEnvVars: {
+        SAML_ENABLED: "true",
+        SAML_ENTRY_POINT: "https://your-idp.example.com/sso/saml",
+        SAML_ISSUER: "exsiem-sp",
+        SAML_CALLBACK_URL: "https://your-exsiem.example.com/api/auth/saml/callback",
+        SAML_CERT: "<IdP signing certificate PEM>",
+        SAML_PRIVATE_KEY: "<SP private key PEM (optional)>",
+        SAML_EMAIL_CLAIM: "email",
+        SAML_ROLE_CLAIM: "role",
+      },
+    });
+  });
+
+  // ── LDAP / Active Directory Routes ─────────────────────────────────────────
+
+  // POST /api/ldap/test — test LDAP connection
+  app.post("/api/ldap/test", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      const config = {
+        ...req.body,
+        tenantId: req.body.tenantId || (req as any).tenantId,
+        port: req.body.port || 389,
+        userFilter: req.body.userFilter || "(objectClass=user)",
+        emailAttr: req.body.emailAttr || "mail",
+        firstNameAttr: req.body.firstNameAttr || "givenName",
+        lastNameAttr: req.body.lastNameAttr || "sn",
+        groupAttr: req.body.groupAttr || "memberOf",
+        adminGroupDn: req.body.adminGroupDn || "",
+        analystGroupDn: req.body.analystGroupDn || "",
+        useSsl: req.body.useSsl === true,
+      };
+      if (!config.host || !config.baseDn || !config.bindDn) {
+        return res.status(400).json({ message: "host, baseDn, and bindDn are required" });
+      }
+      const result = await testLdapConnection(config);
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error("LDAP test error", { error: error?.message });
+      res.status(500).json({ success: false, message: error?.message || "LDAP test failed" });
+    }
+  });
+
+  // POST /api/ldap/sync — trigger user sync
+  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      const config = {
+        ...req.body,
+        tenantId: req.body.tenantId || (req as any).tenantId,
+        port: req.body.port || 389,
+        userFilter: req.body.userFilter || "(objectClass=user)",
+        emailAttr: req.body.emailAttr || "mail",
+        firstNameAttr: req.body.firstNameAttr || "givenName",
+        lastNameAttr: req.body.lastNameAttr || "sn",
+        groupAttr: req.body.groupAttr || "memberOf",
+        adminGroupDn: req.body.adminGroupDn || "",
+        analystGroupDn: req.body.analystGroupDn || "",
+        useSsl: req.body.useSsl === true,
+      };
+      if (!config.host || !config.baseDn || !config.bindDn) {
+        return res.status(400).json({ message: "host, baseDn, and bindDn are required" });
+      }
+      const result = await syncLdapUsers(config);
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: "ldap_sync", ...result }, req);
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error("LDAP sync error", { error: error?.message });
+      res.status(500).json({ synced: 0, created: 0, updated: 0, errors: [error?.message || "Sync failed"] });
+    }
+  });
+
+  // GET /api/ldap/config — return current LDAP config (from env, redacted)
+  app.get("/api/ldap/config", apiLimiter, isAuthenticated, requireAdmin, (req, res) => {
+    res.json({
+      host: process.env.LDAP_HOST || "",
+      port: parseInt(process.env.LDAP_PORT || "389", 10),
+      baseDn: process.env.LDAP_BASE_DN || "",
+      bindDn: process.env.LDAP_BIND_DN || "",
+      bindPasswordSet: !!process.env.LDAP_BIND_PASSWORD,
+      userFilter: process.env.LDAP_USER_FILTER || "(objectClass=user)",
+      emailAttr: process.env.LDAP_EMAIL_ATTR || "mail",
+      firstNameAttr: process.env.LDAP_FIRST_NAME_ATTR || "givenName",
+      lastNameAttr: process.env.LDAP_LAST_NAME_ATTR || "sn",
+      groupAttr: process.env.LDAP_GROUP_ATTR || "memberOf",
+      adminGroupDn: process.env.LDAP_ADMIN_GROUP_DN || "",
+      analystGroupDn: process.env.LDAP_ANALYST_GROUP_DN || "",
+      useSsl: process.env.LDAP_USE_SSL === "true",
+    });
+  });
+
+  // PUT /api/ldap/config — save LDAP config (informational; config is via env vars)
+  app.put("/api/ldap/config", apiLimiter, isAuthenticated, requireAdmin, (req, res) => {
+    res.json({
+      message: "LDAP configuration is managed via environment variables. Restart the server after updating.",
+      requiredEnvVars: {
+        LDAP_HOST: "ldap.example.com",
+        LDAP_PORT: "389",
+        LDAP_BASE_DN: "dc=example,dc=com",
+        LDAP_BIND_DN: "cn=service-account,dc=example,dc=com",
+        LDAP_BIND_PASSWORD: "<password>",
+        LDAP_USER_FILTER: "(objectClass=user)",
+        LDAP_EMAIL_ATTR: "mail",
+        LDAP_FIRST_NAME_ATTR: "givenName",
+        LDAP_LAST_NAME_ATTR: "sn",
+        LDAP_GROUP_ATTR: "memberOf",
+        LDAP_ADMIN_GROUP_DN: "cn=ExSIEM-Admins,dc=example,dc=com",
+        LDAP_ANALYST_GROUP_DN: "cn=ExSIEM-Analysts,dc=example,dc=com",
+        LDAP_USE_SSL: "false",
+      },
+    });
+  });
+
   // Onboarding API routes
   app.get("/api/onboarding/progress", isAuthenticated, async (req: any, res) => {
     try {
@@ -8034,6 +8281,151 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     } catch (error: any) {
       routeLog.error("Error deleting detection rule:", { error: error?.message });
       res.status(500).json({ message: "Failed to delete detection rule" });
+    }
+  });
+
+  // POST /api/detection-rules/:id/backtest — run rule against historical logs
+  app.post("/api/detection-rules/:id/backtest", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const ruleId = req.params.id;
+      const days = Math.min(Math.max(parseInt(req.body?.days ?? "7", 10), 1), 90);
+
+      const rule = await storage.getDetectionRule(ruleId);
+      if (!rule) return res.status(404).json({ message: "Detection rule not found" });
+      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
+
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+      // Fetch logs for the tenant in the time window
+      const logs = await db
+        .select({
+          id: securityLogs.id,
+          timestamp: securityLogs.timestamp,
+          source: securityLogs.source,
+          message: securityLogs.message,
+          level: securityLogs.level,
+          category: securityLogs.category,
+          sourceIp: securityLogs.sourceIp,
+          threatScore: securityLogs.threatScore,
+        })
+        .from(securityLogs)
+        .where(
+          and(
+            eq(securityLogs.tenantId, tenantId),
+            sql`${securityLogs.timestamp} >= ${since}`
+          )
+        )
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(50000);
+
+      const totalEvents = logs.length;
+
+      // Build matcher from rule fields
+      const pattern = (rule as any).matchPattern as string | null | undefined;
+      const ruleLogic = (rule as any).ruleLogic as any;
+      const threshold = (rule as any).threshold as any;
+      const timeWindowSec = (rule as any).timeWindow as number | null | undefined;
+
+      let matchingLogs = logs;
+
+      // Apply regex pattern if present
+      if (pattern) {
+        try {
+          const re = new RegExp(pattern, "i");
+          matchingLogs = matchingLogs.filter(
+            (l) => re.test(l.message || "") || re.test(l.source || "")
+          );
+        } catch {
+          // Invalid regex — skip pattern filter
+        }
+      }
+
+      // Apply ruleLogic conditions if present
+      if (ruleLogic?.conditions && Array.isArray(ruleLogic.conditions)) {
+        for (const cond of ruleLogic.conditions as any[]) {
+          const field = cond.field as string;
+          const op = cond.operator as string;
+          const val = String(cond.value ?? "").toLowerCase();
+          matchingLogs = matchingLogs.filter((l) => {
+            const raw = String((l as any)[field] ?? "").toLowerCase();
+            if (op === "equals") return raw === val;
+            if (op === "contains") return raw.includes(val);
+            if (op === "startsWith") return raw.startsWith(val);
+            if (op === "regex") {
+              try { return new RegExp(val, "i").test(raw); } catch { return false; }
+            }
+            return true;
+          });
+        }
+      }
+
+      const matchingEvents = matchingLogs.length;
+
+      // Simulate threshold logic to compute alert count
+      let wouldHaveFired = 0;
+      const thresholdCount = threshold?.count ?? ruleLogic?.threshold ?? 1;
+      const windowSec = timeWindowSec ?? threshold?.windowSeconds ?? 300;
+
+      if (matchingEvents > 0) {
+        // Sliding window: group matches by time window, count windows that exceed threshold
+        const windowMs = windowSec * 1000;
+        let windowStart = matchingLogs[matchingLogs.length - 1].timestamp!.getTime();
+        let windowEnd = windowStart + windowMs;
+        let countInWindow = 0;
+        // Iterate in ascending order
+        const ascending = [...matchingLogs].reverse();
+        for (const l of ascending) {
+          const t = l.timestamp!.getTime();
+          if (t > windowEnd) {
+            if (countInWindow >= thresholdCount) wouldHaveFired++;
+            // Advance window
+            windowStart = t;
+            windowEnd = t + windowMs;
+            countInWindow = 1;
+          } else {
+            countInWindow++;
+          }
+        }
+        if (countInWindow >= thresholdCount) wouldHaveFired++;
+      }
+
+      const matchRate = totalEvents > 0 ? ((matchingEvents / totalEvents) * 100).toFixed(2) + "%" : "0%";
+      const avgPerDay = (matchingEvents / days).toFixed(1);
+
+      // Recommendation
+      let recommendation: string;
+      if (matchingEvents === 0) {
+        recommendation = "No matches — rule will not fire. Verify pattern/conditions are correct.";
+      } else if (wouldHaveFired > days * 20) {
+        recommendation = `Too noisy (${(wouldHaveFired / days).toFixed(0)} alerts/day) — tune threshold or narrow conditions.`;
+      } else if (wouldHaveFired > 0) {
+        recommendation = `Enable — would have generated ${wouldHaveFired} alert(s) over ${days} days (avg ${(wouldHaveFired / days).toFixed(1)}/day).`;
+      } else {
+        recommendation = `Tune — ${matchingEvents} log matches but threshold not reached. Lower threshold or broaden conditions.`;
+      }
+
+      const sampleMatches = matchingLogs.slice(0, 5).map((l) => ({
+        timestamp: l.timestamp,
+        source: l.source,
+        message: l.message,
+      }));
+
+      res.json({
+        ruleId,
+        ruleName: (rule as any).name,
+        period: `${days} days`,
+        totalEvents,
+        matchingEvents,
+        matchRate,
+        wouldHaveFired,
+        avgMatchesPerDay: parseFloat(avgPerDay),
+        sampleMatches,
+        recommendation,
+      });
+    } catch (error: any) {
+      routeLog.error("Error running detection rule backtest:", { error: error?.message });
+      res.status(500).json({ message: "Backtest failed: " + error?.message });
     }
   });
 
