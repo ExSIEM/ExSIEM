@@ -160,7 +160,7 @@ function PatternTester({ pattern, category }: { pattern: string; category: strin
             }`}>
               {r.match
                 ? <CheckCircle className="h-3 w-3 mt-0.5 text-green-500 shrink-0" />
-                : <XCircle className="h-3 w-3 mt-0.5 text-gray-400 shrink-0" />}
+                : <XCircle className="h-3 w-3 mt-0.5 text-gray-500 dark:text-gray-400 shrink-0" />}
               <span className="truncate">{r.line}</span>
             </div>
           ))}
@@ -531,7 +531,7 @@ export default function DetectionRules() {
             <CardContent className="pt-4">
               <div className="flex gap-3 flex-wrap">
                 <div className="relative flex-1 min-w-48">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                   <Input
                     placeholder="Search rules, patterns..."
                     value={searchQuery}
@@ -570,11 +570,11 @@ export default function DetectionRules() {
             <CardContent>
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
                 </div>
               ) : filteredRules.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
-                  <Shield className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <Shield className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No detection rules found</p>
                   <Button className="mt-4" onClick={() => { setSelectedRule(null); setFormData(defaultForm()); setIsCreateOpen(true); }}>
                     <Plus className="h-4 w-4 mr-2" />
@@ -594,7 +594,7 @@ export default function DetectionRules() {
                       >
                         <div className="border rounded-lg">
                           <div className="flex items-start gap-3 p-4">
-                            <CategoryIcon className="h-5 w-5 text-gray-400 mt-0.5 shrink-0" />
+                            <CategoryIcon className="h-5 w-5 text-gray-500 dark:text-gray-400 mt-0.5 shrink-0" />
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2 flex-wrap mb-1">
                                 <span className="font-medium text-gray-900 dark:text-white">{rule.name}</span>

@@ -111,7 +111,7 @@ const getComplianceBadgeColor = (mode: string) => {
     case 'SOC2': return 'bg-green-500/20 text-green-400 border-green-500/30';
     case 'PCI-DSS': return 'bg-purple-500/20 text-purple-400 border-purple-500/30';
     case 'GDPR': return 'bg-amber-500/20 text-amber-400 border-amber-500/30';
-    default: return 'bg-gray-500/20 text-gray-400 border-gray-500/30';
+    default: return 'bg-gray-500/20 text-gray-700 dark:text-gray-400 border-gray-500/30';
   }
 };
 
@@ -351,7 +351,7 @@ export default function RetentionSettings() {
         <Card className="border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/50">
           <CardHeader>
             <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
-              <Archive className="h-5 w-5 text-gray-400" />
+              <Archive className="h-5 w-5 text-gray-500 dark:text-gray-400" />
               All Retention Policies
             </CardTitle>
             <CardDescription>
@@ -361,12 +361,12 @@ export default function RetentionSettings() {
           <CardContent>
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
-                <Clock className="h-6 w-6 text-gray-400 animate-spin" />
+                <Clock className="h-6 w-6 text-gray-500 dark:text-gray-400 animate-spin" />
               </div>
             ) : policies.length === 0 ? (
               <div className="text-center py-8">
                 <Archive className="h-12 w-12 mx-auto text-gray-600 mb-3" />
-                <h3 className="text-lg font-medium text-gray-400">No Retention Policies</h3>
+                <h3 className="text-lg font-medium text-gray-600 dark:text-gray-400">No Retention Policies</h3>
                 <p className="text-sm text-gray-500 mt-1">
                   Create your first retention policy to manage data lifecycle
                 </p>
@@ -383,13 +383,13 @@ export default function RetentionSettings() {
               <Table>
                 <TableHeader>
                   <TableRow className="border-gray-200 dark:border-gray-700">
-                    <TableHead className="text-gray-400">Name</TableHead>
-                    <TableHead className="text-gray-400">Compliance</TableHead>
-                    <TableHead className="text-gray-400">IOCs</TableHead>
-                    <TableHead className="text-gray-400">Offenses</TableHead>
-                    <TableHead className="text-gray-400">Logs</TableHead>
-                    <TableHead className="text-gray-400">Auto-Delete</TableHead>
-                    <TableHead className="text-gray-400">Actions</TableHead>
+                    <TableHead className="text-gray-500 dark:text-gray-400">Name</TableHead>
+                    <TableHead className="text-gray-500 dark:text-gray-400">Compliance</TableHead>
+                    <TableHead className="text-gray-500 dark:text-gray-400">IOCs</TableHead>
+                    <TableHead className="text-gray-500 dark:text-gray-400">Offenses</TableHead>
+                    <TableHead className="text-gray-500 dark:text-gray-400">Logs</TableHead>
+                    <TableHead className="text-gray-500 dark:text-gray-400">Auto-Delete</TableHead>
+                    <TableHead className="text-gray-500 dark:text-gray-400">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -636,7 +636,7 @@ export default function RetentionSettings() {
                   <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-medium text-amber-400">Auto-Delete Warning</h4>
-                    <p className="text-xs text-gray-400 mt-1">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                       When enabled, data will be permanently deleted after the retention period expires.
                       Ensure this complies with your organization's data retention requirements.
                     </p>

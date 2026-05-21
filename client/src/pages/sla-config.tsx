@@ -235,11 +235,11 @@ export default function SLAConfiguration() {
           <CardContent>
             {isLoading ? (
               <div className="flex items-center justify-center py-12">
-                <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
               </div>
             ) : configs.length === 0 ? (
               <div className="text-center py-12 text-gray-500">
-                <Clock className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                <Clock className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                 <p>No SLA policies defined</p>
                 <Button className="mt-4" onClick={() => { setSelectedConfig(null); setFormData(defaultForm); setIsCreateOpen(true); }}>
                   <Plus className="h-4 w-4 mr-2" />

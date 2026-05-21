@@ -576,7 +576,7 @@ export default function IOCManagement() {
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div className="md:col-span-2">
                     <div className="relative">
-                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                       <Input
                         placeholder="Search IOCs..."
                         value={searchQuery}
@@ -723,7 +723,7 @@ export default function IOCManagement() {
               {filteredIOCs.length === 0 && (
                 <Card className="text-center py-12">
                   <CardContent>
-                    <Target className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+                    <Target className="h-12 w-12 text-gray-500 dark:text-gray-400 mx-auto mb-4" />
                     <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
                       No IOCs Found
                     </h3>
@@ -765,7 +765,7 @@ export default function IOCManagement() {
                 <div className="col-span-full text-center py-8">Loading MISP configurations...</div>
               ) : mispConfigs.length === 0 ? (
                 <div className="col-span-full text-center py-8 text-gray-500">
-                  <Settings className="h-12 w-12 mx-auto mb-4 text-gray-300" />
+                  <Settings className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-300" />
                   <h3 className="text-lg font-medium mb-2">No MISP Configurations</h3>
                   <p className="text-sm mb-4">Connect to MISP instances to automatically sync threat intelligence IOCs</p>
                 </div>
@@ -938,7 +938,7 @@ export default function IOCManagement() {
             {refSets.length === 0 && (
               <Card className="text-center py-12">
                 <CardContent>
-                  <Database className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+                  <Database className="h-12 w-12 text-gray-500 dark:text-gray-400 mx-auto mb-4" />
                   <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
                     No Reference Sets
                   </h3>
@@ -1593,7 +1593,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
               <div className="text-center py-8">Loading events...</div>
             ) : events.length === 0 ? (
               <div className="text-center py-8 text-gray-500">
-                <FileText className="h-12 w-12 mx-auto mb-4 text-gray-300" />
+                <FileText className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-300" />
                 <p>No events found</p>
                 <p className="text-sm">Try adjusting your search filters</p>
               </div>
@@ -1665,7 +1665,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
           <CardContent className="flex-1 overflow-y-auto">
             {!selectedEvent ? (
               <div className="text-center py-8 text-gray-500">
-                <AlertCircle className="h-12 w-12 mx-auto mb-4 text-gray-300" />
+                <AlertCircle className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-300" />
                 <p>Select an event to view attributes</p>
               </div>
             ) : isLoading ? (
@@ -1711,7 +1711,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
                           {selectedAttributes.includes(attr.id) ? (
                             <CheckCircle className="h-4 w-4 text-green-500" />
                           ) : (
-                            <Circle className="h-4 w-4 text-gray-300" />
+                            <Circle className="h-4 w-4 text-gray-400 dark:text-gray-300" />
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
