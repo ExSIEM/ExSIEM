@@ -33,7 +33,7 @@ export function registerSamlStrategy() {
       entryPoint: SAML_ENTRY_POINT,
       issuer: SAML_ISSUER,
       callbackUrl: SAML_CALLBACK_URL,
-      cert: SAML_CERT,
+      idpCert: SAML_CERT,
       ...(SAML_PRIVATE_KEY ? { privateKey: SAML_PRIVATE_KEY } : {}),
       wantAssertionsSigned: false,
       acceptedClockSkewMs: 5000,

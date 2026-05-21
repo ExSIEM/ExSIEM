@@ -534,7 +534,8 @@ export function registerSOCGamificationRoutes(app: Express): void {
       const realUsers = realUserIds.length > 0
         ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, email: users.email }).from(users).where(inArray(users.id, realUserIds))
         : [];
-      const userMap = new Map(realUsers.map(u => [u.id, [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || u.id]));
+      type UserRow = { id: string; firstName: string | null; lastName: string | null; email: string | null };
+      const userMap = new Map<string, string>((realUsers as UserRow[]).map(u => [u.id, ([u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || u.id) as string]));
 
       const leaderboard = rows.map((row, index) => {
         const metrics = rowToMetrics(row);

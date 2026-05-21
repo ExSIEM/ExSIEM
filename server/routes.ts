@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import express from "express";
 import { createServer, type Server } from "http";
+import passport from "passport";
 import { storage } from "./storage";
 import { createChildLogger } from "./logger";
 import { requireAdmin, requireContentDev } from "./rbac";
@@ -8334,7 +8335,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         try {
           const re = new RegExp(pattern, "i");
           matchingLogs = matchingLogs.filter(
-            (l) => re.test(l.message || "") || re.test(l.source || "")
+            (l: any) => re.test(l.message || "") || re.test(l.source || "")
           );
         } catch {
           // Invalid regex — skip pattern filter
@@ -8347,8 +8348,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           const field = cond.field as string;
           const op = cond.operator as string;
           const val = String(cond.value ?? "").toLowerCase();
-          matchingLogs = matchingLogs.filter((l) => {
-            const raw = String((l as any)[field] ?? "").toLowerCase();
+          matchingLogs = matchingLogs.filter((l: any) => {
+            const raw = String(l[field] ?? "").toLowerCase();
             if (op === "equals") return raw === val;
             if (op === "contains") return raw.includes(val);
             if (op === "startsWith") return raw.startsWith(val);
@@ -8405,7 +8406,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         recommendation = `Tune — ${matchingEvents} log matches but threshold not reached. Lower threshold or broaden conditions.`;
       }
 
-      const sampleMatches = matchingLogs.slice(0, 5).map((l) => ({
+      const sampleMatches = matchingLogs.slice(0, 5).map((l: any) => ({
         timestamp: l.timestamp,
         source: l.source,
         message: l.message,

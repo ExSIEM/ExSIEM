@@ -547,7 +547,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       if (suppressionRules.length > 0) {
         const alertData = {
           message: triggerLog.message,
-          sourceIp: triggerLog.sourceIp,
+          sourceIp: triggerLog.sourceIp ?? undefined,
           category: triggerLog.category,
           source: triggerLog.source,
           level: triggerLog.level,
