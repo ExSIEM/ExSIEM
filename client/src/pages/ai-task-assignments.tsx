@@ -779,7 +779,7 @@ export default function AiTaskAssignmentsPage() {
                   )}
                   {selectedTemplate && (
                     <div className="mt-2 p-3 bg-gray-100 dark:bg-gray-800 rounded-lg border">
-                      <Label className="text-xs text-gray-500 mb-1 block">Preview:</Label>
+                      <Label className="text-xs text-gray-500 dark:text-gray-400 mb-1 block">Preview:</Label>
                       <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap max-h-32 overflow-y-auto">
                         {PROMPT_TEMPLATES[selectedTaskType]?.find(t => t.name === selectedTemplate)?.prompt}
                       </p>
