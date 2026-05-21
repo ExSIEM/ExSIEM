@@ -32,6 +32,7 @@ import { db } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 
 const plog = createChildLogger("pipeline");
 
