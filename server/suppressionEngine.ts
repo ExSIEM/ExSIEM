@@ -216,7 +216,7 @@ export function recordSuppressionHit(id: string, tenantId: string): void {
     UPDATE suppression_rules
        SET hit_count = hit_count + 1, last_hit_at = NOW()
      WHERE id = ${id} AND tenant_id = ${tenantId}
-  `).catch(err => log.warn("Failed to record suppression hit", { error: err?.message }));
+  `).catch((err: unknown) => log.warn("Failed to record suppression hit", { error: (err as any)?.message }));
   ruleCache.delete(tenantId);
 }
 

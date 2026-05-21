@@ -14,6 +14,7 @@
     "db:push:force": "drizzle-kit push --force"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.97.1",
     "@clickhouse/client": "^1.18.3",
     "@google-cloud/storage": "^7.17.0",
     "@hookform/resolvers": "^3.10.0",

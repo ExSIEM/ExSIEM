@@ -4433,7 +4433,7 @@ router.post("/correlation-rules/:id/suppress", isAuthenticated, requireContentDe
        WHERE id = ${req.params.id}
          AND tenant_id = ${tenantId}
       RETURNING id, name
-    `).then(r => (r as any).rows ?? r).catch(() => [null]);
+    `).then((r: any) => r.rows ?? r).catch(() => [null]);
 
     if (!updated) return res.status(404).json({ error: "Rule not found" });
 
@@ -4475,7 +4475,7 @@ router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, 
       .orderBy(sql`CAST(COALESCE(${correlationRules.falsePositiveCount}, 0) AS FLOAT)
                     / CAST(COALESCE(${correlationRules.triggerCount}, 1) AS FLOAT) DESC`);
 
-    const enriched = rules.map(r => ({
+    const enriched = rules.map((r: (typeof rules)[number]) => ({
       ...r,
       fpRate: r.triggerCount ? (r.falsePositiveCount ?? 0) / r.triggerCount : 0,
     }));
@@ -4529,14 +4529,14 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
       SELECT COUNT(*) as n FROM offenses
        WHERE tenant_id = ${effectiveTenant}
          AND status IN ('open', 'investigating', 'escalated')
-    `).then(r => (r as any).rows ?? r).catch(() => [{ n: 0 }]);
+    `).then((r: any) => r.rows ?? r).catch(() => [{ n: 0 }]);
 
     // Detection rules enabled/disabled
     const drRows = await db.execute(sql`
       SELECT is_enabled, COUNT(*) as n FROM detection_rules
        WHERE tenant_id = ${effectiveTenant}
        GROUP BY is_enabled
-    `).then(r => (r as any).rows ?? []).catch(() => []);
+    `).then((r: any) => r.rows ?? []).catch(() => []);
     let enabledRules = 0, disabledRules = 0;
     for (const row of drRows as any[]) {
       if (row.is_enabled) enabledRules += Number(row.n ?? 0);
