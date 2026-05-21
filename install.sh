@@ -448,6 +448,25 @@ install_postgresql() {
     svc_start postgresql
     svc_enable postgresql
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
+
+    # TimescaleDB (optional — improves query performance at scale)
+    log "Installing TimescaleDB extension..."
+    apt-get install -y gnupg postgresql-common apt-transport-https lsb-release wget 2>/dev/null || true
+    echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" > /etc/apt/sources.list.d/timescaledb.list
+    wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey | apt-key add - 2>/dev/null || true
+    apt-get update -qq 2>/dev/null || true
+    apt-get install -y timescaledb-2-postgresql-16 2>/dev/null && {
+        # Enable TimescaleDB in postgresql.conf
+        PG_CONF=$(find /etc/postgresql -name "postgresql.conf" 2>/dev/null | head -1)
+        if [ -n "$PG_CONF" ]; then
+            if ! grep -q "timescaledb" "$PG_CONF"; then
+                echo "shared_preload_libraries = 'timescaledb'" >> "$PG_CONF"
+                systemctl restart postgresql 2>/dev/null || true
+                log "TimescaleDB enabled in postgresql.conf"
+            fi
+        fi
+        log "TimescaleDB installed successfully"
+    } || log "TimescaleDB installation skipped (will use standard PostgreSQL)"
 }
 
 # ── Database Node: dedicated PostgreSQL setup ──────────────────────────────────

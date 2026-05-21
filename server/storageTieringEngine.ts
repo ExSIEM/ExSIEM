@@ -27,9 +27,11 @@ const tlog = createChildLogger("tiering");
  */
 
 import { db } from "./db";
+import { clickhouse, type CHSecurityLog } from "./clickhouseClient";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences,
+  type SecurityLog,
 } from "@shared/schema";
 import { eq, and, sql, lte, gte, lt } from "drizzle-orm";
 import { createGzip } from "zlib";
@@ -164,10 +166,31 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       isEncrypted: false,
     } as any);
 
+    // Also insert into ClickHouse cold tier (non-blocking if enabled)
+    if (clickhouse.isEnabled) {
+      const chLogs: CHSecurityLog[] = warmLogs.map((log: SecurityLog) => ({
+        tenant_id:   log.tenantId ?? "",
+        timestamp:   log.timestamp instanceof Date ? log.timestamp : new Date(log.timestamp),
+        source:      log.source || "unknown",
+        level:       (log.level as CHSecurityLog["level"]) || "info",
+        category:    log.category || "general",
+        message:     log.message || "",
+        source_ip:   log.sourceIp || undefined,
+        dest_ip:     log.destinationIp || undefined,
+        port:        log.port || undefined,
+        protocol:    log.protocol || undefined,
+        action:      log.action || undefined,
+        parser_used: "raw",
+      }));
+      await clickhouse.insertLogs(chLogs).catch((err: any) =>
+        tlog.warn("ClickHouse cold-tier insert failed", { error: err?.message })
+      );
+    }
+
     // Delete exported logs from PostgreSQL
     const ids = warmLogs.map((l: any) => l.id);
     await db.execute(sql`
-      DELETE FROM security_logs 
+      DELETE FROM security_logs
       WHERE id = ANY(${ids}::varchar[])
     `);
 

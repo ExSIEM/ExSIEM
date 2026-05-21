@@ -72,6 +72,8 @@ import { seedDefaultPolicies } from "./aiTaskPolicies";
 import { getHardwareProfile } from "./aiHarnessProfiler";
 import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
 import { initReportScheduler } from "./reportScheduler";
+import { setupTimescaleDB } from "./timescaledbSetup";
+import { clickhouse } from "./clickhouseClient";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -98,8 +100,9 @@ async function startServer(): Promise<void> {
   enforceStartupSecurity();
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
-  const { clickhouse } = await import("./clickhouseClient");
-  clickhouse.initSchema().catch((err: any) => startLog.warn("[ClickHouse] Schema init skipped", { error: err?.message }));
+  if (clickhouse.isEnabled) {
+    clickhouse.initSchema().catch((err: any) => startLog.warn("ClickHouse schema init failed", { error: err?.message }));
+  }
 
   const app = express();
   app.use(compression({
@@ -259,6 +262,9 @@ async function startServer(): Promise<void> {
       initReportScheduler().catch((err: any) =>
         startLog.warn("[Report Scheduler] Init skipped", { error: err?.message })
       );
+
+      // TimescaleDB hypertable (non-fatal if extension not installed)
+      setupTimescaleDB().catch(err => startLog.warn("TimescaleDB setup skipped", { error: err?.message }));
     }
 
     // Detect hardware (cached) then auto-discover all local AI servers
