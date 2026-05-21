@@ -11,6 +11,7 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, assertTenantAccess, getEffectiveTenantId } from "./security";
 import { db } from "./db";
 import { tenants, users, offenses } from "@shared/schema";
+import { createChildLogger } from "./logger";
 
 // ─── Table definitions ────────────────────────────────────────────────────────
 
@@ -626,4 +627,74 @@ export function registerCaseRoutes(app: any) {
       res.status(500).json({ error: "Failed to link offense", details: error?.message });
     }
   });
+}
+
+// ─── Auto case creation ───────────────────────────────────────────────────────
+
+const caseAutoLog = createChildLogger("case-auto");
+
+/**
+ * Automatically creates a linked case for a high or critical offense.
+ * Non-fatal — errors are logged but not thrown.
+ */
+export async function autoCreateCaseForOffense(
+  offenseId: string,
+  tenantId: string,
+  severity: string,
+): Promise<void> {
+  try {
+    if (severity !== "critical" && severity !== "high") return;
+
+    // Check for existing case linked to this offense to avoid duplicates
+    const existing = await db
+      .select({ id: cases.id })
+      .from(cases)
+      .where(and(eq(cases.offenseId, offenseId), eq(cases.tenantId, tenantId)))
+      .limit(1);
+
+    if (existing.length > 0) {
+      caseAutoLog.info("Case already exists for offense, skipping auto-creation", { offenseId });
+      return;
+    }
+
+    // Fetch offense title
+    const offenseRows = await db
+      .select({ title: offenses.title })
+      .from(offenses)
+      .where(eq(offenses.id, offenseId))
+      .limit(1);
+
+    const offenseTitle = offenseRows.length > 0 ? offenseRows[0].title : `Offense ${offenseId}`;
+
+    const priority = severity === "critical" ? "P1" : "P2";
+    const now = new Date();
+    const slaDeadline = new Date(now);
+    if (severity === "critical") {
+      slaDeadline.setHours(slaDeadline.getHours() + 4);
+    } else {
+      slaDeadline.setHours(slaDeadline.getHours() + 24);
+    }
+
+    const id = randomUUID();
+    await db.insert(cases).values({
+      id,
+      tenantId,
+      title: offenseTitle,
+      description: "Auto-created from offense escalation",
+      status: "open",
+      priority: severity as "critical" | "high" | "medium" | "low",
+      severity: severity as "critical" | "high" | "medium" | "low",
+      offenseId,
+      slaDeadline,
+      slaBreached: false,
+      evidenceCount: 0,
+      activityCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority });
+  } catch (err: any) {
+    caseAutoLog.error("Failed to auto-create case for offense", { offenseId, error: err?.message });
+  }
 }

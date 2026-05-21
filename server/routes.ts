@@ -39,6 +39,7 @@ import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
+import { autoCreateCaseForOffense } from "./caseRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
 import { registerAttackChainRoutes } from "./attackChainRoutes";
 import { registerDataExportRoutes } from "./dataExportRoutes";
@@ -4579,6 +4580,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }).catch(() => {});
         // Enqueue AI narrative generation for high/critical offenses
         enqueueNarrativeGeneration(offense.id, (req as any).tenantId);
+        // Auto-create a linked case for high/critical offenses
+        autoCreateCaseForOffense(offense.id, (req as any).tenantId, offense.severity!).catch((err: any) =>
+          routeLog.warn("Auto case creation failed", { offenseId: offense.id, error: err?.message })
+        );
       }
 
       auditLog(SecurityEvents.OFFENSE_CREATED, { offenseId: offense.id, title: offense.title }, req);
@@ -5444,6 +5449,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (lastUpdated !== undefined) updateData.lastUpdated = lastUpdated ? new Date(lastUpdated) : null;
 
       const offense = await storage.updateOffense(id, updateData);
+      // Auto-create a linked case if severity was escalated to critical or high
+      if (updateData.severity === "critical" || updateData.severity === "high") {
+        const tenantId: string = (existingOffense as any).tenantId;
+        autoCreateCaseForOffense(id, tenantId, updateData.severity).catch((err: any) =>
+          routeLog.warn("Auto case creation failed on escalation", { offenseId: id, error: err?.message })
+        );
+      }
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
       res.json(offense);
     } catch (error: any) {
