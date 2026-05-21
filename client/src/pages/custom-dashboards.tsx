@@ -1,0 +1,457 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRoute, useLocation } from "wouter";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Plus,
+  Edit3,
+  Trash2,
+  Share2,
+  Eye,
+  LayoutDashboard,
+  Search,
+  Tag,
+  Clock,
+  Check,
+  ArrowLeft,
+  Save,
+} from "lucide-react";
+import { DashboardCreationModal } from "@/components/DashboardCreationModal";
+import { DashboardBuilder } from "@/components/DashboardBuilder";
+import { useToast } from "@/hooks/use-toast";
+import type { CustomDashboard } from "@shared/schema";
+
+// ─── Dashboard List View ─────────────────────────────────────────────────────
+
+function DashboardListView() {
+  const [, navigate] = useLocation();
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: dashboards = [], isLoading } = useQuery<CustomDashboard[]>({
+    queryKey: ["/api/custom-dashboards"],
+  });
+
+  const deleteDashboard = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/custom-dashboards/${id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed to delete dashboard");
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/custom-dashboards"] });
+      toast({ title: "Dashboard Deleted", description: "Dashboard removed successfully." });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to delete dashboard.", variant: "destructive" });
+    },
+  });
+
+  const shareDashboard = async (dashboard: CustomDashboard) => {
+    const url = `${window.location.origin}/custom-dashboards/${dashboard.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast({ title: "Link Copied", description: "Dashboard link copied to clipboard." });
+    } catch {
+      toast({ title: "Share URL", description: url });
+    }
+  };
+
+  const filtered = dashboards.filter((d) =>
+    d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    d.description?.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  return (
+    <div className="p-6 space-y-6">
+      {/* Page Header */}
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <LayoutDashboard className="h-6 w-6 text-blue-600" />
+            Custom Dashboards
+          </h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+            Build and manage custom dashboards with configurable widgets
+          </p>
+        </div>
+        <Button onClick={() => setShowCreateModal(true)} data-testid="button-create-dashboard">
+          <Plus className="h-4 w-4 mr-2" />
+          New Dashboard
+        </Button>
+      </div>
+
+      {/* Search */}
+      <div className="relative max-w-sm">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+        <Input
+          placeholder="Search dashboards..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          className="pl-9"
+          data-testid="input-search-dashboards"
+        />
+      </div>
+
+      {/* Dashboard Grid */}
+      {isLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <Card key={i} className="animate-pulse">
+              <CardHeader>
+                <div className="h-5 bg-gray-200 dark:bg-gray-700 rounded w-3/4" />
+                <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded w-1/2 mt-2" />
+              </CardHeader>
+              <CardContent>
+                <div className="h-20 bg-gray-200 dark:bg-gray-700 rounded" />
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
+        <div
+          className="text-center py-16 border-2 border-dashed border-gray-300 dark:border-gray-700 rounded-lg"
+          data-testid="empty-dashboards"
+        >
+          <LayoutDashboard className="h-12 w-12 mx-auto text-gray-400 mb-4" />
+          <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+            {searchQuery ? "No dashboards found" : "No custom dashboards yet"}
+          </h3>
+          <p className="text-gray-500 dark:text-gray-400 mb-6">
+            {searchQuery
+              ? "Try a different search term"
+              : "Create your first dashboard to visualize security data"}
+          </p>
+          {!searchQuery && (
+            <Button onClick={() => setShowCreateModal(true)}>
+              <Plus className="h-4 w-4 mr-2" />
+              Create Dashboard
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filtered.map((dashboard) => (
+            <Card
+              key={dashboard.id}
+              className="hover:shadow-md transition-shadow cursor-pointer group"
+              data-testid={`card-dashboard-${dashboard.id}`}
+            >
+              <CardHeader className="pb-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CardTitle
+                      className="text-base truncate"
+                      data-testid={`text-dashboard-name-${dashboard.id}`}
+                    >
+                      {dashboard.name}
+                    </CardTitle>
+                    {dashboard.description && (
+                      <CardDescription className="mt-1 line-clamp-2">
+                        {dashboard.description}
+                      </CardDescription>
+                    )}
+                  </div>
+                  {dashboard.isShared && (
+                    <Badge variant="secondary" className="flex-shrink-0 text-xs">
+                      Shared
+                    </Badge>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {/* Tags */}
+                {dashboard.tags && dashboard.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {dashboard.tags.slice(0, 4).map((tag, i) => (
+                      <Badge key={i} variant="outline" className="text-xs">
+                        <Tag className="h-2.5 w-2.5 mr-1" />
+                        {tag}
+                      </Badge>
+                    ))}
+                    {dashboard.tags.length > 4 && (
+                      <Badge variant="outline" className="text-xs">
+                        +{dashboard.tags.length - 4}
+                      </Badge>
+                    )}
+                  </div>
+                )}
+
+                {/* Meta */}
+                <div className="flex items-center text-xs text-gray-500 dark:text-gray-400 gap-3">
+                  <span className="flex items-center gap-1">
+                    <Clock className="h-3 w-3" />
+                    {new Date(dashboard.updatedAt!).toLocaleDateString()}
+                  </span>
+                </div>
+
+                {/* Actions */}
+                <div className="flex items-center gap-2 pt-1">
+                  <Button
+                    size="sm"
+                    className="flex-1"
+                    onClick={() => navigate(`/custom-dashboards/${dashboard.id}`)}
+                    data-testid={`button-view-dashboard-${dashboard.id}`}
+                  >
+                    <Eye className="h-3 w-3 mr-1" />
+                    View
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => navigate(`/custom-dashboards/${dashboard.id}?edit=true`)}
+                    data-testid={`button-edit-dashboard-${dashboard.id}`}
+                  >
+                    <Edit3 className="h-3 w-3" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => shareDashboard(dashboard)}
+                    data-testid={`button-share-dashboard-${dashboard.id}`}
+                  >
+                    <Share2 className="h-3 w-3" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-red-600 hover:text-red-700"
+                    onClick={() => {
+                      if (confirm(`Delete "${dashboard.name}"?`)) {
+                        deleteDashboard.mutate(dashboard.id);
+                      }
+                    }}
+                    data-testid={`button-delete-dashboard-${dashboard.id}`}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* Create Modal */}
+      <DashboardCreationModal
+        open={showCreateModal}
+        onOpenChange={setShowCreateModal}
+        onSuccess={(dashboard) => navigate(`/custom-dashboards/${dashboard.id}?edit=true`)}
+      />
+    </div>
+  );
+}
+
+// ─── Dashboard Detail View ───────────────────────────────────────────────────
+
+function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
+  const [, navigate] = useLocation();
+  const [isEditing, setIsEditing] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameValue, setNameValue] = useState("");
+  const [copied, setCopied] = useState(false);
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: dashboard, isLoading } = useQuery<CustomDashboard>({
+    queryKey: ["/api/custom-dashboards", dashboardId],
+    queryFn: () =>
+      fetch(`/api/custom-dashboards/${dashboardId}`, { credentials: "include" }).then(
+        (r) => r.json()
+      ),
+  });
+
+  const updateDashboard = useMutation({
+    mutationFn: async (data: Partial<CustomDashboard>) => {
+      const res = await fetch(`/api/custom-dashboards/${dashboardId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(data),
+      });
+      if (!res.ok) throw new Error("Failed to update dashboard");
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/custom-dashboards", dashboardId] });
+      queryClient.invalidateQueries({ queryKey: ["/api/custom-dashboards"] });
+      toast({ title: "Saved", description: "Dashboard saved successfully." });
+      setIsEditing(false);
+      setEditingName(false);
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to save dashboard.", variant: "destructive" });
+    },
+  });
+
+  const handleShare = async () => {
+    const url = `${window.location.origin}/custom-dashboards/${dashboardId}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+      toast({ title: "Link Copied", description: "Dashboard link copied to clipboard." });
+    } catch {
+      toast({ title: "Share URL", description: url });
+    }
+  };
+
+  const handleNameSave = () => {
+    if (nameValue.trim()) {
+      updateDashboard.mutate({ name: nameValue.trim() });
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]" data-testid="loading-dashboard-detail">
+        <div className="text-muted-foreground">Loading dashboard...</div>
+      </div>
+    );
+  }
+
+  if (!dashboard) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <div className="text-center">
+          <p className="text-muted-foreground">Dashboard not found.</p>
+          <Button variant="outline" className="mt-4" onClick={() => navigate("/custom-dashboards")}>
+            Back to Dashboards
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-6 space-y-4">
+      {/* Header */}
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => navigate("/custom-dashboards")}
+            data-testid="button-back-to-list"
+          >
+            <ArrowLeft className="h-4 w-4 mr-1" />
+            Back
+          </Button>
+
+          {editingName ? (
+            <div className="flex items-center gap-2">
+              <Input
+                value={nameValue}
+                onChange={(e) => setNameValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleNameSave();
+                  if (e.key === "Escape") setEditingName(false);
+                }}
+                className="h-8 text-lg font-bold"
+                autoFocus
+                data-testid="input-dashboard-name-inline"
+              />
+              <Button size="sm" onClick={handleNameSave} data-testid="button-save-name">
+                <Check className="h-3 w-3" />
+              </Button>
+            </div>
+          ) : (
+            <h1
+              className="text-xl font-bold text-gray-900 dark:text-white truncate cursor-pointer hover:text-blue-600 transition-colors"
+              onClick={() => {
+                setNameValue(dashboard.name);
+                setEditingName(true);
+              }}
+              title="Click to rename"
+              data-testid="text-dashboard-title"
+            >
+              {dashboard.name}
+            </h1>
+          )}
+
+          <Badge variant={isEditing ? "default" : "outline"}>
+            {isEditing ? "Edit Mode" : "View Mode"}
+          </Badge>
+          {dashboard.isShared && <Badge variant="secondary">Shared</Badge>}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleShare}
+            data-testid="button-share"
+          >
+            {copied ? <Check className="h-4 w-4 mr-1" /> : <Share2 className="h-4 w-4 mr-1" />}
+            {copied ? "Copied!" : "Share"}
+          </Button>
+
+          {isEditing ? (
+            <>
+              <Button
+                size="sm"
+                onClick={() => updateDashboard.mutate({})}
+                disabled={updateDashboard.isPending}
+                data-testid="button-save-dashboard"
+              >
+                <Save className="h-4 w-4 mr-1" />
+                {updateDashboard.isPending ? "Saving..." : "Save"}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsEditing(false)}
+                data-testid="button-cancel-edit"
+              >
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setIsEditing(true)}
+              data-testid="button-edit-mode"
+            >
+              <Edit3 className="h-4 w-4 mr-1" />
+              Edit
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Builder */}
+      <DashboardBuilder
+        dashboardId={dashboardId}
+        isEditing={isEditing}
+        onSave={() => updateDashboard.mutate({})}
+        onCancel={() => setIsEditing(false)}
+      />
+    </div>
+  );
+}
+
+// ─── Page Router ─────────────────────────────────────────────────────────────
+
+export default function CustomDashboardsPage() {
+  const [matchDetail, paramsDetail] = useRoute("/custom-dashboards/:id");
+
+  if (matchDetail && paramsDetail?.id) {
+    return <DashboardDetailView dashboardId={paramsDetail.id} />;
+  }
+
+  return <DashboardListView />;
+}

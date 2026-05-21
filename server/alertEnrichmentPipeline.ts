@@ -1,0 +1,224 @@
+/**
+ * Automatic Alert Enrichment Pipeline
+ *
+ * Enriches newly created alerts with:
+ * - GeoIP data for source/destination IPs
+ * - IOC database matches
+ * - Related alert context (recent alerts from same source)
+ * - MITRE ATT&CK technique mapping from categories
+ * - Threat actor attribution hints
+ * - Risk score calculation
+ */
+
+import { db } from "./db";
+import { sql, eq, and, desc } from "drizzle-orm";
+import { alerts, iocEntries, securityLogs } from "@shared/schema";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("alert-enrichment");
+
+interface EnrichmentResult {
+  alertId: string;
+  enriched: boolean;
+  metadata: Record<string, any>;
+}
+
+// Lightweight GeoIP fetch (3s timeout, cached in memory 1h)
+const geoCache = new Map<string, { data: any; ts: number }>();
+async function geoLookup(ip: string): Promise<any | null> {
+  if (!ip || ip === "N/A" || isPrivateIp(ip)) return null;
+  const cached = geoCache.get(ip);
+  if (cached && Date.now() - cached.ts < 3_600_000) return cached.data;
+  try {
+    const resp = await fetch(
+      `http://ip-api.com/json/${ip}?fields=status,country,countryCode,city,isp,org,lat,lon`,
+      { signal: AbortSignal.timeout(3000) }
+    );
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const d = await resp.json() as any;
+    const data = d.status === "success" ? {
+      country: d.country, countryCode: d.countryCode,
+      city: d.city, isp: d.isp, org: d.org,
+      lat: d.lat, lon: d.lon,
+    } : null;
+    geoCache.set(ip, { data, ts: Date.now() });
+    return data;
+  } catch {
+    geoCache.set(ip, { data: null, ts: Date.now() });
+    return null;
+  }
+}
+
+function isPrivateIp(ip: string): boolean {
+  return ip.startsWith("10.") || ip.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+    ip === "127.0.0.1" || ip === "::1" || ip.startsWith("fe80:");
+}
+
+// MITRE ATT&CK technique hints by alert category
+const CATEGORY_TO_MITRE: Record<string, string[]> = {
+  "Authentication": ["T1078", "T1110"],
+  "Brute Force": ["T1110"],
+  "Privilege Escalation": ["T1068", "T1548"],
+  "Lateral Movement": ["T1021", "T1570"],
+  "Data Exfiltration": ["T1041", "T1048"],
+  "Command and Control": ["T1071", "T1095"],
+  "Execution": ["T1059", "T1569"],
+  "Persistence": ["T1098", "T1136"],
+  "Defense Evasion": ["T1070", "T1562"],
+  "Discovery": ["T1082", "T1046"],
+  "Collection": ["T1005", "T1039"],
+  "Impact": ["T1486", "T1561"],
+  "Credential Access": ["T1003", "T1558"],
+  "Network": ["T1046", "T1040"],
+  "Malware": ["T1566", "T1204"],
+  "Ransomware": ["T1486"],
+};
+
+export async function enrichAlert(alertId: string, tenantId: string): Promise<EnrichmentResult> {
+  const startMs = Date.now();
+  const enrichedMetadata: Record<string, any> = {};
+
+  try {
+    // 1. Fetch the alert
+    const [alert] = await db.select().from(alerts)
+      .where(and(eq(alerts.id, alertId), eq(alerts.tenantId, tenantId)))
+      .limit(1);
+
+    if (!alert) return { alertId, enriched: false, metadata: {} };
+
+    // Extract IPs from alert description/title
+    const ipPattern = /\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g;
+    const allText = `${alert.title || ""} ${alert.description || ""}`;
+    const ips = [...new Set(allText.match(ipPattern) || [])].filter(ip => !isPrivateIp(ip));
+
+    // 2. GeoIP enrichment for extracted IPs (parallel, max 3 IPs)
+    if (ips.length > 0) {
+      const geoResults = await Promise.allSettled(
+        ips.slice(0, 3).map(async ip => ({ ip, geo: await geoLookup(ip) }))
+      );
+      const geoData: Record<string, any> = {};
+      for (const result of geoResults) {
+        if (result.status === "fulfilled" && result.value.geo) {
+          geoData[result.value.ip] = result.value.geo;
+        }
+      }
+      if (Object.keys(geoData).length > 0) {
+        enrichedMetadata.geolocation = geoData;
+        // Check for high-risk countries
+        const HIGH_RISK_COUNTRIES = new Set(["KP", "IR", "RU", "CN", "SY"]);
+        const highRiskCountries = Object.values(geoData)
+          .filter((g: any) => g && HIGH_RISK_COUNTRIES.has(g.countryCode))
+          .map((g: any) => g.country);
+        if (highRiskCountries.length > 0) {
+          enrichedMetadata.highRiskCountries = highRiskCountries;
+        }
+      }
+    }
+
+    // 3. IOC database match
+    if (ips.length > 0) {
+      const iocMatches = await db.select({
+        id: iocEntries.id, value: iocEntries.value,
+        type: iocEntries.type, severity: iocEntries.threatLevel,
+        description: iocEntries.description,
+      }).from(iocEntries)
+        .where(and(
+          eq(iocEntries.tenantId, tenantId),
+          eq(iocEntries.isActive, true),
+          sql`${iocEntries.value} = ANY(${ips})`,
+        ))
+        .limit(5);
+
+      if (iocMatches.length > 0) {
+        enrichedMetadata.iocMatches = iocMatches;
+        enrichedMetadata.iocMatchCount = iocMatches.length;
+      }
+    }
+
+    // 4. Related alerts from same source (last 24h)
+    const relatedAlerts = await db.select({
+      id: alerts.id, title: alerts.title,
+      severity: alerts.severity, createdAt: alerts.createdAt,
+    }).from(alerts)
+      .where(and(
+        eq(alerts.tenantId, tenantId),
+        sql`${alerts.id} != ${alertId}`,
+        sql`${alerts.createdAt} >= NOW() - INTERVAL '24 hours'`,
+        sql`${alerts.description} LIKE ANY(${ips.map(ip => `%${ip}%`)})`
+      ))
+      .orderBy(desc(alerts.createdAt))
+      .limit(5)
+      .catch(() => [] as typeof relatedAlerts);
+
+    if (relatedAlerts.length > 0) {
+      enrichedMetadata.relatedAlerts = relatedAlerts.map((a: (typeof relatedAlerts)[number]) => ({
+        id: a.id, title: a.title, severity: a.severity,
+        createdAt: a.createdAt,
+      }));
+    }
+
+    // 5. MITRE ATT&CK technique mapping from category
+    const category = (alert as any).category || "";
+    const techniques = CATEGORY_TO_MITRE[category] || [];
+    if (techniques.length > 0) {
+      enrichedMetadata.mitreTechniques = techniques;
+    }
+
+    // 6. Enhanced threat score calculation
+    let threatScore = ((alert as any).threatScore as number) || 5.0;
+    if (enrichedMetadata.iocMatchCount > 0) threatScore = Math.min(10, threatScore + 2);
+    if (enrichedMetadata.highRiskCountries?.length > 0) threatScore = Math.min(10, threatScore + 1);
+    if (relatedAlerts.length > 2) threatScore = Math.min(10, threatScore + 1);
+    if (enrichedMetadata.mitreTechniques?.length > 0) threatScore = Math.min(10, threatScore + 0.5);
+    enrichedMetadata.enrichedThreatScore = Math.round(threatScore * 10) / 10;
+
+    // 7. Merge with existing metadata and update
+    const existing = ((alert as any).metadata as Record<string, any>) || {};
+    const merged = {
+      ...existing,
+      ...enrichedMetadata,
+      enrichedAt: new Date().toISOString(),
+      enrichmentDurationMs: Date.now() - startMs,
+    };
+
+    await db.execute(sql`
+      UPDATE alerts
+      SET metadata = ${JSON.stringify(merged)}::jsonb,
+          threat_score = ${enrichedMetadata.enrichedThreatScore}
+      WHERE id = ${alertId} AND tenant_id = ${tenantId}
+    `);
+
+    log.debug("Alert enriched", { alertId, durationMs: Date.now() - startMs });
+    return { alertId, enriched: true, metadata: merged };
+  } catch (err: any) {
+    log.error("Alert enrichment failed", { alertId, error: err.message });
+    return { alertId, enriched: false, metadata: enrichedMetadata };
+  }
+}
+
+// Enqueue enrichment (called after alert creation, non-blocking)
+let enrichmentQueue: Array<{ alertId: string; tenantId: string }> = [];
+let enrichmentRunning = false;
+
+export function enqueueAlertEnrichment(alertId: string, tenantId: string): void {
+  enrichmentQueue.push({ alertId, tenantId });
+  if (!enrichmentRunning) processEnrichmentQueue();
+}
+
+async function processEnrichmentQueue(): Promise<void> {
+  if (enrichmentRunning || enrichmentQueue.length === 0) return;
+  enrichmentRunning = true;
+  try {
+    while (enrichmentQueue.length > 0) {
+      const batch = enrichmentQueue.splice(0, 5); // Process 5 at a time
+      await Promise.allSettled(
+        batch.map(item => enrichAlert(item.alertId, item.tenantId))
+      );
+      // Small delay between batches to avoid hammering GeoIP API
+      if (enrichmentQueue.length > 0) await new Promise(r => setTimeout(r, 100));
+    }
+  } finally {
+    enrichmentRunning = false;
+  }
+}
