@@ -10,6 +10,7 @@ import {
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
   FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
+  Plug,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -91,6 +92,13 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Network,   label: "Network Flow",     href: "/network-flow" },
       { icon: Activity,  label: "Network Baseline", href: "/network-baseline" },
       { icon: Server,    label: "Assets",           href: "/assets" },
+    ],
+  },
+  {
+    label: "INTEGRATIONS",
+    minRole: "admin",
+    items: [
+      { icon: Plug, label: "EDR Integrations", href: "/edr-integrations", minRole: "admin" },
     ],
   },
   {

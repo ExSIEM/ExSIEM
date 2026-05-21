@@ -1,0 +1,913 @@
+/**
+ * EDR & Cloud Pull Integrations — Native scheduled pollers
+ *
+ * Architecture:
+ *  - Configured via `edr_collectors` table (URL + credentials in DB)
+ *  - Each poller runs on a setInterval schedule (60-300s depending on platform)
+ *  - Cursor (last polled timestamp or event ID) prevents re-ingestion
+ *  - Events are normalized to NormalizedLog format and fed to batchLogWriter.enqueueMany()
+ *  - DB updated after each successful poll (last_polled_at, last_event_cursor, events_collected)
+ *  - Errors update last_error in DB and continue — never crash the process
+ *
+ * TODO: Encrypt credentials (client_secret, api_token) at rest in a future iteration.
+ */
+
+import crypto from "crypto";
+import { db, pool } from "./db";
+import { batchLogWriter, type BatchLogEntry } from "./batchLogWriter";
+import { createChildLogger } from "./logger";
+import { sql } from "drizzle-orm";
+
+const log = createChildLogger("edr-collectors");
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export type EdrPlatform =
+  | "crowdstrike"
+  | "sentinelone"
+  | "ms_defender"
+  | "aws_securityhub"
+  | "okta"
+  | "github_audit"
+  | "cloudflare";
+
+export interface EdrCollector {
+  id: string;
+  tenantId: string;
+  name: string;
+  platform: EdrPlatform;
+  baseUrl: string | null;
+  clientId: string | null;
+  clientSecret: string | null;
+  apiToken: string | null;
+  extraConfig: Record<string, string>;
+  enabled: boolean;
+  pollInterval: number;
+  lastPolledAt: Date | null;
+  lastEventCursor: string | null;
+  lastError: string | null;
+  eventsCollected: number;
+  createdAt: Date;
+}
+
+// Subset used for updates
+interface CursorUpdate {
+  lastPolledAt: Date;
+  lastEventCursor: string | null;
+  eventsCollected: number;
+  lastError: string | null;
+}
+
+// ── Database setup ─────────────────────────────────────────────────────────────
+
+const CREATE_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS edr_collectors (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id        TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    platform         TEXT NOT NULL CHECK (platform IN ('crowdstrike','sentinelone','ms_defender','aws_securityhub','okta','github_audit','cloudflare')),
+    base_url         TEXT,
+    client_id        TEXT,
+    client_secret    TEXT,
+    api_token        TEXT,
+    extra_config     JSONB DEFAULT '{}',
+    enabled          BOOLEAN DEFAULT true,
+    poll_interval    INT DEFAULT 120,
+    last_polled_at   TIMESTAMPTZ,
+    last_event_cursor TEXT,
+    last_error       TEXT,
+    events_collected BIGINT DEFAULT 0,
+    created_at       TIMESTAMPTZ DEFAULT now()
+  );
+`;
+
+async function ensureSchema(): Promise<void> {
+  try {
+    await db.execute(sql.raw(CREATE_TABLE_SQL));
+  } catch (err: any) {
+    log.warn("EDR collectors table setup warning", { error: err?.message });
+  }
+}
+
+// ── DB helpers ─────────────────────────────────────────────────────────────────
+
+function rowToCollector(row: Record<string, unknown>): EdrCollector {
+  return {
+    id: row.id as string,
+    tenantId: row.tenant_id as string,
+    name: row.name as string,
+    platform: row.platform as EdrPlatform,
+    baseUrl: (row.base_url as string | null) ?? null,
+    clientId: (row.client_id as string | null) ?? null,
+    clientSecret: (row.client_secret as string | null) ?? null,
+    apiToken: (row.api_token as string | null) ?? null,
+    extraConfig: (row.extra_config as Record<string, string>) ?? {},
+    enabled: Boolean(row.enabled),
+    pollInterval: Number(row.poll_interval ?? 120),
+    lastPolledAt: row.last_polled_at ? new Date(row.last_polled_at as string) : null,
+    lastEventCursor: (row.last_event_cursor as string | null) ?? null,
+    lastError: (row.last_error as string | null) ?? null,
+    eventsCollected: Number(row.events_collected ?? 0),
+    createdAt: new Date(row.created_at as string),
+  };
+}
+
+async function loadEnabledCollectors(): Promise<EdrCollector[]> {
+  const rows = await db.execute(
+    sql.raw("SELECT * FROM edr_collectors WHERE enabled = true")
+  ) as unknown as Record<string, unknown>[];
+  const list = Array.isArray(rows) ? rows : (rows as any).rows ?? [];
+  return list.map(rowToCollector);
+}
+
+export async function loadAllCollectors(tenantId: string): Promise<EdrCollector[]> {
+  const rows = await db.execute(
+    sql`SELECT * FROM edr_collectors WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`
+  ) as unknown as Record<string, unknown>[];
+  const list = Array.isArray(rows) ? rows : (rows as any).rows ?? [];
+  return list.map(rowToCollector);
+}
+
+export async function loadCollectorById(id: string): Promise<EdrCollector | null> {
+  const rows = await db.execute(
+    sql`SELECT * FROM edr_collectors WHERE id = ${id}`
+  ) as unknown as Record<string, unknown>[];
+  const list = Array.isArray(rows) ? rows : (rows as any).rows ?? [];
+  if (list.length === 0) return null;
+  return rowToCollector(list[0]);
+}
+
+export async function createCollector(data: Omit<EdrCollector, "id" | "createdAt" | "eventsCollected" | "lastPolledAt" | "lastEventCursor" | "lastError">): Promise<EdrCollector> {
+  const rows = await db.execute(sql`
+    INSERT INTO edr_collectors
+      (tenant_id, name, platform, base_url, client_id, client_secret, api_token, extra_config, enabled, poll_interval)
+    VALUES
+      (${data.tenantId}, ${data.name}, ${data.platform},
+       ${data.baseUrl ?? null}, ${data.clientId ?? null}, ${data.clientSecret ?? null},
+       ${data.apiToken ?? null}, ${JSON.stringify(data.extraConfig ?? {})}::jsonb,
+       ${data.enabled}, ${data.pollInterval ?? 120})
+    RETURNING *
+  `) as unknown as Record<string, unknown>[];
+  const list = Array.isArray(rows) ? rows : (rows as any).rows ?? [];
+  const created = rowToCollector(list[0]);
+  // Schedule the new collector immediately if running
+  if (_running && created.enabled) {
+    scheduleCollector(created);
+  }
+  return created;
+}
+
+export async function updateCollector(id: string, data: Partial<Omit<EdrCollector, "id" | "createdAt">>): Promise<EdrCollector | null> {
+  // Build SET clause dynamically using parameterized values via pool directly
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+
+  if (data.name !== undefined)          { sets.push(`name = $${vals.push(data.name)}`);               }
+  if (data.platform !== undefined)      { sets.push(`platform = $${vals.push(data.platform)}`);       }
+  if (data.baseUrl !== undefined)       { sets.push(`base_url = $${vals.push(data.baseUrl)}`);        }
+  if (data.clientId !== undefined)      { sets.push(`client_id = $${vals.push(data.clientId)}`);      }
+  if (data.clientSecret !== undefined)  { sets.push(`client_secret = $${vals.push(data.clientSecret)}`); }
+  if (data.apiToken !== undefined)      { sets.push(`api_token = $${vals.push(data.apiToken)}`);      }
+  if (data.extraConfig !== undefined)   { sets.push(`extra_config = $${vals.push(JSON.stringify(data.extraConfig))}::jsonb`); }
+  if (data.enabled !== undefined)       { sets.push(`enabled = $${vals.push(data.enabled)}`);         }
+  if (data.pollInterval !== undefined)  { sets.push(`poll_interval = $${vals.push(data.pollInterval)}`); }
+
+  if (sets.length === 0) return loadCollectorById(id);
+
+  vals.push(id);
+  const setClause = sets.join(", ");
+  const result = await pool.query(
+    `UPDATE edr_collectors SET ${setClause} WHERE id = $${vals.length} RETURNING *`,
+    vals
+  );
+  const list: Record<string, unknown>[] = result.rows ?? [];
+  if (list.length === 0) return null;
+  const updated = rowToCollector(list[0]);
+  // Reschedule if running
+  if (_running) {
+    unscheduleCollector(id);
+    if (updated.enabled) scheduleCollector(updated);
+  }
+  return updated;
+}
+
+export async function deleteCollector(id: string): Promise<boolean> {
+  unscheduleCollector(id);
+  const rows = await db.execute(
+    sql`DELETE FROM edr_collectors WHERE id = ${id} RETURNING id`
+  ) as unknown as Record<string, unknown>[];
+  const list = Array.isArray(rows) ? rows : (rows as any).rows ?? [];
+  return list.length > 0;
+}
+
+async function updateCursorAndStats(
+  id: string,
+  update: CursorUpdate
+): Promise<void> {
+  await db.execute(sql`
+    UPDATE edr_collectors SET
+      last_polled_at    = ${update.lastPolledAt},
+      last_event_cursor = ${update.lastEventCursor},
+      events_collected  = events_collected + ${update.eventsCollected},
+      last_error        = ${update.lastError}
+    WHERE id = ${id}
+  `);
+}
+
+async function updateLastError(id: string, error: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE edr_collectors SET
+      last_polled_at = now(),
+      last_error     = ${error}
+    WHERE id = ${id}
+  `);
+}
+
+// ── Cursor helpers ─────────────────────────────────────────────────────────────
+
+/** Returns ISO timestamp of 24 hours ago as default cursor */
+function defaultCursor(): string {
+  const d = new Date();
+  d.setHours(d.getHours() - 24);
+  return d.toISOString();
+}
+
+function cursor(c: EdrCollector): string {
+  return c.lastEventCursor ?? defaultCursor();
+}
+
+// ── AWS Signature v4 (minimal implementation) ─────────────────────────────────
+
+function hmacSha256(key: string | Buffer, data: string): Buffer {
+  return crypto.createHmac("sha256", key).update(data, "utf8").digest();
+}
+
+function sha256Hex(data: string): string {
+  return crypto.createHash("sha256").update(data, "utf8").digest("hex");
+}
+
+interface AwsSignedHeaders extends Record<string, string> {
+  Authorization: string;
+  "x-amz-date": string;
+  "x-amz-content-sha256": string;
+  "Content-Type": string;
+  host: string;
+}
+
+function signAwsRequest(opts: {
+  method: string;
+  host: string;
+  path: string;
+  body: string;
+  service: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+}): AwsSignedHeaders {
+  const { method, host, path, body, service, region, accessKeyId, secretAccessKey } = opts;
+
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "").slice(0, 15) + "Z";
+  const dateStamp = amzDate.slice(0, 8);
+
+  const payloadHash = sha256Hex(body);
+  const contentType = "application/json";
+
+  const canonicalHeaders =
+    `content-type:${contentType}\n` +
+    `host:${host}\n` +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n`;
+
+  const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
+
+  const canonicalRequest = [
+    method,
+    path,
+    "", // no query string
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate    = hmacSha256("AWS4" + secretAccessKey, dateStamp);
+  const kRegion  = hmacSha256(kDate, region);
+  const kService = hmacSha256(kRegion, service);
+  const kSigning = hmacSha256(kService, "aws4_request");
+  const signature = hmacSha256(kSigning, stringToSign).toString("hex");
+
+  return {
+    Authorization:
+      `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, ` +
+      `SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    "x-amz-date": amzDate,
+    "x-amz-content-sha256": payloadHash,
+    "Content-Type": contentType,
+    host,
+  };
+}
+
+// ── Normalizer helpers ─────────────────────────────────────────────────────────
+
+function toNormalizedLog(
+  tenantId: string,
+  overrides: Partial<BatchLogEntry> & { source: string; message: string }
+): BatchLogEntry {
+  return {
+    tenantId,
+    timestamp: new Date(),
+    level: "info",
+    category: "Security",
+    ...overrides,
+  } as BatchLogEntry;
+}
+
+function mapOktaEventType(eventType: string): string {
+  if (!eventType) return "Security";
+  if (eventType.startsWith("user.authentication")) return "Authentication";
+  if (eventType.startsWith("user.account"))        return "Authentication";
+  if (eventType.startsWith("policy"))              return "Policy";
+  if (eventType.startsWith("app"))                 return "Application";
+  if (eventType.startsWith("system"))              return "System";
+  return "Security";
+}
+
+// ── Platform pollers ───────────────────────────────────────────────────────────
+
+/** CrowdStrike Falcon */
+async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl = c.baseUrl ?? "https://api.crowdstrike.com";
+  const cur = cursor(c);
+
+  // 1. OAuth2 token
+  const tokenForm = new URLSearchParams({
+    client_id:     c.clientId ?? "",
+    client_secret: c.clientSecret ?? "",
+  });
+  const tokenRes = await fetch(`${baseUrl}/oauth2/token`, {
+    method:  "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body:    tokenForm.toString(),
+    signal:  AbortSignal.timeout(10000),
+  });
+  if (!tokenRes.ok) throw new Error(`CrowdStrike auth failed: ${tokenRes.status}`);
+  const tokenData = await tokenRes.json() as { access_token: string };
+  const accessToken = tokenData.access_token;
+
+  // 2. Query detection IDs
+  const queryUrl =
+    `${baseUrl}/detects/queries/detects/v1?limit=100&sort=created_timestamp.asc` +
+    `&filter=created_timestamp%3A%3E%27${encodeURIComponent(cur)}%27`;
+
+  const queryRes = await fetch(queryUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal:  AbortSignal.timeout(10000),
+  });
+  if (!queryRes.ok) throw new Error(`CrowdStrike query failed: ${queryRes.status}`);
+  const queryData = await queryRes.json() as { resources?: string[] };
+  const ids = queryData.resources ?? [];
+  if (ids.length === 0) return { events: [], cursor: cur };
+
+  // 3. Fetch detection summaries
+  const summaryRes = await fetch(`${baseUrl}/detects/entities/summaries/GET/v1`, {
+    method:  "POST",
+    headers: {
+      Authorization:  `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body:   JSON.stringify({ ids }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!summaryRes.ok) throw new Error(`CrowdStrike summaries failed: ${summaryRes.status}`);
+  const summaryData = await summaryRes.json() as { resources?: Record<string, unknown>[] };
+  const detections = summaryData.resources ?? [];
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = detections.map((det: Record<string, unknown>) => {
+    const created = (det.created_timestamp as string) ?? new Date().toISOString();
+    if (created > newCursor) newCursor = created;
+    const severity = Number(det.max_severity ?? (det as any).severity ?? 0);
+    const level = severity >= 70 ? "error" : severity >= 40 ? "warn" : "info";
+    const behaviors = (det.behaviors as Record<string, unknown>[] | undefined) ?? [];
+    const msg =
+      (det.description as string | undefined) ??
+      (behaviors[0]?.description as string | undefined) ??
+      "CrowdStrike detection";
+    const device = (det.device as Record<string, unknown> | undefined) ?? {};
+    return toNormalizedLog(c.tenantId, {
+      source:   "crowdstrike_falcon",
+      category: "Malware",
+      level,
+      message:  msg,
+      sourceIp: (device.local_ip as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
+/** SentinelOne */
+async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl = c.baseUrl ?? "https://usea1.sentinelone.net";
+  const cur = cursor(c);
+
+  const url =
+    `${baseUrl}/api/v2.1/threats?limit=100&sortBy=createdAt&sortOrder=asc` +
+    `&createdAt__gte=${encodeURIComponent(cur)}`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `ApiToken ${c.apiToken ?? ""}` },
+    signal:  AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`SentinelOne request failed: ${res.status}`);
+  const data = await res.json() as { data?: Record<string, unknown>[] };
+  const threats = data.data ?? [];
+  if (threats.length === 0) return { events: [], cursor: cur };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = threats.map((threat: Record<string, unknown>) => {
+    const info = (threat.threatInfo as Record<string, unknown> | undefined) ?? {};
+    const agent = (threat.agentRealtimeInfo as Record<string, unknown> | undefined) ?? {};
+    const created = (info.createdAt as string | undefined) ?? new Date().toISOString();
+    if (created > newCursor) newCursor = created;
+    const confidence = (info.confidenceLevel as string | undefined) ?? "";
+    const level = confidence === "malicious" ? "error" : "warn";
+    return toNormalizedLog(c.tenantId, {
+      source:   "sentinelone",
+      category: "Malware",
+      level,
+      message:  (info.threatName as string | undefined) ?? "SentinelOne threat",
+      sourceIp: (agent.agentIpV4 as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
+/** Microsoft Defender for Endpoint */
+async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const azureTenantId = c.extraConfig?.azure_tenant_id ?? "";
+  const cur = cursor(c);
+
+  // OAuth2 client_credentials
+  const tokenForm = new URLSearchParams({
+    grant_type:    "client_credentials",
+    client_id:     c.clientId ?? "",
+    client_secret: c.clientSecret ?? "",
+    scope:         "https://api.securitycenter.microsoft.com/.default",
+  });
+  const tokenRes = await fetch(
+    `https://login.microsoftonline.com/${azureTenantId}/oauth2/v2.0/token`,
+    {
+      method:  "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body:    tokenForm.toString(),
+      signal:  AbortSignal.timeout(10000),
+    }
+  );
+  if (!tokenRes.ok) throw new Error(`MS Defender auth failed: ${tokenRes.status}`);
+  const tokenData = await tokenRes.json() as { access_token: string };
+  const accessToken = tokenData.access_token;
+
+  // Fetch alerts
+  const alertsRes = await fetch(
+    `https://api.securitycenter.microsoft.com/api/alerts?$filter=createdDateTime ge ${cur}&$top=100&$orderby=createdDateTime asc`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal:  AbortSignal.timeout(10000),
+    }
+  );
+  if (!alertsRes.ok) throw new Error(`MS Defender alerts failed: ${alertsRes.status}`);
+  const alertsData = await alertsRes.json() as { value?: Record<string, unknown>[] };
+  const alerts = alertsData.value ?? [];
+  if (alerts.length === 0) return { events: [], cursor: cur };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = alerts.map((alert: Record<string, unknown>) => {
+    const created = (alert.createdDateTime as string | undefined) ?? new Date().toISOString();
+    if (created > newCursor) newCursor = created;
+    const severity = (alert.severity as string | undefined) ?? "Medium";
+    const level = severity === "High" || severity === "Critical" ? "error" : "warn";
+    const evidence = (alert.evidence as Record<string, unknown>[] | undefined) ?? [];
+    const firstEvidence = evidence[0] as Record<string, unknown> | undefined;
+    return toNormalizedLog(c.tenantId, {
+      source:   "ms_defender",
+      category: "Malware",
+      level,
+      message:  (alert.title as string | undefined) ?? "MS Defender alert",
+      sourceIp: (firstEvidence?.ipAddress as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
+/** AWS Security Hub */
+async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const region    = (c.extraConfig?.aws_region ?? "us-east-1");
+  const accessKey = (c.extraConfig?.aws_access_key_id ?? "");
+  const secretKey = (c.extraConfig?.aws_secret_access_key ?? "");
+  const cur       = cursor(c);
+
+  const host   = `securityhub.${region}.amazonaws.com`;
+  const path   = "/findings";
+  const body   = JSON.stringify({
+    Filters: {
+      CreatedAt: [{ DateRange: { Value: 1, Unit: "DAYS" } }],
+    },
+    SortCriteria: [{ Field: "CreatedAt", SortOrder: "asc" }],
+    MaxResults: 100,
+  });
+
+  const sigHeaders = signAwsRequest({
+    method:          "POST",
+    host,
+    path,
+    body,
+    service:         "securityhub",
+    region,
+    accessKeyId:     accessKey,
+    secretAccessKey: secretKey,
+  });
+
+  const res = await fetch(`https://${host}${path}`, {
+    method:  "POST",
+    headers: sigHeaders,
+    body,
+    signal:  AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`AWS Security Hub request failed: ${res.status}`);
+  const data = await res.json() as { Findings?: Record<string, unknown>[] };
+  const findings = data.Findings ?? [];
+  if (findings.length === 0) return { events: [], cursor: cur };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = findings.map((finding: Record<string, unknown>) => {
+    const created = (finding.CreatedAt as string | undefined) ?? new Date().toISOString();
+    if (created > newCursor) newCursor = created;
+    const sev = (finding.Severity as Record<string, unknown> | undefined) ?? {};
+    const label = (sev.Label as string | undefined) ?? "";
+    const level = label === "CRITICAL" || label === "HIGH" ? "error" : "warn";
+    const resources = (finding.Resources as Record<string, unknown>[] | undefined) ?? [];
+    const firstResource = resources[0] as Record<string, unknown> | undefined;
+    const details = (firstResource?.Details as Record<string, unknown> | undefined) ?? {};
+    const ec2 = (details.AwsEc2Instance as Record<string, unknown> | undefined) ?? {};
+    const ips = (ec2.IpV4Addresses as string[] | undefined) ?? [];
+    return toNormalizedLog(c.tenantId, {
+      source:   "aws_securityhub",
+      category: "Network",
+      level,
+      message:  (finding.Title as string | undefined) ?? "AWS Security Hub finding",
+      sourceIp: ips[0] ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
+/** Okta System Log */
+async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl = c.baseUrl ?? "https://your-domain.okta.com";
+  const cur = cursor(c);
+
+  const url =
+    `${baseUrl}/api/v1/logs?since=${encodeURIComponent(cur)}&limit=100&sortOrder=ASCENDING`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `SSWS ${c.apiToken ?? ""}` },
+    signal:  AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`Okta request failed: ${res.status}`);
+  const events = await res.json() as Record<string, unknown>[];
+  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: cur };
+
+  let newCursor = cur;
+  const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
+    const published = (event.published as string | undefined) ?? new Date().toISOString();
+    if (published > newCursor) newCursor = published;
+    const severity = (event.severity as string | undefined) ?? "INFO";
+    const level = severity === "ERROR" ? "error" : severity === "WARN" ? "warn" : "info";
+    const actor = (event.actor as Record<string, unknown> | undefined) ?? {};
+    return toNormalizedLog(c.tenantId, {
+      source:   "okta",
+      category: mapOktaEventType((event.eventType as string | undefined) ?? ""),
+      level,
+      message:  (event.displayMessage as string | undefined) ?? "Okta event",
+      user:     (actor.alternateId as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events: normalizedEvents, cursor: newCursor };
+}
+
+/** GitHub Audit Log */
+async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl = c.baseUrl ?? "https://api.github.com";
+  const org = c.extraConfig?.org ?? "";
+  const cur = cursor(c);
+
+  const url =
+    `${baseUrl}/orgs/${encodeURIComponent(org)}/audit-log?phrase=created%3A%3E${encodeURIComponent(cur)}&order=asc&per_page=100`;
+
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${c.apiToken ?? ""}`,
+      Accept:        "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`GitHub Audit Log request failed: ${res.status}`);
+  const events = await res.json() as Record<string, unknown>[];
+  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: cur };
+
+  let newCursor = cur;
+  const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
+    // GitHub audit log timestamps are epoch ms
+    const ts = event["@timestamp"] as number | undefined;
+    const created = ts ? new Date(ts).toISOString() : new Date().toISOString();
+    if (created > newCursor) newCursor = created;
+    return toNormalizedLog(c.tenantId, {
+      source:   "github_audit",
+      category: "Authentication",
+      level:    "info",
+      message:  (event.action as string | undefined) ?? "GitHub audit event",
+      user:     (event.actor as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events: normalizedEvents, cursor: newCursor };
+}
+
+/** Cloudflare Firewall / Security Events */
+async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const zoneId = c.extraConfig?.zone_id ?? "";
+  const cur = cursor(c);
+
+  const body = JSON.stringify({
+    startTime: new Date(Date.now() - 60 * 60 * 1000).toISOString(), // last 1h
+    limit:     100,
+  });
+
+  const res = await fetch(
+    `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/logs/received`,
+    {
+      method:  "POST",
+      headers: {
+        Authorization:  `Bearer ${c.apiToken ?? ""}`,
+        "Content-Type": "application/json",
+      },
+      body,
+      signal: AbortSignal.timeout(10000),
+    }
+  );
+  if (!res.ok) throw new Error(`Cloudflare request failed: ${res.status}`);
+
+  // Cloudflare logs/received returns NDJSON
+  const text = await res.text();
+  const lines = text.trim().split("\n").filter(Boolean);
+  if (lines.length === 0) return { events: [], cursor: cur };
+
+  let newCursor = cur;
+  const normalizedEvents: BatchLogEntry[] = lines.map((line) => {
+    let event: Record<string, unknown>;
+    try { event = JSON.parse(line); } catch { event = {}; }
+    const ts = (event.EdgeStartTimestamp as string | undefined) ?? (event.Datetime as string | undefined) ?? new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const action = ((event.FirewallMatchesActions as string[] | undefined)?.[0] ?? (event.Action as string | undefined) ?? "allow").toLowerCase();
+    const method  = (event.ClientRequestHTTPMethodName as string | undefined) ?? "";
+    const path    = (event.ClientRequestPath as string | undefined) ?? "";
+    return toNormalizedLog(c.tenantId, {
+      source:   "cloudflare",
+      category: "Network",
+      level:    action === "block" ? "warn" : "info",
+      message:  `${action} ${method} ${path}`.trim(),
+      sourceIp: (event.ClientIP as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events: normalizedEvents, cursor: newCursor };
+}
+
+// ── Platform dispatcher ────────────────────────────────────────────────────────
+
+export async function runCollectorPoll(
+  c: EdrCollector
+): Promise<{ eventsIngested: number; cursor: string }> {
+  let result: { events: BatchLogEntry[]; cursor: string };
+
+  switch (c.platform) {
+    case "crowdstrike":    result = await pollCrowdstrike(c);    break;
+    case "sentinelone":    result = await pollSentinelOne(c);    break;
+    case "ms_defender":    result = await pollMsDefender(c);     break;
+    case "aws_securityhub":result = await pollAwsSecurityHub(c); break;
+    case "okta":           result = await pollOkta(c);           break;
+    case "github_audit":   result = await pollGithubAudit(c);    break;
+    case "cloudflare":     result = await pollCloudflare(c);     break;
+    default: {
+      const _exhaustive: never = c.platform;
+      throw new Error(`Unknown EDR platform: ${String(_exhaustive)}`);
+    }
+  }
+
+  const { accepted } = batchLogWriter.enqueueMany(result.events);
+
+  await updateCursorAndStats(c.id, {
+    lastPolledAt:     new Date(),
+    lastEventCursor:  result.cursor,
+    eventsCollected:  accepted,
+    lastError:        null,
+  });
+
+  return { eventsIngested: accepted, cursor: result.cursor };
+}
+
+/** Test authentication connectivity for a collector — returns latency in ms */
+export async function testCollectorConnectivity(
+  c: EdrCollector
+): Promise<{ success: boolean; platform: EdrPlatform; message: string; latencyMs: number }> {
+  const t0 = Date.now();
+  try {
+    // Run a minimal check per platform — enough to validate credentials
+    switch (c.platform) {
+      case "crowdstrike": {
+        const form = new URLSearchParams({
+          client_id:     c.clientId ?? "",
+          client_secret: c.clientSecret ?? "",
+        });
+        const res = await fetch(`${c.baseUrl ?? "https://api.crowdstrike.com"}/oauth2/token`, {
+          method:  "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body:    form.toString(),
+          signal:  AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "sentinelone": {
+        const res = await fetch(`${c.baseUrl ?? "https://usea1.sentinelone.net"}/api/v2.1/system/status`, {
+          headers: { Authorization: `ApiToken ${c.apiToken ?? ""}` },
+          signal:  AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "ms_defender": {
+        const form = new URLSearchParams({
+          grant_type:    "client_credentials",
+          client_id:     c.clientId ?? "",
+          client_secret: c.clientSecret ?? "",
+          scope:         "https://api.securitycenter.microsoft.com/.default",
+        });
+        const res = await fetch(
+          `https://login.microsoftonline.com/${c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
+          {
+            method:  "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body:    form.toString(),
+            signal:  AbortSignal.timeout(10000),
+          }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "aws_securityhub": {
+        // Test with a minimal findings request
+        const region    = c.extraConfig?.aws_region ?? "us-east-1";
+        const host      = `securityhub.${region}.amazonaws.com`;
+        const path      = "/findings";
+        const body      = JSON.stringify({ MaxResults: 1 });
+        const sigHeaders = signAwsRequest({
+          method: "POST", host, path, body, service: "securityhub", region,
+          accessKeyId:     c.extraConfig?.aws_access_key_id ?? "",
+          secretAccessKey: c.extraConfig?.aws_secret_access_key ?? "",
+        });
+        const res = await fetch(`https://${host}${path}`, {
+          method: "POST", headers: sigHeaders, body, signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "okta": {
+        const res = await fetch(`${c.baseUrl ?? "https://your-domain.okta.com"}/api/v1/users/me`, {
+          headers: { Authorization: `SSWS ${c.apiToken ?? ""}` },
+          signal:  AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "github_audit": {
+        const org = c.extraConfig?.org ?? "";
+        const res = await fetch(
+          `${c.baseUrl ?? "https://api.github.com"}/orgs/${encodeURIComponent(org)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${c.apiToken ?? ""}`,
+              Accept:        "application/vnd.github+json",
+            },
+            signal: AbortSignal.timeout(10000),
+          }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "cloudflare": {
+        const zoneId = c.extraConfig?.zone_id ?? "";
+        const res = await fetch(
+          `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}`,
+          {
+            headers: { Authorization: `Bearer ${c.apiToken ?? ""}` },
+            signal:  AbortSignal.timeout(10000),
+          }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      default: {
+        const _ex: never = c.platform;
+        throw new Error(`Unknown platform: ${String(_ex)}`);
+      }
+    }
+    return {
+      success:   true,
+      platform:  c.platform,
+      message:   "Connection successful",
+      latencyMs: Date.now() - t0,
+    };
+  } catch (err: any) {
+    return {
+      success:   false,
+      platform:  c.platform,
+      message:   err instanceof Error ? err.message : String(err),
+      latencyMs: Date.now() - t0,
+    };
+  }
+}
+
+// ── Scheduler ─────────────────────────────────────────────────────────────────
+
+/** Map of collector id → setInterval handle */
+const _timers = new Map<string, NodeJS.Timeout>();
+let _running = false;
+
+function scheduleCollector(c: EdrCollector): void {
+  if (_timers.has(c.id)) return; // already scheduled
+
+  const intervalMs = Math.max(60_000, (c.pollInterval ?? 120) * 1000);
+
+  const timer = setInterval(async () => {
+    try {
+      // Re-load to pick up cursor + credential changes
+      const fresh = await loadCollectorById(c.id);
+      if (!fresh || !fresh.enabled) {
+        unscheduleCollector(c.id);
+        return;
+      }
+      await runCollectorPoll(fresh);
+      log.info(`[EDR] Polled ${fresh.platform}/${fresh.name}`, { tenantId: fresh.tenantId });
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn(`[EDR] Poll error ${c.platform}/${c.name}`, { error: msg });
+      updateLastError(c.id, msg).catch(() => {});
+    }
+  }, intervalMs);
+
+  if (timer.unref) timer.unref();
+  _timers.set(c.id, timer);
+}
+
+function unscheduleCollector(id: string): void {
+  const t = _timers.get(id);
+  if (t) { clearInterval(t); _timers.delete(id); }
+}
+
+export function startEdrCollectors(): void {
+  if (_running) return;
+  _running = true;
+
+  ensureSchema().then(async () => {
+    try {
+      const collectors = await loadEnabledCollectors();
+      for (const c of collectors) scheduleCollector(c);
+      log.info(`[EDR] Started ${collectors.length} collector(s)`);
+    } catch (err: any) {
+      log.warn("[EDR] Failed to load collectors on startup", { error: err?.message });
+    }
+  }).catch((err: any) => {
+    log.warn("[EDR] Schema setup failed", { error: err?.message });
+  });
+}
+
+export function stopEdrCollectors(): void {
+  _running = false;
+  for (const id of Array.from(_timers.keys())) unscheduleCollector(id);
+  log.info("[EDR] All collectors stopped");
+}

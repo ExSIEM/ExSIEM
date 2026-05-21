@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
 import { useParams, useLocation } from "wouter";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
   CardContent,
@@ -134,6 +134,18 @@ interface AIReport {
   confidence?: number;
   report?: string;
   [key: string]: unknown;
+}
+
+interface NarrativeNote {
+  id: string;
+  offenseId: string;
+  title: string;
+  content: string;
+  noteType: string;
+  priority: string;
+  tags: string[] | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ─── Kill Chain ───────────────────────────────────────────────────────────────
@@ -645,6 +657,211 @@ function ThreatBreakdownPie({ artifacts }: { artifacts: OffenseArtifact[] }) {
         <p className="text-xs text-gray-400">Artifacts</p>
       </div>
     </div>
+  );
+}
+
+// ─── AI Incident Narrative Card ───────────────────────────────────────────────
+
+function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
+  const queryClient = useQueryClient();
+
+  const { data: narrativeNote, isLoading: narrativeLoading } = useQuery<NarrativeNote | null>({
+    queryKey: [`/api/offenses/${offenseId}/narrative`],
+    queryFn: () => apiJson<NarrativeNote>(`/api/offenses/${offenseId}/narrative`).catch(() => null),
+    staleTime: 30_000,
+  });
+
+  const generateNarrative = useMutation({
+    mutationFn: () => apiJson(`/api/offenses/${offenseId}/narrative`, "POST"),
+    onSuccess: () => {
+      // Poll after 3s — narrative generation is async
+      setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/narrative`] });
+      }, 3000);
+    },
+  });
+
+  const [expanded, setExpanded] = useState(true);
+
+  if (narrativeLoading) {
+    return (
+      <Card className="bg-gray-900 border-purple-800/40 shadow-lg shadow-purple-900/10">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+            <Brain className="h-4 w-4 text-purple-400" />
+            AI Incident Narrative
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Skeleton className="h-4 w-full bg-gray-800" />
+          <Skeleton className="h-4 w-3/4 bg-gray-800" />
+          <Skeleton className="h-4 w-1/2 bg-gray-800" />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!narrativeNote) {
+    return (
+      <Card className="bg-gray-900 border-purple-800/40 shadow-lg shadow-purple-900/10">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+            <Brain className="h-4 w-4 text-purple-400" />
+            AI Incident Narrative
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="py-4">
+          {generateNarrative.isPending ? (
+            <div className="text-center py-4">
+              <div className="relative mx-auto w-10 h-10 mb-3">
+                <Loader2 className="h-10 w-10 animate-spin text-purple-500" />
+                <Brain className="h-4 w-4 absolute inset-0 m-auto text-purple-300" />
+              </div>
+              <p className="text-sm text-purple-300 animate-pulse">Queued — narrative generating in background…</p>
+              <p className="text-xs text-gray-500 mt-1">This page will update in ~30 seconds</p>
+            </div>
+          ) : (
+            <div className="text-center py-4">
+              <Brain className="h-10 w-10 mx-auto mb-3 text-purple-500 opacity-50" />
+              <p className="text-sm text-gray-400 mb-3">
+                No narrative yet. Generate a structured AI analysis of this offense.
+              </p>
+              <Button
+                onClick={() => generateNarrative.mutate()}
+                className="bg-purple-700 hover:bg-purple-600 text-white"
+                size="sm"
+              >
+                <Brain className="h-4 w-4 mr-2" />
+                Generate AI Narrative
+              </Button>
+              {generateNarrative.isError && (
+                <p className="text-xs text-red-400 mt-2">
+                  {generateNarrative.error instanceof Error ? generateNarrative.error.message : "Failed to queue generation"}
+                </p>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  // Narrative exists — render it
+  const lines = narrativeNote.content.split("\n");
+
+  return (
+    <Card className="bg-gray-900 border-purple-700/50 shadow-lg shadow-purple-900/20">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <Brain className="h-4 w-4 text-purple-400" />
+          AI Incident Narrative
+          <Badge className="ml-2 bg-purple-900/60 text-purple-300 border-purple-700 text-xs border">
+            Auto-generated
+          </Badge>
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => generateNarrative.mutate()}
+              disabled={generateNarrative.isPending}
+              className="text-gray-500 hover:text-gray-300 text-xs h-6 px-2"
+              title="Regenerate narrative"
+            >
+              {generateNarrative.isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              <span className="ml-1">Regenerate</span>
+            </Button>
+            <button
+              onClick={() => setExpanded(!expanded)}
+              className="text-gray-500 hover:text-gray-300"
+            >
+              {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+          </div>
+        </CardTitle>
+        <p className="text-xs text-gray-500 mt-1">
+          Generated {new Date(narrativeNote.createdAt).toLocaleString()}
+        </p>
+      </CardHeader>
+      {expanded && (
+        <CardContent className="px-4 pb-4">
+          <div className="prose prose-sm prose-invert max-w-none space-y-0">
+            {lines.map((line, idx) => {
+              if (line.startsWith("## ")) {
+                return null; // Skip the top-level heading (already shown in card title)
+              }
+              if (line.startsWith("### ")) {
+                return (
+                  <p key={idx} className="text-xs font-semibold text-purple-300 uppercase tracking-wide mt-4 mb-1">
+                    {line.replace(/^### /, "")}
+                  </p>
+                );
+              }
+              if (line.startsWith("- 🔴")) {
+                return (
+                  <div key={idx} className="flex items-start gap-2 ml-2 mb-1">
+                    <span className="text-red-400 text-xs font-bold shrink-0 mt-0.5">IMMEDIATE</span>
+                    <p className="text-xs text-gray-300">{line.replace(/^- 🔴 IMMEDIATE: /, "")}</p>
+                  </div>
+                );
+              }
+              if (line.startsWith("- 🟠")) {
+                return (
+                  <div key={idx} className="flex items-start gap-2 ml-2 mb-1">
+                    <span className="text-orange-400 text-xs font-bold shrink-0 mt-0.5">URGENT</span>
+                    <p className="text-xs text-gray-300">{line.replace(/^- 🟠 URGENT: /, "")}</p>
+                  </div>
+                );
+              }
+              if (line.startsWith("- 🟡")) {
+                return (
+                  <div key={idx} className="flex items-start gap-2 ml-2 mb-1">
+                    <span className="text-yellow-400 text-xs font-bold shrink-0 mt-0.5">STANDARD</span>
+                    <p className="text-xs text-gray-300">{line.replace(/^- 🟡 STANDARD: /, "")}</p>
+                  </div>
+                );
+              }
+              if (line.startsWith("- **")) {
+                // Timeline entry: - **HH:MM** — event
+                return (
+                  <p key={idx} className="text-xs text-gray-300 ml-2 mb-1"
+                    dangerouslySetInnerHTML={{
+                      __html: line.replace(/^- /, "").replace(/\*\*([^*]+)\*\*/g, "<strong class='text-gray-200'>$1</strong>"),
+                    }}
+                  />
+                );
+              }
+              if (line.startsWith("- ")) {
+                return (
+                  <p key={idx} className="text-xs text-gray-300 ml-2 mb-1">
+                    {line.replace(/^- /, "")}
+                  </p>
+                );
+              }
+              if (line === "---") {
+                return <Separator key={idx} className="my-3 bg-gray-800" />;
+              }
+              if (line.startsWith("*Generated")) {
+                return (
+                  <p key={idx} className="text-xs text-gray-600 italic">{line.replace(/\*/g, "")}</p>
+                );
+              }
+              if (line.trim() === "") {
+                return <div key={idx} className="h-1" />;
+              }
+              return (
+                <p key={idx} className="text-sm text-gray-300 leading-relaxed">
+                  {line}
+                </p>
+              );
+            })}
+          </div>
+        </CardContent>
+      )}
+    </Card>
   );
 }
 
@@ -1483,6 +1700,11 @@ export default function OffenseDetail() {
       <div className="max-w-screen-2xl mx-auto px-4 py-5 space-y-4">
         {/* ── Kill Chain Strip ─────────────────────────────────────────────── */}
         <KillChainStrip offense={offense} />
+
+        {/* ── AI Incident Narrative (high/critical only) ────────────────────── */}
+        {(offense.severity === "critical" || offense.severity === "high") && (
+          <AIIncidentNarrativeCard offenseId={id!} />
+        )}
 
         {/* ── MISP Tags ────────────────────────────────────────────────────── */}
         {offense.mispTags && offense.mispTags.length > 0 && (

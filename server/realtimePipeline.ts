@@ -33,6 +33,7 @@ import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping } fro
 import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
+import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 
 const plog = createChildLogger("pipeline");
 
@@ -700,6 +701,11 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
     } catch (err: any) {
       plog.warn("WebSocket offense broadcast failed", { error: err instanceof Error ? err.message : String(err) });
     }
+
+    // Enqueue AI narrative generation for high/critical offenses
+    if (offense.severity === "critical" || offense.severity === "high") {
+      enqueueNarrativeGeneration(offense.id, tenantId);
+    }
   } catch (err: any) {
     plog.error(" createOffenseFromAlert error:", err instanceof Error ? err.message : String(err));
   }
@@ -840,7 +846,12 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
             category: threat.category || "other",
             lastUpdated: new Date(),
           } as any);
-          if (aiOffense) pipelineStats.offensesCreated++;
+          if (aiOffense) {
+            pipelineStats.offensesCreated++;
+            if (aiOffense.severity === "critical" || aiOffense.severity === "high") {
+              enqueueNarrativeGeneration(aiOffense.id, tenantId);
+            }
+          }
         }
       }
 
