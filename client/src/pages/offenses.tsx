@@ -50,6 +50,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { IpReputationBadge } from "@/components/IpReputationBadge";
 
 interface Offense {
   id: string;
@@ -250,13 +251,16 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
                   <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">{event.description}</p>
                 )}
                 {event.sourceIp && (
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setPivotEntity({ type: "ip", value: event.sourceIp }); }}
-                    className="text-[10px] font-mono text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                    data-testid={`pivot-${event.sourceIp}`}
-                  >
-                    {event.sourceIp}
-                  </button>
+                  <div className="flex items-center gap-1 mt-0.5" onClick={(e) => e.stopPropagation()}>
+                    <IpReputationBadge ip={event.sourceIp} />
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setPivotEntity({ type: "ip", value: event.sourceIp }); }}
+                      className="text-[10px] font-mono text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      data-testid={`pivot-${event.sourceIp}`}
+                    >
+                      pivot
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

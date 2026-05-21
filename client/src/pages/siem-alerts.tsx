@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson } from "@/lib/queryClient";
+import { IpReputationBadge } from "@/components/IpReputationBadge";
 import { 
   AlertTriangle, 
   Bell,
@@ -484,9 +485,12 @@ export default function SIEMAlerts() {
                       {expandedAlertId === alert.id && (
                         <div className="mt-4 pl-5 border-l-2 border-gray-200 dark:border-gray-700">
                           <div className="grid grid-cols-2 gap-4 text-sm">
-                            <div>
+                            <div className="flex items-center gap-2">
                               <span className="text-gray-500">Source IP:</span>
-                              <span className="ml-2 font-mono">{alert.sourceIp || 'N/A'}</span>
+                              {alert.sourceIp
+                                ? <IpReputationBadge ip={alert.sourceIp} />
+                                : <span className="ml-2 font-mono text-muted-foreground">N/A</span>
+                              }
                             </div>
                             <div>
                               <span className="text-gray-500">Destination IP:</span>
@@ -565,7 +569,13 @@ export default function SIEMAlerts() {
               <p className="text-gray-600 dark:text-gray-400">{selectedAlert.description}</p>
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div><span className="text-gray-500">Source:</span> {selectedAlert.source}</div>
-                <div><span className="text-gray-500">Source IP:</span> {selectedAlert.sourceIp || 'N/A'}</div>
+                <div className="flex items-center gap-2">
+                  <span className="text-gray-500">Source IP:</span>
+                  {selectedAlert.sourceIp
+                    ? <IpReputationBadge ip={selectedAlert.sourceIp} />
+                    : <span className="ml-1 text-muted-foreground">N/A</span>
+                  }
+                </div>
                 <div><span className="text-gray-500">Destination IP:</span> {selectedAlert.destinationIp || 'N/A'}</div>
                 <div><span className="text-gray-500">Rule:</span> {selectedAlert.ruleName || 'N/A'}</div>
                 <div><span className="text-gray-500">MITRE ATT&CK:</span> {selectedAlert.mitreAttackId || 'N/A'}</div>

@@ -1,0 +1,285 @@
+/**
+ * Multi-source IP reputation scoring
+ * Aggregates data from multiple threat intel sources and internal DB
+ */
+
+import { db } from './db';
+import { sql, eq, and } from 'drizzle-orm';
+import { iocEntries, securityLogs, alerts } from '@shared/schema';
+import { createChildLogger } from './logger';
+
+const log = createChildLogger('ip-reputation');
+
+export interface IpReputationScore {
+  ip: string;
+  overallScore: number;      // 0-100, higher = more malicious
+  classification: 'clean' | 'suspicious' | 'malicious' | 'unknown';
+  sources: IpReputationSource[];
+  geolocation: GeoData | null;
+  iocMatches: IocMatch[];
+  internalActivity: InternalActivity;
+  lastUpdated: string;
+}
+
+export interface IpReputationSource {
+  name: string;
+  score: number;      // 0-100
+  categories: string[];
+  confidence: number; // 0-1
+  rawData?: unknown;
+}
+
+export interface GeoData {
+  country: string;
+  countryCode: string;
+  region?: string;
+  city?: string;
+  isp?: string;
+  org?: string;
+  lat?: number;
+  lon?: number;
+  timezone?: string;
+}
+
+export interface IocMatch {
+  id: string;
+  type: string;
+  severity: string;
+  description: string;
+  tags: string[];
+}
+
+export interface InternalActivity {
+  firstSeen: string | null;
+  lastSeen: string | null;
+  totalEvents: number;
+  alertCount: number;
+  topCategories: string[];
+  offenseCount: number;
+}
+
+// IP ranges for known malicious/suspicious networks (partial list — high-confidence)
+const KNOWN_BAD_RANGES = [
+  // Tor exit nodes indicator patterns
+  // These are examples — real implementation would use a feed
+  '185.220.',  // Known Tor/VPN ranges
+  '45.142.',   // Known spammer/attacker ranges
+];
+
+const GEO_HIGH_RISK_COUNTRIES = new Set(['KP', 'IR', 'RU', 'CN', 'SY', 'CU']); // Simplified — for scoring only
+
+// Cache: avoid re-fetching GeoIP for same IP within 1 hour
+const geoCache = new Map<string, { data: GeoData | null; ts: number }>();
+const GEO_CACHE_TTL_MS = 3_600_000;
+
+async function fetchGeoIp(ip: string): Promise<GeoData | null> {
+  const cached = geoCache.get(ip);
+  if (cached && Date.now() - cached.ts < GEO_CACHE_TTL_MS) return cached.data;
+
+  try {
+    const resp = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,countryCode,regionName,city,isp,org,lat,lon,timezone`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!resp.ok) { geoCache.set(ip, { data: null, ts: Date.now() }); return null; }
+    const d = await resp.json() as Record<string, unknown>;
+    if (d['status'] !== 'success') { geoCache.set(ip, { data: null, ts: Date.now() }); return null; }
+    const geo: GeoData = {
+      country: d['country'] as string,
+      countryCode: d['countryCode'] as string,
+      region: d['regionName'] as string | undefined,
+      city: d['city'] as string | undefined,
+      isp: d['isp'] as string | undefined,
+      org: d['org'] as string | undefined,
+      lat: d['lat'] as number | undefined,
+      lon: d['lon'] as number | undefined,
+      timezone: d['timezone'] as string | undefined,
+    };
+    geoCache.set(ip, { data: geo, ts: Date.now() });
+    return geo;
+  } catch {
+    geoCache.set(ip, { data: null, ts: Date.now() });
+    return null;
+  }
+}
+
+function isPrivateIp(ip: string): boolean {
+  return ip.startsWith('10.') || ip.startsWith('192.168.') ||
+    ip.startsWith('172.16.') || ip.startsWith('172.17.') ||
+    ip.startsWith('172.18.') || ip.startsWith('172.19.') ||
+    ip.startsWith('172.20.') || ip.startsWith('172.21.') ||
+    ip.startsWith('172.22.') || ip.startsWith('172.23.') ||
+    ip.startsWith('172.24.') || ip.startsWith('172.25.') ||
+    ip.startsWith('172.26.') || ip.startsWith('172.27.') ||
+    ip.startsWith('172.28.') || ip.startsWith('172.29.') ||
+    ip.startsWith('172.30.') || ip.startsWith('172.31.') ||
+    ip === '127.0.0.1' || ip === '::1' || ip.startsWith('fe80:');
+}
+
+export async function getIpReputation(ip: string, tenantId: string): Promise<IpReputationScore> {
+  const sources: IpReputationSource[] = [];
+  let totalScore = 0;
+  let totalWeight = 0;
+
+  // 1. Check internal IOC database
+  const iocMatches: IocMatch[] = [];
+  try {
+    const iocs = await db.select({
+      id: iocEntries.id,
+      type: iocEntries.type,
+      threatLevel: iocEntries.threatLevel,
+      description: iocEntries.description,
+      tags: iocEntries.tags,
+    }).from(iocEntries)
+      .where(and(
+        eq(iocEntries.tenantId, tenantId),
+        eq(iocEntries.value, ip),
+        eq(iocEntries.isActive, true),
+      ))
+      .limit(5);
+
+    for (const ioc of iocs) {
+      iocMatches.push({
+        id: ioc.id,
+        type: ioc.type,
+        severity: ioc.threatLevel ?? 'medium',
+        description: ioc.description ?? '',
+        tags: (ioc.tags as string[]) ?? [],
+      });
+    }
+
+    if (iocMatches.length > 0) {
+      const maxSev = iocMatches.some(i => i.severity === 'critical') ? 90 :
+                     iocMatches.some(i => i.severity === 'high') ? 75 :
+                     iocMatches.some(i => i.severity === 'medium') ? 55 : 35;
+      sources.push({ name: 'ExSIEM IOC Database', score: maxSev, categories: iocMatches.map(i => i.type), confidence: 1.0 });
+      totalScore += maxSev * 3; // High weight for internal IOC hits
+      totalWeight += 3;
+    }
+  } catch (err) {
+    log.warn('IOC lookup failed', { ip, err });
+  }
+
+  // 2. Pattern-based heuristic scoring
+  if (!isPrivateIp(ip)) {
+    let heuristicScore = 0;
+    const heuristicCategories: string[] = [];
+
+    if (KNOWN_BAD_RANGES.some(r => ip.startsWith(r))) {
+      heuristicScore += 40;
+      heuristicCategories.push('suspicious-range');
+    }
+
+    // Geo risk scoring
+    const geo = await fetchGeoIp(ip);
+    if (geo && GEO_HIGH_RISK_COUNTRIES.has(geo.countryCode)) {
+      heuristicScore += 15;
+      heuristicCategories.push('high-risk-country');
+    }
+
+    if (heuristicScore > 0) {
+      sources.push({ name: 'Heuristic Analysis', score: heuristicScore, categories: heuristicCategories, confidence: 0.5 });
+      totalScore += heuristicScore * 1;
+      totalWeight += 1;
+    }
+  }
+
+  // 3. Internal activity scoring
+  let internalActivity: InternalActivity = {
+    firstSeen: null, lastSeen: null, totalEvents: 0,
+    alertCount: 0, topCategories: [], offenseCount: 0,
+  };
+
+  try {
+    const since30d = new Date(Date.now() - 30 * 86_400_000);
+
+    const logStats = await db.execute(sql`
+      SELECT
+        COUNT(*) as total,
+        MIN(timestamp) as first_seen,
+        MAX(timestamp) as last_seen,
+        MODE() WITHIN GROUP (ORDER BY category) as top_category
+      FROM security_logs
+      WHERE tenant_id = ${tenantId}
+        AND source_ip = ${ip}
+        AND timestamp >= ${since30d}
+    `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
+
+    const alertStats = await db.execute(sql`
+      SELECT COUNT(*) as n FROM alerts
+      WHERE tenant_id = ${tenantId}
+        AND metadata->>'sourceIp' = ${ip}
+        AND created_at >= ${since30d}
+    `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
+
+    const offenseStats = await db.execute(sql`
+      SELECT COUNT(*) as n FROM offenses
+      WHERE tenant_id = ${tenantId}
+        AND (source_ip = ${ip} OR raw_data->>'sourceIp' = ${ip})
+        AND created_at >= ${since30d}
+    `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
+
+    if (logStats) {
+      internalActivity = {
+        firstSeen: logStats.first_seen ? new Date(logStats.first_seen as string).toISOString() : null,
+        lastSeen: logStats.last_seen ? new Date(logStats.last_seen as string).toISOString() : null,
+        totalEvents: Number(logStats.total ?? 0),
+        alertCount: Number(alertStats?.n ?? 0),
+        topCategories: logStats.top_category ? [logStats.top_category as string] : [],
+        offenseCount: Number(offenseStats?.n ?? 0),
+      };
+
+      // Score based on internal alerts
+      if (internalActivity.alertCount > 0) {
+        const alertScore = Math.min(70, internalActivity.alertCount * 10);
+        sources.push({ name: 'Internal Alert History', score: alertScore, categories: ['alert-history'], confidence: 0.9 });
+        totalScore += alertScore * 2;
+        totalWeight += 2;
+      }
+      if (internalActivity.offenseCount > 0) {
+        const offenseScore = Math.min(85, internalActivity.offenseCount * 20);
+        sources.push({ name: 'Internal Offense History', score: offenseScore, categories: ['offense-history'], confidence: 1.0 });
+        totalScore += offenseScore * 3;
+        totalWeight += 3;
+      }
+    }
+  } catch (err) {
+    log.warn('Internal activity lookup failed', { ip, err });
+  }
+
+  // Compute overall score
+  const overallScore = totalWeight > 0 ? Math.round(totalScore / totalWeight) : 0;
+  const classification: IpReputationScore['classification'] =
+    isPrivateIp(ip) ? 'clean' :
+    overallScore >= 70 ? 'malicious' :
+    overallScore >= 40 ? 'suspicious' :
+    iocMatches.length === 0 && sources.length === 0 ? 'unknown' : 'clean';
+
+  return {
+    ip,
+    overallScore,
+    classification,
+    sources,
+    geolocation: await fetchGeoIp(ip).catch(() => null),
+    iocMatches,
+    internalActivity,
+    lastUpdated: new Date().toISOString(),
+  };
+}
+
+// Batch reputation for multiple IPs (used by alert enrichment)
+export async function batchIpReputation(
+  ips: string[],
+  tenantId: string
+): Promise<Map<string, IpReputationScore>> {
+  const uniqueIps = [...new Set(ips)].filter(Boolean).slice(0, 50);
+  const results = new Map<string, IpReputationScore>();
+
+  await Promise.allSettled(
+    uniqueIps.map(async ip => {
+      const score = await getIpReputation(ip, tenantId);
+      results.set(ip, score);
+    })
+  );
+
+  return results;
+}
