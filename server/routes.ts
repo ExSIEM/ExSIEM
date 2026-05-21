@@ -27,6 +27,7 @@ import { OriService } from "./oriService";
 import { AiCacheService } from "./aiCacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { claudeService } from './claudeService';
+import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
@@ -955,6 +956,8 @@ async function createAutomaticOffense(insight: any, tenant: Tenant, uploadedFile
         severity: offense.severity,
         alertId: offense.id,
       }).catch(() => {});
+      // Enqueue AI narrative generation for high/critical offenses
+      enqueueNarrativeGeneration(offense.id, tenant.id);
     }
 
     return offense;
@@ -4574,6 +4577,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           severity: offense.severity,
           alertId: offense.id,
         }).catch(() => {});
+        // Enqueue AI narrative generation for high/critical offenses
+        enqueueNarrativeGeneration(offense.id, (req as any).tenantId);
       }
 
       auditLog(SecurityEvents.OFFENSE_CREATED, { offenseId: offense.id, title: offense.title }, req);
@@ -4594,6 +4599,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error("Error fetching offense:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch offense" });
+    }
+  });
+
+  // ── AI Incident Narrative ───────────────────────────────────────────────────
+
+  // POST /api/offenses/:id/narrative — trigger or regenerate AI narrative
+  app.post("/api/offenses/:id/narrative", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId: string = (req as any).tenantId;
+      enqueueNarrativeGeneration(id, tenantId);
+      res.json({ queued: true, offenseId: id });
+    } catch (error: any) {
+      routeLog.error("Error queueing narrative generation:", { error: error?.message });
+      res.status(500).json({ message: "Failed to queue narrative generation" });
+    }
+  });
+
+  // GET /api/offenses/:id/narrative — get existing AI narrative note
+  app.get("/api/offenses/:id/narrative", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId: string = (req as any).tenantId;
+      const { offenseNotes: offenseNotesTable } = await import("@shared/schema");
+      const [note] = await db
+        .select()
+        .from(offenseNotesTable)
+        .where(
+          and(
+            eq(offenseNotesTable.offenseId, id),
+            eq(offenseNotesTable.tenantId, tenantId),
+            sql`'ai-narrative' = ANY(${offenseNotesTable.tags})`
+          )
+        )
+        .orderBy(desc(offenseNotesTable.createdAt))
+        .limit(1);
+      if (!note) return res.status(404).json({ message: "No narrative generated yet" });
+      res.json(note);
+    } catch (error: any) {
+      routeLog.error("Error fetching narrative:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch narrative" });
     }
   });
 
@@ -10780,6 +10826,154 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ enabled: false });
     }
   });
+
+  // ── EDR / Cloud Pull Integrations ──────────────────────────────────────────
+  {
+    const {
+      loadAllCollectors,
+      loadCollectorById,
+      createCollector,
+      updateCollector,
+      deleteCollector,
+      testCollectorConnectivity,
+      runCollectorPoll,
+    } = await import("./edrCollectors");
+
+    // GET /api/edr-collectors — list all collectors for tenant
+    app.get("/api/edr-collectors", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const collectors = await loadAllCollectors(tenantId);
+        // Redact sensitive credentials before sending to client
+        const redacted = collectors.map((c: any) => ({
+          ...c,
+          clientSecret: c.clientSecret ? "***" : null,
+          apiToken:     c.apiToken     ? "***" : null,
+        }));
+        res.json(redacted);
+      } catch (err: any) {
+        res.status(500).json({ message: err?.message ?? "Failed to list EDR collectors" });
+      }
+    });
+
+    // POST /api/edr-collectors — create collector
+    app.post("/api/edr-collectors", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const body = req.body as Record<string, unknown>;
+        const collector = await createCollector({
+          tenantId,
+          name:         String(body.name ?? ""),
+          platform:     body.platform as any,
+          baseUrl:      (body.baseUrl as string | null) ?? null,
+          clientId:     (body.clientId as string | null) ?? null,
+          clientSecret: (body.clientSecret as string | null) ?? null,
+          apiToken:     (body.apiToken as string | null) ?? null,
+          extraConfig:  (body.extraConfig as Record<string, string>) ?? {},
+          enabled:      body.enabled !== false,
+          pollInterval: Number(body.pollInterval ?? 120),
+        });
+        res.status(201).json(collector);
+      } catch (err: any) {
+        res.status(400).json({ message: err?.message ?? "Failed to create EDR collector" });
+      }
+    });
+
+    // PUT /api/edr-collectors/:id — update collector
+    app.put("/api/edr-collectors/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const existing = await loadCollectorById(req.params.id);
+        if (!existing || existing.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Collector not found" });
+        }
+        const body = req.body as Record<string, unknown>;
+        const updated = await updateCollector(req.params.id, {
+          name:         body.name !== undefined ? String(body.name) : undefined,
+          platform:     body.platform as any,
+          baseUrl:      body.baseUrl !== undefined ? (body.baseUrl as string | null) : undefined,
+          clientId:     body.clientId !== undefined ? (body.clientId as string | null) : undefined,
+          clientSecret: body.clientSecret !== undefined ? (body.clientSecret as string | null) : undefined,
+          apiToken:     body.apiToken !== undefined ? (body.apiToken as string | null) : undefined,
+          extraConfig:  body.extraConfig !== undefined ? (body.extraConfig as Record<string, string>) : undefined,
+          enabled:      body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+          pollInterval: body.pollInterval !== undefined ? Number(body.pollInterval) : undefined,
+        });
+        if (!updated) return res.status(404).json({ message: "Collector not found after update" });
+        res.json(updated);
+      } catch (err: any) {
+        res.status(400).json({ message: err?.message ?? "Failed to update EDR collector" });
+      }
+    });
+
+    // DELETE /api/edr-collectors/:id — delete collector
+    app.delete("/api/edr-collectors/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const existing = await loadCollectorById(req.params.id);
+        if (!existing || existing.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Collector not found" });
+        }
+        await deleteCollector(req.params.id);
+        res.json({ message: "Deleted" });
+      } catch (err: any) {
+        res.status(500).json({ message: err?.message ?? "Failed to delete EDR collector" });
+      }
+    });
+
+    // POST /api/edr-collectors/:id/test — test connectivity
+    app.post("/api/edr-collectors/:id/test", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const collector = await loadCollectorById(req.params.id);
+        if (!collector || collector.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Collector not found" });
+        }
+        const result = await testCollectorConnectivity(collector);
+        res.json(result);
+      } catch (err: any) {
+        res.status(500).json({ message: err?.message ?? "Test failed" });
+      }
+    });
+
+    // POST /api/edr-collectors/:id/poll — trigger immediate poll
+    app.post("/api/edr-collectors/:id/poll", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const collector = await loadCollectorById(req.params.id);
+        if (!collector || collector.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Collector not found" });
+        }
+        const result = await runCollectorPoll(collector);
+        res.json({ eventsIngested: result.eventsIngested, cursor: result.cursor });
+      } catch (err: any) {
+        res.status(500).json({ message: err?.message ?? "Poll failed" });
+      }
+    });
+
+    // GET /api/edr-collectors/:id/stats — events collected, last poll, last error
+    app.get("/api/edr-collectors/:id/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const collector = await loadCollectorById(req.params.id);
+        if (!collector || collector.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Collector not found" });
+        }
+        res.json({
+          id:              collector.id,
+          name:            collector.name,
+          platform:        collector.platform,
+          enabled:         collector.enabled,
+          eventsCollected: collector.eventsCollected,
+          lastPolledAt:    collector.lastPolledAt,
+          lastEventCursor: collector.lastEventCursor,
+          lastError:       collector.lastError,
+        });
+      } catch (err: any) {
+        res.status(500).json({ message: err?.message ?? "Failed to get stats" });
+      }
+    });
+  }
 
   const httpServer = createServer(app);
   return httpServer;

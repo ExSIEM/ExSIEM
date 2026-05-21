@@ -74,6 +74,7 @@ import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
 import { initReportScheduler } from "./reportScheduler";
 import { setupTimescaleDB } from "./timescaledbSetup";
 import { clickhouse } from "./clickhouseClient";
+import { startEdrCollectors, stopEdrCollectors } from "./edrCollectors";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -366,6 +367,11 @@ async function startServer(): Promise<void> {
       startBreachLikelihoodScheduler();
     }
 
+    // Start EDR / cloud pull integrations (scheduled pollers, worker 1 only)
+    if (wid === 0 || wid === 1) {
+      startEdrCollectors();
+    }
+
     // Start ingest-mode heartbeat + log forwarding (only runs when EXSIEM_MODE=ingest)
     startHeartbeatCycle();
 
@@ -414,6 +420,7 @@ async function startServer(): Promise<void> {
       stopThreatIntelHub();
       stopSourceHealthMonitor();
       stopSavedSearchScheduler();
+      stopEdrCollectors();
       aiResourceManager.stop();
 
       // Flush and stop log writer last (it needs DB connection)
