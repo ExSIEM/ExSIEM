@@ -85,7 +85,7 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
               No Policy
             </Badge>
           )}
-          {expanded ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
+          {expanded ? <ChevronUp className="h-4 w-4 text-gray-500 dark:text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-500 dark:text-gray-400" />}
         </div>
       </div>
 
@@ -695,7 +695,7 @@ export default function TenantsPage() {
         {tenants?.length === 0 && (
           <Card className="text-center py-12">
             <CardContent>
-              <Building2 className="h-12 w-12 mx-auto text-gray-400 mb-4" />
+              <Building2 className="h-12 w-12 mx-auto text-gray-500 dark:text-gray-400 mb-4" />
               <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
                 No tenants configured
               </h3>

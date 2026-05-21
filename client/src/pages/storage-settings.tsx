@@ -772,7 +772,7 @@ export default function StorageSettingsPage() {
                           <div className="flex items-center justify-between">
                             <div>
                               <Label className="text-gray-900 dark:text-white">Primary Bucket</Label>
-                              <p className="text-sm text-gray-400">Make this the default bucket for this role</p>
+                              <p className="text-sm text-gray-500 dark:text-gray-400">Make this the default bucket for this role</p>
                             </div>
                             <Switch
                               checked={bucketForm.isPrimary}
@@ -783,7 +783,7 @@ export default function StorageSettingsPage() {
                           <div className="flex items-center justify-between">
                             <div>
                               <Label className="text-gray-900 dark:text-white">Enable Encryption</Label>
-                              <p className="text-sm text-gray-400">Encrypt data stored in this bucket</p>
+                              <p className="text-sm text-gray-500 dark:text-gray-400">Encrypt data stored in this bucket</p>
                             </div>
                             <Switch
                               checked={bucketForm.encryptionEnabled}
@@ -794,7 +794,7 @@ export default function StorageSettingsPage() {
                           <div className="flex items-center justify-between">
                             <div>
                               <Label className="text-gray-900 dark:text-white">Enable Compression</Label>
-                              <p className="text-sm text-gray-400">Compress data before storage</p>
+                              <p className="text-sm text-gray-500 dark:text-gray-400">Compress data before storage</p>
                             </div>
                             <Switch
                               checked={bucketForm.compressionEnabled}

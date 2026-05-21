@@ -267,7 +267,7 @@ export default function ApiKeys() {
                                   </Badge>
                                 ))
                               ) : (
-                                <span className="text-gray-400 text-sm">None</span>
+                                <span className="text-gray-500 dark:text-gray-400 text-sm">None</span>
                               )}
                             </div>
                           </TableCell>

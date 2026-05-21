@@ -413,7 +413,7 @@ export default function SupplyChainPage() {
                   </div>
                   <Shield
                     className={`h-9 w-9 ${
-                      hasCritical ? "text-red-500 animate-pulse" : "text-gray-400"
+                      hasCritical ? "text-red-500 animate-pulse" : "text-gray-500 dark:text-gray-400"
                     }`}
                   />
                 </div>

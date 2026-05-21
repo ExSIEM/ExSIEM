@@ -681,13 +681,13 @@ export default function DeceptionPage() {
                                     onCheckedChange={() => handleToggleActive(hp)}
                                     disabled={updateTrapMutation.isPending}
                                   />
-                                  <span className={`text-xs ${hp.isActive ? "text-green-600" : "text-gray-400"}`}>
+                                  <span className={`text-xs ${hp.isActive ? "text-green-600" : "text-gray-500 dark:text-gray-400"}`}>
                                     {hp.isActive ? "Active" : "Off"}
                                   </span>
                                 </div>
                               </td>
                               <td className="py-2 pr-4">
-                                <span className={`font-bold ${(hp.triggerCount || 0) > 0 ? "text-red-600" : "text-gray-400"}`}>
+                                <span className={`font-bold ${(hp.triggerCount || 0) > 0 ? "text-red-600" : "text-gray-500 dark:text-gray-400"}`}>
                                   {hp.triggerCount || 0}
                                 </span>
                               </td>
@@ -961,7 +961,7 @@ export default function DeceptionPage() {
                               </Badge>
                             </td>
                             <td className="py-2 pr-4">
-                              <span className={`font-bold ${(token.triggerCount || 0) > 0 ? "text-red-600" : "text-gray-400"}`}>
+                              <span className={`font-bold ${(token.triggerCount || 0) > 0 ? "text-red-600" : "text-gray-500 dark:text-gray-400"}`}>
                                 {token.triggerCount || 0}
                               </span>
                             </td>

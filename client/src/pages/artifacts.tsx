@@ -413,7 +413,7 @@ export default function ArtifactsPage() {
             <div className="space-y-4">
               {filteredArtifacts.length === 0 ? (
                 <div className="text-center py-12">
-                  <Target className="mx-auto h-12 w-12 text-gray-400 mb-4" />
+                  <Target className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
                   <p className="text-lg font-medium text-muted-foreground">No artifacts found</p>
                   <p className="text-sm text-muted-foreground">
                     {searchQuery || filterType !== "all" || filterMalicious !== "all" 
@@ -564,7 +564,7 @@ export default function ArtifactsPage() {
                 <div className="space-y-4">
                   {filteredClosedOffenses.length === 0 ? (
                     <div className="text-center py-12">
-                      <Archive className="mx-auto h-12 w-12 text-gray-400 mb-4" />
+                      <Archive className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
                       <p className="text-lg font-medium text-muted-foreground">No closed offenses found</p>
                       <p className="text-sm text-muted-foreground">
                         Resolved, closed, and false positive offenses will appear here for AI learning

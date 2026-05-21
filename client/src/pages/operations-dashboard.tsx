@@ -247,7 +247,7 @@ export default function OperationsDashboard() {
                     </div>
                     <AlertTriangle className="h-6 w-6 text-orange-500" />
                   </div>
-                  <p className="text-xs text-gray-400 mt-2">Click to view all alerts</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to view all alerts</p>
                 </CardContent>
               </Card>
             </Link>
@@ -261,7 +261,7 @@ export default function OperationsDashboard() {
                     </div>
                     <Target className="h-6 w-6 text-purple-500" />
                   </div>
-                  <p className="text-xs text-gray-400 mt-2">Click to manage rules</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage rules</p>
                 </CardContent>
               </Card>
             </Link>
@@ -275,7 +275,7 @@ export default function OperationsDashboard() {
                     </div>
                     <Server className="h-6 w-6 text-blue-500" />
                   </div>
-                  <p className="text-xs text-gray-400 mt-2">Click to manage sources</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage sources</p>
                 </CardContent>
               </Card>
             </Link>
