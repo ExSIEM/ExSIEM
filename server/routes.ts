@@ -10439,7 +10439,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         db.execute(sql`SELECT COUNT(*) FILTER (WHERE status = 'open') as open_count, COUNT(*) FILTER (WHERE severity = 'critical') as critical_count, COUNT(*) as total_count FROM offenses WHERE tenant_id = ${tenantId} AND created_at >= ${since}`),
         db.execute(sql`SELECT COUNT(*) as log_count FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since}`),
         db.execute(sql`SELECT category, COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} GROUP BY category ORDER BY cnt DESC LIMIT 5`),
-        db.execute(sql`SELECT rule_name, COUNT(*) as cnt FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since} AND rule_name IS NOT NULL GROUP BY rule_name ORDER BY cnt DESC LIMIT 5`),
+        db.execute(sql`SELECT title as rule_name, COUNT(*) as cnt FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since} GROUP BY title ORDER BY cnt DESC LIMIT 5`),
       ]);
       const aRow = (alertStats.rows[0] as any) ?? {};
       const oRow = (offenseStats.rows[0] as any) ?? {};
