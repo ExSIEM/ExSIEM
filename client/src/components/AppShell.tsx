@@ -239,9 +239,9 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 
   const score = (systemStatus?.threatScore ?? 0) * 10;
   const threat =
-    score > 70 ? { dot: "bg-red-500",   text: "text-red-400",   label: "HIGH RISK" }
-    : score > 40 ? { dot: "bg-amber-500", text: "text-amber-400", label: "ELEVATED" }
-    : { dot: "bg-green-500", text: "text-green-400", label: "NOMINAL" };
+    score > 70 ? { dot: "bg-red-500",   text: "text-red-700 dark:text-red-400",   label: "HIGH RISK" }
+    : score > 40 ? { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-400", label: "ELEVATED" }
+    : { dot: "bg-green-500", text: "text-green-700 dark:text-green-400", label: "NOMINAL" };
 
   const initials = (() => {
     const u = user as { firstName?: string; lastName?: string; email?: string } | undefined;
@@ -323,8 +323,8 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           <a
             className={cn(
               "h-7 w-7 rounded-full shrink-0",
-              "bg-sky-500/20 border border-sky-500/30",
-              "text-sky-400 text-[10px] font-bold",
+              "bg-sky-500/20 dark:bg-sky-500/20 border border-sky-500/30",
+              "text-sky-700 dark:text-sky-400 text-[10px] font-bold",
               "flex items-center justify-center cursor-pointer",
             )}
             title={`${(user as { email?: string } | undefined)?.email ?? "Profile"} · ${roleLabel}`}
