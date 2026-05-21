@@ -1,0 +1,169 @@
+import { db } from './db';
+import { sql } from 'drizzle-orm';
+import { createChildLogger } from './logger';
+
+const log = createChildLogger('network-baseline');
+
+export interface NetworkBaseline {
+  entityId: string;  // IP address or subnet CIDR
+  entityType: 'ip' | 'subnet';
+  tenantId: string;
+  avgDailyEvents: number;
+  stdDevDailyEvents: number;
+  topDestinationPorts: number[];
+  topProtocols: string[];
+  typicalActiveHours: number[];  // hours of day (0-23) typically active
+  topCategories: string[];
+  firstSeen: string;
+  lastUpdated: string;
+  sampleDays: number;
+}
+
+export interface NetworkAnomaly {
+  entityId: string;
+  anomalyType: 'volume_spike' | 'new_port' | 'off_hours' | 'new_destination' | 'protocol_change';
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  description: string;
+  observedValue: number | string;
+  expectedValue: number | string;
+  timestamp: string;
+}
+
+// Compute baseline for a specific IP from the last 30 days of logs
+export async function computeIpBaseline(ip: string, tenantId: string): Promise<NetworkBaseline | null> {
+  try {
+    const since30d = new Date(Date.now() - 30 * 86_400_000);
+
+    // Daily event counts
+    const dailyStats = await db.execute(sql`
+      SELECT
+        DATE(timestamp) as day,
+        COUNT(*) as events,
+        ARRAY_AGG(DISTINCT category) as categories,
+        EXTRACT(HOUR FROM timestamp) as hour
+      FROM security_logs
+      WHERE tenant_id = ${tenantId}
+        AND source_ip = ${ip}
+        AND timestamp >= ${since30d}
+      GROUP BY DATE(timestamp), EXTRACT(HOUR FROM timestamp)
+    `).then((r: any) => r.rows ?? r).catch(() => []);
+
+    if (!dailyStats || dailyStats.length === 0) return null;
+
+    // Group by day for avg/stddev
+    const byDay = new Map<string, number>();
+    const hoursActive = new Set<number>();
+    const categories = new Set<string>();
+
+    for (const row of dailyStats as any[]) {
+      const day = String(row.day).slice(0, 10);
+      byDay.set(day, (byDay.get(day) || 0) + Number(row.events || 0));
+      hoursActive.add(Number(row.hour));
+      if (Array.isArray(row.categories)) {
+        for (const c of row.categories) if (c) categories.add(c);
+      }
+    }
+
+    const dailyCounts = [...byDay.values()];
+    const avg = dailyCounts.reduce((a, b) => a + b, 0) / Math.max(dailyCounts.length, 1);
+    const variance = dailyCounts.reduce((acc, v) => acc + Math.pow(v - avg, 2), 0) / Math.max(dailyCounts.length, 1);
+    const stdDev = Math.sqrt(variance);
+
+    return {
+      entityId: ip,
+      entityType: 'ip',
+      tenantId,
+      avgDailyEvents: Math.round(avg),
+      stdDevDailyEvents: Math.round(stdDev),
+      topDestinationPorts: [],
+      topProtocols: [],
+      typicalActiveHours: [...hoursActive].sort((a, b) => a - b),
+      topCategories: [...categories].slice(0, 5),
+      firstSeen: dailyStats[dailyStats.length - 1] ? String((dailyStats[dailyStats.length - 1] as any).day).slice(0, 10) : new Date().toISOString().slice(0, 10),
+      lastUpdated: new Date().toISOString(),
+      sampleDays: byDay.size,
+    };
+  } catch (err: any) {
+    log.error('Failed to compute baseline', { ip, error: err.message });
+    return null;
+  }
+}
+
+// Detect anomalies for an IP vs its baseline
+export async function detectNetworkAnomalies(ip: string, tenantId: string, baseline: NetworkBaseline): Promise<NetworkAnomaly[]> {
+  const anomalies: NetworkAnomaly[] = [];
+
+  try {
+    const since1h = new Date(Date.now() - 3_600_000);
+    const recentLogs = await db.execute(sql`
+      SELECT COUNT(*) as events, EXTRACT(HOUR FROM NOW()) as current_hour
+      FROM security_logs
+      WHERE tenant_id = ${tenantId}
+        AND source_ip = ${ip}
+        AND timestamp >= ${since1h}
+    `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
+
+    if (!recentLogs) return anomalies;
+
+    const recentEvents = Number(recentLogs.events ?? 0);
+    const currentHour = Number(recentLogs.current_hour ?? 0);
+
+    // Volume spike detection: current hourly rate extrapolated to daily vs baseline
+    const projectedDaily = recentEvents * 24;
+    const threshold = baseline.avgDailyEvents + (3 * baseline.stdDevDailyEvents);
+
+    if (projectedDaily > threshold && baseline.avgDailyEvents > 0) {
+      const ratio = projectedDaily / baseline.avgDailyEvents;
+      anomalies.push({
+        entityId: ip,
+        anomalyType: 'volume_spike',
+        severity: ratio > 10 ? 'critical' : ratio > 5 ? 'high' : ratio > 2 ? 'medium' : 'low',
+        description: `Traffic volume spike: ${recentEvents} events in last hour (projected ${projectedDaily}/day vs baseline ${baseline.avgDailyEvents}/day)`,
+        observedValue: projectedDaily,
+        expectedValue: baseline.avgDailyEvents,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    // Off-hours activity detection
+    if (!baseline.typicalActiveHours.includes(currentHour) && baseline.typicalActiveHours.length > 6 && recentEvents > 10) {
+      anomalies.push({
+        entityId: ip,
+        anomalyType: 'off_hours',
+        severity: 'medium',
+        description: `Activity detected at unusual hour ${currentHour}:00 (typical hours: ${baseline.typicalActiveHours.slice(0, 5).join(',')}...)`,
+        observedValue: currentHour,
+        expectedValue: `hours ${baseline.typicalActiveHours[0]}-${baseline.typicalActiveHours[baseline.typicalActiveHours.length - 1]}`,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  } catch {}
+
+  return anomalies;
+}
+
+// Get top active IPs for a tenant (for baseline overview)
+export async function getTopActiveIps(tenantId: string, limit = 20): Promise<Array<{ ip: string; events: number; lastSeen: string }>> {
+  try {
+    const since7d = new Date(Date.now() - 7 * 86_400_000);
+    const rows = await db.execute(sql`
+      SELECT source_ip as ip, COUNT(*) as events, MAX(timestamp) as last_seen
+      FROM security_logs
+      WHERE tenant_id = ${tenantId}
+        AND source_ip IS NOT NULL
+        AND source_ip != ''
+        AND timestamp >= ${since7d}
+      GROUP BY source_ip
+      ORDER BY COUNT(*) DESC
+      LIMIT ${limit}
+    `).then((r: any) => r.rows ?? r).catch(() => []);
+
+    return (rows as any[]).map(r => ({
+      ip: String(r.ip),
+      events: Number(r.events),
+      lastSeen: r.last_seen ? new Date(r.last_seen).toISOString() : new Date().toISOString(),
+    }));
+  } catch {
+    return [];
+  }
+}

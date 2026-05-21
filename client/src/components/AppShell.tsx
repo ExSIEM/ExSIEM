@@ -9,7 +9,7 @@ import {
   Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
-  FileCode2, Filter, Key, ClipboardCheck, CalendarClock,
+  FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -48,6 +48,7 @@ const NAV_SECTIONS: NavSection[] = [
     label: "OPERATIONS",
     items: [
       { icon: LayoutDashboard, label: "Dashboard",          href: "/dashboard" },
+      { icon: PanelTop,        label: "Custom Dashboards",  href: "/custom-dashboards" },
       { icon: Shield,          label: "Security Offenses",  href: "/offenses", badge: "critical" },
       { icon: Radio,           label: "SOC Command Center", href: "/soc-command-center" },
       { icon: Bell,            label: "SIEM Alerts",        href: "/siem-alerts" },
@@ -87,8 +88,9 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { icon: Database, label: "Log Sources",  href: "/log-sources" },
       { icon: Radio,    label: "Live Logs",    href: "/live-logs" },
-      { icon: Network,  label: "Network Flow", href: "/network-flow" },
-      { icon: Server,   label: "Assets",       href: "/assets" },
+      { icon: Network,   label: "Network Flow",     href: "/network-flow" },
+      { icon: Activity,  label: "Network Baseline", href: "/network-baseline" },
+      { icon: Server,    label: "Assets",           href: "/assets" },
     ],
   },
   {
