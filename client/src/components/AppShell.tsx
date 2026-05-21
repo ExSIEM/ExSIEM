@@ -9,7 +9,7 @@ import {
   Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
-  FileCode2, Filter, Key, ClipboardCheck,
+  FileCode2, Filter, Key, ClipboardCheck, CalendarClock,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -89,6 +89,13 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Radio,    label: "Live Logs",    href: "/live-logs" },
       { icon: Network,  label: "Network Flow", href: "/network-flow" },
       { icon: Server,   label: "Assets",       href: "/assets" },
+    ],
+  },
+  {
+    label: "REPORTING",
+    items: [
+      { icon: CalendarClock, label: "Scheduled Reports", href: "/scheduled-reports", minRole: "analyst" as const },
+      { icon: ClipboardCheck, label: "Compliance",       href: "/compliance",        minRole: "analyst" as const },
     ],
   },
   {
