@@ -38,6 +38,7 @@ import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
+import { scheduleAssetRiskScoring } from "./assetRiskEngine";
 import { registerCaseRoutes } from "./caseRoutes";
 import { registerNetflowRoutes } from "./netflowRoutes";
 import { startNetflowCollector } from "./netflowCollector";
@@ -327,6 +328,9 @@ async function startServer(): Promise<void> {
 
       // Auto-discover assets from ingested log IPs every 5 minutes
       startAssetDiscovery(5 * 60 * 1000);
+
+      // Score asset risk (criticality × alert activity × exposure) every 15 minutes
+      scheduleAssetRiskScoring();
 
       // Start attack chain predictor (5-minute cycle — groups alerts into kill chains, predicts next moves)
       startAttackChainAnalyzer();

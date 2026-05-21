@@ -57,6 +57,7 @@ import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { startAssetDiscovery } from './assetDiscovery';
+import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
@@ -4524,6 +4525,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
     } catch (error: any) {
       res.status(500).json({ error: "Failed to trigger asset discovery" });
+    }
+  });
+
+  // Asset risk score endpoints
+  app.get('/api/assets/risk-summary', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rows = await db.execute(sql`
+        SELECT asset_id, risk_score, risk_category, breakdown, calculated_at
+        FROM asset_risk_scores
+        WHERE tenant_id = ${tenantId}
+        ORDER BY risk_score DESC
+        LIMIT 10
+      `);
+      res.json(rows.rows);
+    } catch (error: any) {
+      routeLog.error("Error fetching asset risk summary:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch asset risk summary" });
+    }
+  });
+
+  app.get('/api/assets/:id/risk-score', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const assetId = req.params.id;
+      const result = await calcAssetRiskScore(assetId, tenantId);
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error("Error calculating asset risk score:", { error: error?.message });
+      res.status(500).json({ message: error?.message ?? "Failed to calculate asset risk score" });
     }
   });
 

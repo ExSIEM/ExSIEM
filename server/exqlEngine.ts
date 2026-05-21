@@ -285,10 +285,15 @@ const _parseCache = new Map<string, ParsedQuery>();
 
 function parseExQL(rawQuery: string): ParsedQuery {
   const cached = _parseCache.get(rawQuery);
-  if (cached) return cached;
+  if (cached) {
+    // LRU: move to end by delete+re-insert
+    _parseCache.delete(rawQuery);
+    _parseCache.set(rawQuery, cached);
+    return cached;
+  }
   const result = _parseExQLRaw(rawQuery);
   if (_parseCache.size >= _PARSE_CACHE_MAX) {
-    _parseCache.delete(_parseCache.keys().next().value!);
+    _parseCache.delete(_parseCache.keys().next().value!);  // evict LRU (oldest = first in Map)
   }
   _parseCache.set(rawQuery, result);
   return result;
