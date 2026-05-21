@@ -21,6 +21,7 @@ const Tenants             = lazy(() => import("@/pages/tenants"));
 const AiModels            = lazy(() => import("@/pages/ai-models"));
 const AiTaskAssignments   = lazy(() => import("@/pages/ai-task-assignments"));
 const LogSearch           = lazy(() => import("@/pages/log-search"));
+const LiveLogs            = lazy(() => import("@/pages/live-logs"));
 const ExQLExplorer        = lazy(() => import("@/pages/exql-explorer"));
 const ThreatIntelHub      = lazy(() => import("@/pages/threat-intel"));
 const SavedSearchesPage   = lazy(() => import("@/pages/saved-searches"));
@@ -194,6 +195,7 @@ function Router() {
       <Route path="/observability" component={Observability} />
       <Route path="/security-dashboard" component={SecurityDashboard} />
       <Route path="/log-search" component={LogSearch} />
+      <Route path="/live-logs" component={LiveLogs} />
       <Route path="/exql" component={ExQLExplorer} />
       <Route path="/exql-explorer" component={ExQLExplorer} />
       <Route path="/saved-searches" component={SavedSearchesPage} />

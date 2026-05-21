@@ -1,0 +1,962 @@
+/**
+ * ExSIEM Cloud Security Detection Rules v1.0.0
+ *
+ * 50+ cloud-specific detection rules for AWS CloudTrail, Azure AD, and GCP Audit Logs.
+ * Each rule follows the correlationRules schema and is keyed by sigmaId for idempotent seeding.
+ */
+
+import { randomUUID } from "crypto";
+import { db } from "./db";
+import { correlationRules } from "@shared/schema";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("cloud-detection-rules");
+
+// ── Type definitions ─────────────────────────────────────────────────────────
+
+interface CloudRule {
+  name: string;
+  description: string;
+  outputCategory: string;
+  outputSeverity: "critical" | "high" | "medium" | "low";
+  conditions: Array<{ field: string; operator: string; value: string }>;
+  ruleLogic: {
+    type: string;
+    source: "aws" | "azure" | "gcp";
+    sigmaId: string;
+    threshold?: number;
+    groupBy?: string;
+  };
+  ruleType: "threshold" | "pattern_match" | "sequence" | "aggregation";
+  timeWindowMinutes: number;
+  mitreTactics: string[];
+  mitreTechniqueIds: string[];
+  alertTitle: string;
+}
+
+// ── AWS Rules (25) ───────────────────────────────────────────────────────────
+
+const AWS_RULES: CloudRule[] = [
+  // 1. AWS Root Account Used
+  {
+    name: "AWS Root Account Used",
+    description: "Detects use of the AWS root account for any API action — a critical security violation",
+    outputCategory: "Authentication",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "Root" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-001", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078.004"],
+    alertTitle: "AWS Root Account Activity Detected",
+  },
+  // 2. AWS IAM User Created
+  {
+    name: "AWS IAM User Created",
+    description: "Detects creation of a new IAM user which may indicate unauthorized account setup",
+    outputCategory: "Identity",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "CreateUser" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-002", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1136.003"],
+    alertTitle: "AWS IAM User Created",
+  },
+  // 3. AWS IAM Policy Attached
+  {
+    name: "AWS IAM Policy Attached",
+    description: "Detects attachment of IAM policies which may grant elevated privileges",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "AttachUserPolicy" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-003", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098.003"],
+    alertTitle: "AWS IAM Policy Attached",
+  },
+  // 4. AWS Security Group Modified
+  {
+    name: "AWS Security Group Modified",
+    description: "Detects modifications to EC2 security group rules which may expose services",
+    outputCategory: "Network",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "AuthorizeSecurityGroupIngress" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-004", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.007"],
+    alertTitle: "AWS Security Group Rule Modified",
+  },
+  // 5. AWS S3 Bucket Made Public
+  {
+    name: "AWS S3 Bucket Made Public",
+    description: "Detects S3 bucket ACL or policy changes that make the bucket publicly accessible",
+    outputCategory: "Data Exposure",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "PutBucketAcl" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-005", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1530"],
+    alertTitle: "AWS S3 Bucket Made Public",
+  },
+  // 6. AWS CloudTrail Logging Disabled
+  {
+    name: "AWS CloudTrail Logging Disabled",
+    description: "Detects disabling of CloudTrail logging — a critical defense evasion technique",
+    outputCategory: "Defense Evasion",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "StopLogging" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-006", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.008"],
+    alertTitle: "AWS CloudTrail Logging Disabled",
+  },
+  // 7. AWS GuardDuty Finding Generated
+  {
+    name: "AWS GuardDuty Finding Generated",
+    description: "Detects when AWS GuardDuty generates a security finding",
+    outputCategory: "Threat Intelligence",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "GuardDuty" },
+      { field: "message", operator: "contains", value: "finding" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-007", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0043"],
+    mitreTechniqueIds: ["T1526"],
+    alertTitle: "AWS GuardDuty Finding Detected",
+  },
+  // 8. AWS Config Rule Compliance Changed
+  {
+    name: "AWS Config Rule Compliance Changed",
+    description: "Detects when an AWS Config rule compliance state changes to non-compliant",
+    outputCategory: "Configuration",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "ConfigRuleComplianceChange" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-008", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562"],
+    alertTitle: "AWS Config Rule Non-Compliance",
+  },
+  // 9. AWS EC2 Security Group Port 22 Opened
+  {
+    name: "AWS EC2 Security Group Port 22 Opened",
+    description: "Detects security group rules that open SSH port 22 to the internet (0.0.0.0/0)",
+    outputCategory: "Network",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "AuthorizeSecurityGroupIngress" },
+      { field: "message", operator: "contains", value: "22" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-009", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.007"],
+    alertTitle: "AWS SSH Port 22 Opened to Internet",
+  },
+  // 10. AWS KMS Key Deleted
+  {
+    name: "AWS KMS Key Deleted",
+    description: "Detects scheduled deletion of KMS keys which could cause permanent data loss",
+    outputCategory: "Data Protection",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "ScheduleKeyDeletion" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-010", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "AWS KMS Encryption Key Scheduled for Deletion",
+  },
+  // 11. AWS Lambda Function Created
+  {
+    name: "AWS Lambda Function Created",
+    description: "Detects creation of Lambda functions which may be used for persistence or execution",
+    outputCategory: "Execution",
+    outputSeverity: "low",
+    conditions: [
+      { field: "message", operator: "contains", value: "CreateFunction" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-011", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1059"],
+    alertTitle: "AWS Lambda Function Created",
+  },
+  // 12. AWS RDS Snapshot Made Public
+  {
+    name: "AWS RDS Snapshot Made Public",
+    description: "Detects RDS database snapshots made publicly accessible, exposing sensitive data",
+    outputCategory: "Data Exposure",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "ModifyDBSnapshotAttribute" },
+      { field: "message", operator: "contains", value: "restore" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-012", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1537"],
+    alertTitle: "AWS RDS Snapshot Made Public",
+  },
+  // 13. AWS VPC Flow Logs Disabled
+  {
+    name: "AWS VPC Flow Logs Disabled",
+    description: "Detects deletion or disabling of VPC Flow Logs, removing network visibility",
+    outputCategory: "Defense Evasion",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "DeleteFlowLogs" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-013", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.008"],
+    alertTitle: "AWS VPC Flow Logs Disabled",
+  },
+  // 14. AWS Failed Console Login
+  {
+    name: "AWS Failed Console Login",
+    description: "Detects failed AWS Management Console login attempts",
+    outputCategory: "Authentication",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "ConsoleLogin" },
+      { field: "message", operator: "contains", value: "Failed" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-014", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1110"],
+    alertTitle: "AWS Console Login Failure",
+  },
+  // 15. AWS Multiple Failed Console Logins
+  {
+    name: "AWS Multiple Failed Console Logins",
+    description: "Detects multiple failed AWS console login attempts indicating brute force",
+    outputCategory: "Brute Force",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "ConsoleLogin" },
+      { field: "message", operator: "contains", value: "Failed" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-015", threshold: 5, groupBy: "sourceIp" },
+    ruleType: "threshold",
+    timeWindowMinutes: 10,
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1110.001"],
+    alertTitle: "AWS Console Brute Force Detected",
+  },
+  // 16. AWS Access Key Created
+  {
+    name: "AWS Access Key Created",
+    description: "Detects creation of IAM access keys which may be used for programmatic access",
+    outputCategory: "Identity",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "CreateAccessKey" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-016", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1098.001"],
+    alertTitle: "AWS IAM Access Key Created",
+  },
+  // 17. AWS EC2 Instance Launched in New Region
+  {
+    name: "AWS EC2 Instance Launched in New Region",
+    description: "Detects EC2 instance launches in regions not typically used by the organization",
+    outputCategory: "Anomaly",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "RunInstances" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-017", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 10,
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1578.002"],
+    alertTitle: "AWS EC2 Instance Launched in Unusual Region",
+  },
+  // 18. AWS S3 Bucket Deletion
+  {
+    name: "AWS S3 Bucket Deletion",
+    description: "Detects deletion of S3 buckets which may indicate data destruction",
+    outputCategory: "Data Protection",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "DeleteBucket" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-018", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "AWS S3 Bucket Deleted",
+  },
+  // 19. AWS Unauthorized API Call
+  {
+    name: "AWS Unauthorized API Call",
+    description: "Detects AWS API calls that return AccessDenied or UnauthorizedOperation errors",
+    outputCategory: "Authentication",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "AccessDenied" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-019", threshold: 10, groupBy: "sourceIp" },
+    ruleType: "threshold",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1526"],
+    alertTitle: "AWS Unauthorized API Calls Detected",
+  },
+  // 20. AWS Console Login Without MFA
+  {
+    name: "AWS Console Login Without MFA",
+    description: "Detects successful AWS console logins where MFA was not used",
+    outputCategory: "Authentication",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "ConsoleLogin" },
+      { field: "message", operator: "contains", value: "MFAUsed" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-020", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078.004"],
+    alertTitle: "AWS Console Login Without MFA",
+  },
+  // 21. AWS Route53 Zone Created
+  {
+    name: "AWS Route53 Zone Created",
+    description: "Detects creation of Route53 hosted zones which may indicate DNS hijacking preparation",
+    outputCategory: "Network",
+    outputSeverity: "low",
+    conditions: [
+      { field: "message", operator: "contains", value: "CreateHostedZone" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-021", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1584.002"],
+    alertTitle: "AWS Route53 Hosted Zone Created",
+  },
+  // 22. AWS CloudFormation Stack Deleted
+  {
+    name: "AWS CloudFormation Stack Deleted",
+    description: "Detects deletion of CloudFormation stacks which may remove infrastructure or erase evidence",
+    outputCategory: "Configuration",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "DeleteStack" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-022", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "AWS CloudFormation Stack Deleted",
+  },
+  // 23. AWS IAM Role Assumed by External Account
+  {
+    name: "AWS IAM Role Assumed by External Account",
+    description: "Detects cross-account role assumption which may indicate external account access",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "AssumeRole" },
+      { field: "message", operator: "contains", value: "sts.amazonaws.com" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-023", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548"],
+    alertTitle: "AWS Cross-Account Role Assumption",
+  },
+  // 24. AWS Secrets Manager Secret Accessed
+  {
+    name: "AWS Secrets Manager Secret Accessed",
+    description: "Detects retrieval of secrets from AWS Secrets Manager which may indicate credential theft",
+    outputCategory: "Credential Access",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "GetSecretValue" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-024", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1555"],
+    alertTitle: "AWS Secrets Manager Secret Retrieved",
+  },
+  // 25. AWS ECS Cluster Deleted
+  {
+    name: "AWS ECS Cluster Deleted",
+    description: "Detects deletion of ECS clusters which may represent destructive impact activity",
+    outputCategory: "Impact",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "DeleteCluster" },
+      { field: "source", operator: "contains", value: "CloudTrail" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-025", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "AWS ECS Cluster Deleted",
+  },
+];
+
+// ── Azure Rules (15) ─────────────────────────────────────────────────────────
+
+const AZURE_RULES: CloudRule[] = [
+  // 26. Azure AD Privileged Role Assigned
+  {
+    name: "Azure AD Privileged Role Assigned",
+    description: "Detects assignment of privileged Azure AD roles such as Global Admin or Security Admin",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "Add member to role" },
+      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-001", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098.003"],
+    alertTitle: "Azure AD Privileged Role Assigned",
+  },
+  // 27. Azure AD MFA Disabled for User
+  {
+    name: "Azure AD MFA Disabled for User",
+    description: "Detects when MFA is disabled for an Azure AD user account, weakening authentication",
+    outputCategory: "Authentication",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "Disable StrongAuthentication" },
+      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-002", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1556"],
+    alertTitle: "Azure AD MFA Disabled",
+  },
+  // 28. Azure AD Suspicious Sign-In Detected
+  {
+    name: "Azure AD Suspicious Sign-In Detected",
+    description: "Detects Azure AD sign-in events flagged as risky by Microsoft's identity protection",
+    outputCategory: "Authentication",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "riskState" },
+      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-003", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078.004"],
+    alertTitle: "Azure AD Risky Sign-In Detected",
+  },
+  // 29. Azure AD User Account Created
+  {
+    name: "Azure AD User Account Created",
+    description: "Detects creation of new Azure AD user accounts",
+    outputCategory: "Identity",
+    outputSeverity: "low",
+    conditions: [
+      { field: "message", operator: "contains", value: "Add user" },
+      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-004", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1136.003"],
+    alertTitle: "Azure AD User Account Created",
+  },
+  // 30. Azure AD Global Admin Added
+  {
+    name: "Azure AD Global Admin Added",
+    description: "Detects addition of a user to the Global Administrator role in Azure AD",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "Global Administrator" },
+      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-005", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098.003"],
+    alertTitle: "Azure AD Global Administrator Added",
+  },
+  // 31. Azure Resource Group Deleted
+  {
+    name: "Azure Resource Group Deleted",
+    description: "Detects deletion of Azure resource groups which removes all contained resources",
+    outputCategory: "Impact",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "Delete ResourceGroup" },
+      { field: "source", operator: "contains", value: "AzureActivity" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-006", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "Azure Resource Group Deleted",
+  },
+  // 32. Azure Key Vault Key Deleted
+  {
+    name: "Azure Key Vault Key Deleted",
+    description: "Detects deletion of keys or secrets from Azure Key Vault",
+    outputCategory: "Data Protection",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "KeyDelete" },
+      { field: "source", operator: "contains", value: "AzureKeyVault" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-007", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "Azure Key Vault Key Deleted",
+  },
+  // 33. Azure Firewall Policy Modified
+  {
+    name: "Azure Firewall Policy Modified",
+    description: "Detects modifications to Azure Firewall policies which may expose resources",
+    outputCategory: "Network",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "firewallPolicies" },
+      { field: "source", operator: "contains", value: "AzureActivity" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-008", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.007"],
+    alertTitle: "Azure Firewall Policy Modified",
+  },
+  // 34. Azure Audit Log Cleared
+  {
+    name: "Azure Audit Log Cleared",
+    description: "Detects clearing or deletion of Azure audit logs, a defense evasion technique",
+    outputCategory: "Defense Evasion",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "Delete ActivityLog" },
+      { field: "source", operator: "contains", value: "AzureActivity" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-009", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1070"],
+    alertTitle: "Azure Audit Log Cleared",
+  },
+  // 35. Azure VM Disk Snapshot Exported
+  {
+    name: "Azure VM Disk Snapshot Exported",
+    description: "Detects export of Azure VM disk snapshots which may exfiltrate data",
+    outputCategory: "Data Exposure",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "snapshot" },
+      { field: "source", operator: "contains", value: "AzureActivity" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-010", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 10,
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1537"],
+    alertTitle: "Azure VM Disk Snapshot Exported",
+  },
+  // 36. Azure AD Password Reset for Admin
+  {
+    name: "Azure AD Password Reset for Admin",
+    description: "Detects password reset events targeting administrator accounts in Azure AD",
+    outputCategory: "Credential Access",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "Reset user password" },
+      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-011", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1098"],
+    alertTitle: "Azure AD Admin Password Reset",
+  },
+  // 37. Azure Storage Container Made Public
+  {
+    name: "Azure Storage Container Made Public",
+    description: "Detects Azure Blob storage containers changed to public access level",
+    outputCategory: "Data Exposure",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "SetContainerAcl" },
+      { field: "source", operator: "contains", value: "AzureStorage" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-012", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1530"],
+    alertTitle: "Azure Storage Container Made Public",
+  },
+  // 38. Azure Activity Log Alert Deleted
+  {
+    name: "Azure Activity Log Alert Deleted",
+    description: "Detects deletion of Azure Monitor activity log alerts, removing security monitoring",
+    outputCategory: "Defense Evasion",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "Delete ActivityLogAlert" },
+      { field: "source", operator: "contains", value: "AzureActivity" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-013", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562"],
+    alertTitle: "Azure Activity Log Alert Deleted",
+  },
+  // 39. Azure AD Sign-In from Unfamiliar Location
+  {
+    name: "Azure AD Sign-In from Unfamiliar Location",
+    description: "Detects Azure AD sign-ins from locations not previously seen for the user",
+    outputCategory: "Anomaly",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "unfamiliarFeatures" },
+      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-014", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078.004"],
+    alertTitle: "Azure AD Sign-In from Unfamiliar Location",
+  },
+  // 40. Azure Subscription Transfer
+  {
+    name: "Azure Subscription Transfer",
+    description: "Detects transfer of Azure subscription ownership, a critical privilege escalation",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "transferSubscription" },
+      { field: "source", operator: "contains", value: "AzureActivity" },
+    ],
+    ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-015", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548"],
+    alertTitle: "Azure Subscription Transfer Initiated",
+  },
+];
+
+// ── GCP Rules (10) ───────────────────────────────────────────────────────────
+
+const GCP_RULES: CloudRule[] = [
+  // 41. GCP IAM Service Account Key Created
+  {
+    name: "GCP IAM Service Account Key Created",
+    description: "Detects creation of GCP service account keys which enable programmatic access",
+    outputCategory: "Identity",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "CreateServiceAccountKey" },
+      { field: "source", operator: "contains", value: "GCPAudit" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-001", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1098.001"],
+    alertTitle: "GCP Service Account Key Created",
+  },
+  // 42. GCP Cloud Storage Bucket Made Public
+  {
+    name: "GCP Cloud Storage Bucket Made Public",
+    description: "Detects GCP Cloud Storage buckets made publicly accessible via allUsers binding",
+    outputCategory: "Data Exposure",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "storage.setIamPolicy" },
+      { field: "message", operator: "contains", value: "allUsers" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-002", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1530"],
+    alertTitle: "GCP Storage Bucket Made Public",
+  },
+  // 43. GCP Audit Log Disabled
+  {
+    name: "GCP Audit Log Disabled",
+    description: "Detects disabling of GCP audit logging, a critical defense evasion technique",
+    outputCategory: "Defense Evasion",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "SetIamPolicy" },
+      { field: "message", operator: "contains", value: "auditLogConfigs" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-003", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.008"],
+    alertTitle: "GCP Audit Logging Disabled",
+  },
+  // 44. GCP Organization Policy Modified
+  {
+    name: "GCP Organization Policy Modified",
+    description: "Detects modifications to GCP organization policies which may weaken security controls",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "SetOrgPolicy" },
+      { field: "source", operator: "contains", value: "GCPAudit" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-004", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548"],
+    alertTitle: "GCP Organization Policy Modified",
+  },
+  // 45. GCP Compute Firewall Rule Opened
+  {
+    name: "GCP Compute Firewall Rule Opened",
+    description: "Detects GCP Compute Engine firewall rules that allow broad ingress access",
+    outputCategory: "Network",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "compute.firewalls.insert" },
+      { field: "source", operator: "contains", value: "GCPAudit" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-005", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.007"],
+    alertTitle: "GCP Firewall Rule Opened",
+  },
+  // 46. GCP IAM Custom Role Created
+  {
+    name: "GCP IAM Custom Role Created",
+    description: "Detects creation of custom IAM roles in GCP which may grant unexpected permissions",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "medium",
+    conditions: [
+      { field: "message", operator: "contains", value: "iam.roles.create" },
+      { field: "source", operator: "contains", value: "GCPAudit" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-006", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098.003"],
+    alertTitle: "GCP Custom IAM Role Created",
+  },
+  // 47. GCP KMS CryptoKey Destroyed
+  {
+    name: "GCP KMS CryptoKey Destroyed",
+    description: "Detects destruction of GCP KMS crypto key versions causing permanent data loss",
+    outputCategory: "Data Protection",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "DestroyCryptoKeyVersion" },
+      { field: "source", operator: "contains", value: "GCPAudit" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-007", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "GCP KMS CryptoKey Version Destroyed",
+  },
+  // 48. GCP Project Deletion Initiated
+  {
+    name: "GCP Project Deletion Initiated",
+    description: "Detects initiation of GCP project deletion which removes all project resources",
+    outputCategory: "Impact",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "resourcemanager.projects.delete" },
+      { field: "source", operator: "contains", value: "GCPAudit" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-008", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1485"],
+    alertTitle: "GCP Project Deletion Initiated",
+  },
+  // 49. GCP Service Account Impersonation
+  {
+    name: "GCP Service Account Impersonation",
+    description: "Detects service account token creation for impersonation, a privilege escalation technique",
+    outputCategory: "Privilege Escalation",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "contains", value: "GenerateAccessToken" },
+      { field: "source", operator: "contains", value: "GCPAudit" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-009", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548"],
+    alertTitle: "GCP Service Account Impersonation",
+  },
+  // 50. GCP BigQuery Dataset Made Public
+  {
+    name: "GCP BigQuery Dataset Made Public",
+    description: "Detects GCP BigQuery datasets made publicly accessible, exposing potentially sensitive data",
+    outputCategory: "Data Exposure",
+    outputSeverity: "critical",
+    conditions: [
+      { field: "message", operator: "contains", value: "bigquery.datasets.setIamPolicy" },
+      { field: "message", operator: "contains", value: "allUsers" },
+    ],
+    ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-010", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1530"],
+    alertTitle: "GCP BigQuery Dataset Made Public",
+  },
+];
+
+// ── All cloud rules combined ────────────────────────────────────────────────
+
+const ALL_CLOUD_RULES: CloudRule[] = [...AWS_RULES, ...AZURE_RULES, ...GCP_RULES];
+
+// ── Seed function ────────────────────────────────────────────────────────────
+
+export async function seedCloudDetectionRules(
+  tenantId: string
+): Promise<{ inserted: number; skipped: number }> {
+  let inserted = 0;
+  let skipped = 0;
+
+  for (const rule of ALL_CLOUD_RULES) {
+    try {
+      // Check for existing rule by sigmaId in ruleLogic JSONB
+      const existing = await db.execute(
+        // Use raw SQL for JSONB access
+        // drizzle-orm doesn't expose ->> cleanly without raw sql
+        (await import("drizzle-orm").then(m => m.sql))`
+          SELECT id FROM correlation_rules
+          WHERE tenant_id = ${tenantId}
+            AND rule_logic->>'sigmaId' = ${rule.ruleLogic.sigmaId}
+          LIMIT 1
+        `
+      );
+
+      const rows = (existing as any).rows ?? (existing as any);
+      if (Array.isArray(rows) && rows.length > 0) {
+        skipped++;
+        continue;
+      }
+
+      await db.insert(correlationRules).values({
+        id: randomUUID(),
+        tenantId,
+        name: rule.name,
+        description: rule.description,
+        isEnabled: true,
+        ruleType: rule.ruleType,
+        conditions: rule.conditions,
+        ruleLogic: rule.ruleLogic,
+        timeWindowMinutes: rule.timeWindowMinutes,
+        outputSeverity: rule.outputSeverity,
+        outputCategory: rule.outputCategory,
+        alertTitle: rule.alertTitle,
+        mitreTactics: rule.mitreTactics,
+        mitreTechniqueIds: rule.mitreTechniqueIds,
+      });
+
+      inserted++;
+    } catch (err: any) {
+      log.warn("Failed to insert cloud detection rule", {
+        sigmaId: rule.ruleLogic.sigmaId,
+        error: err.message,
+      });
+    }
+  }
+
+  log.info("Cloud detection rules seeded", { tenantId, inserted, skipped });
+  return { inserted, skipped };
+}

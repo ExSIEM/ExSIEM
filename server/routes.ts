@@ -1239,6 +1239,10 @@ async function seedAllTenantsDetectionRules(): Promise<void> {
     const { tenants: tenantsTable } = await import("@shared/schema");
     const allTenants = await db.select({ id: tenantsTable.id }).from(tenantsTable);
     await Promise.all(allTenants.map((t: { id: string }) => seedDefaultDetectionRules(t.id)));
+    // Also seed cloud detection rules for all tenants
+    await Promise.all(allTenants.map((t: { id: string }) =>
+      seedCloudDetectionRules(t.id).catch(() => {})
+    ));
   } catch { /* non-fatal */ }
 }
 
@@ -1575,6 +1579,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Seed default detection rules for the new tenant (fire-and-forget)
       seedDefaultDetectionRules(tenant.id).catch((e: any) =>
         routeLog.warn("Detection rule seeding skipped for new tenant", { tenantId: tenant.id, error: e?.message })
+      );
+      // Seed cloud detection rules for the new tenant (fire-and-forget)
+      seedCloudDetectionRules(tenant.id).catch((e: any) =>
+        routeLog.warn("Cloud detection rule seeding skipped for new tenant", { tenantId: tenant.id, error: e?.message })
       );
       res.status(201).json(tenant);
     } catch (error: any) {
@@ -10533,6 +10541,127 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   // Seed default detection rules for all existing tenants (non-blocking)
   seedAllTenantsDetectionRules().catch(() => {});
+
+  // ─── Cloud Detection Rules — seed-on-demand ───────────────────────────────
+  app.post("/api/detection-rules/seed-cloud", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const callerUser = await storage.getUser(req.user?.claims?.sub ?? req.user?.id);
+      if (!['admin', 'superadmin'].includes(callerUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+      const tenantId = (req as any).tenantId;
+      const result = await seedCloudDetectionRules(tenantId);
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to seed cloud detection rules", detail: error?.message });
+    }
+  });
+
+  // ─── Scheduled Reports CRUD ───────────────────────────────────────────────
+
+  // GET /api/scheduled-reports — list all schedules for tenant
+  app.get("/api/scheduled-reports", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const result = await db.execute(
+        sql`SELECT * FROM scheduled_reports WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`
+      );
+      const rows = ((result as any).rows ?? result) as any[];
+      res.json(rows);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to fetch scheduled reports" });
+    }
+  });
+
+  // POST /api/scheduled-reports — create a new schedule
+  app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { name, report_type, framework, schedule, recipients, format } = req.body;
+      if (!name || !report_type || !schedule) {
+        return res.status(400).json({ error: "name, report_type, and schedule are required" });
+      }
+      const result = await db.execute(
+        sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
+            VALUES (${tenantId}, ${name}, ${report_type}, ${framework ?? null}, ${schedule},
+                    ${recipients ?? []}::text[], ${format ?? 'json'})
+            RETURNING *`
+      );
+      const rows = ((result as any).rows ?? result) as any[];
+      const created = rows[0];
+      scheduleReport(created);
+      res.status(201).json(created);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to create scheduled report", detail: error?.message });
+    }
+  });
+
+  // PUT /api/scheduled-reports/:id — update a schedule
+  app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const { name, report_type, framework, schedule, recipients, format, is_active } = req.body;
+      const result = await db.execute(
+        sql`UPDATE scheduled_reports
+            SET name        = COALESCE(${name ?? null}, name),
+                report_type = COALESCE(${report_type ?? null}, report_type),
+                framework   = COALESCE(${framework ?? null}, framework),
+                schedule    = COALESCE(${schedule ?? null}, schedule),
+                format      = COALESCE(${format ?? null}, format),
+                is_active   = COALESCE(${is_active !== undefined ? is_active : null}, is_active)
+            WHERE id = ${id} AND tenant_id = ${tenantId}
+            RETURNING *`
+      );
+      const rows = ((result as any).rows ?? result) as any[];
+      if (!rows.length) return res.status(404).json({ error: "Scheduled report not found" });
+      const updated = rows[0];
+      cancelScheduledReport(id);
+      if (updated.is_active) scheduleReport(updated);
+      res.json(updated);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to update scheduled report", detail: error?.message });
+    }
+  });
+
+  // DELETE /api/scheduled-reports/:id — delete a schedule (admin only)
+  app.delete("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const callerUser = await storage.getUser(req.user?.claims?.sub ?? req.user?.id);
+      if (!['admin', 'superadmin'].includes(callerUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+      cancelScheduledReport(id);
+      await db.execute(
+        sql`DELETE FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId}`
+      );
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to delete scheduled report" });
+    }
+  });
+
+  // POST /api/scheduled-reports/:id/run-now — trigger immediately
+  app.post("/api/scheduled-reports/:id/run-now", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const check = await db.execute(
+        sql`SELECT id FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`
+      );
+      const checkRows = ((check as any).rows ?? check) as any[];
+      if (!checkRows.length) return res.status(404).json({ error: "Scheduled report not found" });
+      const result = await runReportNow(id);
+      res.json(result);
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to run scheduled report" });
+    }
+  });
+
+  // Initialize report scheduler (creates table + reschedules active jobs on startup)
+  initReportScheduler().catch(() => {});
 
   const httpServer = createServer(app);
   return httpServer;

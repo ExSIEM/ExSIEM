@@ -86,6 +86,7 @@ const NAV_SECTIONS: NavSection[] = [
     label: "INFRASTRUCTURE",
     items: [
       { icon: Database, label: "Log Sources",  href: "/log-sources" },
+      { icon: Radio,    label: "Live Logs",    href: "/live-logs" },
       { icon: Network,  label: "Network Flow", href: "/network-flow" },
       { icon: Server,   label: "Assets",       href: "/assets" },
     ],

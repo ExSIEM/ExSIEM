@@ -23,6 +23,7 @@ const writerLog = createChildLogger("batch-writer");
 import { storage } from "./storage";
 import type { InsertSecurityLog } from "@shared/schema";
 import { clickhouse } from "./clickhouseClient";
+import { publishLog } from "./liveLogBus";
 import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
@@ -212,6 +213,22 @@ class BatchLogWriter {
 
       if (batch.length > 100) {
         writerLog.info(`[BatchWriter] Flushed ${batch.length} ${priority} logs in ${elapsed}ms`);
+      }
+
+      // Publish to live log bus for SSE streaming (non-blocking, only if subscribers exist)
+      for (const log of batch) {
+        const tenantId = (log as any).tenantId;
+        if (tenantId) {
+          publishLog(tenantId, {
+            timestamp: (log.timestamp ?? new Date()).toISOString(),
+            level: log.level ?? "info",
+            category: log.category ?? "general",
+            source: log.source ?? "unknown",
+            message: log.message ?? "",
+            sourceIp: (log as any).sourceIp ?? undefined,
+            tenantId,
+          });
+        }
       }
 
       // Source health tracking: update lastEventAt + eventsReceived for the sources
