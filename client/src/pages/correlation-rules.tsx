@@ -669,7 +669,7 @@ export default function CorrelationRules() {
                   {/* Condition builder */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
-                      <Label className="text-sm font-medium">Conditions <span className="text-gray-400 font-normal">(all must match)</span></Label>
+                      <Label className="text-sm font-medium">Conditions <span className="text-gray-600 dark:text-gray-400 font-normal">(all must match)</span></Label>
                       <Button
                         type="button"
                         size="sm"
