@@ -1,0 +1,474 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import {
+  Plus, Trash2, RefreshCw, Loader2, Filter, Shield, CheckCircle, Lightbulb, X,
+} from "lucide-react";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard, AdminOnly } from "@/components/RoleGuard";
+
+interface SuppressionCondition {
+  field: string;
+  operator: "equals" | "contains" | "regex" | "startsWith";
+  value: string;
+}
+
+interface SuppressionRule {
+  id: string;
+  name: string;
+  description: string;
+  conditions: SuppressionCondition[];
+  suppressDurationMinutes: number;
+  reason: string;
+  hitCount: number;
+  lastHitAt?: string;
+  expiresAt?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+const OPERATORS: { value: SuppressionCondition["operator"]; label: string }[] = [
+  { value: "equals",     label: "Equals" },
+  { value: "contains",   label: "Contains" },
+  { value: "regex",      label: "Regex" },
+  { value: "startsWith", label: "Starts With" },
+];
+
+const defaultCondition = (): SuppressionCondition => ({
+  field: "",
+  operator: "contains",
+  value: "",
+});
+
+const defaultForm = () => ({
+  name: "",
+  description: "",
+  suppressDurationMinutes: 0,
+  reason: "",
+  conditions: [defaultCondition()],
+});
+
+export default function SuppressionRules() {
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isSuggestOpen, setIsSuggestOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<any[]>([]);
+  const [formData, setFormData] = useState(defaultForm());
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data, isLoading } = useQuery<{ rules: SuppressionRule[] }>({
+    queryKey: ["/api/siem/suppression-rules"],
+  });
+
+  const rules: SuppressionRule[] = data?.rules ?? [];
+  const activeRules = rules.filter((r) => r.isActive).length;
+  const totalHits = rules.reduce((sum, r) => sum + (r.hitCount ?? 0), 0);
+
+  const createMutation = useMutation({
+    mutationFn: (body: typeof formData) =>
+      apiJson("/api/siem/suppression-rules", "POST", body),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] });
+      toast({ title: "Rule created", description: "Suppression rule has been created." });
+      setIsCreateOpen(false);
+      setFormData(defaultForm());
+    },
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to create rule.", variant: "destructive" });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => apiJson(`/api/siem/suppression-rules/${id}`, "DELETE"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] });
+      toast({ title: "Rule deleted" });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to delete rule.", variant: "destructive" });
+    },
+  });
+
+  const suggestMutation = useMutation({
+    mutationFn: () => apiJson<any>("/api/siem/suppression-rules/suggest", "POST"),
+    onSuccess: (data: any) => {
+      const suggestions = Array.isArray(data) ? data : data?.suggestions ?? [];
+      setSuggestions(suggestions);
+      setIsSuggestOpen(true);
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to fetch suggestions.", variant: "destructive" });
+    },
+  });
+
+  function addCondition() {
+    setFormData((prev) => ({ ...prev, conditions: [...prev.conditions, defaultCondition()] }));
+  }
+
+  function removeCondition(index: number) {
+    setFormData((prev) => ({
+      ...prev,
+      conditions: prev.conditions.filter((_, i) => i !== index),
+    }));
+  }
+
+  function updateCondition(index: number, field: keyof SuppressionCondition, value: string) {
+    setFormData((prev) => {
+      const conditions = [...prev.conditions];
+      conditions[index] = { ...conditions[index], [field]: value };
+      return { ...prev, conditions };
+    });
+  }
+
+  function formatDuration(minutes: number) {
+    if (minutes === 0) return "Permanent";
+    if (minutes < 60) return `${minutes}m`;
+    if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+    return `${Math.floor(minutes / 1440)}d`;
+  }
+
+  function applySuggestion(suggestion: any) {
+    setFormData({
+      name: suggestion.name ?? "",
+      description: suggestion.description ?? "",
+      suppressDurationMinutes: suggestion.suppressDurationMinutes ?? 0,
+      reason: suggestion.reason ?? "",
+      conditions: suggestion.conditions ?? [defaultCondition()],
+    });
+    setIsSuggestOpen(false);
+    setIsCreateOpen(true);
+  }
+
+  return (
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation title="Suppression Rules" icon={Filter} />
+
+        <div className="container mx-auto py-6 px-4">
+          {/* Header */}
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Suppression Rules</h2>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                Manage false-positive suppression and noise reduction rules
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                onClick={() => queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] })}
+              >
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Refresh
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => suggestMutation.mutate()}
+                disabled={suggestMutation.isPending}
+              >
+                {suggestMutation.isPending
+                  ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  : <Lightbulb className="h-4 w-4 mr-2" />}
+                Suggest Rules
+              </Button>
+              <Button onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
+                <Plus className="h-4 w-4 mr-2" />
+                New Rule
+              </Button>
+            </div>
+          </div>
+
+          {/* Stats cards */}
+          <div className="grid grid-cols-3 gap-4 mb-6">
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Total Rules</p>
+                    <p className="text-3xl font-bold text-blue-600">{rules.length}</p>
+                  </div>
+                  <Shield className="h-8 w-8 text-blue-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Active Rules</p>
+                    <p className="text-3xl font-bold text-green-600">{activeRules}</p>
+                  </div>
+                  <CheckCircle className="h-8 w-8 text-green-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Total Hits</p>
+                    <p className="text-3xl font-bold text-orange-600">{totalHits}</p>
+                  </div>
+                  <Filter className="h-8 w-8 text-orange-500" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Rules table */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Rules ({rules.length})</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {isLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
+                </div>
+              ) : rules.length === 0 ? (
+                <div className="text-center py-12 text-gray-500">
+                  <Filter className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <p>No suppression rules found</p>
+                  <Button className="mt-4" onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
+                    <Plus className="h-4 w-4 mr-2" />
+                    Create First Rule
+                  </Button>
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Conditions</TableHead>
+                      <TableHead>Duration</TableHead>
+                      <TableHead>Hit Count</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Created</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rules.map((rule) => (
+                      <TableRow key={rule.id}>
+                        <TableCell>
+                          <div>
+                            <p className="font-medium">{rule.name}</p>
+                            {rule.description && (
+                              <p className="text-xs text-gray-500 truncate max-w-xs">{rule.description}</p>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{rule.conditions?.length ?? 0} condition(s)</Badge>
+                        </TableCell>
+                        <TableCell>{formatDuration(rule.suppressDurationMinutes)}</TableCell>
+                        <TableCell>
+                          <span className="font-mono">{rule.hitCount ?? 0}</span>
+                        </TableCell>
+                        <TableCell>
+                          {rule.isActive ? (
+                            <Badge className="bg-green-500 text-white">Active</Badge>
+                          ) : (
+                            <Badge variant="secondary">Expired</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-sm text-gray-500">
+                          {new Date(rule.createdAt).toLocaleDateString()}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <AdminOnly fallback={null}>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="text-red-500 hover:text-red-700"
+                              onClick={() => {
+                                if (confirm(`Delete rule "${rule.name}"?`)) {
+                                  deleteMutation.mutate(rule.id);
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </AdminOnly>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Create Rule Dialog */}
+        <Dialog open={isCreateOpen} onOpenChange={(open) => { setIsCreateOpen(open); }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>New Suppression Rule</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+              <div className="space-y-1">
+                <Label>Name *</Label>
+                <Input
+                  value={formData.name}
+                  onChange={(e) => setFormData((p) => ({ ...p, name: e.target.value }))}
+                  placeholder="e.g. Suppress scanner noise from 192.168.1.0/24"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label>Description</Label>
+                <Input
+                  value={formData.description}
+                  onChange={(e) => setFormData((p) => ({ ...p, description: e.target.value }))}
+                  placeholder="What does this rule suppress and why?"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <Label>Duration (minutes, 0 = permanent)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={formData.suppressDurationMinutes}
+                    onChange={(e) =>
+                      setFormData((p) => ({ ...p, suppressDurationMinutes: parseInt(e.target.value) || 0 }))
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Reason</Label>
+                  <Input
+                    value={formData.reason}
+                    onChange={(e) => setFormData((p) => ({ ...p, reason: e.target.value }))}
+                    placeholder="e.g. Known false positive from scanner"
+                  />
+                </div>
+              </div>
+
+              {/* Conditions builder */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label>Conditions</Label>
+                  <Button type="button" variant="outline" size="sm" onClick={addCondition}>
+                    <Plus className="h-3 w-3 mr-1" />
+                    Add Condition
+                  </Button>
+                </div>
+                {formData.conditions.map((cond, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <Input
+                      placeholder="Field (e.g. src_ip)"
+                      value={cond.field}
+                      onChange={(e) => updateCondition(idx, "field", e.target.value)}
+                      className="flex-1"
+                    />
+                    <Select
+                      value={cond.operator}
+                      onValueChange={(v) => updateCondition(idx, "operator", v)}
+                    >
+                      <SelectTrigger className="w-36">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {OPERATORS.map((op) => (
+                          <SelectItem key={op.value} value={op.value}>{op.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      placeholder="Value"
+                      value={cond.value}
+                      onChange={(e) => updateCondition(idx, "value", e.target.value)}
+                      className="flex-1"
+                    />
+                    {formData.conditions.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="text-red-500 hover:text-red-700 shrink-0"
+                        onClick={() => removeCondition(idx)}
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <DialogFooter>
+                <Button
+                  onClick={() => createMutation.mutate(formData)}
+                  disabled={createMutation.isPending || !formData.name}
+                >
+                  {createMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                  Create Rule
+                </Button>
+              </DialogFooter>
+            </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* Suggestions Dialog */}
+        <Dialog open={isSuggestOpen} onOpenChange={setIsSuggestOpen}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Lightbulb className="h-5 w-5 text-yellow-500" />
+                Suggested Suppression Rules
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+              {suggestions.length === 0 ? (
+                <p className="text-sm text-gray-500 text-center py-4">
+                  No suggestions available. More false-positive history is needed.
+                </p>
+              ) : (
+                suggestions.map((s, i) => (
+                  <div key={i} className="border rounded-lg p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <p className="font-medium">{s.name ?? "Unnamed suggestion"}</p>
+                        {s.description && (
+                          <p className="text-sm text-gray-500">{s.description}</p>
+                        )}
+                        {s.reason && (
+                          <p className="text-xs text-gray-400 mt-1">Reason: {s.reason}</p>
+                        )}
+                      </div>
+                      <Button size="sm" onClick={() => applySuggestion(s)}>
+                        Use This
+                      </Button>
+                    </div>
+                    {s.conditions && s.conditions.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-2">
+                        {s.conditions.map((c: any, ci: number) => (
+                          <Badge key={ci} variant="outline" className="text-xs font-mono">
+                            {c.field} {c.operator} "{c.value}"
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+    </RoleGuard>
+  );
+}

@@ -1,0 +1,264 @@
+import { useState } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson, apiRequest } from "@/lib/queryClient";
+import {
+  Key, CheckCircle, XCircle, Loader2, RefreshCw, ExternalLink, Server, Users,
+} from "lucide-react";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
+
+const ENV_VARS = [
+  { name: "SAML_ENABLED",      description: "Set to 'true' to enable SAML SSO" },
+  { name: "SAML_ENTRY_POINT",  description: "IdP SSO URL (e.g. https://idp.example.com/sso)" },
+  { name: "SAML_ISSUER",       description: "SP Entity ID / Issuer (e.g. https://your-siem.example.com)" },
+  { name: "SAML_CALLBACK_URL", description: "SP Assertion Consumer Service URL" },
+  { name: "SAML_CERT",         description: "IdP signing certificate (PEM, no headers)" },
+];
+
+const LDAP_ENV_VARS = [
+  { name: "LDAP_ENABLED",  description: "Set to 'true' to enable LDAP sync" },
+  { name: "LDAP_HOST",     description: "LDAP server hostname" },
+  { name: "LDAP_PORT",     description: "LDAP server port (default: 389 / 636 for LDAPS)" },
+  { name: "LDAP_BIND_DN",  description: "Bind DN for authentication" },
+  { name: "LDAP_BIND_PW",  description: "Bind password" },
+  { name: "LDAP_BASE_DN",  description: "Base DN for user search" },
+];
+
+export default function SsoConfig() {
+  const [ldapDialogOpen, setLdapDialogOpen] = useState(false);
+  const [ldapResult, setLdapResult] = useState<any>(null);
+  const { toast } = useToast();
+
+  // Fetch SAML metadata to check if SAML is enabled
+  const { data: metadataRaw, isLoading: metaLoading, error: metaError, refetch } = useQuery<string>({
+    queryKey: ["/api/auth/saml/metadata"],
+    queryFn: async () => {
+      const res = await fetch("/api/auth/saml/metadata", { credentials: "include" });
+      if (!res.ok) throw new Error(`${res.status}`);
+      return res.text();
+    },
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const samlEnabled = !metaError && !!metadataRaw;
+
+  const ldapSyncMutation = useMutation({
+    mutationFn: () =>
+      apiJson("/api/auth/ldap/sync", "POST", {
+        baseDn: "",
+        userFilter: "(objectClass=person)",
+        groupMap: {},
+        host: "",
+        port: 389,
+        bindDn: "",
+        bindPassword: "",
+      }),
+    onSuccess: (data: any) => {
+      setLdapResult(data);
+      setLdapDialogOpen(true);
+      toast({ title: "LDAP sync triggered", description: "Sync completed." });
+    },
+    onError: (e: any) => {
+      toast({
+        title: "LDAP sync failed",
+        description: e?.message || "Check LDAP environment variables.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  return (
+    <RoleGuard minimum="admin" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation title="SSO / LDAP Configuration" icon={Key} />
+
+        <div className="container mx-auto py-6 px-4 space-y-6">
+          <div>
+            <h2 className="text-2xl font-bold text-gray-900 dark:text-white">SSO / LDAP Configuration</h2>
+            <p className="text-sm text-gray-500 dark:text-gray-400">
+              Configure SAML single sign-on and LDAP directory sync for your deployment.
+            </p>
+          </div>
+
+          {/* SAML Status */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Key className="h-5 w-5" />
+                SAML SSO Status
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center gap-3">
+                {metaLoading ? (
+                  <Loader2 className="h-5 w-5 animate-spin text-gray-400" />
+                ) : samlEnabled ? (
+                  <>
+                    <CheckCircle className="h-5 w-5 text-green-500" />
+                    <Badge className="bg-green-500 text-white">Enabled</Badge>
+                    <span className="text-sm text-gray-600 dark:text-gray-400">
+                      SAML SSO is active. SP metadata is available.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="h-5 w-5 text-gray-400" />
+                    <Badge variant="secondary">Disabled</Badge>
+                    <span className="text-sm text-gray-600 dark:text-gray-400">
+                      SAML SSO is not configured. Set environment variables and restart the server.
+                    </span>
+                  </>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => refetch()}
+                  title="Refresh SAML status"
+                  className="ml-auto"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </Button>
+              </div>
+
+              {samlEnabled && (
+                <a href="/api/auth/saml" target="_blank" rel="noreferrer">
+                  <Button variant="outline" className="gap-2">
+                    <ExternalLink className="h-4 w-4" />
+                    Test SSO Login
+                  </Button>
+                </a>
+              )}
+
+              <p className="text-xs text-gray-500 dark:text-gray-400 border-t pt-3">
+                SAML configuration is read from environment variables. Changes require a server restart.
+              </p>
+            </CardContent>
+          </Card>
+
+          {/* SAML Environment Variables */}
+          <Card>
+            <CardHeader>
+              <CardTitle>SAML Environment Variables</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-3">
+                {ENV_VARS.map((v) => (
+                  <div key={v.name} className="grid grid-cols-3 gap-4 items-center">
+                    <div>
+                      <code className="text-sm font-mono bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded">
+                        {v.name}
+                      </code>
+                    </div>
+                    <div className="col-span-2 text-sm text-gray-600 dark:text-gray-400">
+                      {v.description}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* SP Metadata */}
+          {samlEnabled && metadataRaw && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Service Provider Metadata (XML)</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <pre className="text-xs font-mono bg-gray-100 dark:bg-gray-800 p-4 rounded-lg overflow-x-auto whitespace-pre-wrap break-all max-h-72 overflow-y-auto">
+                  {metadataRaw}
+                </pre>
+                <p className="text-xs text-gray-500 mt-2">
+                  Provide this metadata to your identity provider during IdP configuration.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* LDAP Sync */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Server className="h-5 w-5" />
+                LDAP Directory Sync
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm text-gray-600 dark:text-gray-400">
+                LDAP configuration is managed through environment variables. Configure them and click
+                "Sync Users" to import users from your directory.
+              </p>
+
+              <div className="space-y-3">
+                {LDAP_ENV_VARS.map((v) => (
+                  <div key={v.name} className="grid grid-cols-3 gap-4 items-center">
+                    <div>
+                      <code className="text-sm font-mono bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded">
+                        {v.name}
+                      </code>
+                    </div>
+                    <div className="col-span-2 text-sm text-gray-600 dark:text-gray-400">
+                      {v.description}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="border-t pt-4 flex items-center gap-3">
+                <Button
+                  onClick={() => ldapSyncMutation.mutate()}
+                  disabled={ldapSyncMutation.isPending}
+                  variant="outline"
+                >
+                  {ldapSyncMutation.isPending
+                    ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    : <Users className="h-4 w-4 mr-2" />}
+                  Sync Users from LDAP
+                </Button>
+                <p className="text-xs text-gray-500">
+                  LDAP config is read from environment variables. No credentials are stored in the database.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* LDAP result dialog */}
+        <Dialog open={ldapDialogOpen} onOpenChange={setLdapDialogOpen}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Users className="h-5 w-5" />
+                LDAP Sync Results
+              </DialogTitle>
+            </DialogHeader>
+            {ldapResult && (
+              <div className="space-y-3 text-sm">
+                {ldapResult.synced !== undefined && (
+                  <div className="flex items-center gap-2">
+                    <CheckCircle className="h-4 w-4 text-green-500" />
+                    <span>Synced users: <strong>{ldapResult.synced}</strong></span>
+                  </div>
+                )}
+                {ldapResult.message && (
+                  <p className="text-gray-600 dark:text-gray-400">{ldapResult.message}</p>
+                )}
+                <pre className="text-xs bg-gray-100 dark:bg-gray-800 p-3 rounded overflow-auto max-h-48">
+                  {JSON.stringify(ldapResult, null, 2)}
+                </pre>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      </div>
+    </RoleGuard>
+  );
+}

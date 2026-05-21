@@ -9,7 +9,7 @@ import {
   Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
-  FileCode2,
+  FileCode2, Filter, Key, ClipboardCheck,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -56,11 +56,12 @@ const NAV_SECTIONS: NavSection[] = [
   {
     label: "DETECTION",
     items: [
-      { icon: Zap,       label: "Correlation Rules", href: "/correlation-rules" },
-      { icon: FileCode2, label: "Sigma Rules",        href: "/sigma-rules",       minRole: "content_developer" as const },
-      { icon: GitBranch, label: "Attack Chains",     href: "/attack-chains" },
-      { icon: Swords,    label: "Purple Team",       href: "/purple-team" },
-      { icon: UserCheck, label: "UEBA",              href: "/ueba" },
+      { icon: Zap,            label: "Correlation Rules",  href: "/correlation-rules" },
+      { icon: FileCode2,      label: "Sigma Rules",         href: "/sigma-rules",        minRole: "content_developer" as const },
+      { icon: GitBranch,      label: "Attack Chains",      href: "/attack-chains" },
+      { icon: Swords,         label: "Purple Team",        href: "/purple-team" },
+      { icon: UserCheck,      label: "UEBA",               href: "/ueba" },
+      { icon: Filter,         label: "Suppression Rules",  href: "/suppression-rules",  minRole: "analyst" as const },
     ],
   },
   {
@@ -101,6 +102,8 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Clock,        label: "Retention",       href: "/retention-settings",   minRole: "admin" },
       { icon: Settings,     label: "Settings",        href: "/integrations",         minRole: "admin" },
       { icon: Users,        label: "Users",           href: "/users",                minRole: "admin" },
+      { icon: Key,          label: "SSO / LDAP",      href: "/sso-config",           minRole: "admin" },
+      { icon: ClipboardCheck, label: "Compliance",    href: "/compliance",           minRole: "analyst" as const },
     ],
   },
 ];
