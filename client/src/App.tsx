@@ -66,6 +66,7 @@ const EntityProfiling     = lazy(() => import("./pages/entity-profiling"));
 const Cases               = lazy(() => import("@/pages/cases"));
 const CaseDetail          = lazy(() => import("@/pages/case-detail"));
 const NetworkFlow         = lazy(() => import("@/pages/network-flow"));
+const NetworkBaseline     = lazy(() => import("@/pages/network-baseline"));
 const Deception           = lazy(() => import("@/pages/deception"));
 const FederatedSearch     = lazy(() => import("@/pages/federated-search"));
 const MobileDashboard     = lazy(() => import("@/pages/mobile-dashboard"));
@@ -93,6 +94,7 @@ const SigmaRules          = lazy(() => import("@/pages/sigma-rules"));
 const SuppressionRules    = lazy(() => import("@/pages/suppression-rules"));
 const SsoConfig           = lazy(() => import("@/pages/sso-config"));
 const ScheduledReports    = lazy(() => import("@/pages/scheduled-reports"));
+const CustomDashboards    = lazy(() => import("@/pages/custom-dashboards"));
 
 function PageLoader() {
   return (
@@ -246,6 +248,7 @@ function Router() {
       <Route path="/cases" component={Cases} />
       <Route path="/cases/:id" component={CaseDetail} />
       <Route path="/network-flow" component={NetworkFlow} />
+      <Route path="/network-baseline" component={NetworkBaseline} />
       <Route path="/deception" component={Deception} />
       <Route path="/federated-search" component={FederatedSearch} />
       <Route path="/support" component={SupportPage} />
@@ -276,6 +279,8 @@ function Router() {
       <Route path="/suppression-rules" component={SuppressionRules} />
       <Route path="/sso-config" component={SsoConfig} />
       <Route path="/scheduled-reports" component={ScheduledReports} />
+      <Route path="/custom-dashboards/:id" component={CustomDashboards} />
+      <Route path="/custom-dashboards" component={CustomDashboards} />
       <Route path="/about" component={UpdateCenter} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />

@@ -2255,6 +2255,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // POST /api/alerts/:id/enrich — manually trigger alert enrichment
+  app.post("/api/alerts/:id/enrich", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const alertId = req.params.id;
+      const { enrichAlert } = await import('./alertEnrichmentPipeline');
+      const result = await enrichAlert(alertId, tenantId);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // GET /api/logs/live — Server-Sent Events real-time log stream
   app.get("/api/logs/live", isAuthenticated, enforceTenantIsolation, (req: any, res) => {
     const tenantId = req.tenantId as string;
@@ -10462,16 +10475,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  // ─── IP Context Enrichment ────────────────────────────────────────────────
+  // ─── IP Context Enrichment (legacy) ──────────────────────────────────────
   app.get("/api/enrich/ip/:ip", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { ip } = req.params;
       if (!ip || !/^[\d.]{7,15}$/.test(ip)) return res.status(400).json({ error: "Invalid IP" });
       const [iocHits, recentLogs, alertHits] = await Promise.all([
-        db.execute(sql`SELECT value, severity, tags, last_seen FROM ioc_entries WHERE tenant_id = ${tenantId} AND value = ${ip} LIMIT 1`),
+        db.execute(sql`SELECT value, threat_level as severity, tags, last_seen FROM ioc_entries WHERE tenant_id = ${tenantId} AND value = ${ip} LIMIT 1`),
         db.execute(sql`SELECT timestamp, level, category, message, source FROM security_logs WHERE tenant_id = ${tenantId} AND (source_ip = ${ip} OR destination_ip = ${ip}) ORDER BY timestamp DESC LIMIT 10`),
-        db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId} AND source_ip = ${ip}`),
+        db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId}`),
       ]);
       let geo: any = null;
       try {
@@ -10482,6 +10495,37 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const ioc = iocHits.rows[0] as any; const aRow2 = alertHits.rows[0] as any;
       res.json({ ip, isPrivate, geo, iocMatch: ioc ? { severity: ioc.severity, tags: ioc.tags, lastSeen: ioc.last_seen } : null, recentAlerts: { count: parseInt(aRow2?.cnt ?? 0), lastSeen: aRow2?.last_seen }, recentLogs: (recentLogs.rows as any[]).slice(0,5).map((r: any) => ({ timestamp: r.timestamp, level: r.level, category: r.category, source: r.source, messageSnippet: String(r.message ?? "").slice(0,120) })), enrichedAt: new Date() });
     } catch (error: any) { routeLog.error("IP enrich error:", { error: error?.message }); res.status(500).json({ error: "Enrichment failed" }); }
+  });
+
+  // ─── IP Reputation Engine ─────────────────────────────────────────────────
+  // GET /api/reputation/ip/:ip — comprehensive IP reputation scoring
+  app.get("/api/reputation/ip/:ip", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const ip = req.params.ip;
+      if (!ip || !/^[\d.:a-fA-F]+$/.test(ip)) {
+        return res.status(400).json({ error: "Invalid IP address" });
+      }
+      const { getIpReputation } = await import("./ipReputationEngine");
+      const reputation = await getIpReputation(ip, tenantId);
+      res.json(reputation);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // POST /api/reputation/ips — batch IP reputation
+  app.post("/api/reputation/ips", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const { ips } = req.body;
+      if (!Array.isArray(ips)) return res.status(400).json({ error: "ips must be an array" });
+      const { batchIpReputation } = await import("./ipReputationEngine");
+      const results = await batchIpReputation(ips, tenantId);
+      res.json(Object.fromEntries(results));
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
   // ─── Detection Rule Backtest ───────────────────────────────────────────────
@@ -10662,6 +10706,34 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   // Initialize report scheduler (creates table + reschedules active jobs on startup)
   initReportScheduler().catch(() => {});
+
+  // GET /api/network/baseline/:ip — compute baseline for an IP
+  app.get("/api/network/baseline/:ip", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const ip = req.params.ip;
+      const { computeIpBaseline, detectNetworkAnomalies } = await import("./networkBaseline");
+      const baseline = await computeIpBaseline(ip, tenantId);
+      if (!baseline) return res.status(404).json({ error: "No baseline data available for this IP" });
+      const anomalies = await detectNetworkAnomalies(ip, tenantId, baseline);
+      res.json({ baseline, anomalies });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // GET /api/network/top-ips — top active IPs
+  app.get("/api/network/top-ips", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const limit = parseInt(req.query.limit as string) || 20;
+      const { getTopActiveIps } = await import("./networkBaseline");
+      const ips = await getTopActiveIps(tenantId, limit);
+      res.json({ ips });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
 
   const httpServer = createServer(app);
   return httpServer;
