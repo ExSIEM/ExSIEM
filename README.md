@@ -4,7 +4,7 @@
 > Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
 > Remove this notice before public release.
 
-**Version 1.0.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 1.1.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 ExSIEM is a fully open-source Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
@@ -401,6 +401,12 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Enterprise SSO** — SAML 2.0 out of the box: Okta, Azure AD, Ping Identity, any IdP
 - **One-Click Compliance** — SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 reports with live evidence
 - **Cloud-Native Detection** — 50+ built-in rules for AWS CloudTrail, Azure AD, GCP Audit Logs
+- **SOAR Visual Canvas** — Drag-and-drop playbook builder with ReactFlow nodes (trigger, action, condition, end) and properties panel; list view preserved
+- **Auto Case Management** — High/critical offenses auto-create linked cases (P1 in 4h, P2 in 24h SLA) on creation or severity escalation; idempotent
+- **MSSP White-Label** — Per-tenant logo, primary/accent colors, and custom CSS injected at runtime; `/branding` settings page with live preview
+- **Asset Risk Scoring** — Criticality × alert-weight × exposure formula (0–100); public IPs 2× multiplier; scores updated every 15 min; top-risk API endpoint
+- **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
+- **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 
 ---
 
@@ -444,6 +450,9 @@ Navigate to **AI Analyst** and type a natural language query:
                     │    ├─ AI Resource Manager (adaptive)        │
                     │    ├─ Source Health Monitor (continuous)     │
                     │    ├─ Asset Discovery + Fleet Monitor        │
+                    │    ├─ Asset Risk Scoring (15min)            │
+                    │    ├─ EDR Pull Pollers (per-collector)      │
+                    │    ├─ Auto Case Creation (on escalation)    │
                     │    ├─ Supply Chain + Zero Trust Scheduler    │
                     │    ├─ Saved Search + Custom Parser Refresh   │
                     │    └─ DB Partition Scheduler                 │
@@ -471,13 +480,13 @@ Navigate to **AI Analyst** and type a natural language query:
 | **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access; per-entity risk timeline and peer comparison |
 | **Threat Hunting** | Hypothesis-driven hunt management, query tracking, AI-assisted analysis, escalation |
 | **MITRE ATT&CK** | Live coverage heatmap across all 14 tactics, gap analysis, recommended rules |
-| **Cases** | Full incident management: evidence upload, activity timeline, offense linking |
+| **Cases** | Full incident management: evidence upload, activity timeline, offense linking; **auto-created** on high/critical offense escalation with SLA deadlines |
 | **Network Hierarchy** | Asset and network segment management, attack path visualization |
 | **Network Baseline** (`/network-baseline`) | 30-day statistical profiling per IP; 3σ volume spike detection; off-hours detection; active hours heatmap |
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |
 | **Deception** | Honeypot deployment, honey token management, attacker intelligence |
 | **Entity Profiling** | Behavioral profiles for hosts, users, and IPs; sighting history |
-| **SOAR** | Playbook automation, 16 action types, 400+ templates, import/export, real async execution engine |
+| **SOAR** | Playbook automation, 16 action types, 400+ templates, import/export, real async execution engine; **visual drag-drop canvas builder** with ReactFlow nodes |
 | **Suppression Rules** (`/suppression-rules`) | Manage alert suppression with condition builder; false-positive-based auto-suggest |
 | **Community Threat Network** | Anonymized threat sharing, community IOC feed, trending threats |
 | **Compliance** (`/compliance`) | SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 — one-click report generation with live DB evidence and CSV export |
@@ -493,6 +502,9 @@ Navigate to **AI Analyst** and type a natural language query:
 | **Sigma Rules** | Import SigmaHQ community rules (YAML); preview before import; full field modifier support (contains, regex, startswith, endswith); bulk multi-document YAML |
 | **SSO Config** (`/sso-config`) | SAML 2.0 with Okta, Azure AD, Ping Identity, any IdP; SP metadata export; LDAP sync trigger |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding |
+| **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
+| **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test |
+| **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
 | **Support** | Installation ID, registration status, support tier |
 
 ---
