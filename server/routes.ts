@@ -39,6 +39,7 @@ import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
+import { autoCreateCaseForOffense } from "./caseRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
 import { registerAttackChainRoutes } from "./attackChainRoutes";
 import { registerDataExportRoutes } from "./dataExportRoutes";
@@ -56,6 +57,7 @@ import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { startAssetDiscovery } from './assetDiscovery';
+import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
@@ -4526,6 +4528,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Asset risk score endpoints
+  app.get('/api/assets/risk-summary', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rows = await db.execute(sql`
+        SELECT asset_id, risk_score, risk_category, breakdown, calculated_at
+        FROM asset_risk_scores
+        WHERE tenant_id = ${tenantId}
+        ORDER BY risk_score DESC
+        LIMIT 10
+      `);
+      res.json(rows.rows);
+    } catch (error: any) {
+      routeLog.error("Error fetching asset risk summary:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch asset risk summary" });
+    }
+  });
+
+  app.get('/api/assets/:id/risk-score', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const assetId = req.params.id;
+      const result = await calcAssetRiskScore(assetId, tenantId);
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error("Error calculating asset risk score:", { error: error?.message });
+      res.status(500).json({ message: error?.message ?? "Failed to calculate asset risk score" });
+    }
+  });
+
   // Offense management API endpoints
   app.get("/api/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -4579,6 +4611,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }).catch(() => {});
         // Enqueue AI narrative generation for high/critical offenses
         enqueueNarrativeGeneration(offense.id, (req as any).tenantId);
+        // Auto-create a linked case for high/critical offenses
+        autoCreateCaseForOffense(offense.id, (req as any).tenantId, offense.severity!).catch((err: any) =>
+          routeLog.warn("Auto case creation failed", { offenseId: offense.id, error: err?.message })
+        );
       }
 
       auditLog(SecurityEvents.OFFENSE_CREATED, { offenseId: offense.id, title: offense.title }, req);
@@ -5444,6 +5480,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (lastUpdated !== undefined) updateData.lastUpdated = lastUpdated ? new Date(lastUpdated) : null;
 
       const offense = await storage.updateOffense(id, updateData);
+      // Auto-create a linked case if severity was escalated to critical or high
+      if (updateData.severity === "critical" || updateData.severity === "high") {
+        const tenantId: string = (existingOffense as any).tenantId;
+        autoCreateCaseForOffense(id, tenantId, updateData.severity).catch((err: any) =>
+          routeLog.warn("Auto case creation failed on escalation", { offenseId: id, error: err?.message })
+        );
+      }
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
       res.json(offense);
     } catch (error: any) {

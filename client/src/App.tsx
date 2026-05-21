@@ -97,6 +97,7 @@ const ScheduledReports    = lazy(() => import("@/pages/scheduled-reports"));
 const CustomDashboards    = lazy(() => import("@/pages/custom-dashboards"));
 const DataExport          = lazy(() => import("@/pages/data-export"));
 const EdrIntegrations     = lazy(() => import("@/pages/edr-integrations"));
+const BrandingPage        = lazy(() => import("@/pages/branding"));
 
 function PageLoader() {
   return (
@@ -285,6 +286,7 @@ function Router() {
       <Route path="/custom-dashboards" component={CustomDashboards} />
       <Route path="/data-export" component={DataExport} />
       <Route path="/edr-integrations" component={EdrIntegrations} />
+      <Route path="/branding" component={BrandingPage} />
       <Route path="/about" component={UpdateCenter} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />

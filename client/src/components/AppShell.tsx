@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useState, useEffect } from "react";
 import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
@@ -10,7 +10,7 @@ import {
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
   FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
-  Plug,
+  Plug, Paintbrush,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -121,6 +121,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Settings,     label: "Settings",        href: "/integrations",         minRole: "admin" },
       { icon: Users,        label: "Users",           href: "/users",                minRole: "admin" },
       { icon: Key,          label: "SSO / LDAP",      href: "/sso-config",           minRole: "admin" },
+      { icon: Paintbrush,   label: "Branding",        href: "/branding",             minRole: "admin" },
       { icon: ClipboardCheck, label: "Compliance",    href: "/compliance",           minRole: "analyst" as const },
       { icon: Share2,       label: "Data Export",     href: "/data-export",          minRole: "admin" },
     ],
@@ -135,12 +136,23 @@ const ROLE_CHIP: Record<string, { bg: string; text: string; label: string }> = {
   analyst:           { bg: "bg-sky-500/15",     text: "text-sky-400",    label: "ANALYST" },
 };
 
+/* ─── Branding type ─────────────────────────────────────────── */
+interface BrandingConfig {
+  logoUrl?: string | null;
+  logoLightUrl?: string | null;
+  primaryColor?: string | null;
+  accentColor?: string | null;
+  companyName?: string | null;
+  customCss?: string | null;
+}
+
 /* ─── Sidebar ───────────────────────────────────────────────── */
 interface SidebarProps {
   collapsed: boolean;
   criticalCount: number;
+  branding?: BrandingConfig;
 }
-function Sidebar({ collapsed, criticalCount }: SidebarProps) {
+function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const [location] = useLocation();
   const { canAccess, role } = useRole();
   const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
@@ -167,14 +179,24 @@ function Sidebar({ collapsed, criticalCount }: SidebarProps) {
         "flex items-center h-12 shrink-0 border-b border-white/[0.06]",
         collapsed ? "justify-center px-0" : "px-4 gap-2",
       )}>
-        <Shield className="h-5 w-5 text-sky-400 shrink-0" />
-        {!collapsed && (
-          <div className="min-w-0">
-            <span className="text-sm font-bold text-sky-400 tracking-wider">
-              EXSIEM
-            </span>
-            <span className="ml-1 text-[10px] font-mono text-slate-500">v0.8</span>
-          </div>
+        {branding?.logoUrl ? (
+          <img
+            src={branding.logoUrl}
+            alt={branding.companyName ?? "ExSIEM"}
+            className={cn("object-contain shrink-0", collapsed ? "h-7 w-7" : "h-8 w-auto max-w-[140px]")}
+          />
+        ) : (
+          <>
+            <Shield className="h-5 w-5 text-sky-400 shrink-0" />
+            {!collapsed && (
+              <div className="min-w-0">
+                <span className="text-sm font-bold text-sky-400 tracking-wider">
+                  {branding?.companyName ? branding.companyName.toUpperCase() : "EXSIEM"}
+                </span>
+                <span className="ml-1 text-[10px] font-mono text-slate-500">v0.8</span>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -408,6 +430,32 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();
 
+  const { data: branding } = useQuery<BrandingConfig>({
+    queryKey: ["/api/branding"],
+    staleTime: 10 * 60 * 1000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (!branding) return;
+    const root = document.documentElement;
+    if (branding.primaryColor) {
+      root.style.setProperty("--brand-primary", branding.primaryColor);
+    }
+    if (branding.accentColor) {
+      root.style.setProperty("--brand-accent", branding.accentColor);
+    }
+    const existingStyle = document.getElementById("tenant-custom-css");
+    if (branding.customCss) {
+      const style = existingStyle ?? document.createElement("style");
+      style.id = "tenant-custom-css";
+      style.textContent = branding.customCss;
+      if (!existingStyle) document.head.appendChild(style);
+    } else if (existingStyle) {
+      existingStyle.remove();
+    }
+  }, [branding]);
+
   const { data: offenses } = useQuery<Array<{ severity: string; status: string }>>({
     queryKey: ["/api/offenses"],
     staleTime: 60_000,
@@ -435,7 +483,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <ShellContext.Provider value={{ collapsed, toggle }}>
       <div className="flex h-screen w-full overflow-hidden bg-gray-50 dark:bg-[#070b14]">
-        <Sidebar collapsed={collapsed} criticalCount={criticalCount} />
+        <Sidebar collapsed={collapsed} criticalCount={criticalCount} branding={branding} />
         <div className="flex flex-col flex-1 min-w-0">
           <TopBar
             collapsed={collapsed}

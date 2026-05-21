@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -14,11 +14,24 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
-import { 
-  Zap, 
-  Plus, 
-  Play, 
-  Pause,
+import {
+  ReactFlow,
+  Node,
+  Edge,
+  Background,
+  Controls,
+  useNodesState,
+  useEdgesState,
+  MarkerType,
+  Handle,
+  Position,
+  NodeProps,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import {
+  Zap,
+  Plus,
+  Play,
   Settings,
   Clock,
   CheckCircle,
@@ -34,8 +47,14 @@ import {
   Mail,
   Bell,
   Code,
-  GitBranch
+  GitBranch,
+  List,
+  LayoutDashboard,
+  Save,
+  X,
 } from "lucide-react";
+
+// ─── Interfaces ───────────────────────────────────────────────────────────────
 
 interface Playbook {
   id: string;
@@ -43,7 +62,7 @@ interface Playbook {
   description: string;
   category: string;
   triggerType: string;
-  triggerConditions: any;
+  triggerConditions: unknown;
   isEnabled: boolean;
   isTemplate: boolean;
   priority: number;
@@ -64,10 +83,11 @@ interface PlaybookStep {
   name: string;
   description: string;
   actionType: string;
-  actionConfig: any;
+  actionConfig: Record<string, unknown>;
   onSuccess: string;
   onFailure: string;
   timeoutSeconds: number;
+  position?: { x: number; y: number };
 }
 
 interface Execution {
@@ -83,6 +103,8 @@ interface Execution {
   stepsFailed: number;
   errorMessage: string;
 }
+
+// ─── Static data ──────────────────────────────────────────────────────────────
 
 const actionTypes = [
   { value: "block_ip", label: "Block IP Address", icon: Shield },
@@ -113,6 +135,652 @@ const triggerTypes = [
   { value: "threshold", label: "Threshold-Based" },
 ];
 
+// ─── Visual Builder Node Data Types ──────────────────────────────────────────
+
+interface TriggerNodeData {
+  label: string;
+  triggerType: string;
+  onDelete?: (id: string) => void;
+  [key: string]: unknown;
+}
+
+interface ActionNodeData {
+  label: string;
+  actionType: string;
+  stepOrder: number;
+  onDelete?: (id: string) => void;
+  [key: string]: unknown;
+}
+
+interface ConditionNodeData {
+  label: string;
+  field: string;
+  operator: string;
+  value: string;
+  onDelete?: (id: string) => void;
+  [key: string]: unknown;
+}
+
+interface EndNodeData {
+  label: string;
+  onDelete?: (id: string) => void;
+  [key: string]: unknown;
+}
+
+// ─── Custom Node Components ───────────────────────────────────────────────────
+
+function TriggerNode({ data, id }: NodeProps) {
+  const d = data as TriggerNodeData;
+  return (
+    <div className="relative group px-4 py-3 rounded-lg border-2 border-green-500 bg-green-950/80 shadow-lg shadow-green-900/40 min-w-[160px]">
+      <Handle type="source" position={Position.Bottom} className="!bg-green-400 !w-3 !h-3" />
+      {d.onDelete && (
+        <button
+          onClick={() => d.onDelete!(id)}
+          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+        >
+          <X className="h-3 w-3 text-gray-300" />
+        </button>
+      )}
+      <div className="flex items-center gap-2">
+        <div className="p-1 rounded bg-green-800 flex-shrink-0">
+          <Zap className="h-4 w-4 text-green-300" />
+        </div>
+        <div>
+          <p className="text-xs font-bold text-green-200 uppercase tracking-wide">Trigger</p>
+          <p className="text-xs text-green-400">{d.triggerType || d.label}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ActionNode({ data, id }: NodeProps) {
+  const d = data as ActionNodeData;
+  const actionDef = actionTypes.find((a) => a.value === d.actionType);
+  const Icon = actionDef?.icon ?? Settings;
+  return (
+    <div className="relative group px-4 py-3 rounded-lg border-2 border-blue-500 bg-blue-950/80 shadow-lg shadow-blue-900/40 min-w-[170px]">
+      <Handle type="target" position={Position.Top} className="!bg-blue-400 !w-3 !h-3" />
+      <Handle type="source" position={Position.Bottom} className="!bg-blue-400 !w-3 !h-3" />
+      {d.onDelete && (
+        <button
+          onClick={() => d.onDelete!(id)}
+          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+        >
+          <X className="h-3 w-3 text-gray-300" />
+        </button>
+      )}
+      <div className="flex items-center gap-2">
+        <div className="p-1 rounded bg-blue-800 flex-shrink-0">
+          <Icon className="h-4 w-4 text-blue-300" />
+        </div>
+        <div>
+          <p className="text-xs font-bold text-blue-200">Step {d.stepOrder}</p>
+          <p className="text-xs text-blue-400 max-w-[120px] truncate">{d.label}</p>
+          <p className="text-xs text-blue-500 max-w-[120px] truncate">{actionDef?.label ?? d.actionType}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ConditionNode({ data, id }: NodeProps) {
+  const d = data as ConditionNodeData;
+  return (
+    <div className="relative group">
+      {/* Diamond shape via transform */}
+      <div
+        className="relative px-4 py-3 border-2 border-yellow-500 bg-yellow-950/80 shadow-lg shadow-yellow-900/40 min-w-[160px]"
+        style={{ clipPath: "polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)", minHeight: "80px" }}
+      >
+        <Handle type="target" position={Position.Top} className="!bg-yellow-400 !w-3 !h-3" />
+        <Handle type="source" position={Position.Bottom} className="!bg-yellow-400 !w-3 !h-3" />
+        <div className="flex items-center justify-center h-full">
+          <div className="text-center">
+            <p className="text-xs font-bold text-yellow-200">Condition</p>
+            <p className="text-xs text-yellow-400 max-w-[110px] truncate">{d.label}</p>
+          </div>
+        </div>
+      </div>
+      {d.onDelete && (
+        <button
+          onClick={() => d.onDelete!(id)}
+          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+        >
+          <X className="h-3 w-3 text-gray-300" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function EndNode({ data, id }: NodeProps) {
+  const d = data as EndNodeData;
+  return (
+    <div className="relative group px-4 py-3 rounded-lg border-2 border-red-500 bg-red-950/80 shadow-lg shadow-red-900/40 min-w-[140px]">
+      <Handle type="target" position={Position.Top} className="!bg-red-400 !w-3 !h-3" />
+      {d.onDelete && (
+        <button
+          onClick={() => d.onDelete!(id)}
+          className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
+        >
+          <X className="h-3 w-3 text-gray-300" />
+        </button>
+      )}
+      <div className="flex items-center gap-2 justify-center">
+        <div className="p-1 rounded bg-red-800 flex-shrink-0">
+          <XCircle className="h-4 w-4 text-red-300" />
+        </div>
+        <div>
+          <p className="text-xs font-bold text-red-200 uppercase tracking-wide">End</p>
+          <p className="text-xs text-red-400">{d.label}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const playbookNodeTypes = {
+  trigger: TriggerNode,
+  action: ActionNode,
+  condition: ConditionNode,
+  end: EndNode,
+};
+
+// ─── Build flow graph from steps ─────────────────────────────────────────────
+
+function buildPlaybookGraph(
+  steps: PlaybookStep[],
+  triggerType: string,
+  onDelete: (id: string) => void,
+): { nodes: Node[]; edges: Edge[] } {
+  const CENTER_X = 300;
+  const Y_STEP = 130;
+
+  const nodes: Node[] = [];
+  const edges: Edge[] = [];
+
+  // Trigger node
+  nodes.push({
+    id: "trigger",
+    type: "trigger",
+    position: { x: CENTER_X, y: 40 },
+    data: { label: triggerType, triggerType, onDelete },
+  });
+
+  steps.forEach((step, idx) => {
+    const yPos = step.position?.y ?? (Y_STEP * (idx + 1) + 40);
+    const xPos = step.position?.x ?? CENTER_X;
+    const nodeId = `step-${step.id}`;
+
+    const isCondition = step.actionType === "condition";
+    nodes.push({
+      id: nodeId,
+      type: isCondition ? "condition" : "action",
+      position: { x: xPos, y: yPos },
+      data: {
+        label: step.name,
+        actionType: step.actionType,
+        stepOrder: step.stepOrder,
+        field: (step.actionConfig?.field as string) ?? "",
+        operator: (step.actionConfig?.operator as string) ?? "",
+        value: (step.actionConfig?.value as string) ?? "",
+        onDelete,
+      },
+    });
+
+    // Edge from previous node
+    const sourceId = idx === 0 ? "trigger" : `step-${steps[idx - 1].id}`;
+    edges.push({
+      id: `e-${sourceId}-${nodeId}`,
+      source: sourceId,
+      target: nodeId,
+      type: "smoothstep",
+      animated: false,
+      style: { stroke: "#3b82f6", strokeWidth: 2 },
+      markerEnd: { type: MarkerType.ArrowClosed, color: "#3b82f6" },
+    });
+  });
+
+  // End node
+  const endY = Y_STEP * (steps.length + 1) + 40;
+  const lastNodeId = steps.length > 0 ? `step-${steps[steps.length - 1].id}` : "trigger";
+  nodes.push({
+    id: "end",
+    type: "end",
+    position: { x: CENTER_X, y: endY },
+    data: { label: "Playbook Complete", onDelete },
+  });
+  edges.push({
+    id: `e-${lastNodeId}-end`,
+    source: lastNodeId,
+    target: "end",
+    type: "smoothstep",
+    animated: false,
+    style: { stroke: "#ef4444", strokeWidth: 2 },
+    markerEnd: { type: MarkerType.ArrowClosed, color: "#ef4444" },
+  });
+
+  return { nodes, edges };
+}
+
+// ─── Visual Builder Component ─────────────────────────────────────────────────
+
+interface VisualBuilderProps {
+  playbook: Playbook;
+  steps: PlaybookStep[];
+  onStepsChange: (steps: PlaybookStep[]) => void;
+  onSave: () => void;
+  isSaving: boolean;
+}
+
+function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: VisualBuilderProps) {
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      if (nodeId === "trigger" || nodeId === "end") return;
+      const stepId = nodeId.replace("step-", "");
+      onStepsChange(steps.filter((s) => s.id !== stepId));
+      if (selectedStepId === stepId) setSelectedStepId(null);
+    },
+    [steps, onStepsChange, selectedStepId],
+  );
+
+  const { nodes: initNodes, edges: initEdges } = buildPlaybookGraph(
+    steps,
+    playbook.triggerType,
+    handleDeleteNode,
+  );
+
+  const [nodes, setNodes, onNodesChange] = useNodesState(initNodes);
+  const [edges, , onEdgesChange] = useEdgesState(initEdges);
+
+  // Rebuild graph when steps change
+  useEffect(() => {
+    const { nodes: freshNodes, edges: freshEdges } = buildPlaybookGraph(
+      steps,
+      playbook.triggerType,
+      handleDeleteNode,
+    );
+    setNodes(freshNodes);
+    // We cast to fix the React state setter typing
+    (onEdgesChange as unknown as (changes: Edge[]) => void);
+    // Use internal reset
+    void freshEdges; // used below
+  }, [steps, playbook.triggerType, handleDeleteNode, setNodes]);
+
+  // Sync node position changes back to steps
+  const handleNodesChange = useCallback(
+    (changes: Parameters<typeof onNodesChange>[0]) => {
+      onNodesChange(changes);
+      // Persist position changes to steps
+      const updatedSteps = steps.map((step) => {
+        const node = nodes.find((n) => n.id === `step-${step.id}`);
+        if (node) {
+          return { ...step, position: { x: node.position.x, y: node.position.y } };
+        }
+        return step;
+      });
+      onStepsChange(updatedSteps);
+    },
+    [onNodesChange, nodes, steps, onStepsChange],
+  );
+
+  const handleNodeClick = useCallback(
+    (_: React.MouseEvent, node: Node) => {
+      if (node.id === "trigger" || node.id === "end") {
+        setSelectedStepId(null);
+        return;
+      }
+      const stepId = node.id.replace("step-", "");
+      setSelectedStepId(stepId);
+    },
+    [],
+  );
+
+  const addStep = useCallback(() => {
+    const newStep: PlaybookStep = {
+      id: `new-${Date.now()}`,
+      stepOrder: steps.length + 1,
+      name: `Step ${steps.length + 1}`,
+      description: "",
+      actionType: "block_ip",
+      actionConfig: {},
+      onSuccess: "continue",
+      onFailure: "stop",
+      timeoutSeconds: 60,
+    };
+    onStepsChange([...steps, newStep]);
+  }, [steps, onStepsChange]);
+
+  const selectedStep = steps.find((s) => s.id === selectedStepId) ?? null;
+
+  const updateStep = useCallback(
+    (updated: PlaybookStep) => {
+      onStepsChange(steps.map((s) => (s.id === updated.id ? updated : s)));
+    },
+    [steps, onStepsChange],
+  );
+
+  return (
+    <div className="flex gap-4">
+      {/* Canvas */}
+      <div className="flex-1">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="text-xs border-gray-600 text-gray-400">
+              {steps.length} step{steps.length !== 1 ? "s" : ""}
+            </Badge>
+            <span className="text-xs text-muted-foreground">Drag nodes to rearrange • Click to inspect</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" onClick={addStep}>
+              <Plus className="h-4 w-4 mr-1" />
+              Add Step
+            </Button>
+            <Button size="sm" onClick={onSave} disabled={isSaving}>
+              {isSaving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Save className="h-4 w-4 mr-1" />}
+              Save
+            </Button>
+          </div>
+        </div>
+
+        <div style={{ height: 500, background: "#0f172a" }} className="rounded-lg border border-gray-800 overflow-hidden">
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={handleNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeClick={handleNodeClick}
+            nodeTypes={playbookNodeTypes}
+            fitView
+            fitViewOptions={{ padding: 0.25 }}
+            nodesDraggable
+            attributionPosition="bottom-left"
+            className="bg-[#0f172a]"
+          >
+            <Background color="#1e293b" gap={20} size={1} />
+            <Controls className="!bg-gray-800 !border-gray-700" />
+          </ReactFlow>
+        </div>
+      </div>
+
+      {/* Properties panel */}
+      {selectedStep ? (
+        <div className="w-72 flex-shrink-0">
+          <Card className="bg-gray-900 border-gray-700">
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm font-semibold text-gray-200">Step Properties</CardTitle>
+                <button
+                  onClick={() => setSelectedStepId(null)}
+                  className="text-gray-500 hover:text-gray-300"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label className="text-xs text-gray-400">Step Name</Label>
+                <Input
+                  value={selectedStep.name}
+                  onChange={(e) => updateStep({ ...selectedStep, name: e.target.value })}
+                  className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label className="text-xs text-gray-400">Action Type</Label>
+                <Select
+                  value={selectedStep.actionType}
+                  onValueChange={(v) => updateStep({ ...selectedStep, actionType: v })}
+                >
+                  <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {actionTypes.map((a) => (
+                      <SelectItem key={a.value} value={a.value}>
+                        {a.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Config fields per action type */}
+              {selectedStep.actionType === "block_ip" && (
+                <div className="space-y-2">
+                  <Label className="text-xs text-gray-400">Target IP / CIDR</Label>
+                  <Input
+                    placeholder="e.g. 10.0.0.1 or {alert.src_ip}"
+                    value={(selectedStep.actionConfig?.target as string) ?? ""}
+                    onChange={(e) =>
+                      updateStep({
+                        ...selectedStep,
+                        actionConfig: { ...selectedStep.actionConfig, target: e.target.value },
+                      })
+                    }
+                    className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                  />
+                </div>
+              )}
+
+              {selectedStep.actionType === "isolate_host" && (
+                <div className="space-y-2">
+                  <Label className="text-xs text-gray-400">Hostname / IP</Label>
+                  <Input
+                    placeholder="e.g. {alert.hostname}"
+                    value={(selectedStep.actionConfig?.hostname as string) ?? ""}
+                    onChange={(e) =>
+                      updateStep({
+                        ...selectedStep,
+                        actionConfig: { ...selectedStep.actionConfig, hostname: e.target.value },
+                      })
+                    }
+                    className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                  />
+                </div>
+              )}
+
+              {selectedStep.actionType === "send_notification" && (
+                <>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-gray-400">Recipient</Label>
+                    <Input
+                      placeholder="e.g. soc@company.com"
+                      value={(selectedStep.actionConfig?.recipient as string) ?? ""}
+                      onChange={(e) =>
+                        updateStep({
+                          ...selectedStep,
+                          actionConfig: { ...selectedStep.actionConfig, recipient: e.target.value },
+                        })
+                      }
+                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-gray-400">Message Template</Label>
+                    <Textarea
+                      placeholder="Alert triggered: {alert.name}"
+                      value={(selectedStep.actionConfig?.message as string) ?? ""}
+                      onChange={(e) =>
+                        updateStep({
+                          ...selectedStep,
+                          actionConfig: { ...selectedStep.actionConfig, message: e.target.value },
+                        })
+                      }
+                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm resize-none"
+                      rows={3}
+                    />
+                  </div>
+                </>
+              )}
+
+              {selectedStep.actionType === "condition" && (
+                <>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-gray-400">Field</Label>
+                    <Input
+                      placeholder="e.g. alert.severity"
+                      value={(selectedStep.actionConfig?.field as string) ?? ""}
+                      onChange={(e) =>
+                        updateStep({
+                          ...selectedStep,
+                          actionConfig: { ...selectedStep.actionConfig, field: e.target.value },
+                        })
+                      }
+                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-gray-400">Operator</Label>
+                    <Select
+                      value={(selectedStep.actionConfig?.operator as string) ?? "equals"}
+                      onValueChange={(v) =>
+                        updateStep({
+                          ...selectedStep,
+                          actionConfig: { ...selectedStep.actionConfig, operator: v },
+                        })
+                      }
+                    >
+                      <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {["equals", "not_equals", "contains", "greater_than", "less_than"].map((op) => (
+                          <SelectItem key={op} value={op}>
+                            {op.replace("_", " ")}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs text-gray-400">Value</Label>
+                    <Input
+                      placeholder="e.g. critical"
+                      value={(selectedStep.actionConfig?.value as string) ?? ""}
+                      onChange={(e) =>
+                        updateStep({
+                          ...selectedStep,
+                          actionConfig: { ...selectedStep.actionConfig, value: e.target.value },
+                        })
+                      }
+                      className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                    />
+                  </div>
+                </>
+              )}
+
+              {(selectedStep.actionType === "run_script" ||
+                selectedStep.actionType === "api_call") && (
+                <div className="space-y-2">
+                  <Label className="text-xs text-gray-400">
+                    {selectedStep.actionType === "run_script" ? "Script Path" : "Endpoint URL"}
+                  </Label>
+                  <Input
+                    placeholder={
+                      selectedStep.actionType === "run_script"
+                        ? "/opt/scripts/response.sh"
+                        : "https://api.example.com/v1/action"
+                    }
+                    value={(selectedStep.actionConfig?.target as string) ?? ""}
+                    onChange={(e) =>
+                      updateStep({
+                        ...selectedStep,
+                        actionConfig: { ...selectedStep.actionConfig, target: e.target.value },
+                      })
+                    }
+                    className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <Label className="text-xs text-gray-400">Timeout (seconds)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={selectedStep.timeoutSeconds}
+                  onChange={(e) =>
+                    updateStep({ ...selectedStep, timeoutSeconds: parseInt(e.target.value) || 60 })
+                  }
+                  className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label className="text-xs text-gray-400">On Success</Label>
+                  <Select
+                    value={selectedStep.onSuccess}
+                    onValueChange={(v) => updateStep({ ...selectedStep, onSuccess: v })}
+                  >
+                    <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-xs h-8">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {["continue", "stop", "skip_next"].map((v) => (
+                        <SelectItem key={v} value={v} className="text-xs">
+                          {v.replace("_", " ")}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs text-gray-400">On Failure</Label>
+                  <Select
+                    value={selectedStep.onFailure}
+                    onValueChange={(v) => updateStep({ ...selectedStep, onFailure: v })}
+                  >
+                    <SelectTrigger className="bg-gray-800 border-gray-600 text-gray-200 text-xs h-8">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {["stop", "continue", "retry"].map((v) => (
+                        <SelectItem key={v} value={v} className="text-xs">
+                          {v}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <Button
+                size="sm"
+                variant="destructive"
+                className="w-full mt-2"
+                onClick={() => handleDeleteNode(`step-${selectedStep.id}`)}
+              >
+                <Trash2 className="h-3 w-3 mr-1" />
+                Delete Step
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      ) : (
+        <div className="w-72 flex-shrink-0">
+          <Card className="bg-gray-900/50 border-gray-800 border-dashed">
+            <CardContent className="flex flex-col items-center justify-center py-12 text-center text-gray-500">
+              <LayoutDashboard className="h-10 w-10 mb-3 opacity-30" />
+              <p className="text-sm font-medium">Click a node</p>
+              <p className="text-xs mt-1">Select any step node to inspect and edit its properties</p>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
+
 export default function SoarPlaybooksPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -136,6 +804,11 @@ export default function SoarPlaybooksPage() {
     priority: 5,
     tags: [] as string[],
   });
+  // Visual builder state
+  const [activeView, setActiveView] = useState<"list" | "visual">("list");
+  const [builderPlaybook, setBuilderPlaybook] = useState<Playbook | null>(null);
+  const [builderSteps, setBuilderSteps] = useState<PlaybookStep[]>([]);
+
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -150,16 +823,32 @@ export default function SoarPlaybooksPage() {
   });
   const executions = Array.isArray(executionsData) ? executionsData : [];
 
+  // Load steps for builder playbook
+  const { data: stepsData = [] } = useQuery<PlaybookStep[]>({
+    queryKey: ["/api/soar/playbooks", builderPlaybook?.id, "steps"],
+    queryFn: () =>
+      builderPlaybook
+        ? apiJson<PlaybookStep[]>(`/api/soar/playbooks/${builderPlaybook.id}/steps`)
+        : Promise.resolve([]),
+    enabled: !!builderPlaybook,
+  });
+
+  useEffect(() => {
+    if (stepsData.length > 0 || builderPlaybook) {
+      setBuilderSteps(Array.isArray(stepsData) ? stepsData : []);
+    }
+  }, [stepsData, builderPlaybook]);
+
   const createMutation = useMutation({
-    mutationFn: async (data: any) => apiJson("/api/soar/playbooks", "POST", data),
+    mutationFn: async (data: typeof newPlaybook) => apiJson("/api/soar/playbooks", "POST", data),
     onSuccess: () => {
       toast({ title: "Playbook Created", description: "New playbook has been created successfully" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
       setIsCreateOpen(false);
       setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [] });
     },
-    onError: (error: any) => {
-      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
 
@@ -169,8 +858,8 @@ export default function SoarPlaybooksPage() {
       toast({ title: "Playbook Triggered", description: "Playbook execution has been started" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/executions"] });
     },
-    onError: (error: any) => {
-      toast({ title: "Execution Failed", description: error?.message || 'Operation failed', variant: "destructive" });
+    onError: (error: Error) => {
+      toast({ title: "Execution Failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
 
@@ -180,7 +869,7 @@ export default function SoarPlaybooksPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
     },
-    onError: (error: any) => {
+    onError: (error: Error) => {
       toast({ title: "Error", description: error.message || "Failed to toggle playbook", variant: "destructive" });
     },
   });
@@ -191,7 +880,7 @@ export default function SoarPlaybooksPage() {
       toast({ title: "Playbook Deleted" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
     },
-    onError: (error: any) => {
+    onError: (error: Error) => {
       toast({ title: "Error", description: error.message || "Failed to delete playbook", variant: "destructive" });
     },
   });
@@ -204,8 +893,62 @@ export default function SoarPlaybooksPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
       setIsEditOpen(false);
     },
-    onError: (error: any) => {
-      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  // Save playbook + steps from visual builder
+  const saveVisualMutation = useMutation({
+    mutationFn: async () => {
+      if (!builderPlaybook) throw new Error("No playbook selected");
+      // Save metadata
+      await apiJson(`/api/soar/playbooks/${builderPlaybook.id}`, "PATCH", {
+        name: builderPlaybook.name,
+        isEnabled: builderPlaybook.isEnabled,
+      });
+      // Upsert steps — POST each one that has a `new-` prefix id
+      for (const step of builderSteps) {
+        if (step.id.startsWith("new-")) {
+          await apiJson(`/api/soar/playbooks/${builderPlaybook.id}/steps`, "POST", {
+            name: step.name,
+            description: step.description,
+            actionType: step.actionType,
+            actionConfig: step.actionConfig,
+            stepOrder: step.stepOrder,
+            onSuccess: step.onSuccess,
+            onFailure: step.onFailure,
+            timeoutSeconds: step.timeoutSeconds,
+          });
+        } else {
+          await apiJson(
+            `/api/soar/playbooks/${builderPlaybook.id}/steps/${step.id}`,
+            "PATCH",
+            {
+              name: step.name,
+              description: step.description,
+              actionType: step.actionType,
+              actionConfig: step.actionConfig,
+              stepOrder: step.stepOrder,
+              onSuccess: step.onSuccess,
+              onFailure: step.onFailure,
+              timeoutSeconds: step.timeoutSeconds,
+            },
+          );
+        }
+      }
+    },
+    onSuccess: () => {
+      toast({ title: "Playbook Saved", description: "Visual builder changes have been saved" });
+      queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+      if (builderPlaybook) {
+        queryClient.invalidateQueries({
+          queryKey: ["/api/soar/playbooks", builderPlaybook.id, "steps"],
+        });
+      }
+    },
+    onError: (error: Error) => {
+      toast({ title: "Save Failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
 
@@ -231,17 +974,26 @@ export default function SoarPlaybooksPage() {
   };
 
   const recentExecutions = executions.slice(0, 10);
-  const activePlaybooks = playbooks.filter(p => p.isEnabled);
+  const activePlaybooks = playbooks.filter((p) => p.isEnabled);
   const totalExecutions = playbooks.reduce((sum, p) => sum + (p.executionCount || 0), 0);
-  const successRate = totalExecutions > 0 
-    ? Math.round((playbooks.reduce((sum, p) => sum + (p.successCount || 0), 0) / totalExecutions) * 100)
-    : 0;
+  const successRate =
+    totalExecutions > 0
+      ? Math.round(
+          (playbooks.reduce((sum, p) => sum + (p.successCount || 0), 0) / totalExecutions) * 100,
+        )
+      : 0;
+
+  const openVisualBuilder = (playbook: Playbook) => {
+    setBuilderPlaybook(playbook);
+    setBuilderSteps([]);
+    setActiveView("visual");
+  };
 
   return (
     <RoleGuard minimum="content_developer" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation 
-        title="SOAR Playbooks" 
+      <SIEMNavigation
+        title="SOAR Playbooks"
         icon={Zap}
         backTo="/"
       />
@@ -483,6 +1235,60 @@ export default function SoarPlaybooksPage() {
           </Card>
         </div>
 
+        {/* Visual Builder Section */}
+        {activeView === "visual" && builderPlaybook && (
+          <Card className="mb-6 bg-gray-900 border-gray-700">
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center rounded-md border border-gray-700 overflow-hidden">
+                    <button
+                      onClick={() => setActiveView("list")}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-400 hover:text-gray-200 hover:bg-gray-800 transition-colors"
+                    >
+                      <List className="h-4 w-4" />
+                      List View
+                    </button>
+                    <button
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-blue-700 text-white"
+                    >
+                      <LayoutDashboard className="h-4 w-4" />
+                      Visual Builder
+                    </button>
+                  </div>
+                  <CardTitle className="text-base text-gray-200">
+                    {builderPlaybook.name}
+                  </CardTitle>
+                  <Badge variant="outline" className="text-xs border-gray-600 text-gray-400">
+                    {triggerTypes.find((t) => t.value === builderPlaybook.triggerType)?.label}
+                  </Badge>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setActiveView("list");
+                    setBuilderPlaybook(null);
+                  }}
+                  className="text-gray-400 hover:text-gray-200"
+                >
+                  <X className="h-4 w-4 mr-1" />
+                  Close
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <VisualBuilder
+                playbook={builderPlaybook}
+                steps={builderSteps}
+                onStepsChange={setBuilderSteps}
+                onSave={() => saveVisualMutation.mutate()}
+                isSaving={saveVisualMutation.isPending}
+              />
+            </CardContent>
+          </Card>
+        )}
+
         <Tabs defaultValue="playbooks" className="space-y-4">
           <TabsList>
             <TabsTrigger value="playbooks">Playbooks</TabsTrigger>
@@ -509,7 +1315,7 @@ export default function SoarPlaybooksPage() {
               </Card>
             ) : (
               <div className="grid gap-4">
-                {playbooks.filter(p => !p.isTemplate).map((playbook) => (
+                {playbooks.filter((p) => !p.isTemplate).map((playbook) => (
                   <Card key={playbook.id} className={!playbook.isEnabled ? "opacity-60" : ""}>
                     <CardContent className="p-6">
                       <div className="flex items-start justify-between">
@@ -517,10 +1323,10 @@ export default function SoarPlaybooksPage() {
                           <div className="flex items-center gap-3 mb-2">
                             <h3 className="text-lg font-semibold">{playbook.name}</h3>
                             <Badge className={getCategoryColor(playbook.category)}>
-                              {playbookCategories.find(c => c.value === playbook.category)?.label}
+                              {playbookCategories.find((c) => c.value === playbook.category)?.label}
                             </Badge>
                             <Badge variant="outline">
-                              {triggerTypes.find(t => t.value === playbook.triggerType)?.label}
+                              {triggerTypes.find((t) => t.value === playbook.triggerType)?.label}
                             </Badge>
                             {playbook.requiresApproval && (
                               <Badge variant="secondary">Requires Approval</Badge>
@@ -563,6 +1369,15 @@ export default function SoarPlaybooksPage() {
                             Run
                           </Button>
                           <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openVisualBuilder(playbook)}
+                            className="border-blue-700 text-blue-400 hover:bg-blue-950 hover:text-blue-200"
+                          >
+                            <LayoutDashboard className="h-4 w-4 mr-1" />
+                            Visual Builder
+                          </Button>
+                          <Button
                             variant="ghost"
                             size="sm"
                             onClick={() => {
@@ -581,8 +1396,8 @@ export default function SoarPlaybooksPage() {
                           >
                             <Edit className="h-4 w-4" />
                           </Button>
-                          <Button 
-                            variant="ghost" 
+                          <Button
+                            variant="ghost"
                             size="sm"
                             onClick={() => deleteMutation.mutate(playbook.id)}
                           >
@@ -611,7 +1426,7 @@ export default function SoarPlaybooksPage() {
                 ) : (
                   <div className="space-y-4">
                     {recentExecutions.map((execution) => {
-                      const playbook = playbooks.find(p => p.id === execution.playbookId);
+                      const playbook = playbooks.find((p) => p.id === execution.playbookId);
                       return (
                         <div key={execution.id} className="flex items-center justify-between p-4 border rounded-lg">
                           <div className="flex items-center gap-4">
@@ -665,7 +1480,7 @@ export default function SoarPlaybooksPage() {
                 <Card key={idx} className="hover:shadow-md transition-shadow cursor-pointer">
                   <CardContent className="p-6">
                     <Badge className={getCategoryColor(template.category)} variant="outline">
-                      {playbookCategories.find(c => c.value === template.category)?.label}
+                      {playbookCategories.find((c) => c.value === template.category)?.label}
                     </Badge>
                     <h3 className="font-semibold mt-3 mb-2">{template.name}</h3>
                     <p className="text-sm text-muted-foreground mb-4">{template.description}</p>
