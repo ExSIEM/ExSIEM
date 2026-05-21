@@ -198,8 +198,21 @@ export default function DetectionRules() {
   const [testingRule, setTestingRule] = useState<DetectionRule | null>(null);
   const [expandedRule, setExpandedRule] = useState<string | null>(null);
   const [formData, setFormData] = useState(defaultForm());
+  const [testLogLine, setTestLogLine] = useState("");
+  const [testMatchResult, setTestMatchResult] = useState<any>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  const testMatchMutation = useMutation({
+    mutationFn: (data: { conditions: any[]; logLine: string }) =>
+      apiJson("/api/siem/detection-rules/test-match", "POST", data),
+    onSuccess: (result: any) => {
+      setTestMatchResult(result);
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to test rule match.", variant: "destructive" });
+    },
+  });
 
   const { data: rules = [], isLoading } = useQuery<DetectionRule[]>({
     queryKey: ["/api/detection-rules"],
@@ -728,7 +741,7 @@ export default function DetectionRules() {
         </Dialog>
 
         {/* Pattern Tester Dialog */}
-        <Dialog open={!!testingRule} onOpenChange={open => { if (!open) setTestingRule(null); }}>
+        <Dialog open={!!testingRule} onOpenChange={open => { if (!open) { setTestingRule(null); setTestMatchResult(null); setTestLogLine(""); } }}>
           <DialogContent className="max-w-2xl">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
@@ -756,9 +769,75 @@ export default function DetectionRules() {
                     {testingRule.mitreAttackIds?.join(", ") || "N/A"}
                   </div>
                 </div>
+
+                {/* Server-side conditions tester */}
+                {testingRule.ruleLogic?.conditions && (testingRule.ruleLogic.conditions as any[]).length > 0 && (
+                  <div className="border rounded-lg p-4 space-y-3">
+                    <p className="text-sm font-medium">Rule Conditions (server-side test)</p>
+                    <div className="space-y-1">
+                      {(testingRule.ruleLogic.conditions as any[]).map((c: any, i: number) => (
+                        <div key={i} className="text-xs font-mono bg-gray-50 dark:bg-gray-800 px-2 py-1 rounded">
+                          {c.field} {c.operator} &quot;{c.value}&quot;
+                        </div>
+                      ))}
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-sm">Paste a sample log line to test against conditions:</Label>
+                      <Textarea
+                        value={testLogLine}
+                        onChange={e => { setTestLogLine(e.target.value); setTestMatchResult(null); }}
+                        placeholder="EventID=4625 TargetUserName=admin FailureReason=bad_password IpAddress=10.0.0.1"
+                        className="font-mono text-xs"
+                        rows={3}
+                      />
+                      <Button
+                        size="sm"
+                        onClick={() => testMatchMutation.mutate({
+                          conditions: testingRule.ruleLogic?.conditions ?? [],
+                          logLine: testLogLine,
+                        })}
+                        disabled={!testLogLine.trim() || testMatchMutation.isPending}
+                      >
+                        {testMatchMutation.isPending
+                          ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                          : <FlaskConical className="h-4 w-4 mr-2" />}
+                        Test
+                      </Button>
+                    </div>
+                    {testMatchResult && (
+                      <div className={`rounded-lg p-3 ${testMatchResult.matched
+                        ? "bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700"
+                        : "bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700"}`}>
+                        <div className="flex items-center gap-2 mb-2">
+                          {testMatchResult.matched
+                            ? <CheckCircle className="h-5 w-5 text-green-600" />
+                            : <XCircle className="h-5 w-5 text-red-600" />}
+                          <span className={`font-bold text-sm ${testMatchResult.matched ? "text-green-700 dark:text-green-300" : "text-red-700 dark:text-red-300"}`}>
+                            {testMatchResult.matched ? "MATCH" : "NO MATCH"}
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-600 dark:text-gray-400 mb-2">{testMatchResult.explanation}</p>
+                        {testMatchResult.conditionResults && (
+                          <div className="space-y-1">
+                            {(testMatchResult.conditionResults as any[]).map((cr: any, i: number) => (
+                              <div key={i} className="flex items-center gap-2 text-xs">
+                                {cr.matched
+                                  ? <CheckCircle className="h-3 w-3 text-green-500 shrink-0" />
+                                  : <XCircle className="h-3 w-3 text-red-500 shrink-0" />}
+                                <span className="font-mono">{cr.description}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Regex pattern tester (local, client-side) */}
                 {testingRule.matchPattern ? (
                   <PatternTester pattern={testingRule.matchPattern} category={testingRule.category} />
-                ) : (
+                ) : !(testingRule.ruleLogic?.conditions as any[])?.length && (
                   <div className="border rounded-lg p-4 bg-yellow-50 dark:bg-yellow-900/20">
                     <p className="text-sm text-yellow-700 dark:text-yellow-300 flex items-center gap-2">
                       <AlertTriangle className="h-4 w-4 shrink-0" />
