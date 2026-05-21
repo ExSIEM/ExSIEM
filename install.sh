@@ -104,6 +104,8 @@ print_success() { echo -e "${GREEN}[OK]${NC}    $1"; }
 print_warning() { echo -e "${YELLOW}[WARN]${NC}  $1"; }
 print_error()   { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 print_step()    { echo -e "\n${BOLD}── $1${NC}"; }
+# log() is an alias for print_status — used throughout install and update paths
+log()           { print_status "$*"; }
 
 on_error() {
     echo ""
@@ -455,7 +457,13 @@ install_postgresql() {
     echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" > /etc/apt/sources.list.d/timescaledb.list
     wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey | apt-key add - 2>/dev/null || true
     apt-get update -qq 2>/dev/null || true
-    apt-get install -y timescaledb-2-postgresql-16 2>/dev/null && {
+    # Detect installed PostgreSQL major version to select matching TimescaleDB package
+    local _pg_major
+    _pg_major=$(psql --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)
+    _pg_major=${_pg_major:-16}
+    local _tsdb_pkg="timescaledb-2-postgresql-${_pg_major}"
+    log "Detected PostgreSQL ${_pg_major} — installing ${_tsdb_pkg}"
+    apt-get install -y "${_tsdb_pkg}" 2>/dev/null && {
         # Enable TimescaleDB in postgresql.conf
         PG_CONF=$(find /etc/postgresql -name "postgresql.conf" 2>/dev/null | head -1)
         if [ -n "$PG_CONF" ]; then
@@ -718,6 +726,36 @@ SQL
         >> "$pgpass_file"
     chmod 600 "$pgpass_file"
     chown "${SERVICE_USER}:${SERVICE_USER}" "$pgpass_file" 2>/dev/null || true
+
+    # ── DB credential smoke test ───────────────────────────────────────────
+    # Verify the app user can actually connect with the new password before
+    # writing .env and starting the service. Catches stale-credential failures
+    # on reinstall before they surface as runtime auth errors.
+    if PGPASSWORD="${DB_PASSWORD}" psql \
+        -h localhost -U "${DB_USER}" -d "${DB_NAME}" \
+        -c "SELECT 1;" -tAq 2>/dev/null | grep -q 1; then
+        print_success "Database credential smoke test passed"
+    else
+        print_warning "DB smoke test failed — re-granting privileges and retrying"
+        sudo -u postgres psql -d "${DB_NAME}" \
+            -c "GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};" 2>/dev/null || true
+        sudo -u postgres psql -d "${DB_NAME}" \
+            -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null || true
+        sudo -u postgres psql -d "${DB_NAME}" \
+            -c "GRANT ALL ON ALL TABLES IN SCHEMA public TO ${DB_USER};" 2>/dev/null || true
+        sudo -u postgres psql -d "${DB_NAME}" \
+            -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO ${DB_USER};" \
+            2>/dev/null || true
+        if PGPASSWORD="${DB_PASSWORD}" psql \
+            -h localhost -U "${DB_USER}" -d "${DB_NAME}" \
+            -c "SELECT 1;" -tAq 2>/dev/null | grep -q 1; then
+            print_success "Database credential smoke test passed after privilege repair"
+        else
+            print_error "Cannot connect to database as ${DB_USER}. Check PostgreSQL logs."
+            print_error "Manual fix: sudo -u postgres psql -c \"ALTER USER ${DB_USER} WITH PASSWORD 'newpassword';\""
+        fi
+    fi
+
     print_success "Database '${DB_NAME}' ready (.pgpass written for ${SERVICE_USER})"
 }
 

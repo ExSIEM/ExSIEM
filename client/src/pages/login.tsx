@@ -50,6 +50,18 @@ export default function LoginPage() {
     retry: false,
   });
 
+  const { data: currentUser, isLoading: authLoading } = useQuery<{ id: string } | null>({
+    queryKey: ["/api/auth/user"],
+    retry: false,
+    staleTime: 0,
+  });
+
+  useEffect(() => {
+    if (!authLoading && currentUser?.id) {
+      setLocation("/");
+    }
+  }, [currentUser, authLoading, setLocation]);
+
   useEffect(() => {
     if (!setupLoading && setupStatus?.firstInstall) {
       setStep("register");
@@ -144,7 +156,7 @@ export default function LoginPage() {
     onError: (err: Error) => setErrorMsg(err.message),
   });
 
-  if (setupLoading) {
+  if (setupLoading || authLoading) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-gray-50 dark:bg-gray-900">
         <Loader2 className="h-8 w-8 animate-spin text-cyan-600" />
