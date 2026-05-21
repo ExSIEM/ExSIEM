@@ -1107,7 +1107,7 @@ export default function OffensesPage() {
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div className="md:col-span-2">
                 <div className="relative">
-                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                   <Input
                     placeholder="Search offenses..."
                     value={searchQuery}
@@ -1318,7 +1318,7 @@ export default function OffensesPage() {
               
               {filteredOffenses.length === 0 && (
                 <div className="text-center py-12">
-                  <AlertTriangle className="mx-auto h-12 w-12 text-gray-400 mb-4" />
+                  <AlertTriangle className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
                   <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
                     No Offenses Found
                   </h3>
@@ -1656,7 +1656,7 @@ export default function OffensesPage() {
                     )}
                     {!artifactsError && (!offenseArtifacts || offenseArtifacts.length === 0) && (
                       <div className="text-center py-8">
-                        <Target className="mx-auto h-8 w-8 text-gray-400 mb-2" />
+                        <Target className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
                         <p className="text-sm text-muted-foreground">No artifacts found for this offense</p>
                       </div>
                     )}
@@ -1698,7 +1698,7 @@ export default function OffensesPage() {
                     
                     {(!offenseLogs || offenseLogs.length === 0) && (
                       <div className="text-center py-8">
-                        <FileText className="mx-auto h-8 w-8 text-gray-400 mb-2" />
+                        <FileText className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
                         <p className="text-sm text-muted-foreground">No logs associated with this offense</p>
                       </div>
                     )}

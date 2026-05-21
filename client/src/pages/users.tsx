@@ -372,7 +372,7 @@ export default function Users() {
                             />
                             <button
                               type="button"
-                              className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                              className="absolute right-3 top-2.5 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
                               onClick={() => setShowCreatePassword(!showCreatePassword)}
                             >
                               {showCreatePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -512,7 +512,7 @@ export default function Users() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center space-x-1">
-                          <Mail className="h-3 w-3 text-gray-400" />
+                          <Mail className="h-3 w-3 text-gray-500 dark:text-gray-400" />
                           <span className="text-sm text-gray-600 dark:text-gray-300">
                             {user.email || 'No email'}
                           </span>
@@ -525,7 +525,7 @@ export default function Users() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center space-x-1">
-                          <Calendar className="h-3 w-3 text-gray-400" />
+                          <Calendar className="h-3 w-3 text-gray-500 dark:text-gray-400" />
                           <span className="text-sm text-gray-600 dark:text-gray-300">
                             {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}
                           </span>

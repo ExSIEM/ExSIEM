@@ -398,7 +398,7 @@ export default function ExecutiveDashboard() {
       <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-700 dark:text-gray-100 flex items-center justify-center">
         <div className="text-center">
           <Loader2 className="h-10 w-10 animate-spin text-cyan-400 mx-auto mb-3" />
-          <p className="text-gray-400">Loading executive risk dashboard…</p>
+          <p className="text-gray-500 dark:text-gray-400">Loading executive risk dashboard…</p>
         </div>
       </div>
     );
