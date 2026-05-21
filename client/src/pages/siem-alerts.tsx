@@ -305,7 +305,7 @@ export default function SIEMAlerts() {
             <CardContent className="pt-6">
               <div className="flex items-center gap-4">
                 <div className="relative flex-1">
-                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                   <Input
                     placeholder="Search alerts..."
                     value={searchQuery}
@@ -390,11 +390,11 @@ export default function SIEMAlerts() {
 
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
                 </div>
               ) : filteredAlerts.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
-                  <Bell className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <Bell className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No alerts found</p>
                 </div>
               ) : (

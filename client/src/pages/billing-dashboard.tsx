@@ -389,42 +389,42 @@ export default function BillingDashboard() {
                 <CardContent className="p-4 text-center">
                   <HardDrive className="h-8 w-8 mx-auto text-blue-400 mb-2" />
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatNumber(usageMetrics?.logsProcessed || 0)}</p>
-                  <p className="text-xs text-gray-400">Logs Processed</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Logs Processed</p>
                 </CardContent>
               </Card>
               <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                 <CardContent className="p-4 text-center">
                   <HardDrive className="h-8 w-8 mx-auto text-purple-400 mb-2" />
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">{usageMetrics?.storageUsedGb ?? 0} GB</p>
-                  <p className="text-xs text-gray-400">Storage Used</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Storage Used</p>
                 </CardContent>
               </Card>
               <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                 <CardContent className="p-4 text-center">
                   <Zap className="h-8 w-8 mx-auto text-yellow-400 mb-2" />
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatNumber(usageMetrics?.aiQueriesUsed || 0)}</p>
-                  <p className="text-xs text-gray-400">AI Queries</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">AI Queries</p>
                 </CardContent>
               </Card>
               <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                 <CardContent className="p-4 text-center">
                   <Users className="h-8 w-8 mx-auto text-green-400 mb-2" />
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">{usageMetrics?.activeUsers ?? 0}</p>
-                  <p className="text-xs text-gray-400">Active Users</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Active Users</p>
                 </CardContent>
               </Card>
               <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                 <CardContent className="p-4 text-center">
                   <AlertCircle className="h-8 w-8 mx-auto text-orange-400 mb-2" />
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatNumber(usageMetrics?.alertsGenerated || 0)}</p>
-                  <p className="text-xs text-gray-400">Alerts Generated</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Alerts Generated</p>
                 </CardContent>
               </Card>
               <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                 <CardContent className="p-4 text-center">
                   <FileText className="h-8 w-8 mx-auto text-pink-400 mb-2" />
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">{usageMetrics?.reportsGenerated ?? 0}</p>
-                  <p className="text-xs text-gray-400">Reports Generated</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Reports Generated</p>
                 </CardContent>
               </Card>
             </div>
@@ -482,13 +482,13 @@ export default function BillingDashboard() {
                   <table className="w-full">
                     <thead>
                       <tr className="border-b border-gray-200 dark:border-gray-800">
-                        <th className="text-left py-3 px-4 text-sm font-medium text-gray-400">Tenant</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-400">Logs Processed</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-400">Storage</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-400">AI Queries</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-400">Users</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-400">Monthly Charge</th>
-                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-400">Share</th>
+                        <th className="text-left py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Tenant</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Logs Processed</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Storage</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">AI Queries</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Users</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Monthly Charge</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-gray-500 dark:text-gray-400">Share</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -593,18 +593,18 @@ export default function BillingDashboard() {
                         </div>
                         <div>
                           <p className="font-medium text-gray-900 dark:text-white">{invoice.id}</p>
-                          <p className="text-sm text-gray-400">{invoice.description}</p>
+                          <p className="text-sm text-gray-500 dark:text-gray-400">{invoice.description}</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-6">
                         <div className="text-right">
                           <p className="font-semibold text-gray-900 dark:text-white">{formatCurrency(invoice.amount)}</p>
-                          <p className="text-sm text-gray-400">{new Date(invoice.date).toLocaleDateString()}</p>
+                          <p className="text-sm text-gray-500 dark:text-gray-400">{new Date(invoice.date).toLocaleDateString()}</p>
                         </div>
                         <Badge 
-                          className={invoice.status === 'paid' 
-                            ? "bg-green-500/20 text-green-400 border-green-500/30" 
-                            : "bg-yellow-500/20 text-yellow-400 border-yellow-500/30"
+                          className={invoice.status === 'paid'
+                            ? "bg-green-500/20 text-green-700 dark:text-green-400 border-green-500/30"
+                            : "bg-yellow-500/20 text-yellow-700 dark:text-yellow-400 border-yellow-500/30"
                           }
                         >
                           {invoice.status === 'paid' ? (
@@ -613,7 +613,7 @@ export default function BillingDashboard() {
                             <><Clock className="h-3 w-3 mr-1" /> Pending</>
                           )}
                         </Badge>
-                        <Button variant="ghost" size="sm" className="text-gray-400 hover:text-white">
+                        <Button variant="ghost" size="sm" className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">
                           <Download className="h-4 w-4" />
                         </Button>
                       </div>

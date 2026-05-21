@@ -341,7 +341,7 @@ export default function DataFields() {
               <Database className="h-8 w-8 text-blue-400" />
               Data Fields
             </h1>
-            <p className="text-slate-400 mt-1">
+            <p className="text-slate-500 dark:text-slate-400 mt-1">
               Manage log field definitions for correlation rules and event analysis
             </p>
           </div>
@@ -618,7 +618,7 @@ export default function DataFields() {
               <Database className="h-5 w-5 text-blue-400" />
               {editingField ? "Edit Data Field" : "Add New Data Field"}
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500 dark:text-slate-400">
               Define a new log field for use in correlation rules and event filtering
             </DialogDescription>
           </DialogHeader>

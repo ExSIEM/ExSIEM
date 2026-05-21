@@ -361,7 +361,7 @@ export default function NetworkFlowPage() {
           <Card>
             <CardContent className="p-4">
               <div className="flex items-center gap-3">
-                <AlertTriangle className={`h-5 w-5 flex-shrink-0 ${(stats?.anomalousFlows ?? 0) > 0 ? "text-red-600" : "text-gray-400"}`} />
+                <AlertTriangle className={`h-5 w-5 flex-shrink-0 ${(stats?.anomalousFlows ?? 0) > 0 ? "text-red-600" : "text-gray-500 dark:text-gray-400"}`} />
                 <div>
                   <p className={`text-2xl font-bold ${(stats?.anomalousFlows ?? 0) > 0 ? "text-red-600" : ""}`}>
                     {(stats?.anomalousFlows ?? 0).toLocaleString()}
