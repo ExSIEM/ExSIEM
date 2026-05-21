@@ -557,7 +557,7 @@ export default function RetentionSettings() {
                 
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                   <div className="space-y-2">
-                    <Label className="text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Shield className="h-3 w-3" /> IOC Artifacts
                     </Label>
                     <Input
@@ -569,7 +569,7 @@ export default function RetentionSettings() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <AlertTriangle className="h-3 w-3" /> Offenses
                     </Label>
                     <Input
@@ -581,7 +581,7 @@ export default function RetentionSettings() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Database className="h-3 w-3" /> Raw Logs
                     </Label>
                     <Input
@@ -593,7 +593,7 @@ export default function RetentionSettings() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Bell className="h-3 w-3" /> Alerts
                     </Label>
                     <Input
@@ -605,7 +605,7 @@ export default function RetentionSettings() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <FileText className="h-3 w-3" /> Reports
                     </Label>
                     <Input
@@ -617,7 +617,7 @@ export default function RetentionSettings() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-gray-400 text-xs flex items-center gap-1">
+                    <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Brain className="h-3 w-3" /> AI Insights
                     </Label>
                     <Input
