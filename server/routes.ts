@@ -1256,6 +1256,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/liveness', livenessCheck);
   app.get('/alive', livenessCheck);
 
+  // GET /api/clickhouse/status
+  app.get("/api/clickhouse/status", apiLimiter, isAuthenticated, async (_req, res) => {
+    const { clickhouse } = await import("./clickhouseClient");
+    if (!clickhouse.isEnabled) return res.json({ enabled: false, message: "CLICKHOUSE_URL not configured" });
+    const alive = await clickhouse.ping();
+    res.json({ enabled: true, connected: alive });
+  });
+
   // Security middleware (must be first)
   setupSecurity(app);
   
@@ -10739,6 +10747,37 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ ips });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // GET /api/timescaledb/status — check if TimescaleDB is active
+  app.get("/api/timescaledb/status", isAuthenticated, async (_req, res) => {
+    try {
+      const extResult = await db.execute(sql`
+        SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'
+      `);
+      const extRows = extResult as unknown as { extversion: string }[];
+      const ext = extRows && extRows.length > 0 ? extRows[0] : null;
+      if (!ext) return res.json({ enabled: false });
+      const chunksResult = await db.execute(sql`
+        SELECT count(*) AS chunks,
+               pg_size_pretty(sum(before_compression_total_bytes)) AS uncompressed,
+               pg_size_pretty(sum(after_compression_total_bytes))  AS compressed
+        FROM timescaledb_information.chunk_compression_stats
+        WHERE hypertable_name = 'security_logs'
+          AND compression_status = 'Compressed'
+      `);
+      const chunksRows = chunksResult as unknown as { chunks: string; uncompressed: string; compressed: string }[];
+      const chunks = chunksRows && chunksRows.length > 0 ? chunksRows[0] : null;
+      res.json({
+        enabled: true,
+        version: ext.extversion,
+        compressedChunks: Number(chunks?.chunks || 0),
+        uncompressedSize: chunks?.uncompressed || "0 bytes",
+        compressedSize: chunks?.compressed || "0 bytes",
+      });
+    } catch {
+      res.json({ enabled: false });
     }
   });
 

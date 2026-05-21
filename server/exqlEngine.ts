@@ -83,6 +83,9 @@ import {
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
+import { clickhouse } from "./clickhouseClient";
+
+const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
 const log = createChildLogger("exql");
 
@@ -109,6 +112,7 @@ export interface ExQLResult {
   timechart?: { buckets: Array<{ _bucket: string | null; count: number; [key: string]: any }> };
   format?: "table" | "json" | "csv";
   error?: string;
+  fanout?: { enabled: boolean; pgRows: number; chRows: number };
 }
 
 type ExQLSource =
@@ -2035,6 +2039,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
     const parsed = parseExQL(query);
     let rows: any[] = [];
     let totalCount = 0;
+    let fanoutMeta: { enabled: boolean; pgRows: number; chRows: number } | undefined;
 
     switch (parsed.source) {
 
@@ -3003,6 +3008,61 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
           else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
         }
+
+        // ── ClickHouse fan-out: query cold data for long-range queries ──────
+        // Fan-out only applies to plain log row queries (not aggregations/timecharts,
+        // which have already returned above via executeAggregation/executeTimechart).
+        {
+          const since = parsed.timeRange?.start;
+          const isLongRange = since != null && (Date.now() - since.getTime()) > CH_FANOUT_DAYS * 86_400_000;
+          const useFanout = isLongRange && clickhouse.isEnabled;
+          if (useFanout) {
+            const chCutoff = new Date(Date.now() - CH_FANOUT_DAYS * 86_400_000);
+
+            // Extract simple filter values that ClickHouse understands
+            const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value
+              ?? parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=")
+                  ? (parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level") as any)?.args?.value
+                  : undefined;
+            const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
+            const sourceIpFilter = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+            const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
+              ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
+            const queryLimit = requestedLimit;
+
+            const pgRowCount = rows.length;
+            const pgTotal = totalCount;
+
+            const chResult = await Promise.allSettled([
+              clickhouse.queryLogs({
+                tenantId,
+                since,
+                until: chCutoff,
+                level: levelFilter,
+                source: sourceFilter,
+                sourceIp: sourceIpFilter,
+                search: searchFilter,
+                limit: Math.min(queryLimit, 5000),
+                offset: 0,
+                orderBy: "timestamp",
+                orderDir: "DESC",
+              }),
+            ]);
+
+            const chSettled = chResult[0];
+            const chRows = chSettled.status === "fulfilled" ? chSettled.value.rows : [];
+            const chTotal = chSettled.status === "fulfilled" ? chSettled.value.total : 0;
+
+            if (chSettled.status === "rejected") {
+              log.warn("ClickHouse fan-out failed", { error: String((chSettled as PromiseRejectedResult).reason) });
+            }
+
+            // Merge: PG rows first (newest), CH rows appended (older), respect overall limit
+            rows = [...rows, ...chRows].slice(0, queryLimit);
+            totalCount = pgTotal + chTotal;
+            fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chRows.length };
+          }
+        }
         break;
       }
 
@@ -3431,6 +3491,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
     return {
       success: true, query, rows, totalCount, executionMs, columns,
       format: (formatPipe?.args.fmt ?? "table") as any,
+      ...(fanoutMeta ? { fanout: fanoutMeta } : {}),
     };
 
   } catch (err: any) {
