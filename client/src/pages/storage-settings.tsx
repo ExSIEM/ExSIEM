@@ -529,7 +529,7 @@ export default function StorageSettingsPage() {
                       <div className="space-y-4 py-4">
                         <div className="grid grid-cols-2 gap-4">
                           <div className="space-y-2">
-                            <Label htmlFor="bucket-name" className="text-gray-300">Display Name</Label>
+                            <Label htmlFor="bucket-name" className="text-gray-700 dark:text-gray-300">Display Name</Label>
                             <Input
                               id="bucket-name"
                               value={bucketForm.name}
@@ -540,7 +540,7 @@ export default function StorageSettingsPage() {
                             />
                           </div>
                           <div className="space-y-2">
-                            <Label htmlFor="bucket-role" className="text-gray-300">Role / Purpose</Label>
+                            <Label htmlFor="bucket-role" className="text-gray-700 dark:text-gray-300">Role / Purpose</Label>
                             <Select
                               value={bucketForm.role}
                               onValueChange={(value) => setBucketForm(prev => ({ ...prev, role: value as BucketRole }))}
@@ -562,7 +562,7 @@ export default function StorageSettingsPage() {
                         </div>
 
                         <div className="space-y-2">
-                          <Label htmlFor="bucket-description" className="text-gray-300">Description</Label>
+                          <Label htmlFor="bucket-description" className="text-gray-700 dark:text-gray-300">Description</Label>
                           <Input
                             id="bucket-description"
                             value={bucketForm.description}
@@ -574,7 +574,7 @@ export default function StorageSettingsPage() {
                         </div>
 
                         <div className="space-y-2">
-                          <Label className="text-gray-300">Storage Provider</Label>
+                          <Label className="text-gray-700 dark:text-gray-300">Storage Provider</Label>
                           <div className="grid grid-cols-3 gap-2">
                             {(['gcs', 's3', 'azure_blob', 'minio', 'local'] as StorageBackend[]).map((provider) => {
                               const Icon = getProviderIcon(provider);
@@ -599,7 +599,7 @@ export default function StorageSettingsPage() {
                           <>
                             <div className="grid grid-cols-2 gap-4">
                               <div className="space-y-2">
-                                <Label htmlFor="cloud-bucket-name" className="text-gray-300">
+                                <Label htmlFor="cloud-bucket-name" className="text-gray-700 dark:text-gray-300">
                                   {bucketForm.storageBackend === 'azure_blob' ? 'Container Name' : 'Bucket Name'}
                                 </Label>
                                 <Input
@@ -612,7 +612,7 @@ export default function StorageSettingsPage() {
                                 />
                               </div>
                               <div className="space-y-2">
-                                <Label htmlFor="bucket-region" className="text-gray-300">Region</Label>
+                                <Label htmlFor="bucket-region" className="text-gray-700 dark:text-gray-300">Region</Label>
                                 <Select
                                   value={bucketForm.bucketRegion}
                                   onValueChange={(value) => setBucketForm(prev => ({ ...prev, bucketRegion: value }))}
@@ -634,7 +634,7 @@ export default function StorageSettingsPage() {
 
                             <div className="grid grid-cols-2 gap-4">
                               <div className="space-y-2">
-                                <Label htmlFor="bucket-base-path" className="text-gray-300">Base Path</Label>
+                                <Label htmlFor="bucket-base-path" className="text-gray-700 dark:text-gray-300">Base Path</Label>
                                 <Input
                                   id="bucket-base-path"
                                   value={bucketForm.basePath}
@@ -646,7 +646,7 @@ export default function StorageSettingsPage() {
                               </div>
                               {bucketForm.storageBackend === 'minio' && (
                                 <div className="space-y-2">
-                                  <Label htmlFor="bucket-endpoint" className="text-gray-300">Custom Endpoint</Label>
+                                  <Label htmlFor="bucket-endpoint" className="text-gray-700 dark:text-gray-300">Custom Endpoint</Label>
                                   <Input
                                     id="bucket-endpoint"
                                     value={bucketForm.customEndpoint}
@@ -664,7 +664,7 @@ export default function StorageSettingsPage() {
                               
                               {bucketForm.storageBackend === 'gcs' && (
                                 <div className="space-y-2">
-                                  <Label htmlFor="gcp-credentials" className="text-gray-300">Service Account JSON</Label>
+                                  <Label htmlFor="gcp-credentials" className="text-gray-700 dark:text-gray-300">Service Account JSON</Label>
                                   <Textarea
                                     id="gcp-credentials"
                                     value={bucketForm.gcpServiceAccountJson}
@@ -680,7 +680,7 @@ export default function StorageSettingsPage() {
                               {bucketForm.storageBackend === 's3' && (
                                 <div className="grid grid-cols-2 gap-4">
                                   <div className="space-y-2">
-                                    <Label htmlFor="aws-key" className="text-gray-300">Access Key ID</Label>
+                                    <Label htmlFor="aws-key" className="text-gray-700 dark:text-gray-300">Access Key ID</Label>
                                     <Input
                                       id="aws-key"
                                       type="password"
@@ -692,7 +692,7 @@ export default function StorageSettingsPage() {
                                     />
                                   </div>
                                   <div className="space-y-2">
-                                    <Label htmlFor="aws-secret" className="text-gray-300">Secret Access Key</Label>
+                                    <Label htmlFor="aws-secret" className="text-gray-700 dark:text-gray-300">Secret Access Key</Label>
                                     <Input
                                       id="aws-secret"
                                       type="password"
@@ -710,7 +710,7 @@ export default function StorageSettingsPage() {
                                 <div className="space-y-4">
                                   <div className="grid grid-cols-2 gap-4">
                                     <div className="space-y-2">
-                                      <Label htmlFor="azure-account" className="text-gray-300">Storage Account Name</Label>
+                                      <Label htmlFor="azure-account" className="text-gray-700 dark:text-gray-300">Storage Account Name</Label>
                                       <Input
                                         id="azure-account"
                                         value={bucketForm.azureAccountName}
@@ -721,7 +721,7 @@ export default function StorageSettingsPage() {
                                       />
                                     </div>
                                     <div className="space-y-2">
-                                      <Label htmlFor="azure-key" className="text-gray-300">Account Key</Label>
+                                      <Label htmlFor="azure-key" className="text-gray-700 dark:text-gray-300">Account Key</Label>
                                       <Input
                                         id="azure-key"
                                         type="password"
@@ -739,7 +739,7 @@ export default function StorageSettingsPage() {
                               {bucketForm.storageBackend === 'minio' && (
                                 <div className="grid grid-cols-2 gap-4">
                                   <div className="space-y-2">
-                                    <Label htmlFor="minio-access" className="text-gray-300">Access Key</Label>
+                                    <Label htmlFor="minio-access" className="text-gray-700 dark:text-gray-300">Access Key</Label>
                                     <Input
                                       id="minio-access"
                                       type="password"
@@ -751,7 +751,7 @@ export default function StorageSettingsPage() {
                                     />
                                   </div>
                                   <div className="space-y-2">
-                                    <Label htmlFor="minio-secret" className="text-gray-300">Secret Key</Label>
+                                    <Label htmlFor="minio-secret" className="text-gray-700 dark:text-gray-300">Secret Key</Label>
                                     <Input
                                       id="minio-secret"
                                       type="password"
@@ -989,7 +989,7 @@ export default function StorageSettingsPage() {
 
                       <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-2">
-                          <Label htmlFor="encryptionAlgorithm" className="text-gray-300">Encryption Algorithm</Label>
+                          <Label htmlFor="encryptionAlgorithm" className="text-gray-700 dark:text-gray-300">Encryption Algorithm</Label>
                           <Select
                             value={globalFormData.encryptionAlgorithm}
                             onValueChange={(value) => setGlobalFormData(prev => ({ ...prev, encryptionAlgorithm: value }))}
@@ -1005,7 +1005,7 @@ export default function StorageSettingsPage() {
                           </Select>
                         </div>
                         <div className="space-y-2">
-                          <Label htmlFor="keyRotationDays" className="text-gray-300">Key Rotation (days)</Label>
+                          <Label htmlFor="keyRotationDays" className="text-gray-700 dark:text-gray-300">Key Rotation (days)</Label>
                           <Input
                             id="keyRotationDays"
                             type="number"
@@ -1033,7 +1033,7 @@ export default function StorageSettingsPage() {
 
                   {globalFormData.compressionEnabled && (
                     <div className="space-y-2">
-                      <Label htmlFor="compressionLevel" className="text-gray-300">Compression Level (1-9)</Label>
+                      <Label htmlFor="compressionLevel" className="text-gray-700 dark:text-gray-300">Compression Level (1-9)</Label>
                       <Input
                         id="compressionLevel"
                         type="number"
@@ -1175,7 +1175,7 @@ export default function StorageSettingsPage() {
                 <CardContent className="space-y-6">
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label htmlFor="storageFormat" className="text-gray-300">File Format</Label>
+                      <Label htmlFor="storageFormat" className="text-gray-700 dark:text-gray-300">File Format</Label>
                       <Select
                         value={globalFormData.storageFormat}
                         onValueChange={(value) => setGlobalFormData(prev => ({ ...prev, storageFormat: value }))}
@@ -1194,7 +1194,7 @@ export default function StorageSettingsPage() {
                     </div>
 
                     <div className="space-y-2">
-                      <Label htmlFor="maxFileSize" className="text-gray-300">Max File Size (bytes)</Label>
+                      <Label htmlFor="maxFileSize" className="text-gray-700 dark:text-gray-300">Max File Size (bytes)</Label>
                       <Input
                         id="maxFileSize"
                         type="number"
