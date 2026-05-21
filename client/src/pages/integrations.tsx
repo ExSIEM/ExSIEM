@@ -248,7 +248,7 @@ export default function Integrations() {
           <Card className="mb-6">
             <CardContent className="pt-6">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                 <Input
                   placeholder="Search integrations..."
                   value={searchQuery}
@@ -268,11 +268,11 @@ export default function Integrations() {
             <CardContent>
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
                 </div>
               ) : filteredIntegrations.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
-                  <Plug className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <Plug className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No integrations configured</p>
                   <Button className="mt-4" onClick={() => setIsProviderSelectOpen(true)}>
                     <Plus className="h-4 w-4 mr-2" />

@@ -428,7 +428,7 @@ export default function LogSources() {
           <Card className="mb-6">
             <CardContent className="pt-6">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                 <Input
                   placeholder="Search log sources..."
                   value={searchQuery}
@@ -448,11 +448,11 @@ export default function LogSources() {
             <CardContent>
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
                 </div>
               ) : filteredSources.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
-                  <Server className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <Server className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   {searchQuery ? (
                     <p>No log sources match &quot;{searchQuery}&quot;</p>
                   ) : (
@@ -794,7 +794,7 @@ export default function LogSources() {
                       <Loader2 className="h-10 w-10 mx-auto animate-spin text-blue-500" />
                     ) : (
                       <>
-                        <FileText className="h-10 w-10 mx-auto text-gray-400 mb-3" />
+                        <FileText className="h-10 w-10 mx-auto text-gray-500 dark:text-gray-400 mb-3" />
                         <p className="text-lg font-medium text-gray-700 dark:text-gray-300">
                           {isCsvDragActive ? 'Drop your CSV file here' : 'Drag & drop your CSV file here'}
                         </p>
