@@ -88,6 +88,7 @@ const Dashboard           = lazy(() => import("@/pages/dashboard"));
 const OperationsDashboard = lazy(() => import("@/pages/operations-dashboard"));
 const RoiDashboard        = lazy(() => import("@/pages/roi-dashboard"));
 const SocDashboard        = lazy(() => import("@/pages/soc-dashboard"));
+const SigmaRules          = lazy(() => import("@/pages/sigma-rules"));
 
 function PageLoader() {
   return (
@@ -266,6 +267,7 @@ function Router() {
       <Route path="/zero-trust" component={ZeroTrust} />
       <Route path="/cluster-management" component={ClusterManagement} />
       <Route path="/fleet-dashboard" component={FleetDashboard} />
+      <Route path="/sigma-rules" component={SigmaRules} />
       <Route path="/about" component={UpdateCenter} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />

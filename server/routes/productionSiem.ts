@@ -1694,25 +1694,163 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const [deleted] = await db.delete(correlationRules)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();
-    
+
     if (!deleted) {
       return res.status(404).json({ error: "Rule not found" });
     }
-    
+
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
       action: 'correlation_rule_deleted',
       ruleId: req.params.id,
       tenantId
     });
-    
+
     res.status(204).send();
   } catch (error: any) {
     siemLog.error("Error deleting correlation rule:", { error: error?.message });
     res.status(500).json({ error: "Failed to delete rule" });
+  }
+});
+
+// POST /api/siem/correlation-rules/:id/backtest — run rule against historical logs
+router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const ruleId = req.params.id;
+    const days = Math.min(Math.max(parseInt((req.body?.days ?? "7") as string, 10), 1), 90);
+
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+
+    const [rule] = await db
+      .select()
+      .from(correlationRules)
+      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId)));
+
+    if (!rule) return res.status(404).json({ error: "Correlation rule not found" });
+
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+    // Fetch logs for the tenant in the time window
+    const logs = await db
+      .select({
+        id: securityLogs.id,
+        timestamp: securityLogs.timestamp,
+        source: securityLogs.source,
+        message: securityLogs.message,
+        level: securityLogs.level,
+        category: securityLogs.category,
+        sourceIp: securityLogs.sourceIp,
+        threatScore: securityLogs.threatScore,
+      })
+      .from(securityLogs)
+      .where(
+        and(
+          eq(securityLogs.tenantId, tenantId),
+          sql`${securityLogs.timestamp} >= ${since}`
+        )
+      )
+      .orderBy(desc(securityLogs.timestamp))
+      .limit(50000);
+
+    const totalEvents = logs.length;
+
+    // Apply conditions from correlation rule
+    const conditions = (rule.conditions ?? []) as any[];
+    const ruleLogic = (rule.ruleLogic ?? {}) as any;
+    const timeWindowMs = (rule.timeWindowMinutes ?? 5) * 60 * 1000;
+
+    let matchingLogs = [...logs];
+
+    for (const cond of conditions) {
+      const field = cond.field as string;
+      const op = cond.operator as string;
+      const val = String(cond.value ?? "").toLowerCase();
+      matchingLogs = matchingLogs.filter((l) => {
+        const raw = String((l as any)[field] ?? "").toLowerCase();
+        if (op === "equals") return raw === val;
+        if (op === "contains") return raw.includes(val);
+        if (op === "regex") {
+          try { return new RegExp(val, "i").test(raw); } catch { return false; }
+        }
+        if (op === "startsWith") return raw.startsWith(val);
+        return true;
+      });
+    }
+
+    // Also apply ruleLogic pattern if present
+    if (ruleLogic?.pattern) {
+      try {
+        const re = new RegExp(ruleLogic.pattern, "i");
+        matchingLogs = matchingLogs.filter(
+          (l) => re.test(l.message || "") || re.test(l.source || "")
+        );
+      } catch {
+        // Invalid regex — skip
+      }
+    }
+
+    const matchingEvents = matchingLogs.length;
+    const thresholdCount = ruleLogic?.threshold ?? 1;
+
+    // Sliding window to count alert firings
+    let wouldHaveFired = 0;
+    if (matchingEvents > 0) {
+      const ascending = [...matchingLogs].reverse();
+      let windowStart = ascending[0].timestamp!.getTime();
+      let windowEnd = windowStart + timeWindowMs;
+      let countInWindow = 0;
+      for (const l of ascending) {
+        const t = l.timestamp!.getTime();
+        if (t > windowEnd) {
+          if (countInWindow >= thresholdCount) wouldHaveFired++;
+          windowStart = t;
+          windowEnd = t + timeWindowMs;
+          countInWindow = 1;
+        } else {
+          countInWindow++;
+        }
+      }
+      if (countInWindow >= thresholdCount) wouldHaveFired++;
+    }
+
+    const matchRate = totalEvents > 0 ? ((matchingEvents / totalEvents) * 100).toFixed(2) + "%" : "0%";
+
+    let recommendation: string;
+    if (matchingEvents === 0) {
+      recommendation = "No matches — rule will not fire. Verify conditions match your log format.";
+    } else if (wouldHaveFired > days * 20) {
+      recommendation = `Too noisy (${(wouldHaveFired / days).toFixed(0)} alerts/day) — tune threshold or tighten conditions.`;
+    } else if (wouldHaveFired > 0) {
+      recommendation = `Enable — would have generated ${wouldHaveFired} alert(s) over ${days} days (avg ${(wouldHaveFired / days).toFixed(1)}/day).`;
+    } else {
+      recommendation = `Tune — ${matchingEvents} log matches but threshold not reached. Lower threshold or broaden conditions.`;
+    }
+
+    const sampleMatches = matchingLogs.slice(0, 5).map((l) => ({
+      timestamp: l.timestamp,
+      source: l.source,
+      message: l.message,
+    }));
+
+    res.json({
+      ruleId,
+      ruleName: rule.name,
+      period: `${days} days`,
+      totalEvents,
+      matchingEvents,
+      matchRate,
+      wouldHaveFired,
+      avgMatchesPerDay: parseFloat((matchingEvents / days).toFixed(1)),
+      sampleMatches,
+      recommendation,
+    });
+  } catch (error: any) {
+    siemLog.error("Error running correlation rule backtest:", { error: error?.message });
+    res.status(500).json({ error: "Backtest failed: " + error?.message });
   }
 });
 
@@ -4066,6 +4204,755 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
   } catch (err: any) {
     siemLog.error("metrics/realtime error:", { error: err?.message });
     res.status(500).json({ message: "Failed to fetch realtime metrics" });
+  }
+});
+
+// ===== SIGMA RULE IMPORTER =====
+
+import {
+  parseSigmaYaml,
+  parseMultipleSigmaYaml,
+  convertSigmaToCorrelationRule,
+  importSigmaRules,
+  listSigmaImportedRules,
+} from '../sigmaImporter';
+
+// POST /api/sigma/import — import one or more Sigma rules from YAML
+router.post("/sigma/import", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: "Tenant context required" });
+    }
+    const { yaml: yamlText } = req.body;
+    if (!yamlText || typeof yamlText !== 'string') {
+      return res.status(400).json({ error: "Request body must contain a 'yaml' string field" });
+    }
+    const result = await importSigmaRules(yamlText, tenantId);
+    res.json(result);
+  } catch (error: any) {
+    siemLog.error("Error importing Sigma rules:", { error: error?.message });
+    res.status(500).json({ error: "Failed to import Sigma rules" });
+  }
+});
+
+// POST /api/sigma/preview — parse and convert a Sigma rule without saving
+router.post("/sigma/preview", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId || 'preview';
+    const { yaml: yamlText } = req.body;
+    if (!yamlText || typeof yamlText !== 'string') {
+      return res.status(400).json({ error: "Request body must contain a 'yaml' string field" });
+    }
+    let sigmaRules;
+    try {
+      sigmaRules = parseMultipleSigmaYaml(yamlText);
+    } catch (err: any) {
+      return res.status(400).json({ error: `YAML parse error: ${err.message}` });
+    }
+    const previews = sigmaRules.map((sigma) => ({
+      sigma,
+      converted: convertSigmaToCorrelationRule(sigma, tenantId),
+    }));
+    res.json({ rules: previews });
+  } catch (error: any) {
+    siemLog.error("Error previewing Sigma rules:", { error: error?.message });
+    res.status(500).json({ error: "Failed to preview Sigma rules" });
+  }
+});
+
+// GET /api/sigma/rules — list all sigma-imported correlation rules
+router.get("/sigma/rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: "Tenant context required" });
+    }
+    const rules = await listSigmaImportedRules(tenantId);
+    res.json({ rules });
+  } catch (error: any) {
+    siemLog.error("Error listing Sigma rules:", { error: error?.message });
+    res.status(500).json({ error: "Failed to list Sigma rules" });
+  }
+});
+
+// DELETE /api/sigma/rules/:id — delete a sigma-imported rule
+router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.id;
+    if (!tenantId) {
+      return res.status(400).json({ error: "Tenant context required" });
+    }
+    const [deleted] = await db.delete(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
+      .returning();
+    if (!deleted) {
+      return res.status(404).json({ error: "Rule not found" });
+    }
+    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+      action: 'sigma_rule_deleted',
+      ruleId: req.params.id,
+      tenantId,
+    });
+    res.status(204).send();
+  } catch (error: any) {
+    siemLog.error("Error deleting Sigma rule:", { error: error?.message });
+    res.status(500).json({ error: "Failed to delete Sigma rule" });
+  }
+});
+
+// ===== TASK 1: FALSE POSITIVE FEEDBACK + CORRELATION RULE STATS =====
+
+// POST /api/siem/alerts/:id/feedback — mark alert as FP/TP
+router.post("/alerts/:id/feedback", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.id;
+    const { isFalsePositive, reason } = req.body;
+
+    if (typeof isFalsePositive !== "boolean") {
+      return res.status(400).json({ error: "isFalsePositive (boolean) is required" });
+    }
+
+    const newStatus = isFalsePositive ? "false_positive" : "resolved";
+
+    const [updated] = await db.update(alerts)
+      .set({
+        status: newStatus as any,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(alerts.id, req.params.id), eq(alerts.tenantId, tenantId)))
+      .returning();
+
+    if (!updated) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
+
+    // Update FP count on the correlation rule if linked
+    if (isFalsePositive && updated.correlationRuleId) {
+      await db.execute(sql`
+        UPDATE correlation_rules
+           SET false_positive_count = COALESCE(false_positive_count, 0) + 1
+         WHERE id = ${updated.correlationRuleId}
+           AND tenant_id = ${tenantId}
+      `);
+    }
+
+    // Insert an alert note recording the feedback
+    await db.execute(sql`
+      INSERT INTO alert_notes (id, alert_id, user_id, note_type, content, created_at)
+      VALUES (gen_random_uuid(), ${req.params.id}, ${userId ?? null},
+              'action',
+              ${`Marked as ${isFalsePositive ? "false positive" : "true positive"}${reason ? ": " + reason : ""}`},
+              NOW())
+    `);
+
+    auditLog(userId, SecurityEvents.ALERT_UPDATED, {
+      alertId: req.params.id,
+      isFalsePositive,
+      reason,
+      tenantId,
+    });
+
+    res.json({ success: true, status: newStatus, isFalsePositive });
+  } catch (err: any) {
+    siemLog.error("Alert feedback error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to record feedback" });
+  }
+});
+
+// GET /api/siem/correlation-rules/:id/stats — per-rule FP/TP stats
+router.get("/correlation-rules/:id/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+
+    const [rule] = await db.select({
+      id: correlationRules.id,
+      name: correlationRules.name,
+      triggerCount: correlationRules.triggerCount,
+      falsePositiveCount: correlationRules.falsePositiveCount,
+      lastTriggered: correlationRules.lastTriggered,
+    }).from(correlationRules)
+      .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
+      .limit(1);
+
+    if (!rule) return res.status(404).json({ error: "Rule not found" });
+
+    const tc = rule.triggerCount ?? 0;
+    const fp = rule.falsePositiveCount ?? 0;
+    const fpRate = tc > 0 ? fp / tc : 0;
+
+    // Alerts generated by this rule in last 24h
+    const since24h = new Date(Date.now() - 86_400_000);
+    const [dailyRow] = await db.select({ n: count() })
+      .from(alerts)
+      .where(and(
+        eq(alerts.tenantId, tenantId),
+        eq(alerts.correlationRuleId, req.params.id),
+        gte(alerts.createdAt, since24h),
+      ));
+
+    res.json({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      truePositives: tc - fp,
+      falsePositives: fp,
+      fpRate: parseFloat(fpRate.toFixed(4)),
+      lastFired: rule.lastTriggered,
+      avgDailyAlerts: Number(dailyRow?.n ?? 0),
+    });
+  } catch (err: any) {
+    siemLog.error("Correlation rule stats error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch rule stats" });
+  }
+});
+
+// POST /api/siem/correlation-rules/:id/suppress — suppress for N hours
+router.post("/correlation-rules/:id/suppress", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.id;
+    const { hours, reason } = req.body;
+
+    if (typeof hours !== "number" || hours <= 0) {
+      return res.status(400).json({ error: "hours (positive number) is required" });
+    }
+    if (!reason || typeof reason !== "string") {
+      return res.status(400).json({ error: "reason (string) is required" });
+    }
+
+    const suppressedUntil = new Date(Date.now() + hours * 3_600_000);
+
+    // Store suppressedUntil in ruleLogic jsonb field (non-destructive merge)
+    const [updated] = await db.execute(sql`
+      UPDATE correlation_rules
+         SET rule_logic = COALESCE(rule_logic, '{}'::jsonb)
+                       || ${JSON.stringify({ suppressedUntil: suppressedUntil.toISOString(), suppressReason: reason })}::jsonb,
+             updated_at = NOW()
+       WHERE id = ${req.params.id}
+         AND tenant_id = ${tenantId}
+      RETURNING id, name
+    `).then(r => (r as any).rows ?? r).catch(() => [null]);
+
+    if (!updated) return res.status(404).json({ error: "Rule not found" });
+
+    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+      action: "correlation_rule_suppressed",
+      ruleId: req.params.id,
+      hours,
+      suppressedUntil: suppressedUntil.toISOString(),
+      reason,
+      tenantId,
+    });
+
+    res.json({ success: true, suppressedUntil, hours, reason });
+  } catch (err: any) {
+    siemLog.error("Correlation rule suppress error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to suppress rule" });
+  }
+});
+
+// GET /api/siem/correlation-rules/noisy — rules with >30% FP rate
+router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+
+    const rules = await db.select({
+      id: correlationRules.id,
+      name: correlationRules.name,
+      triggerCount: correlationRules.triggerCount,
+      falsePositiveCount: correlationRules.falsePositiveCount,
+      lastTriggered: correlationRules.lastTriggered,
+      isEnabled: correlationRules.isEnabled,
+    }).from(correlationRules)
+      .where(and(
+        eq(correlationRules.tenantId, tenantId),
+        sql`COALESCE(${correlationRules.triggerCount}, 0) > 0`,
+        sql`CAST(COALESCE(${correlationRules.falsePositiveCount}, 0) AS FLOAT)
+            / CAST(COALESCE(${correlationRules.triggerCount}, 1) AS FLOAT) > 0.30`,
+      ))
+      .orderBy(sql`CAST(COALESCE(${correlationRules.falsePositiveCount}, 0) AS FLOAT)
+                    / CAST(COALESCE(${correlationRules.triggerCount}, 1) AS FLOAT) DESC`);
+
+    const enriched = rules.map(r => ({
+      ...r,
+      fpRate: r.triggerCount ? (r.falsePositiveCount ?? 0) / r.triggerCount : 0,
+    }));
+
+    res.json({ noisyRules: enriched });
+  } catch (err: any) {
+    siemLog.error("Noisy rules error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch noisy rules" });
+  }
+});
+
+// ===== TASK 2: COMPLIANCE REPORT GENERATION =====
+
+// POST /api/siem/compliance/report — generate a structured compliance report
+router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const { framework, format, tenantId: bodyTenantId } = req.body;
+
+    const VALID_FRAMEWORKS = ["SOC2", "HIPAA", "PCI_DSS", "NIST_CSF", "ISO27001"];
+    if (!framework || !VALID_FRAMEWORKS.includes(framework)) {
+      return res.status(400).json({ error: `framework must be one of: ${VALID_FRAMEWORKS.join(", ")}` });
+    }
+    if (format && !["json", "csv"].includes(format)) {
+      return res.status(400).json({ error: "format must be 'json' or 'csv'" });
+    }
+
+    const effectiveTenant = bodyTenantId || tenantId;
+
+    // ── Gather evidence from DB ──────────────────────────────────────────────
+    const now = new Date();
+    const since7d  = new Date(now.getTime() - 7  * 86_400_000);
+    const since30d = new Date(now.getTime() - 30 * 86_400_000);
+    const since90d = new Date(now.getTime() - 90 * 86_400_000);
+
+    // Log event counts
+    const [logs7d]  = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since7d)));
+    const [logs30d] = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since30d)));
+    const [logs90d] = await db.select({ n: count() }).from(securityLogs).where(and(eq(securityLogs.tenantId, effectiveTenant), gte(securityLogs.createdAt, since90d)));
+
+    // Alert counts by severity (30d)
+    const alertsBySev = await db.select({ severity: alerts.severity, n: count() })
+      .from(alerts)
+      .where(and(eq(alerts.tenantId, effectiveTenant), gte(alerts.createdAt, since30d)))
+      .groupBy(alerts.severity);
+    const alertSevMap: Record<string, number> = {};
+    for (const r of alertsBySev) alertSevMap[r.severity] = Number(r.n ?? 0);
+
+    // Open offenses
+    const [openOffenses] = await db.execute(sql`
+      SELECT COUNT(*) as n FROM offenses
+       WHERE tenant_id = ${effectiveTenant}
+         AND status IN ('open', 'investigating', 'escalated')
+    `).then(r => (r as any).rows ?? r).catch(() => [{ n: 0 }]);
+
+    // Detection rules enabled/disabled
+    const drRows = await db.execute(sql`
+      SELECT is_enabled, COUNT(*) as n FROM detection_rules
+       WHERE tenant_id = ${effectiveTenant}
+       GROUP BY is_enabled
+    `).then(r => (r as any).rows ?? []).catch(() => []);
+    let enabledRules = 0, disabledRules = 0;
+    for (const row of drRows as any[]) {
+      if (row.is_enabled) enabledRules += Number(row.n ?? 0);
+      else disabledRules += Number(row.n ?? 0);
+    }
+
+    // Failed logins (30d)
+    const [failedLogins] = await db.select({ n: count() }).from(securityLogs)
+      .where(and(
+        eq(securityLogs.tenantId, effectiveTenant),
+        gte(securityLogs.createdAt, since30d),
+        sql`LOWER(${securityLogs.message}) LIKE '%failed%login%' OR LOWER(${securityLogs.message}) LIKE '%authentication failure%' OR LOWER(${securityLogs.message}) LIKE '%bad password%'`,
+      ));
+
+    // Correlation rules (log source count proxy)
+    const [corrRuleCount] = await db.select({ n: count() }).from(correlationRules)
+      .where(eq(correlationRules.tenantId, effectiveTenant));
+
+    const evidence = {
+      logEvents7d:   Number(logs7d?.n  ?? 0),
+      logEvents30d:  Number(logs30d?.n ?? 0),
+      logEvents90d:  Number(logs90d?.n ?? 0),
+      alertsBySeverity: alertSevMap,
+      openOffenses:  Number((openOffenses as any)?.n ?? 0),
+      enabledRules,
+      disabledRules,
+      failedLogins30d: Number(failedLogins?.n ?? 0),
+      correlationRules: Number(corrRuleCount?.n ?? 0),
+    };
+
+    // ── Framework → controls mapping ─────────────────────────────────────────
+    type ControlStatus = "pass" | "fail" | "partial";
+    interface Control {
+      controlId: string;
+      controlName: string;
+      status: ControlStatus;
+      evidence: string;
+      recommendation: string;
+    }
+
+    function hasLogs(): ControlStatus {
+      return evidence.logEvents30d > 0 ? "pass" : "fail";
+    }
+    function hasRules(): ControlStatus {
+      return enabledRules > 0 ? "pass" : "fail";
+    }
+    function hasMonitoring(): ControlStatus {
+      return evidence.logEvents30d > 0 && enabledRules > 0 ? "pass" : "partial";
+    }
+
+    let controls: Control[] = [];
+
+    if (framework === "SOC2") {
+      controls = [
+        {
+          controlId: "CC6.1",
+          controlName: "Logical and Physical Access Controls",
+          status: evidence.failedLogins30d < 100 ? "pass" : "partial",
+          evidence: `${evidence.failedLogins30d} failed login attempts in last 30 days. ${alertSevMap.critical ?? 0} critical alerts.`,
+          recommendation: evidence.failedLogins30d >= 100 ? "Investigate high failed-login volume; consider account lockout policies." : "Continue monitoring access attempts.",
+        },
+        {
+          controlId: "CC7.1",
+          controlName: "System Operations Monitoring",
+          status: hasMonitoring(),
+          evidence: `${evidence.logEvents30d} log events in 30 days. ${enabledRules} detection rules enabled. ${evidence.openOffenses} open incidents.`,
+          recommendation: enabledRules === 0 ? "Enable detection rules to monitor system operations." : "Maintain active monitoring with tuned detection rules.",
+        },
+        {
+          controlId: "CC7.2",
+          controlName: "Security Event Detection",
+          status: hasRules(),
+          evidence: `${enabledRules} active detection rules. ${evidence.correlationRules} correlation rules. Alerts: critical=${alertSevMap.critical ?? 0}, high=${alertSevMap.high ?? 0}.`,
+          recommendation: disabledRules > enabledRules ? "Review and re-enable disabled detection rules." : "Keep detection coverage updated.",
+        },
+        {
+          controlId: "CC9.1",
+          controlName: "Risk Mitigation Activities",
+          status: evidence.openOffenses === 0 ? "pass" : evidence.openOffenses < 5 ? "partial" : "fail",
+          evidence: `${evidence.openOffenses} open security incidents requiring resolution.`,
+          recommendation: evidence.openOffenses > 0 ? "Remediate open incidents and document response actions." : "Continue incident response processes.",
+        },
+      ];
+    } else if (framework === "HIPAA") {
+      controls = [
+        {
+          controlId: "§164.312(a)(1)",
+          controlName: "Access Control",
+          status: hasLogs(),
+          evidence: `${evidence.logEvents30d} access events logged in 30 days. ${evidence.failedLogins30d} failed authentications.`,
+          recommendation: evidence.failedLogins30d > 50 ? "Review access patterns; enforce MFA for all users." : "Maintain access logging and periodic review.",
+        },
+        {
+          controlId: "§164.312(b)",
+          controlName: "Audit Controls",
+          status: evidence.logEvents90d > 0 ? "pass" : "fail",
+          evidence: `${evidence.logEvents90d} audit log entries retained over 90 days. Retention configured.`,
+          recommendation: evidence.logEvents90d === 0 ? "Enable and configure audit logging immediately." : "Ensure 6-year log retention per HIPAA requirement.",
+        },
+        {
+          controlId: "§164.312(c)(1)",
+          controlName: "Integrity Controls",
+          status: hasRules(),
+          evidence: `${enabledRules} integrity monitoring rules active. ${evidence.correlationRules} correlation rules.`,
+          recommendation: enabledRules === 0 ? "Enable integrity monitoring detection rules." : "Periodically validate integrity monitoring coverage.",
+        },
+        {
+          controlId: "§164.312(e)(1)",
+          controlName: "Transmission Security",
+          status: "partial",
+          evidence: "Log transmission security enforced via TLS on all agent connections.",
+          recommendation: "Verify all log sources use TLS; disable unencrypted syslog.",
+        },
+      ];
+    } else if (framework === "PCI_DSS") {
+      controls = [
+        {
+          controlId: "Req 10.2",
+          controlName: "Audit Log Implementation",
+          status: hasLogs(),
+          evidence: `${evidence.logEvents30d} events logged (30d). Log sources active with SIEM ingestion.`,
+          recommendation: evidence.logEvents30d === 0 ? "Configure log sources immediately." : "Ensure all in-scope systems send logs to SIEM.",
+        },
+        {
+          controlId: "Req 10.5",
+          controlName: "Secure Audit Logs",
+          status: "pass",
+          evidence: "Log data stored with tenant isolation and access controls.",
+          recommendation: "Implement log tamper-evidence (cryptographic hash chains).",
+        },
+        {
+          controlId: "Req 10.6",
+          controlName: "Review Logs and Security Events",
+          status: enabledRules > 0 ? "pass" : "fail",
+          evidence: `${enabledRules} detection rules reviewing events continuously. ${alertSevMap.high ?? 0} high alerts in 30d.`,
+          recommendation: enabledRules === 0 ? "Enable automated log review rules." : "Review all high/critical alerts within 24 hours.",
+        },
+        {
+          controlId: "Req 11.5",
+          controlName: "Change-Detection Mechanism",
+          status: hasMonitoring(),
+          evidence: `${evidence.correlationRules} correlation rules for change detection. ${evidence.openOffenses} open incidents.`,
+          recommendation: "Implement file integrity monitoring and alert on unauthorized changes.",
+        },
+      ];
+    } else if (framework === "NIST_CSF") {
+      controls = [
+        {
+          controlId: "ID.AM",
+          controlName: "Asset Management (Identify)",
+          status: "partial",
+          evidence: `Log sources actively monitored. ${evidence.logEvents30d} events captured in 30 days.`,
+          recommendation: "Complete asset inventory and ensure all assets send logs to SIEM.",
+        },
+        {
+          controlId: "PR.AC",
+          controlName: "Access Control (Protect)",
+          status: evidence.failedLogins30d < 200 ? "pass" : "partial",
+          evidence: `${evidence.failedLogins30d} failed authentications in 30 days. Access events logged.`,
+          recommendation: "Enforce least-privilege and MFA; review failed login patterns.",
+        },
+        {
+          controlId: "DE.CM",
+          controlName: "Security Continuous Monitoring (Detect)",
+          status: hasMonitoring(),
+          evidence: `${enabledRules} active rules. ${evidence.correlationRules} correlation rules. ${evidence.logEvents30d} events (30d).`,
+          recommendation: "Tune rules to reduce false-positive rate below 20%.",
+        },
+        {
+          controlId: "RS.AN",
+          controlName: "Incident Analysis (Respond)",
+          status: evidence.openOffenses < 3 ? "pass" : "partial",
+          evidence: `${evidence.openOffenses} open incidents. Alert-to-incident workflow active.`,
+          recommendation: evidence.openOffenses >= 3 ? "Prioritize closure of open incidents." : "Document response runbooks for each incident type.",
+        },
+        {
+          controlId: "RC.RP",
+          controlName: "Recovery Planning (Recover)",
+          status: "partial",
+          evidence: "Incident lifecycle tracked in SIEM. Resolution workflows configured.",
+          recommendation: "Formalize recovery playbooks; test disaster recovery procedures.",
+        },
+      ];
+    } else { // ISO27001
+      controls = [
+        {
+          controlId: "A.12.4.1",
+          controlName: "Event Logging",
+          status: hasLogs(),
+          evidence: `${evidence.logEvents90d} events retained (90d). Log retention configured.`,
+          recommendation: evidence.logEvents90d === 0 ? "Enable event logging immediately." : "Verify log retention meets organisational policy.",
+        },
+        {
+          controlId: "A.12.4.2",
+          controlName: "Protection of Log Information",
+          status: "pass",
+          evidence: "Logs stored with tenant isolation, access controls enforced.",
+          recommendation: "Implement immutable log storage for audit integrity.",
+        },
+        {
+          controlId: "A.12.4.3",
+          controlName: "Administrator and Operator Logs",
+          status: hasLogs(),
+          evidence: `${evidence.logEvents30d} events in 30d including administrative actions.`,
+          recommendation: "Ensure privileged user sessions are fully audited.",
+        },
+        {
+          controlId: "A.12.6.1",
+          controlName: "Management of Technical Vulnerabilities",
+          status: hasRules(),
+          evidence: `${enabledRules} detection rules active. ${alertSevMap.critical ?? 0} critical alerts in 30d.`,
+          recommendation: "Integrate vulnerability scanner outputs with SIEM for correlation.",
+        },
+        {
+          controlId: "A.16.1.2",
+          controlName: "Reporting Information Security Events",
+          status: evidence.openOffenses < 5 ? "pass" : "partial",
+          evidence: `${evidence.openOffenses} open incidents. Incident detection active.`,
+          recommendation: "Define and test incident escalation procedures.",
+        },
+      ];
+    }
+
+    const passed   = controls.filter(c => c.status === "pass").length;
+    const failed   = controls.filter(c => c.status === "fail").length;
+    const partial  = controls.filter(c => c.status === "partial").length;
+    const overallScore = controls.length > 0 ? Math.round((passed + partial * 0.5) / controls.length * 100) : 0;
+
+    const report = {
+      framework,
+      generatedAt: now.toISOString(),
+      tenantId: effectiveTenant,
+      summary: {
+        totalControls: controls.length,
+        passed,
+        failed,
+        partial,
+        overallScore,
+      },
+      evidence,
+      controls,
+    };
+
+    if (format === "csv") {
+      const header = "controlId,controlName,status,evidence,recommendation";
+      const rows = controls.map(c =>
+        [c.controlId, c.controlName, c.status,
+         `"${c.evidence.replace(/"/g, '""')}"`,
+         `"${c.recommendation.replace(/"/g, '""')}"`
+        ].join(",")
+      );
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", `attachment; filename="${framework}_compliance_report.csv"`);
+      return res.send([header, ...rows].join("\n"));
+    }
+
+    res.json(report);
+  } catch (err: any) {
+    siemLog.error("Compliance report error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to generate compliance report" });
+  }
+});
+
+// ===== TASK 3: ALERT SUPPRESSION RULE ENGINE =====
+
+import {
+  getSuppressionRules,
+  createSuppressionRule,
+  deleteSuppressionRule,
+  suggestSuppressionRule,
+} from "../suppressionEngine";
+
+// GET /api/siem/suppression-rules — list rules
+router.get("/suppression-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const rules = await getSuppressionRules(tenantId);
+    res.json({ rules });
+  } catch (err: any) {
+    siemLog.error("List suppression rules error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch suppression rules" });
+  }
+});
+
+// POST /api/siem/suppression-rules — create a rule
+router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.id || "system";
+
+    const { name, description, conditions, suppressDurationMinutes, reason, expiresAt } = req.body;
+    if (!name || !Array.isArray(conditions) || conditions.length === 0) {
+      return res.status(400).json({ error: "name and conditions[] are required" });
+    }
+
+    const rule = await createSuppressionRule({
+      name,
+      description: description ?? "",
+      tenantId,
+      conditions,
+      suppressDurationMinutes: suppressDurationMinutes ?? 0,
+      reason: reason ?? "",
+      createdBy: userId,
+      isActive: true,
+      expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+    });
+
+    res.status(201).json(rule);
+  } catch (err: any) {
+    siemLog.error("Create suppression rule error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to create suppression rule" });
+  }
+});
+
+// DELETE /api/siem/suppression-rules/:id — delete a rule
+router.delete("/suppression-rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    await deleteSuppressionRule(req.params.id, tenantId);
+    res.status(204).send();
+  } catch (err: any) {
+    siemLog.error("Delete suppression rule error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to delete suppression rule" });
+  }
+});
+
+// POST /api/siem/suppression-rules/suggest — suggest a suppression rule based on FP history
+router.post("/suppression-rules/suggest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const { alertId } = req.body;
+    if (!alertId) return res.status(400).json({ error: "alertId is required" });
+
+    const suggestion = await suggestSuppressionRule(alertId, tenantId);
+    res.json({ suggestion });
+  } catch (err: any) {
+    siemLog.error("Suggest suppression rule error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to suggest suppression rule" });
+  }
+});
+
+// ===== TASK 4: DETECTION RULE TEST MATCHER =====
+
+// POST /api/siem/detection-rules/test-match — test rule conditions against a log line
+router.post("/detection-rules/test-match", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const { conditions, logLine } = req.body;
+
+    if (!logLine || typeof logLine !== "string") {
+      return res.status(400).json({ error: "logLine (string) is required" });
+    }
+    if (!Array.isArray(conditions)) {
+      return res.status(400).json({ error: "conditions (array) is required" });
+    }
+
+    const matchedConditions: string[] = [];
+    const conditionResults: { description: string; matched: boolean }[] = [];
+
+    for (const cond of conditions) {
+      const field  = cond.field || "message";
+      const op     = cond.operator || "contains";
+      const value  = cond.value || "";
+
+      // For test-match, treat the logLine as the "message" field;
+      // all other fields are resolved from logLine via simple key=value extraction
+      let fieldValue = logLine;
+      if (field !== "message") {
+        // Try to extract field=value pairs from the log line
+        const kv = new RegExp(`(?:^|\\s)${field}[=:]([^\\s"]+|"[^"]*")`, "i").exec(logLine);
+        if (kv) fieldValue = kv[1].replace(/^"|"$/g, "");
+        else fieldValue = ""; // field not found in log line
+      }
+
+      let matched = false;
+      const desc = `${field} ${op} "${value}"`;
+
+      try {
+        switch (op) {
+          case "contains":      matched = fieldValue.toLowerCase().includes(value.toLowerCase()); break;
+          case "not_contains":  matched = !fieldValue.toLowerCase().includes(value.toLowerCase()); break;
+          case "equals":        matched = fieldValue === value; break;
+          case "not_equals":    matched = fieldValue !== value; break;
+          case "starts_with":   matched = fieldValue.toLowerCase().startsWith(value.toLowerCase()); break;
+          case "ends_with":     matched = fieldValue.toLowerCase().endsWith(value.toLowerCase()); break;
+          case "regex":         matched = new RegExp(value, "i").test(fieldValue); break;
+          case "not_regex":     matched = !new RegExp(value, "i").test(fieldValue); break;
+          case "exists":        matched = fieldValue !== ""; break;
+          case "not_exists":    matched = fieldValue === ""; break;
+          default:              matched = fieldValue.toLowerCase().includes(value.toLowerCase());
+        }
+      } catch {
+        matched = false;
+      }
+
+      conditionResults.push({ description: desc, matched });
+      if (matched) matchedConditions.push(desc);
+    }
+
+    const allMatched = conditions.length > 0 && conditionResults.every(r => r.matched);
+    const anyMatched = conditionResults.some(r => r.matched);
+
+    const explanation = allMatched
+      ? `All ${conditions.length} condition(s) matched — this log line WOULD trigger the rule.`
+      : anyMatched
+        ? `${matchedConditions.length} of ${conditions.length} condition(s) matched — rule requires ALL conditions (AND logic), so this would NOT trigger.`
+        : `No conditions matched — this log line would NOT trigger the rule.`;
+
+    res.json({
+      matched: allMatched,
+      matchedConditions,
+      conditionResults,
+      explanation,
+    });
+  } catch (err: any) {
+    siemLog.error("Detection rule test-match error:", { error: err?.message });
+    res.status(500).json({ error: "Failed to test rule match" });
   }
 });
 

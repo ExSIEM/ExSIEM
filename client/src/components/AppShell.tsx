@@ -9,6 +9,7 @@ import {
   Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
+  FileCode2,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -56,6 +57,7 @@ const NAV_SECTIONS: NavSection[] = [
     label: "DETECTION",
     items: [
       { icon: Zap,       label: "Correlation Rules", href: "/correlation-rules" },
+      { icon: FileCode2, label: "Sigma Rules",        href: "/sigma-rules",       minRole: "content_developer" as const },
       { icon: GitBranch, label: "Attack Chains",     href: "/attack-chains" },
       { icon: Swords,    label: "Purple Team",       href: "/purple-team" },
       { icon: UserCheck, label: "UEBA",              href: "/ueba" },
