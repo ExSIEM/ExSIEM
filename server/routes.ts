@@ -60,7 +60,7 @@ import { investigate as agenticInvestigate, getAvailableActions } from './agenti
 import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
 import { seedDemoData } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
-import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
+import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
@@ -69,6 +69,9 @@ import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
+import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
+import { seedCloudDetectionRules } from './cloudDetectionRules';
+import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow } from './reportScheduler';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -2242,6 +2245,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch performance analytics" });
     }
+  });
+
+  // GET /api/logs/live — Server-Sent Events real-time log stream
+  app.get("/api/logs/live", isAuthenticated, enforceTenantIsolation, (req: any, res) => {
+    const tenantId = req.tenantId as string;
+    const levelFilter    = (req.query.level    as string) || undefined;
+    const categoryFilter = (req.query.category as string) || undefined;
+    const searchFilter   = (req.query.search   as string) || undefined;
+
+    const unsubscribe = subscribeLiveLogs(tenantId, res, {
+      levelFilter,
+      categoryFilter,
+      searchFilter,
+    });
+
+    req.on("close", () => { unsubscribe(); });
+  });
+
+  // GET /api/logs/live/stats — how many active SSE subscribers
+  app.get("/api/logs/live/stats", isAuthenticated, (req, res) => {
+    res.json({ activeSubscribers: liveSubscriberCount() });
   });
 
   // Log Management API Endpoints
@@ -9758,6 +9782,99 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     } catch (error: any) {
       routeLog.error("Error deleting UEBA risk rule:", { error: error?.message });
       res.status(500).json({ message: "Failed to delete risk rule" });
+    }
+  });
+
+  // GET /api/ueba/entity-timeline/:entityId — risk event timeline for an entity
+  app.get("/api/ueba/entity-timeline/:entityId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { entityId } = req.params;
+      const days = parseInt(req.query.days as string) || 30;
+      const since = new Date(Date.now() - days * 86400000);
+
+      // Get alerts for this entity from security_logs
+      const logs = await db.select({
+        timestamp: securityLogs.timestamp,
+        message: securityLogs.message,
+        level: securityLogs.level,
+        category: securityLogs.category,
+        sourceIp: securityLogs.sourceIp,
+      }).from(securityLogs)
+        .where(and(
+          eq(securityLogs.tenantId, tenantId),
+          sql`(${securityLogs.sourceIp} = ${entityId} OR ${securityLogs.message} ILIKE ${'%' + entityId + '%'})`,
+          sql`${securityLogs.timestamp} >= ${since}`,
+        ))
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(500);
+
+      // Get UEBA anomalies for this entity (match by userProfileId or sourceIp)
+      const anomalies = await db.select().from(uebaAnomalies)
+        .where(and(
+          eq(uebaAnomalies.tenantId, tenantId),
+          sql`(${uebaAnomalies.userProfileId} = ${entityId} OR ${uebaAnomalies.sourceIp} = ${entityId})`,
+          sql`${uebaAnomalies.detectedAt} >= ${since}`,
+        ))
+        .orderBy(desc(uebaAnomalies.detectedAt))
+        .limit(100);
+
+      // Build daily risk score timeline
+      const dayMap = new Map<string, { logs: number; anomalies: number; riskScore: number }>();
+      for (const log of logs) {
+        const day = (log.timestamp as Date).toISOString().slice(0, 10);
+        const entry = dayMap.get(day) || { logs: 0, anomalies: 0, riskScore: 0 };
+        entry.logs++;
+        if (log.level === 'error' || log.level === 'warn') entry.riskScore += 5;
+        dayMap.set(day, entry);
+      }
+      for (const anom of anomalies) {
+        const day = (anom.detectedAt as Date).toISOString().slice(0, 10);
+        const entry = dayMap.get(day) || { logs: 0, anomalies: 0, riskScore: 0 };
+        entry.anomalies++;
+        entry.riskScore += (anom.riskContribution as number) || 10;
+        dayMap.set(day, entry);
+      }
+
+      const timeline = Array.from(dayMap.entries())
+        .map(([date, data]) => ({ date, ...data }))
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      res.json({ entityId, timeline, recentLogs: logs.slice(0, 20), anomalies: anomalies.slice(0, 10) });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // GET /api/ueba/peer-comparison/:userId — compare user risk vs peers
+  app.get("/api/ueba/peer-comparison/:userId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { userId } = req.params;
+
+      const profiles = await db.select().from(uebaUserProfiles)
+        .where(eq(uebaUserProfiles.tenantId, tenantId))
+        .limit(50);
+
+      type ProfileRow = (typeof profiles)[number];
+      const user = profiles.find((p: ProfileRow) => p.userId === userId);
+      const peers = profiles.filter((p: ProfileRow) => p.userId !== userId);
+
+      const peerScores = peers.map((p: ProfileRow) => (p.riskScore as number) || 0);
+      const avgPeerScore = peerScores.length > 0 ? peerScores.reduce((a: number, b: number) => a + b, 0) / peerScores.length : 0;
+      const maxPeerScore = peerScores.length > 0 ? Math.max(...peerScores) : 0;
+      const percentile = peerScores.filter((s: number) => s < ((user?.riskScore as number) || 0)).length / Math.max(peerScores.length, 1) * 100;
+
+      res.json({
+        userId,
+        userScore: (user?.riskScore as number) || 0,
+        avgPeerScore: Math.round(avgPeerScore),
+        maxPeerScore,
+        percentile: Math.round(percentile),
+        totalPeers: peers.length,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
     }
   });
 
