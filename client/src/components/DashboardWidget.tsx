@@ -3,23 +3,29 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { 
-  Edit3, 
-  Trash2, 
-  Move, 
-  RefreshCw, 
-  TrendingUp, 
-  TrendingDown,
+import {
+  Edit3,
+  Trash2,
+  RefreshCw,
+  TrendingUp,
   AlertTriangle,
-  Shield,
   Activity,
-  BarChart3,
-  LineChart,
-  PieChart
+  Shield,
 } from "lucide-react";
-import { LineChart as RechartsLineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { BarChart as RechartsBarChart, Bar } from 'recharts';
-import { PieChart as RechartsPieChart, Cell, Pie } from 'recharts';
+import {
+  LineChart as RechartsLineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+} from "recharts";
+import { BarChart as RechartsBarChart, Bar } from "recharts";
+import { PieChart as RechartsPieChart, Cell, Pie } from "recharts";
+
+// ─── Shared types ─────────────────────────────────────────────────────────────
 
 interface DashboardWidgetData {
   id: string;
@@ -41,70 +47,645 @@ interface DashboardWidgetProps {
   onPositionChange: (newPosition: any) => void;
 }
 
-export function DashboardWidget({ 
-  widget, 
-  isEditing, 
-  onEdit, 
-  onDelete, 
-  onPositionChange 
+// ─── Color constants ──────────────────────────────────────────────────────────
+
+const SEV_COLORS: Record<string, string> = {
+  critical: "#ef4444",
+  high: "#f97316",
+  medium: "#eab308",
+  low: "#22c55e",
+};
+
+const CHART_COLORS = ["#6366f1", "#06b6d4", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6"];
+
+const MITRE_TACTICS = [
+  "Initial Access",
+  "Execution",
+  "Persistence",
+  "Privilege Escalation",
+  "Defense Evasion",
+  "Credential Access",
+  "Discovery",
+  "Lateral Movement",
+  "Collection",
+  "Exfiltration",
+  "Command & Control",
+  "Impact",
+];
+
+// ─── New Widget type renderers ────────────────────────────────────────────────
+
+function MetricCardWidget({ config }: { config: any }) {
+  const metricKey: string = config.metric || "open_offenses";
+
+  const { data: statsData, isLoading } = useQuery<any>({
+    queryKey: ["/api/dashboard-stats"],
+    refetchInterval: config.autoRefresh ? (config.refreshInterval || 60) * 1000 : false,
+  });
+
+  const getValue = (): string => {
+    if (!statsData) return "—";
+    switch (metricKey) {
+      case "open_offenses":
+        return (statsData.openOffenses ?? 0).toLocaleString();
+      case "critical_alerts":
+        return (statsData.severityDistribution?.critical ?? 0).toLocaleString();
+      case "ioc_count":
+        return (statsData.iocsCount ?? 0).toLocaleString();
+      case "total_logs_24h":
+      case "active_users":
+      case "blocked_ips":
+        return "—";
+      default:
+        return "—";
+    }
+  };
+
+  const getColor = (): string => {
+    switch (metricKey) {
+      case "open_offenses":
+        return "text-orange-600 dark:text-orange-400";
+      case "critical_alerts":
+        return "text-red-600 dark:text-red-400";
+      case "ioc_count":
+        return "text-purple-600 dark:text-purple-400";
+      default:
+        return "text-blue-600 dark:text-blue-400";
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground" data-testid="metric-loading">
+        <RefreshCw className="h-4 w-4 animate-spin mr-2" />
+        Loading...
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-center justify-center h-full gap-1" data-testid="metric-card-content">
+      <div className={`text-4xl font-bold ${getColor()}`} data-testid="metric-value">
+        {getValue()}
+      </div>
+      <div className="text-sm text-muted-foreground capitalize">
+        {metricKey.replace(/_/g, " ")}
+      </div>
+    </div>
+  );
+}
+
+function AlertTrendWidget({ config }: { config: any }) {
+  const days: number = parseInt(config.days) || 7;
+  const groupBy: string = config.groupBy || "severity";
+
+  const { data: offensesRaw, isLoading } = useQuery<any[]>({
+    queryKey: ["/api/offenses"],
+    select: (data) => (Array.isArray(data) ? data : []),
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground" data-testid="trend-loading">
+        <RefreshCw className="h-4 w-4 animate-spin mr-2" /> Loading...
+      </div>
+    );
+  }
+
+  if (!offensesRaw || offensesRaw.length === 0) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground" data-testid="trend-empty">
+        No alert data
+      </div>
+    );
+  }
+
+  const now = new Date();
+  const dateMap: Record<string, Record<string, number>> = {};
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    const key = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    dateMap[key] = {};
+  }
+
+  const keys = new Set<string>();
+  offensesRaw.forEach((o: any) => {
+    const date = new Date(o.createdAt);
+    const dayKey = date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    if (!dateMap[dayKey]) return;
+    const groupKey =
+      groupBy === "severity" ? (o.severity || "unknown") : (o.category || "unknown");
+    keys.add(groupKey);
+    dateMap[dayKey][groupKey] = (dateMap[dayKey][groupKey] || 0) + 1;
+  });
+
+  const chartData = Object.entries(dateMap).map(([date, counts]) => ({ date, ...counts }));
+  const seriesKeys = Array.from(keys).slice(0, 5);
+
+  return (
+    <div className="h-full p-1" data-testid="alert-trend-content">
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsLineChart data={chartData}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+          <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+          <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
+          <Tooltip />
+          <Legend wrapperStyle={{ fontSize: 10 }} />
+          {seriesKeys.map((k, idx) => (
+            <Line
+              key={k}
+              type="monotone"
+              dataKey={k}
+              stroke={
+                groupBy === "severity"
+                  ? SEV_COLORS[k] || CHART_COLORS[idx % CHART_COLORS.length]
+                  : CHART_COLORS[idx % CHART_COLORS.length]
+              }
+              dot={false}
+              strokeWidth={2}
+            />
+          ))}
+        </RechartsLineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function TopSourcesWidget({ config }: { config: any }) {
+  const limit: number = parseInt(config.limit) || 5;
+
+  const { data: logsRaw, isLoading } = useQuery<any[]>({
+    queryKey: ["/api/dashboard-data/security-logs", "top-sources"],
+    queryFn: () =>
+      fetch("/api/dashboard-data/security-logs?limit=500", { credentials: "include" }).then((r) =>
+        r.json()
+      ),
+    select: (data) => (Array.isArray(data) ? data : []),
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground">
+        <RefreshCw className="h-4 w-4 animate-spin mr-2" /> Loading...
+      </div>
+    );
+  }
+
+  const sourceCount: Record<string, number> = {};
+  (logsRaw || []).forEach((log: any) => {
+    const src = log.source || log.sourceIp || log.hostname || "Unknown";
+    sourceCount[src] = (sourceCount[src] || 0) + 1;
+  });
+
+  const chartData = Object.entries(sourceCount)
+    .sort(([, a], [, b]) => b - a)
+    .slice(0, limit)
+    .map(([source, count]) => ({
+      source: source.length > 15 ? source.slice(0, 15) + "…" : source,
+      count,
+    }));
+
+  if (chartData.length === 0) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground" data-testid="sources-empty">
+        No log source data
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full p-1" data-testid="top-sources-content">
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsBarChart data={chartData} layout="vertical">
+          <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+          <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
+          <YAxis dataKey="source" type="category" tick={{ fontSize: 10 }} width={80} />
+          <Tooltip />
+          <Bar dataKey="count" fill="#6366f1" radius={[0, 3, 3, 0]}>
+            {chartData.map((_, i) => (
+              <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+            ))}
+          </Bar>
+        </RechartsBarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function CategoryDonutWidget() {
+  const { data: statsData, isLoading } = useQuery<any>({
+    queryKey: ["/api/dashboard-stats"],
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground">
+        <RefreshCw className="h-4 w-4 animate-spin mr-2" /> Loading...
+      </div>
+    );
+  }
+
+  const distribution = statsData?.attackTypeDistribution || {};
+  const entries = Object.entries(distribution)
+    .sort(([, a], [, b]) => (b as number) - (a as number))
+    .slice(0, 6);
+
+  if (entries.length === 0) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground" data-testid="donut-empty">
+        No category data
+      </div>
+    );
+  }
+
+  const chartData = entries.map(([name, value]) => ({
+    name: name.length > 14 ? name.slice(0, 14) + "…" : name,
+    value: value as number,
+  }));
+
+  return (
+    <div className="h-full p-1" data-testid="category-donut-content">
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsPieChart>
+          <Pie
+            data={chartData}
+            cx="50%"
+            cy="45%"
+            innerRadius="35%"
+            outerRadius="60%"
+            paddingAngle={2}
+            dataKey="value"
+            label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+            labelLine={false}
+          >
+            {chartData.map((_, i) => (
+              <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+            ))}
+          </Pie>
+          <Tooltip />
+        </RechartsPieChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function RecentAlertsWidget({ config }: { config: any }) {
+  const limit: number = parseInt(config.limit) || 5;
+  const severityFilter: string = config.severity || "all";
+
+  const { data: offensesRaw, isLoading } = useQuery<any[]>({
+    queryKey: ["/api/offenses"],
+    select: (data) => (Array.isArray(data) ? data : []),
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground">
+        <RefreshCw className="h-4 w-4 animate-spin mr-2" /> Loading...
+      </div>
+    );
+  }
+
+  let filtered = offensesRaw || [];
+  if (severityFilter !== "all") {
+    filtered = filtered.filter((o: any) => o.severity === severityFilter);
+  }
+  const alerts = filtered.slice(0, limit);
+
+  if (alerts.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full gap-2 text-muted-foreground" data-testid="alerts-empty">
+        <Shield className="h-8 w-8 opacity-40" />
+        <span className="text-sm">No alerts</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-auto space-y-2 p-1" data-testid="recent-alerts-content">
+      {alerts.map((alert: any, i: number) => (
+        <div
+          key={alert.id || i}
+          className="flex items-center gap-2 p-2 rounded border border-gray-200 dark:border-gray-700 text-sm hover:bg-gray-50 dark:hover:bg-gray-800"
+        >
+          <div
+            className="w-2 h-2 rounded-full flex-shrink-0"
+            style={{ backgroundColor: SEV_COLORS[alert.severity] || "#6b7280" }}
+          />
+          <div className="flex-1 min-w-0">
+            <div className="font-medium truncate">{alert.name || alert.description || "Security Alert"}</div>
+            <div className="text-xs text-muted-foreground">
+              {new Date(alert.createdAt).toLocaleString()}
+            </div>
+          </div>
+          <Badge
+            variant="outline"
+            className="text-xs flex-shrink-0"
+            style={{ color: SEV_COLORS[alert.severity] }}
+          >
+            {alert.severity || "info"}
+          </Badge>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MitreCoverageWidget() {
+  const { data: offensesRaw, isLoading } = useQuery<any[]>({
+    queryKey: ["/api/offenses"],
+    select: (data) => (Array.isArray(data) ? data : []),
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground">
+        <RefreshCw className="h-4 w-4 animate-spin mr-2" /> Loading...
+      </div>
+    );
+  }
+
+  const tacticCounts: Record<string, number> = {};
+  MITRE_TACTICS.forEach((t) => { tacticCounts[t] = 0; });
+
+  (offensesRaw || []).forEach((o: any) => {
+    const text = `${o.category || ""} ${o.description || ""} ${o.name || ""}`.toLowerCase();
+    MITRE_TACTICS.forEach((tactic) => {
+      const kw = tactic.toLowerCase().replace(" & ", " ").split(" ")[0];
+      if (text.includes(kw)) {
+        tacticCounts[tactic] = (tacticCounts[tactic] || 0) + 1;
+      }
+    });
+  });
+
+  const maxCount = Math.max(...Object.values(tacticCounts), 1);
+
+  return (
+    <div className="h-full overflow-auto p-1" data-testid="mitre-coverage-content">
+      <div className="grid grid-cols-2 gap-1.5">
+        {MITRE_TACTICS.map((tactic) => {
+          const count = tacticCounts[tactic];
+          const intensity = count / maxCount;
+          const bg =
+            count === 0
+              ? "bg-gray-100 dark:bg-gray-800"
+              : intensity > 0.6
+              ? "bg-red-500 text-white"
+              : intensity > 0.3
+              ? "bg-orange-400 text-white"
+              : "bg-yellow-300 dark:bg-yellow-600 text-gray-900 dark:text-white";
+
+          return (
+            <div
+              key={tactic}
+              className={`rounded p-1.5 text-xs font-medium flex justify-between items-center ${bg}`}
+              title={`${tactic}: ${count} event${count !== 1 ? "s" : ""}`}
+            >
+              <span className="truncate">{tactic}</span>
+              <span className="ml-1 flex-shrink-0 font-bold">{count}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ─── New widget type set ──────────────────────────────────────────────────────
+
+const NEW_WIDGET_TYPES = new Set([
+  "metric_card",
+  "alert_trend_chart",
+  "top_sources_bar_chart",
+  "category_donut_chart",
+  "recent_alerts_list",
+  "mitre_coverage_heatmap",
+]);
+
+// ─── Legacy renderers ─────────────────────────────────────────────────────────
+
+function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
+  switch (widget.widgetType) {
+    case "threat-score-metric": {
+      const items = Array.isArray(widgetData) ? widgetData : [];
+      const avg =
+        items.length > 0
+          ? items.reduce((s: number, i: any) => s + parseFloat(i.threatScore || 0), 0) / items.length
+          : 0;
+      const color = avg > 7 ? "text-red-600" : avg > 4 ? "text-yellow-600" : "text-green-600";
+      return (
+        <div className="flex flex-col items-center justify-center h-full" data-testid="threat-score-content">
+          <div className={`text-4xl font-bold ${color}`}>{avg.toFixed(1)}</div>
+          <div className="text-sm text-muted-foreground">Threat Score</div>
+          <Badge variant={avg > 7 ? "destructive" : avg > 4 ? "secondary" : "default"}>
+            {avg > 7 ? "High Risk" : avg > 4 ? "Medium Risk" : "Low Risk"}
+          </Badge>
+        </div>
+      );
+    }
+    case "critical-alerts-metric": {
+      const cnt = Array.isArray(widgetData)
+        ? widgetData.filter((i: any) => i.severity === "critical").length
+        : 0;
+      return (
+        <div className="flex flex-col items-center justify-center h-full" data-testid="critical-alerts-content">
+          <div className="text-4xl font-bold text-red-600">{cnt}</div>
+          <div className="text-sm text-muted-foreground">Critical Alerts</div>
+          {cnt > 0 && (
+            <div className="flex items-center gap-1 text-red-600 text-xs">
+              <TrendingUp className="h-3 w-3" /> Active
+            </div>
+          )}
+        </div>
+      );
+    }
+    case "logs-processed-metric": {
+      const lc = widgetData?.logsProcessed || 0;
+      return (
+        <div className="flex flex-col items-center justify-center h-full" data-testid="logs-processed-content">
+          <div className="text-4xl font-bold text-blue-600">{lc.toLocaleString()}</div>
+          <div className="text-sm text-muted-foreground">Logs Processed</div>
+          <div className="text-xs text-muted-foreground">Last 24h</div>
+        </div>
+      );
+    }
+    case "threat-timeline-chart": {
+      if (!Array.isArray(widgetData) || widgetData.length === 0)
+        return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
+      const cd = widgetData.map((i: any) => ({
+        time: new Date(i.createdAt).toLocaleDateString(),
+        threats: 1,
+        score: parseFloat(i.threatScore || 0),
+      }));
+      return (
+        <div className="h-full p-2" data-testid="threat-timeline-content">
+          <ResponsiveContainer width="100%" height="100%">
+            <RechartsLineChart data={cd}>
+              <CartesianGrid strokeDasharray="3 3" />
+              <XAxis dataKey="time" />
+              <YAxis />
+              <Tooltip />
+              <Line type="monotone" dataKey="threats" stroke="#8884d8" />
+            </RechartsLineChart>
+          </ResponsiveContainer>
+        </div>
+      );
+    }
+    case "threat-severity-chart": {
+      if (!Array.isArray(widgetData) || widgetData.length === 0)
+        return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
+      const sc = widgetData.reduce((acc: any, i: any) => {
+        acc[i.severity] = (acc[i.severity] || 0) + 1;
+        return acc;
+      }, {});
+      const pd = Object.entries(sc).map(([name, value]) => ({
+        name,
+        value,
+        fill: SEV_COLORS[name] || "#6b7280",
+      }));
+      return (
+        <div className="h-full p-2" data-testid="threat-severity-content">
+          <ResponsiveContainer width="100%" height="100%">
+            <RechartsPieChart>
+              <Pie data={pd} cx="50%" cy="50%" outerRadius={80} dataKey="value" label>
+                {pd.map((e, i) => (
+                  <Cell key={i} fill={(e as any).fill} />
+                ))}
+              </Pie>
+              <Tooltip />
+            </RechartsPieChart>
+          </ResponsiveContainer>
+        </div>
+      );
+    }
+    case "recent-threats-table": {
+      if (!Array.isArray(widgetData) || widgetData.length === 0)
+        return <div className="flex items-center justify-center h-full text-muted-foreground">No threats detected</div>;
+      return (
+        <div className="h-full overflow-auto" data-testid="recent-threats-content">
+          <div className="space-y-2 p-2">
+            {widgetData.slice(0, widget.configuration.limit || 10).map((t: any, i: number) => (
+              <div key={t.id || i} className="flex items-center justify-between p-2 border rounded">
+                <div className="flex-1 min-w-0">
+                  <div className="font-medium text-sm truncate">{t.title}</div>
+                  <div className="text-xs text-muted-foreground truncate">{t.description}</div>
+                </div>
+                <Badge variant={t.severity === "critical" ? "destructive" : "secondary"}>{t.severity}</Badge>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    case "security-logs-table": {
+      if (!Array.isArray(widgetData) || widgetData.length === 0)
+        return <div className="flex items-center justify-center h-full text-muted-foreground">No security logs</div>;
+      return (
+        <div className="h-full overflow-auto" data-testid="security-logs-content">
+          <div className="space-y-1 p-2">
+            {widgetData.slice(0, widget.configuration.limit || 20).map((log: any, i: number) => (
+              <div key={log.id || i} className="flex items-center gap-2 p-1 text-xs border-b">
+                <div className="text-muted-foreground">
+                  {new Date(log.timestamp || log.createdAt).toLocaleTimeString()}
+                </div>
+                <div className="flex-1 truncate">{log.event || log.title}</div>
+                <Badge variant="outline" className="text-xs">{log.severity || "info"}</Badge>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    default:
+      return (
+        <div className="flex flex-col items-center justify-center h-full text-muted-foreground" data-testid="default-widget-content">
+          <Activity className="h-8 w-8 mb-2" />
+          <div className="text-sm">Widget: {widget.widgetType}</div>
+          {widgetData && (
+            <div className="text-xs mt-1">
+              {Array.isArray(widgetData) ? `${widgetData.length} items` : "Data loaded"}
+            </div>
+          )}
+        </div>
+      );
+  }
+}
+
+// ─── Main component ───────────────────────────────────────────────────────────
+
+export function DashboardWidget({
+  widget,
+  isEditing,
+  onEdit,
+  onDelete,
 }: DashboardWidgetProps) {
   const [lastRefresh, setLastRefresh] = useState(new Date());
   const [refreshKey, setRefreshKey] = useState(0);
 
-  // Fetch widget data based on data source
-  const { data: widgetData, isLoading, error, refetch } = useQuery({
+  const isNewType = NEW_WIDGET_TYPES.has(widget.widgetType);
+
+  const {
+    data: widgetData,
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: [`/api/dashboard-data/${widget.dataSource}`, widget.id, refreshKey],
     queryFn: () => {
       const params = new URLSearchParams();
-      
-      // Add configuration parameters
-      if (widget.configuration.limit) {
-        params.append('limit', widget.configuration.limit.toString());
-      }
-      if (widget.configuration.severity?.length > 0) {
-        params.append('severity', widget.configuration.severity.join(','));
-      }
-      if (widget.configuration.timeRange) {
-        params.append('timeRange', widget.configuration.timeRange);
-      }
-      
-      const url = `/api/dashboard-data/${widget.dataSource}${params.toString() ? '?' + params.toString() : ''}`;
-      return fetch(url, { credentials: 'include' }).then(res => {
-        if (!res.ok) throw new Error(`API error ${res.status}`);
-        return res.json();
+      if (widget.configuration.limit) params.append("limit", widget.configuration.limit.toString());
+      if (widget.configuration.severity?.length > 0)
+        params.append("severity", widget.configuration.severity.join(","));
+      if (widget.configuration.timeRange) params.append("timeRange", widget.configuration.timeRange);
+      const url = `/api/dashboard-data/${widget.dataSource}${params.toString() ? "?" + params.toString() : ""}`;
+      return fetch(url, { credentials: "include" }).then((r) => {
+        if (!r.ok) throw new Error(`API error ${r.status}`);
+        return r.json();
       });
     },
-    enabled: widget.isVisible,
-    refetchInterval: widget.configuration.autoRefresh ? widget.refreshInterval * 1000 : false,
+    enabled: widget.isVisible && !isNewType,
+    refetchInterval:
+      !isNewType && widget.configuration.autoRefresh ? widget.refreshInterval * 1000 : false,
   });
 
-  // Handle manual refresh
   const handleRefresh = () => {
-    setRefreshKey(prev => prev + 1);
+    setRefreshKey((p) => p + 1);
     setLastRefresh(new Date());
-    refetch();
+    if (!isNewType) refetch();
   };
 
-  // Auto-refresh effect
   useEffect(() => {
     if (widget.configuration.autoRefresh) {
-      const interval = setInterval(() => {
-        setLastRefresh(new Date());
-      }, widget.refreshInterval * 1000);
-      
+      const interval = setInterval(() => setLastRefresh(new Date()), widget.refreshInterval * 1000);
       return () => clearInterval(interval);
     }
   }, [widget.refreshInterval, widget.configuration.autoRefresh]);
 
-  // Render widget content based on type
-  const renderWidgetContent = () => {
+  const renderContent = () => {
+    // New dedicated widget types
+    switch (widget.widgetType) {
+      case "metric_card":
+        return <MetricCardWidget config={widget.configuration} />;
+      case "alert_trend_chart":
+        return <AlertTrendWidget config={widget.configuration} />;
+      case "top_sources_bar_chart":
+        return <TopSourcesWidget config={widget.configuration} />;
+      case "category_donut_chart":
+        return <CategoryDonutWidget />;
+      case "recent_alerts_list":
+        return <RecentAlertsWidget config={widget.configuration} />;
+      case "mitre_coverage_heatmap":
+        return <MitreCoverageWidget />;
+      default:
+        break;
+    }
+
+    // Legacy widget types
     if (isLoading) {
       return (
         <div className="flex items-center justify-center h-full" data-testid="widget-loading">
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <RefreshCw className="h-4 w-4 animate-spin" />
-            Loading...
-          </div>
+          <RefreshCw className="h-4 w-4 animate-spin mr-2 text-muted-foreground" /> Loading...
         </div>
       );
     }
@@ -115,13 +696,7 @@ export function DashboardWidget({
           <div className="text-center text-muted-foreground">
             <AlertTriangle className="h-8 w-8 mx-auto mb-2" />
             <div className="text-sm">Failed to load data</div>
-            <Button 
-              variant="outline" 
-              size="sm" 
-              onClick={handleRefresh} 
-              className="mt-2"
-              data-testid="button-retry-widget"
-            >
+            <Button variant="outline" size="sm" onClick={handleRefresh} className="mt-2" data-testid="button-retry-widget">
               Retry
             </Button>
           </div>
@@ -129,240 +704,20 @@ export function DashboardWidget({
       );
     }
 
-    switch (widget.widgetType) {
-      case 'threat-score-metric':
-        return renderThreatScoreMetric(widgetData);
-      case 'critical-alerts-metric':
-        return renderCriticalAlertsMetric(widgetData);
-      case 'logs-processed-metric':
-        return renderLogsProcessedMetric(widgetData);
-      case 'threat-timeline-chart':
-        return renderThreatTimelineChart(widgetData);
-      case 'threat-severity-chart':
-        return renderThreatSeverityChart(widgetData);
-      case 'recent-threats-table':
-        return renderRecentThreatsTable(widgetData);
-      case 'security-logs-table':
-        return renderSecurityLogsTable(widgetData);
-      default:
-        return renderDefaultWidget(widgetData);
-    }
-  };
-
-  const renderThreatScoreMetric = (data: any) => {
-    const items = Array.isArray(data) ? data : [];
-    const averageScore = items.length > 0
-      ? items.reduce((sum: number, item: any) => sum + parseFloat(item.threatScore || 0), 0) / items.length
-      : 0;
-    const scoreColor = averageScore > 7 ? 'text-red-600' : averageScore > 4 ? 'text-yellow-600' : 'text-green-600';
-    
-    return (
-      <div className="flex flex-col items-center justify-center h-full" data-testid="threat-score-content">
-        <div className={`text-4xl font-bold ${scoreColor}`}>
-          {averageScore.toFixed(1)}
-        </div>
-        <div className="text-sm text-muted-foreground">Threat Score</div>
-        <Badge variant={averageScore > 7 ? "destructive" : averageScore > 4 ? "secondary" : "default"}>
-          {averageScore > 7 ? 'High Risk' : averageScore > 4 ? 'Medium Risk' : 'Low Risk'}
-        </Badge>
-      </div>
-    );
-  };
-
-  const renderCriticalAlertsMetric = (data: any) => {
-    const criticalCount = data?.filter((item: any) => item.severity === 'critical')?.length || 0;
-    
-    return (
-      <div className="flex flex-col items-center justify-center h-full" data-testid="critical-alerts-content">
-        <div className="text-4xl font-bold text-red-600">
-          {criticalCount}
-        </div>
-        <div className="text-sm text-muted-foreground">Critical Alerts</div>
-        {criticalCount > 0 && (
-          <div className="flex items-center gap-1 text-red-600 text-xs">
-            <TrendingUp className="h-3 w-3" />
-            Active
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const renderLogsProcessedMetric = (data: any) => {
-    const logCount = data?.logsProcessed || 0;
-    
-    return (
-      <div className="flex flex-col items-center justify-center h-full" data-testid="logs-processed-content">
-        <div className="text-4xl font-bold text-blue-600">
-          {logCount.toLocaleString()}
-        </div>
-        <div className="text-sm text-muted-foreground">Logs Processed</div>
-        <div className="text-xs text-muted-foreground">
-          Last 24h
-        </div>
-      </div>
-    );
-  };
-
-  const renderThreatTimelineChart = (data: any) => {
-    if (!Array.isArray(data) || data.length === 0) {
-      return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
-    }
-
-    const chartData = data.map((item: any) => ({
-      time: new Date(item.createdAt).toLocaleDateString(),
-      threats: 1,
-      score: parseFloat(item.threatScore || 0)
-    }));
-
-    return (
-      <div className="h-full p-2" data-testid="threat-timeline-content">
-        <ResponsiveContainer width="100%" height="100%">
-          <RechartsLineChart data={chartData}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="time" />
-            <YAxis />
-            <Tooltip />
-            <Line type="monotone" dataKey="threats" stroke="#8884d8" />
-          </RechartsLineChart>
-        </ResponsiveContainer>
-      </div>
-    );
-  };
-
-  const renderThreatSeverityChart = (data: any) => {
-    if (!Array.isArray(data) || data.length === 0) {
-      return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
-    }
-
-    const severityCounts = data.reduce((acc: any, item: any) => {
-      acc[item.severity] = (acc[item.severity] || 0) + 1;
-      return acc;
-    }, {});
-
-    const chartData = Object.entries(severityCounts).map(([severity, count]) => ({
-      name: severity,
-      value: count,
-      fill: severity === 'critical' ? '#ef4444' : severity === 'high' ? '#f97316' : severity === 'medium' ? '#eab308' : '#22c55e'
-    }));
-
-    return (
-      <div className="h-full p-2" data-testid="threat-severity-content">
-        <ResponsiveContainer width="100%" height="100%">
-          <RechartsPieChart>
-            <Pie
-              data={chartData}
-              cx="50%"
-              cy="50%"
-              labelLine={false}
-              outerRadius={80}
-              fill="#8884d8"
-              dataKey="value"
-              label={({ name, value }) => `${name}: ${value}`}
-            >
-              {chartData.map((entry, index) => (
-                <Cell key={`cell-${index}`} fill={entry.fill} />
-              ))}
-            </Pie>
-            <Tooltip />
-          </RechartsPieChart>
-        </ResponsiveContainer>
-      </div>
-    );
-  };
-
-  const renderRecentThreatsTable = (data: any) => {
-    if (!Array.isArray(data) || data.length === 0) {
-      return <div className="flex items-center justify-center h-full text-muted-foreground">No threats detected</div>;
-    }
-
-    return (
-      <div className="h-full overflow-auto" data-testid="recent-threats-content">
-        <div className="space-y-2 p-2">
-          {data.slice(0, widget.configuration.limit || 10).map((threat: any, index: number) => (
-            <div key={threat.id || index} className="flex items-center justify-between p-2 border rounded">
-              <div className="flex-1">
-                <div className="font-medium text-sm">{threat.title}</div>
-                <div className="text-xs text-muted-foreground">{threat.description}</div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Badge variant={threat.severity === 'critical' ? 'destructive' : 'secondary'}>
-                  {threat.severity}
-                </Badge>
-                <div className="text-xs text-muted-foreground">
-                  {threat.threatScore}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  };
-
-  const renderSecurityLogsTable = (data: any) => {
-    if (!Array.isArray(data) || data.length === 0) {
-      return <div className="flex items-center justify-center h-full text-muted-foreground">No security logs</div>;
-    }
-
-    return (
-      <div className="h-full overflow-auto" data-testid="security-logs-content">
-        <div className="space-y-1 p-2">
-          {data.slice(0, widget.configuration.limit || 20).map((log: any, index: number) => (
-            <div key={log.id || index} className="flex items-center gap-2 p-1 text-xs border-b">
-              <div className="text-muted-foreground">
-                {new Date(log.timestamp || log.createdAt).toLocaleTimeString()}
-              </div>
-              <div className="flex-1">
-                {log.event || log.title}
-              </div>
-              <Badge variant="outline" className="text-xs">
-                {log.severity || 'info'}
-              </Badge>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  };
-
-  const renderDefaultWidget = (data: any) => {
-    return (
-      <div className="flex flex-col items-center justify-center h-full text-muted-foreground" data-testid="default-widget-content">
-        <Activity className="h-8 w-8 mb-2" />
-        <div className="text-sm">Widget Type: {widget.widgetType}</div>
-        <div className="text-xs">Data Source: {widget.dataSource}</div>
-        {data && (
-          <div className="text-xs mt-2">
-            {Array.isArray(data) ? `${data.length} items` : 'Data loaded'}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const getSeverityColor = (severity: string) => {
-    switch (severity?.toLowerCase()) {
-      case 'critical': return 'border-red-500 bg-red-50 dark:bg-red-900/20';
-      case 'high': return 'border-orange-500 bg-orange-50 dark:bg-orange-900/20';
-      case 'medium': return 'border-yellow-500 bg-yellow-50 dark:bg-yellow-900/20';
-      case 'low': return 'border-green-500 bg-green-50 dark:bg-green-900/20';
-      default: return '';
-    }
+    return renderLegacyContent(widget, widgetData);
   };
 
   return (
-    <Card 
-      className={`h-full flex flex-col ${isEditing ? 'ring-2 ring-blue-200' : ''}`}
+    <Card
+      className={`h-full flex flex-col ${isEditing ? "ring-2 ring-blue-200" : ""}`}
       data-testid={`dashboard-widget-${widget.id}`}
     >
-      <CardHeader className="pb-2 px-3 py-2">
+      <CardHeader className="pb-2 px-3 py-2 flex-shrink-0">
         <div className="flex items-center justify-between">
-          <CardTitle className="text-sm font-medium" data-testid="widget-title">
+          <CardTitle className="text-sm font-medium truncate" data-testid="widget-title">
             {widget.title}
           </CardTitle>
-          
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 flex-shrink-0">
             {isEditing && (
               <>
                 <Button
@@ -385,7 +740,6 @@ export function DashboardWidget({
                 </Button>
               </>
             )}
-            
             <Button
               variant="ghost"
               size="sm"
@@ -397,17 +751,14 @@ export function DashboardWidget({
             </Button>
           </div>
         </div>
-        
         {widget.configuration.autoRefresh && (
           <div className="text-xs text-muted-foreground">
-            Last updated: {lastRefresh.toLocaleTimeString()}
+            Updated: {lastRefresh.toLocaleTimeString()}
           </div>
         )}
       </CardHeader>
-      
-      <CardContent className="flex-1 p-3 pt-0">
-        {renderWidgetContent()}
-      </CardContent>
+
+      <CardContent className="flex-1 p-3 pt-0 min-h-0">{renderContent()}</CardContent>
     </Card>
   );
 }

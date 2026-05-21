@@ -29,6 +29,69 @@ export interface WidgetType {
 }
 
 export const WIDGET_TYPES: WidgetType[] = [
+  // ─── New enhanced widget types ─────────────────────────────────────────────
+  {
+    id: 'metric_card',
+    name: 'Metric Card',
+    description: 'Shows a single key metric number (e.g. Open Offenses, Critical Alerts, IOC Count)',
+    icon: Activity,
+    category: 'metrics',
+    dataSource: 'system-metrics',
+    defaultSize: { width: 3, height: 2 },
+    configurable: ['title', 'metric', 'autoRefresh'],
+  },
+  {
+    id: 'alert_trend_chart',
+    name: 'Alert Trend Chart',
+    description: 'Line chart of alerts over time, grouped by severity or category',
+    icon: LineChart,
+    category: 'charts',
+    dataSource: 'ai-insights',
+    defaultSize: { width: 6, height: 4 },
+    configurable: ['title', 'days', 'groupBy'],
+  },
+  {
+    id: 'top_sources_bar_chart',
+    name: 'Top Sources Bar Chart',
+    description: 'Horizontal bar chart showing top log sources by event count',
+    icon: BarChart3,
+    category: 'charts',
+    dataSource: 'security-logs',
+    defaultSize: { width: 5, height: 4 },
+    configurable: ['title', 'limit'],
+  },
+  {
+    id: 'category_donut_chart',
+    name: 'Category Donut Chart',
+    description: 'Donut chart showing offense/log categories breakdown',
+    icon: PieChart,
+    category: 'charts',
+    dataSource: 'system-metrics',
+    defaultSize: { width: 4, height: 4 },
+    configurable: ['title'],
+  },
+  {
+    id: 'recent_alerts_list',
+    name: 'Recent Alerts List',
+    description: 'Scrollable table of latest security alerts/offenses with severity filter',
+    icon: AlertTriangle,
+    category: 'tables',
+    dataSource: 'ai-insights',
+    defaultSize: { width: 6, height: 5 },
+    configurable: ['title', 'limit', 'severity'],
+  },
+  {
+    id: 'mitre_coverage_heatmap',
+    name: 'MITRE Coverage Heatmap',
+    description: 'Tactic × count heatmap showing MITRE ATT&CK tactic coverage',
+    icon: Globe,
+    category: 'visualizations',
+    dataSource: 'ai-insights',
+    defaultSize: { width: 6, height: 5 },
+    configurable: ['title'],
+  },
+
+  // ─── Original widget types ─────────────────────────────────────────────────
   // Metrics Widgets
   {
     id: 'threat-score-metric',
