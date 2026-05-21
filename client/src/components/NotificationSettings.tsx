@@ -84,7 +84,7 @@ export function NotificationSettings() {
               {permission === 'denied' ? 'Notifications Blocked by Browser' : 'Enable Notifications'}
             </Button>
             {permission === 'denied' && (
-              <p className="text-xs text-gray-400 mt-2">
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
                 To enable notifications, click the lock icon in your browser's address bar and allow notifications.
               </p>
             )}
@@ -102,7 +102,7 @@ export function NotificationSettings() {
                 </div>
                 <div>
                   <Label className="text-gray-900 dark:text-white">Critical Alerts</Label>
-                  <p className="text-xs text-gray-400">Immediate notifications for critical severity threats</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Immediate notifications for critical severity threats</p>
                 </div>
               </div>
               <Switch
@@ -119,7 +119,7 @@ export function NotificationSettings() {
                 </div>
                 <div>
                   <Label className="text-gray-900 dark:text-white">High Severity Threats</Label>
-                  <p className="text-xs text-gray-400">Alerts for high-severity security incidents</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Alerts for high-severity security incidents</p>
                 </div>
               </div>
               <Switch
@@ -136,7 +136,7 @@ export function NotificationSettings() {
                 </div>
                 <div>
                   <Label className="text-gray-900 dark:text-white">Playbook Executions</Label>
-                  <p className="text-xs text-gray-400">Notify when automated playbooks run</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Notify when automated playbooks run</p>
                 </div>
               </div>
               <Switch
@@ -153,7 +153,7 @@ export function NotificationSettings() {
                 </div>
                 <div>
                   <Label className="text-gray-900 dark:text-white">Dark Web Alerts</Label>
-                  <p className="text-xs text-gray-400">Alerts when credentials are found on dark web</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Alerts when credentials are found on dark web</p>
                 </div>
               </div>
               <Switch
@@ -170,7 +170,7 @@ export function NotificationSettings() {
                 </div>
                 <div>
                   <Label className="text-gray-900 dark:text-white">UEBA Anomalies</Label>
-                  <p className="text-xs text-gray-400">User behavior anomaly detections</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">User behavior anomaly detections</p>
                 </div>
               </div>
               <Switch
@@ -187,7 +187,7 @@ export function NotificationSettings() {
                 </div>
                 <div>
                   <Label className="text-gray-900 dark:text-white">System Health</Label>
-                  <p className="text-xs text-gray-400">Platform health and performance alerts</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Platform health and performance alerts</p>
                 </div>
               </div>
               <Switch
@@ -200,7 +200,7 @@ export function NotificationSettings() {
         </div>
 
         <div className="border-t border-gray-700 pt-4">
-          <h4 className="text-sm font-medium text-gray-300 mb-4">Sound Settings</h4>
+          <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-4">Sound Settings</h4>
           <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
             <div className="flex items-center gap-3">
               <div className="p-2 bg-blue-500/20 rounded-lg">
@@ -212,7 +212,7 @@ export function NotificationSettings() {
               </div>
               <div>
                 <Label className="text-gray-900 dark:text-white">Notification Sound</Label>
-                <p className="text-xs text-gray-400">Play sound with notifications</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Play sound with notifications</p>
               </div>
             </div>
             <Switch

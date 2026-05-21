@@ -576,14 +576,14 @@ export function ThreatTimeline({ events, title = "Recent Activity", maxItems = 6
                       className={cn(
                         "text-xs",
                         event.severity === "critical" && "border-red-500 text-red-500",
-                        event.severity === "high" && "border-orange-500 text-orange-500",
-                        event.severity === "medium" && "border-yellow-500 text-yellow-500",
-                        event.severity === "low" && "border-green-500 text-green-500"
+                        event.severity === "high" && "border-orange-500 text-orange-600 dark:text-orange-500",
+                        event.severity === "medium" && "border-yellow-500 text-yellow-600 dark:text-yellow-500",
+                        event.severity === "low" && "border-green-500 text-green-600 dark:text-green-500"
                       )}
                     >
                       {event.severity}
                     </Badge>
-                    <p className="text-xs text-gray-400 mt-1">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                       {new Date(event.timestamp).toLocaleTimeString()}
                     </p>
                   </div>
@@ -790,8 +790,8 @@ export function GeoDistributionChart({ data, title = "Geographic Threat Distribu
             return (
               <div key={idx} className="space-y-1">
                 <div className="flex justify-between text-sm">
-                  <span className="text-gray-300 font-medium">{item.country}</span>
-                  <span className="text-gray-400">{item.attacks + item.blocked} events</span>
+                  <span className="text-gray-700 dark:text-gray-300 font-medium">{item.country}</span>
+                  <span className="text-gray-500 dark:text-gray-400">{item.attacks + item.blocked} events</span>
                 </div>
                 <div className="h-2 bg-gray-700 rounded-full overflow-hidden flex">
                   <div 
@@ -806,7 +806,7 @@ export function GeoDistributionChart({ data, title = "Geographic Threat Distribu
               </div>
             );
           })}
-          <div className="flex justify-center gap-6 text-xs text-gray-400 mt-4">
+          <div className="flex justify-center gap-6 text-xs text-gray-500 dark:text-gray-400 mt-4">
             <span className="flex items-center gap-1">
               <div className="w-2 h-2 rounded-full bg-red-500" />
               Active Attacks
