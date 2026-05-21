@@ -11,7 +11,16 @@ import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
-import { 
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from "recharts";
+import {
   User,
   AlertTriangle,
   Shield,
@@ -23,10 +32,10 @@ import {
   Eye,
   Search,
   Loader2,
-  ChevronRight,
   Calendar,
   Laptop,
-  Globe
+  Globe,
+  BarChart2,
 } from "lucide-react";
 
 interface UserProfile {
@@ -89,6 +98,29 @@ interface RiskRule {
   lastTriggeredAt: string;
 }
 
+interface TimelineEntry {
+  date: string;
+  logs: number;
+  anomalies: number;
+  riskScore: number;
+}
+
+interface EntityTimelineData {
+  entityId: string;
+  timeline: TimelineEntry[];
+  recentLogs: any[];
+  anomalies: any[];
+}
+
+interface PeerComparisonData {
+  userId: string;
+  userScore: number;
+  avgPeerScore: number;
+  maxPeerScore: number;
+  percentile: number;
+  totalPeers: number;
+}
+
 const anomalyTypes = [
   { value: "impossible_travel", label: "Impossible Travel", icon: Globe },
   { value: "unusual_hours", label: "Unusual Hours", icon: Clock },
@@ -98,6 +130,367 @@ const anomalyTypes = [
   { value: "new_device", label: "New Device", icon: Laptop },
   { value: "failed_auth_spike", label: "Failed Auth Spike", icon: AlertTriangle },
 ];
+
+// ── Peer Comparison Widget ──────────────────────────────────────────────────
+function PeerComparisonWidget({ userId, username }: { userId: string; username: string }) {
+  const { data, isLoading } = useQuery<PeerComparisonData>({
+    queryKey: ["/api/ueba/peer-comparison", userId],
+    queryFn: async () => {
+      const res = await fetch(`/api/ueba/peer-comparison/${encodeURIComponent(userId)}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch peer comparison");
+      return res.json();
+    },
+    enabled: !!userId,
+  });
+
+  if (isLoading) {
+    return (
+      <Card>
+        <CardContent className="p-4 flex items-center justify-center">
+          <Loader2 className="h-4 w-4 animate-spin mr-2" />
+          <span className="text-sm text-muted-foreground">Loading peer comparison...</span>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!data) return null;
+
+  const maxBar = Math.max(data.maxPeerScore, data.userScore, 100);
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base flex items-center gap-2">
+            <BarChart2 className="h-4 w-4 text-blue-600" />
+            Peer Comparison
+          </CardTitle>
+          {data.percentile > 90 && (
+            <Badge className="bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300">
+              High Risk — Top {100 - data.percentile}%
+            </Badge>
+          )}
+        </div>
+        <CardDescription className="text-xs">
+          Compared against {data.totalPeers} peer{data.totalPeers !== 1 ? "s" : ""} in this tenant
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="space-y-3">
+          <div>
+            <div className="flex justify-between text-sm mb-1">
+              <span className="font-medium">{username}</span>
+              <span className="font-bold">{data.userScore}</span>
+            </div>
+            <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  data.userScore >= 70 ? "bg-red-500" : data.userScore >= 30 ? "bg-yellow-500" : "bg-green-500"
+                }`}
+                style={{ width: `${(data.userScore / maxBar) * 100}%` }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex justify-between text-sm mb-1">
+              <span className="text-muted-foreground">Peer Average</span>
+              <span>{data.avgPeerScore}</span>
+            </div>
+            <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full bg-blue-400 transition-all"
+                style={{ width: `${(data.avgPeerScore / maxBar) * 100}%` }}
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex justify-between text-sm mb-1">
+              <span className="text-muted-foreground">Peer Max</span>
+              <span>{data.maxPeerScore}</span>
+            </div>
+            <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gray-400 transition-all"
+                style={{ width: `${(data.maxPeerScore / maxBar) * 100}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t text-xs text-muted-foreground">
+          <span>Risk percentile: </span>
+          <span className={`font-semibold ${data.percentile > 90 ? "text-red-600" : data.percentile > 70 ? "text-yellow-600" : "text-green-600"}`}>
+            {data.percentile}th
+          </span>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Risk Score Sparkline Bar ────────────────────────────────────────────────
+function RiskScoreBar({ score }: { score: number }) {
+  const color =
+    score >= 70 ? "bg-red-500" : score >= 30 ? "bg-yellow-500" : "bg-green-500";
+  return (
+    <div className="flex items-center gap-2">
+      <div className="h-2 w-20 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+        <div className={`h-full rounded-full ${color}`} style={{ width: `${Math.min(score, 100)}%` }} />
+      </div>
+      <span className={`text-xs font-medium ${score >= 70 ? "text-red-600" : score >= 30 ? "text-yellow-600" : "text-green-600"}`}>
+        {score?.toFixed(0) ?? 0}
+      </span>
+    </div>
+  );
+}
+
+// ── Entity Timeline Tab ─────────────────────────────────────────────────────
+function EntityTimelineTab() {
+  const [entityInput, setEntityInput] = useState("");
+  const [entityId, setEntityId] = useState("");
+  const [days, setDays] = useState(30);
+
+  const { data, isLoading, isFetching } = useQuery<EntityTimelineData>({
+    queryKey: ["/api/ueba/entity-timeline", entityId, days],
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/ueba/entity-timeline/${encodeURIComponent(entityId)}?days=${days}`,
+        { credentials: "include" }
+      );
+      if (!res.ok) throw new Error("Failed to fetch entity timeline");
+      return res.json();
+    },
+    enabled: !!entityId,
+  });
+
+  const handleSearch = () => {
+    const trimmed = entityInput.trim();
+    if (trimmed) setEntityId(trimmed);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Search controls */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Activity className="h-4 w-4 text-cyan-600" />
+            Entity Risk Timeline
+          </CardTitle>
+          <CardDescription>
+            Enter a username, IP address, or entity ID to view their risk history
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                placeholder="Username or IP address..."
+                value={entityInput}
+                onChange={(e) => setEntityInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+                className="pl-10"
+              />
+            </div>
+            <Select value={String(days)} onValueChange={(v) => setDays(Number(v))}>
+              <SelectTrigger className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="7">Last 7 days</SelectItem>
+                <SelectItem value="14">Last 14 days</SelectItem>
+                <SelectItem value="30">Last 30 days</SelectItem>
+                <SelectItem value="90">Last 90 days</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button onClick={handleSearch} disabled={!entityInput.trim() || isLoading}>
+              {isLoading || isFetching ? (
+                <Loader2 className="h-4 w-4 animate-spin mr-2" />
+              ) : (
+                <Search className="h-4 w-4 mr-2" />
+              )}
+              Analyze
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* No entity selected */}
+      {!entityId && (
+        <Card>
+          <CardContent className="p-12 text-center">
+            <Activity className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+            <h3 className="text-lg font-medium mb-2">Enter an Entity to Analyze</h3>
+            <p className="text-muted-foreground text-sm">
+              Search for a username or IP address above to view their risk event timeline
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Loading */}
+      {entityId && (isLoading || isFetching) && (
+        <Card>
+          <CardContent className="p-12 text-center">
+            <Loader2 className="h-8 w-8 animate-spin mx-auto mb-4 text-cyan-600" />
+            <p className="text-muted-foreground">Loading timeline for {entityId}...</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Results */}
+      {data && !isLoading && (
+        <>
+          {/* Area chart */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Risk Score Timeline — <span className="font-mono text-cyan-600">{data.entityId}</span>
+              </CardTitle>
+              <CardDescription>
+                {data.timeline.length} day(s) of activity data over the last {days} days
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {data.timeline.length === 0 ? (
+                <div className="text-center py-8 text-muted-foreground">
+                  <Shield className="h-8 w-8 mx-auto mb-2 text-green-600" />
+                  <p>No risk events found for this entity in the selected period</p>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height={220}>
+                  <AreaChart data={data.timeline} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="riskGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#ef4444" stopOpacity={0.3} />
+                        <stop offset="95%" stopColor="#ef4444" stopOpacity={0} />
+                      </linearGradient>
+                      <linearGradient id="logGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.2} />
+                        <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                    <XAxis
+                      dataKey="date"
+                      tick={{ fontSize: 11 }}
+                      tickFormatter={(v) => v.slice(5)}
+                    />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip
+                      contentStyle={{ fontSize: 12 }}
+                      formatter={(value: number, name: string) => [
+                        value,
+                        name === "riskScore" ? "Risk Score" : name === "logs" ? "Log Events" : "Anomalies",
+                      ]}
+                      labelFormatter={(label) => `Date: ${label}`}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="riskScore"
+                      stroke="#ef4444"
+                      fill="url(#riskGrad)"
+                      strokeWidth={2}
+                      name="riskScore"
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="logs"
+                      stroke="#3b82f6"
+                      fill="url(#logGrad)"
+                      strokeWidth={1.5}
+                      name="logs"
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Recent anomalies table */}
+          {data.anomalies.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-orange-600" />
+                  Recent Anomalies
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-2">
+                  {data.anomalies.map((anom: any, idx: number) => (
+                    <div key={anom.id || idx} className="flex items-center justify-between p-3 border rounded-lg text-sm">
+                      <div className="flex items-center gap-3">
+                        <AlertTriangle className={`h-4 w-4 ${
+                          anom.severity === "critical" ? "text-red-600" :
+                          anom.severity === "high" ? "text-orange-600" :
+                          anom.severity === "medium" ? "text-yellow-600" : "text-green-600"
+                        }`} />
+                        <div>
+                          <p className="font-medium">{anom.description || anom.anomalyType}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {anom.anomalyType?.replace(/_/g, " ")} •{" "}
+                            {anom.detectedAt ? new Date(anom.detectedAt).toLocaleString() : "Unknown time"}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {anom.riskContribution != null && (
+                          <span className="text-xs text-muted-foreground">+{anom.riskContribution} pts</span>
+                        )}
+                        <Badge variant="outline" className={
+                          anom.severity === "critical" ? "border-red-500 text-red-600" :
+                          anom.severity === "high" ? "border-orange-500 text-orange-600" :
+                          anom.severity === "medium" ? "border-yellow-500 text-yellow-600" :
+                          "border-green-500 text-green-600"
+                        }>{anom.severity}</Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Recent log events */}
+          {data.recentLogs.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Monitor className="h-4 w-4 text-blue-600" />
+                  Recent Log Events
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-1 max-h-64 overflow-y-auto">
+                  {data.recentLogs.map((log: any, idx: number) => (
+                    <div key={idx} className="flex items-start gap-2 p-2 rounded border text-xs">
+                      <span className={`shrink-0 font-mono px-1.5 py-0.5 rounded text-[10px] ${
+                        log.level === "error" ? "bg-red-100 text-red-700" :
+                        log.level === "warn" ? "bg-yellow-100 text-yellow-700" :
+                        "bg-gray-100 text-gray-600"
+                      }`}>
+                        {log.level?.toUpperCase() ?? "INFO"}
+                      </span>
+                      <span className="text-muted-foreground shrink-0">
+                        {log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : ""}
+                      </span>
+                      <span className="flex-1 font-mono truncate">{log.message}</span>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 export default function UebaPage() {
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
@@ -199,8 +592,8 @@ export default function UebaPage() {
     return "bg-green-500";
   };
 
-  const filteredUsers = userProfiles.filter(user => 
-    !searchQuery || 
+  const filteredUsers = userProfiles.filter(user =>
+    !searchQuery ||
     user.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
     user.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
     user.department?.toLowerCase().includes(searchQuery.toLowerCase())
@@ -213,8 +606,8 @@ export default function UebaPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation 
-        title="User Behavior Analytics" 
+      <SIEMNavigation
+        title="User Behavior Analytics"
         icon={User}
         backTo="/"
       />
@@ -290,6 +683,7 @@ export default function UebaPage() {
             <TabsTrigger value="users">User Profiles</TabsTrigger>
             <TabsTrigger value="anomalies">Anomalies</TabsTrigger>
             <TabsTrigger value="rules">Risk Rules</TabsTrigger>
+            <TabsTrigger value="timeline">Entity Timeline</TabsTrigger>
             <TabsTrigger value="blade">BLADE Detectors</TabsTrigger>
           </TabsList>
 
@@ -336,8 +730,8 @@ export default function UebaPage() {
                     <Card
                       key={user.id}
                       className={`cursor-pointer transition-colors ${
-                        selectedUser?.id === user.id 
-                          ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20" 
+                        selectedUser?.id === user.id
+                          ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20"
                           : "hover:bg-gray-50 dark:hover:bg-gray-800"
                       }`}
                       onClick={() => setSelectedUser(user)}
@@ -362,10 +756,8 @@ export default function UebaPage() {
                             <span>Risk Score</span>
                             <span className="font-medium">{user.riskScore?.toFixed(0) || 0}%</span>
                           </div>
-                          <Progress 
-                            value={user.riskScore || 0} 
-                            className={`h-2 ${getRiskProgressColor(user.riskScore || 0)}`}
-                          />
+                          {/* Risk score sparkline/color bar */}
+                          <RiskScoreBar score={user.riskScore || 0} />
                           <div className="flex items-center justify-between text-xs text-muted-foreground">
                             <span>{user.anomalyCount30Days || 0} anomalies (30d)</span>
                             <Badge variant="outline" className={getRiskColor(user.riskLevel)}>
@@ -439,7 +831,7 @@ export default function UebaPage() {
                           <div>
                             <p className="text-muted-foreground mb-1">Last Login</p>
                             <p className="font-medium">
-                              {selectedUser.lastLoginAt 
+                              {selectedUser.lastLoginAt
                                 ? new Date(selectedUser.lastLoginAt).toLocaleString()
                                 : "Never"}
                             </p>
@@ -447,7 +839,7 @@ export default function UebaPage() {
                           <div>
                             <p className="text-muted-foreground mb-1">Last Anomaly</p>
                             <p className="font-medium">
-                              {selectedUser.lastAnomalyAt 
+                              {selectedUser.lastAnomalyAt
                                 ? new Date(selectedUser.lastAnomalyAt).toLocaleString()
                                 : "None"}
                             </p>
@@ -455,6 +847,11 @@ export default function UebaPage() {
                         </div>
                       </CardContent>
                     </Card>
+
+                    {/* Peer Comparison widget for selected user */}
+                    {selectedUser.id && (
+                      <PeerComparisonWidget userId={selectedUser.id} username={selectedUser.username} />
+                    )}
 
                     <Card>
                       <CardHeader>
@@ -661,6 +1058,11 @@ export default function UebaPage() {
             </Card>
           </TabsContent>
 
+          {/* New Entity Timeline Tab */}
+          <TabsContent value="timeline" className="space-y-4">
+            <EntityTimelineTab />
+          </TabsContent>
+
           <TabsContent value="blade" className="space-y-4">
             <Card>
               <CardHeader>
@@ -669,7 +1071,7 @@ export default function UebaPage() {
                   {bladeStats?.totalDetectors || 0} detectors across {bladeStats?.tactics || 0} MITRE ATT&CK tactics.
                   Cycle: every {bladeStats?.config?.cycleIntervalSeconds || 300}s.
                   Baseline window: {bladeStats?.config?.baselineWindowDays || 14} days.
-                  Anomaly threshold: z≥{bladeStats?.config?.anomalyZScoreThreshold || 2.5}.
+                  Anomaly threshold: z&ge;{bladeStats?.config?.anomalyZScoreThreshold || 2.5}.
                 </CardDescription>
               </CardHeader>
               <CardContent>
