@@ -145,7 +145,7 @@ function KillChainBar({ observedTactics, predictedTactics }: {
 
         let cellClass = "flex-1 h-6 rounded-sm flex items-center justify-center text-[9px] font-bold transition-colors ";
         if (isObserved)  cellClass += "bg-red-600 text-white";
-        else if (isPredicted) cellClass += "bg-orange-400 text-white animate-pulse";
+        else if (isPredicted) cellClass += "bg-orange-400 text-gray-900 animate-pulse";
         else cellClass += "bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-400";
 
         return (
