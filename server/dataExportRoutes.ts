@@ -1,0 +1,355 @@
+/**
+ * Data Export Routes — Webhook Forwarding & Splunk HEC Output
+ *
+ * Provides two enterprise export channels:
+ *  1. Webhooks — push SIEM events to any HTTP endpoint (JSON / CEF / LEEF)
+ *  2. Splunk HEC — forward events to a Splunk HTTP Event Collector endpoint
+ */
+
+import type { Express } from "express";
+import { createHmac } from "crypto";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("data-export");
+
+/* ─── DB bootstrap ───────────────────────────────────────────── */
+
+async function ensureTables(): Promise<void> {
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS data_export_webhooks (
+      id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id   TEXT        NOT NULL,
+      name        TEXT        NOT NULL,
+      url         TEXT        NOT NULL,
+      secret      TEXT,
+      format      TEXT        NOT NULL DEFAULT 'json'
+                    CHECK (format IN ('json','cef','leef')),
+      events      TEXT[]      NOT NULL DEFAULT '{}',
+      enabled     BOOLEAN     NOT NULL DEFAULT TRUE,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS data_export_hec (
+      id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id    TEXT        NOT NULL UNIQUE,
+      splunk_url   TEXT        NOT NULL,
+      hec_token    TEXT        NOT NULL,
+      index_name   TEXT        NOT NULL DEFAULT 'main',
+      source_type  TEXT        NOT NULL DEFAULT 'exsiem',
+      enabled      BOOLEAN     NOT NULL DEFAULT TRUE,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+/* ─── Helpers ────────────────────────────────────────────────── */
+
+function buildSignatureHeader(secret: string | null | undefined, body: string): Record<string, string> {
+  if (!secret) return {};
+  const hmac = createHmac("sha256", secret).update(body).digest("hex");
+  return { "X-ExSIEM-Signature": `sha256=${hmac}` };
+}
+
+async function sendWebhookTest(
+  url: string,
+  secret: string | null | undefined,
+  tenantId: string,
+): Promise<{ success: boolean; status: number; ms: number }> {
+  const payload = JSON.stringify({
+    event: "test",
+    timestamp: new Date().toISOString(),
+    tenantId,
+  });
+
+  const start = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...buildSignatureHeader(secret, payload),
+      },
+      body: payload,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return { success: res.ok, status: res.status, ms: Date.now() - start };
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    const message = err instanceof Error ? err.message : String(err);
+    log.warn("Webhook test failed", { url, error: message });
+    return { success: false, status: 0, ms: Date.now() - start };
+  }
+}
+
+async function sendHecTest(
+  splunkUrl: string,
+  hecToken: string,
+  indexName: string,
+  sourceType: string,
+): Promise<{ success: boolean; status: number; ms: number }> {
+  const payload = JSON.stringify({
+    time: Math.floor(Date.now() / 1000),
+    host: "exsiem",
+    sourcetype: sourceType,
+    index: indexName,
+    event: { test: true },
+  });
+
+  const endpoint = `${splunkUrl.replace(/\/$/, "")}/services/collector/event`;
+  const start = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Splunk ${hecToken}`,
+      },
+      body: payload,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return { success: res.ok, status: res.status, ms: Date.now() - start };
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    const message = err instanceof Error ? err.message : String(err);
+    log.warn("HEC test failed", { endpoint, error: message });
+    return { success: false, status: 0, ms: Date.now() - start };
+  }
+}
+
+/* ─── Route registration ─────────────────────────────────────── */
+
+export function registerDataExportRoutes(app: Express): void {
+  // Ensure tables exist at startup (non-blocking — errors are logged, not thrown)
+  ensureTables().catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    log.error("Failed to create data_export tables", { error: message });
+  });
+
+  /* ── Webhooks ── */
+
+  // GET /api/data-export/webhooks
+  app.get("/api/data-export/webhooks", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const rows = await db.execute(
+        sql`SELECT * FROM data_export_webhooks WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`,
+      );
+      res.json({ webhooks: rows.rows });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("GET /api/data-export/webhooks failed", { error: message });
+      res.status(500).json({ error: "Failed to fetch webhooks" });
+    }
+  });
+
+  // POST /api/data-export/webhooks
+  app.post("/api/data-export/webhooks", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const { name, url, secret, format = "json", events = [] } = req.body as {
+        name?: string;
+        url?: string;
+        secret?: string;
+        format?: string;
+        events?: string[];
+      };
+
+      if (!name || !url) {
+        return res.status(400).json({ error: "name and url are required" });
+      }
+      if (!["json", "cef", "leef"].includes(format)) {
+        return res.status(400).json({ error: "format must be json, cef, or leef" });
+      }
+
+      const eventsArray = `{${(Array.isArray(events) ? events : []).join(",")}}`;
+      const result = await db.execute(sql`
+        INSERT INTO data_export_webhooks (tenant_id, name, url, secret, format, events)
+        VALUES (${tenantId}, ${name}, ${url}, ${secret ?? null}, ${format}, ${sql.raw(`'${eventsArray}'::text[]`)})
+        RETURNING *
+      `);
+      res.status(201).json({ webhook: result.rows[0] });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("POST /api/data-export/webhooks failed", { error: message });
+      res.status(500).json({ error: "Failed to create webhook" });
+    }
+  });
+
+  // PUT /api/data-export/webhooks/:id
+  app.put("/api/data-export/webhooks/:id", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const { id } = req.params as { id: string };
+      const { name, url, secret, format, events, enabled } = req.body as {
+        name?: string;
+        url?: string;
+        secret?: string;
+        format?: string;
+        events?: string[];
+        enabled?: boolean;
+      };
+
+      // Verify ownership
+      const existing = await db.execute(
+        sql`SELECT id FROM data_export_webhooks WHERE id = ${id} AND tenant_id = ${tenantId}`,
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Webhook not found" });
+      }
+
+      const eventsArray =
+        events != null ? `{${(Array.isArray(events) ? events : []).join(",")}}` : undefined;
+
+      const result = await db.execute(sql`
+        UPDATE data_export_webhooks SET
+          name      = COALESCE(${name ?? null},    name),
+          url       = COALESCE(${url ?? null},     url),
+          secret    = CASE WHEN ${secret !== undefined ? "true" : "false"}::boolean THEN ${secret ?? null} ELSE secret END,
+          format    = COALESCE(${format ?? null},  format),
+          events    = COALESCE(${eventsArray != null ? sql.raw(`'${eventsArray}'::text[]`) : sql`events`}, events),
+          enabled   = COALESCE(${enabled ?? null}, enabled)
+        WHERE id = ${id} AND tenant_id = ${tenantId}
+        RETURNING *
+      `);
+      res.json({ webhook: result.rows[0] });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("PUT /api/data-export/webhooks/:id failed", { error: message });
+      res.status(500).json({ error: "Failed to update webhook" });
+    }
+  });
+
+  // DELETE /api/data-export/webhooks/:id
+  app.delete("/api/data-export/webhooks/:id", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const { id } = req.params as { id: string };
+
+      await db.execute(
+        sql`DELETE FROM data_export_webhooks WHERE id = ${id} AND tenant_id = ${tenantId}`,
+      );
+      res.status(204).send();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("DELETE /api/data-export/webhooks/:id failed", { error: message });
+      res.status(500).json({ error: "Failed to delete webhook" });
+    }
+  });
+
+  // POST /api/data-export/webhooks/:id/test
+  app.post("/api/data-export/webhooks/:id/test", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const { id } = req.params as { id: string };
+
+      const existing = await db.execute(
+        sql`SELECT url, secret FROM data_export_webhooks WHERE id = ${id} AND tenant_id = ${tenantId}`,
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: "Webhook not found" });
+      }
+
+      const row = existing.rows[0] as { url: string; secret: string | null };
+      const result = await sendWebhookTest(row.url, row.secret, tenantId);
+      res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("POST /api/data-export/webhooks/:id/test failed", { error: message });
+      res.status(500).json({ error: "Test request failed" });
+    }
+  });
+
+  /* ── Splunk HEC ── */
+
+  // GET /api/data-export/hec/config
+  app.get("/api/data-export/hec/config", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const rows = await db.execute(
+        sql`SELECT id, tenant_id, splunk_url, index_name, source_type, enabled, created_at
+            FROM data_export_hec WHERE tenant_id = ${tenantId}`,
+      );
+      // Omit the HEC token from the response for security
+      res.json({ config: rows.rows[0] ?? null });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("GET /api/data-export/hec/config failed", { error: message });
+      res.status(500).json({ error: "Failed to fetch HEC config" });
+    }
+  });
+
+  // POST /api/data-export/hec/config
+  app.post("/api/data-export/hec/config", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const { splunkUrl, token, index = "main", source = "exsiem" } = req.body as {
+        splunkUrl?: string;
+        token?: string;
+        index?: string;
+        source?: string;
+      };
+
+      if (!splunkUrl || !token) {
+        return res.status(400).json({ error: "splunkUrl and token are required" });
+      }
+
+      const result = await db.execute(sql`
+        INSERT INTO data_export_hec (tenant_id, splunk_url, hec_token, index_name, source_type)
+        VALUES (${tenantId}, ${splunkUrl}, ${token}, ${index}, ${source})
+        ON CONFLICT (tenant_id) DO UPDATE SET
+          splunk_url  = EXCLUDED.splunk_url,
+          hec_token   = EXCLUDED.hec_token,
+          index_name  = EXCLUDED.index_name,
+          source_type = EXCLUDED.source_type,
+          enabled     = TRUE
+        RETURNING id, tenant_id, splunk_url, index_name, source_type, enabled, created_at
+      `);
+      res.json({ config: result.rows[0] });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("POST /api/data-export/hec/config failed", { error: message });
+      res.status(500).json({ error: "Failed to save HEC config" });
+    }
+  });
+
+  // POST /api/data-export/hec/test
+  app.post("/api/data-export/hec/test", async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const rows = await db.execute(
+        sql`SELECT splunk_url, hec_token, index_name, source_type
+            FROM data_export_hec WHERE tenant_id = ${tenantId}`,
+      );
+
+      if (rows.rows.length === 0) {
+        return res.status(404).json({ error: "No HEC config found. Save a config first." });
+      }
+
+      const row = rows.rows[0] as {
+        splunk_url: string;
+        hec_token: string;
+        index_name: string;
+        source_type: string;
+      };
+
+      const result = await sendHecTest(row.splunk_url, row.hec_token, row.index_name, row.source_type);
+      res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error("POST /api/data-export/hec/test failed", { error: message });
+      res.status(500).json({ error: "HEC test failed" });
+    }
+  });
+}

@@ -73,6 +73,28 @@ const RFC1918_RANGES = [
 // Common C2 ports
 const C2_PORTS = new Set([4444, 1337, 31337, 8080, 9999, 6666, 1234, 54321]);
 
+// Lateral movement detection: track per-src connections in a 60s window
+interface SrcTracker {
+  dstPorts: Set<number>;
+  dstHosts: Set<string>;
+  lastSeen: number;
+}
+const lateralTrackers = new Map<string, SrcTracker>();
+
+// Beaconing detection: track inter-arrival times per src→dst pair
+interface BeaconTracker {
+  times: number[];   // epoch ms of each connection
+  lastSeen: number;
+}
+const beaconTrackers = new Map<string, BeaconTracker>();
+
+// Prune stale trackers every 5 minutes to prevent unbounded memory growth
+setInterval(() => {
+  const cutoff = Date.now() - 300_000;
+  for (const [k, v] of lateralTrackers) { if (v.lastSeen < cutoff) lateralTrackers.delete(k); }
+  for (const [k, v] of beaconTrackers)  { if (v.lastSeen < cutoff) beaconTrackers.delete(k); }
+}, 300_000).unref();
+
 // Template cache for NetFlow v9 / IPFIX
 const templateCache: Map<string, Map<number, any>> = new Map();
 
@@ -193,6 +215,48 @@ function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
     score += 2;
     tags.push("icmp-large");
   }
+
+  // East-west lateral movement: RFC1918 → RFC1918 on sensitive ports
+  const lateralPorts = new Set([135, 137, 138, 139, 445, 3389, 5985, 5986, 22, 23, 3306, 5432, 1521, 6379, 27017]);
+  if (isRfc1918(f.srcIp) && isRfc1918(f.dstIp) && lateralPorts.has(f.dstPort)) {
+    score += 3;
+    tags.push("lateral-movement-port");
+  }
+
+  // Port scan detection: one src hitting many dst ports in the current window
+  if (isRfc1918(f.srcIp) || !isRfc1918(f.srcIp)) {
+    const tracker = lateralTrackers.get(f.srcIp) ?? { dstPorts: new Set(), dstHosts: new Set(), lastSeen: 0 };
+    tracker.dstPorts.add(f.dstPort);
+    tracker.dstHosts.add(f.dstIp);
+    tracker.lastSeen = Date.now();
+    lateralTrackers.set(f.srcIp, tracker);
+    if (tracker.dstPorts.size >= 15) {
+      score += 4;
+      tags.push("port-scan");
+    } else if (tracker.dstPorts.size >= 5 && tracker.dstHosts.size >= 5) {
+      score += 3;
+      tags.push("horizontal-scan");
+    }
+  }
+
+  // Beaconing: regular-interval outbound connections (C2 callback pattern)
+  const pairKey = `${f.srcIp}|${f.dstIp}|${f.dstPort}`;
+  const beacon = beaconTrackers.get(pairKey) ?? { times: [], lastSeen: 0 };
+  beacon.times.push(Date.now());
+  beacon.lastSeen = Date.now();
+  if (beacon.times.length > 20) beacon.times.shift();
+  if (beacon.times.length >= 5) {
+    const intervals: number[] = [];
+    for (let i = 1; i < beacon.times.length; i++) intervals.push(beacon.times[i] - beacon.times[i - 1]);
+    const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+    const variance = intervals.reduce((a, b) => a + (b - mean) ** 2, 0) / intervals.length;
+    const cv = mean > 0 ? Math.sqrt(variance) / mean : 1;
+    if (cv < 0.1 && mean < 600_000) {
+      score += 5;
+      tags.push("beaconing");
+    }
+  }
+  beaconTrackers.set(pairKey, beacon);
 
   return { score, tags };
 }

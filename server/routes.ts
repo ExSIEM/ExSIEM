@@ -40,6 +40,7 @@ import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
 import { registerAttackChainRoutes } from "./attackChainRoutes";
+import { registerDataExportRoutes } from "./dataExportRoutes";
 import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
@@ -1285,6 +1286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerDataExportRoutes(app);
   registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
@@ -1641,30 +1643,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tenantList = [{ id: req.tenantId }];
       }
 
-      const health = await Promise.all(tenantList.map(async (t) => {
-        const [openRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(offensesTable)
-          .where(and(eq(offensesTable.tenantId, t.id), eq(offensesTable.status, 'open')));
-        const [critRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(offensesTable)
-          .where(and(eq(offensesTable.tenantId, t.id), eq(offensesTable.severity, 'critical'), eq(offensesTable.status, 'open')));
-        const [usersRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(usersTable)
-          .where(and(eq(usersTable.tenantId, t.id)));
-        const [logsRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(securityLogs)
-          .where(eq(securityLogs.tenantId, t.id));
-
-        const tenant = await storage.getTenantById(t.id);
-        const open = Number(openRow?.cnt || 0);
-        const critical = Number(critRow?.cnt || 0);
+      // Single-CTE query: N×5 DB round-trips → 1 regardless of tenant count
+      const tenantIds = tenantList.map(t => t.id);
+      const rows = await db.execute(sql`
+        SELECT
+          t.id,
+          t.name,
+          COUNT(o.id) FILTER (WHERE o.status = 'open')                               AS open_offenses,
+          COUNT(o.id) FILTER (WHERE o.status = 'open' AND o.severity = 'critical')   AS crit_offenses,
+          (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id)                    AS active_users,
+          (SELECT COUNT(*) FROM security_logs sl WHERE sl.tenant_id = t.id)          AS logs_total
+        FROM tenants t
+        LEFT JOIN offenses o ON o.tenant_id = t.id
+        WHERE t.id = ANY(${tenantIds})
+        GROUP BY t.id, t.name
+      `);
+      const health = (rows as any[]).map((row: any) => {
+        const open = Number(row.open_offenses || 0);
+        const critical = Number(row.crit_offenses || 0);
         return {
-          tenantId: t.id,
-          tenantName: tenant?.name || t.id,
+          tenantId: row.id,
+          tenantName: row.name || row.id,
           openOffenses: open,
           criticalOffenses: critical,
-          activeUsers: Number(usersRow?.cnt || 0),
-          logsTotal: Number(logsRow?.cnt || 0),
+          activeUsers: Number(row.active_users || 0),
+          logsTotal: Number(row.logs_total || 0),
           healthScore: Math.max(0, 100 - critical * 20 - open * 5),
           status: critical > 0 ? 'critical' : open > 5 ? 'warning' : 'healthy',
         };
-      }));
+      });
 
       res.json(health);
     } catch (error: any) {

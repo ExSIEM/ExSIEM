@@ -9,7 +9,7 @@ import {
   Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
-  FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop,
+  FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -114,6 +114,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Users,        label: "Users",           href: "/users",                minRole: "admin" },
       { icon: Key,          label: "SSO / LDAP",      href: "/sso-config",           minRole: "admin" },
       { icon: ClipboardCheck, label: "Compliance",    href: "/compliance",           minRole: "analyst" as const },
+      { icon: Share2,       label: "Data Export",     href: "/data-export",          minRole: "admin" },
     ],
   },
 ];

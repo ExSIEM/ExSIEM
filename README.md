@@ -4,7 +4,7 @@
 > Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
 > Remove this notice before public release.
 
-**Version 0.9.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802 Detection Rules · 400+ SOAR Playbooks**
+**Version 1.0.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 ExSIEM is a fully open-source Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
@@ -389,12 +389,18 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,802 out-of-box correlation rules, 3,869 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,802+ out-of-box correlation rules, 3,869 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
 - **XSIAM-Style Intelligence** — alert stitching, SmartScore risk prioritization, agentic AI investigation
 - **SOAR Built-In** — 16 action types, 400+ playbooks, variable interpolation, real async execution engine with per-step retry and on-failure branching
+- **Real-Time Live Streaming** — SSE-based terminal log viewer with sub-100ms latency; no polling
+- **Alert Auto-Enrichment** — Every alert automatically gets GeoIP, IOC match, MITRE technique, and dynamic threat score — zero analyst configuration needed
+- **Sigma Rule Compatible** — Import any SigmaHQ community rule (5,000+ available) in seconds
+- **Enterprise SSO** — SAML 2.0 out of the box: Okta, Azure AD, Ping Identity, any IdP
+- **One-Click Compliance** — SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 reports with live evidence
+- **Cloud-Native Detection** — 50+ built-in rules for AWS CloudTrail, Azure AD, GCP Audit Logs
 
 ---
 
@@ -407,18 +413,28 @@ Navigate to **AI Analyst** and type a natural language query:
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
-                    │    ├─ Correlation Engine (1,802 rules)      │
+                    │    ├─ Correlation Engine (1,802+ rules)     │
   CEF / LEEF        │    ├─ AI Sampler → AI Models                │
   ──────────────────►    ├─ MITRE Pattern Matcher (60 techniques) │
+                    │    ├─ Alert Auto-Enrichment Pipeline         │
+  File Upload       │    │    ├─ GeoIP Geolocation                │
+  ──────────────────►    │    ├─ IOC Database Match               │
+                    │    │    ├─ MITRE ATT&CK Technique Mapping   │
+  SSE Live Bus      │    │    ├─ Related Alert Correlation        │
+  ──────────────────►    │    └─ Dynamic Threat Score Calculation │
+                    │    ├─ IP Reputation Engine (multi-source)   │
                     │    ├─ Alert → SOAR Auto-Trigger             │
-  File Upload       │    ├─ Alert → Notification Dispatch         │
-  ──────────────────►    └─ WebSocket → Real-Time UI              │
+                    │    ├─ Alert → Notification Dispatch         │
+                    │    ├─ SSE Bus → Live Log Viewer (/live-logs)│
+                    │    └─ WebSocket → Real-Time UI              │
                     │                                             │
                     │  Background Engines:                        │
                     │    ├─ Alert Stitching + SmartScore (60s)    │
                     │    ├─ UEBA / BLADE Anomaly Detection (5min) │
+                    │    ├─ Network Baseline Profiler (30-day)    │
                     │    ├─ Causality + Attack Chain Analyzer      │
                     │    ├─ Artifact Lifecycle (5min / hourly)     │
+                    │    ├─ Scheduled Report Delivery (cron)      │
                     │    ├─ Dark Web Monitor (15min)              │
                     │    ├─ Threat Intel Hub (feed polling)        │
                     │    ├─ Community Sync Cycle                   │
@@ -446,29 +462,36 @@ Navigate to **AI Analyst** and type a natural language query:
 | Page | What It Does |
 |------|-------------|
 | **Dashboard** | Live alert counts, event timeline, threat heatmap, EPS gauge |
-| **SIEM Alerts** | Alert triage, SLA tracking, bulk acknowledge/close/escalate |
+| **SIEM Alerts** | Alert triage with auto-enrichment (GeoIP, IOC, MITRE, threat score), IP reputation badge, SLA tracking, bulk actions |
 | **Offenses** | Grouped incidents with SmartScore risk ranking, timeline, notes, AI summary |
 | **AI Analyst** | Agentic natural language investigation — ask questions, get structured findings |
-| **Log Search (ExQL)** | ExQL query language (similar to Splunk SPL / QRadar AQL), saved searches |
+| **Log Search (ExQL)** | ExQL query language (similar to Splunk SPL / QRadar AQL), saved searches; 256-entry parse cache for 10x repeated-query speedup |
+| **Live Logs** (`/live-logs`) | SSE-based real-time terminal log viewer; filter by level/category/search; requestAnimationFrame batching; export to text; auto-scroll |
 | **Threat Intel** | IOC management, STIX/TAXII feeds, MISP integration |
-| **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access |
+| **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access; per-entity risk timeline and peer comparison |
 | **Threat Hunting** | Hypothesis-driven hunt management, query tracking, AI-assisted analysis, escalation |
 | **MITRE ATT&CK** | Live coverage heatmap across all 14 tactics, gap analysis, recommended rules |
 | **Cases** | Full incident management: evidence upload, activity timeline, offense linking |
 | **Network Hierarchy** | Asset and network segment management, attack path visualization |
+| **Network Baseline** (`/network-baseline`) | 30-day statistical profiling per IP; 3σ volume spike detection; off-hours detection; active hours heatmap |
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |
 | **Deception** | Honeypot deployment, honey token management, attacker intelligence |
 | **Entity Profiling** | Behavioral profiles for hosts, users, and IPs; sighting history |
 | **SOAR** | Playbook automation, 16 action types, 400+ templates, import/export, real async execution engine |
+| **Suppression Rules** (`/suppression-rules`) | Manage alert suppression with condition builder; false-positive-based auto-suggest |
 | **Community Threat Network** | Anonymized threat sharing, community IOC feed, trending threats |
-| **Compliance** | SOC 2, PCI-DSS, HIPAA, ISO 27001 framework tracking and report generation |
+| **Compliance** (`/compliance`) | SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 — one-click report generation with live DB evidence and CSV export |
 | **Executive & Risk** | Risk score summary, breach impact assessments, board-ready reports |
 | **Zero Trust** | Posture assessment, gap identification, remediation roadmap |
 | **Supply Chain** | Software dependency risk scanning, allowlist management |
 | **SOC Gamification** | Analyst performance scoring, achievements, leaderboard |
 | **Federated Search** | Cross-instance search across multiple ExSIEM deployments |
 | **Fleet** | Multi-node health monitoring, EPS trends, storage status |
-| **Reports** | Scheduled and on-demand reporting (PDF, CSV, JSON) |
+| **Custom Dashboards** (`/custom-dashboards`) | Drag-and-drop widget builder: metric cards, alert trend charts, top-sources bar charts, category donut charts, recent alerts lists, MITRE coverage heatmaps |
+| **Scheduled Reports** (`/scheduled-reports`) | Cron-based scheduling (daily/weekly/monthly), email delivery, on-demand run-now |
+| **Reports** | On-demand reporting (PDF, CSV, JSON) |
+| **Sigma Rules** | Import SigmaHQ community rules (YAML); preview before import; full field modifier support (contains, regex, startswith, endswith); bulk multi-document YAML |
+| **SSO Config** (`/sso-config`) | SAML 2.0 with Okta, Azure AD, Ping Identity, any IdP; SP metadata export; LDAP sync trigger |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding |
 | **Support** | Installation ID, registration status, support tier |
 
@@ -476,7 +499,12 @@ Navigate to **AI Analyst** and type a natural language query:
 
 ## Out-of-Box Detection
 
-**1,802 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,802+ Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+
+**50+ Cloud Detection Rules** — built-in coverage across three major cloud platforms:
+- **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
+- **15 Azure AD rules**: MFA disabled, impossible travel, token theft indicators, suspicious OAuth app consent, and more
+- **10 GCP Audit rules**: service account key creation, project-level IAM changes, public Cloud Storage bucket, and more
 
 **60 MITRE Techniques** across all 14 tactics.
 
