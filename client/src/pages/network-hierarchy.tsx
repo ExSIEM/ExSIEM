@@ -593,7 +593,7 @@ export default function NetworkHierarchy() {
           ) : (
             <Card className="text-center py-12">
               <CardContent>
-                <Network className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+                <Network className="h-12 w-12 text-gray-500 dark:text-gray-400 mx-auto mb-4" />
                 <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
                   No network segments configured
                 </h3>
@@ -703,7 +703,7 @@ export default function NetworkHierarchy() {
                       data-testid="input-csv-file"
                     />
                     <label htmlFor="csv-file-input" className="cursor-pointer">
-                      <FileText className="h-12 w-12 mx-auto text-gray-400 mb-2" />
+                      <FileText className="h-12 w-12 mx-auto text-gray-500 dark:text-gray-400 mb-2" />
                       {csvFile ? (
                         <p className="text-sm font-medium text-gray-900 dark:text-white">{csvFile.name}</p>
                       ) : (
