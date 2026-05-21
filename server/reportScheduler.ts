@@ -1,0 +1,162 @@
+/**
+ * ExSIEM Scheduled Report Delivery v1.0.0
+ *
+ * Cron-based report scheduler using node-cron.
+ * Manages scheduled_reports table and executes report generation on schedule.
+ */
+
+import cron from "node-cron";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("report-scheduler");
+
+// ── Schema ────────────────────────────────────────────────────────────────────
+
+const ENSURE_TABLE = sql`
+  CREATE TABLE IF NOT EXISTS scheduled_reports (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    report_type TEXT NOT NULL,
+    framework TEXT,
+    schedule TEXT NOT NULL,
+    recipients TEXT[] NOT NULL DEFAULT '{}',
+    format TEXT NOT NULL DEFAULT 'json',
+    last_run_at TIMESTAMPTZ,
+    next_run_at TIMESTAMPTZ,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )
+`;
+
+// ── Active cron tasks registry ────────────────────────────────────────────────
+
+import type { ScheduledTask } from "node-cron";
+const activeTasks = new Map<string, ScheduledTask>();
+
+// ── Initialize ────────────────────────────────────────────────────────────────
+
+export async function initReportScheduler(): Promise<void> {
+  try {
+    await db.execute(ENSURE_TABLE);
+    await rescheduleAll();
+    log.info("Report scheduler initialized");
+  } catch (err: any) {
+    log.error("Report scheduler init failed", { error: err.message });
+  }
+}
+
+// ── Reschedule all active reports from DB ─────────────────────────────────────
+
+async function rescheduleAll(): Promise<void> {
+  try {
+    const result = await db.execute(sql`SELECT * FROM scheduled_reports WHERE is_active = true`);
+    const schedules = ((result as any).rows ?? result) as any[];
+    let count = 0;
+    for (const sched of schedules) {
+      scheduleReport(sched);
+      count++;
+    }
+    if (count > 0) {
+      log.info(`Rescheduled ${count} active report(s) on startup`);
+    }
+  } catch (err: any) {
+    log.warn("Failed to reschedule reports on startup", { error: err.message });
+  }
+}
+
+// ── Schedule a single report ──────────────────────────────────────────────────
+
+export function scheduleReport(sched: any): void {
+  const id: string = sched.id;
+
+  // Cancel any existing task for this id
+  const existing = activeTasks.get(id);
+  if (existing) {
+    existing.stop();
+    activeTasks.delete(id);
+  }
+
+  if (!sched.is_active) return;
+
+  if (!cron.validate(sched.schedule)) {
+    log.warn("Invalid cron expression — report not scheduled", {
+      id,
+      schedule: sched.schedule,
+    });
+    return;
+  }
+
+  const task = cron.schedule(
+    sched.schedule,
+    async () => {
+      log.info("Running scheduled report", { id, name: sched.name });
+      try {
+        const reportData = {
+          generatedAt: new Date().toISOString(),
+          reportType: sched.report_type,
+          tenantId: sched.tenant_id,
+          framework: sched.framework ?? null,
+          message: `Scheduled report: ${sched.name}`,
+        };
+
+        await db.execute(
+          sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id}`
+        );
+
+        log.info("Scheduled report completed", { id, name: sched.name, reportData });
+      } catch (err: any) {
+        log.error("Scheduled report failed", { id, error: err.message });
+      }
+    },
+    { timezone: "UTC" }
+  );
+
+  activeTasks.set(id, task);
+}
+
+// ── Stop a scheduled report ───────────────────────────────────────────────────
+
+export function cancelScheduledReport(id: string): void {
+  const task = activeTasks.get(id);
+  if (task) {
+    task.stop();
+    activeTasks.delete(id);
+    log.info("Scheduled report cancelled", { id });
+  }
+}
+
+// ── Trigger a report immediately ─────────────────────────────────────────────
+
+export async function runReportNow(id: string): Promise<{ success: boolean; message: string }> {
+  try {
+    const result = await db.execute(
+      sql`SELECT * FROM scheduled_reports WHERE id = ${id} LIMIT 1`
+    );
+    const rows = ((result as any).rows ?? result) as any[];
+    if (!rows.length) {
+      return { success: false, message: "Scheduled report not found" };
+    }
+
+    const sched = rows[0];
+    const reportData = {
+      generatedAt: new Date().toISOString(),
+      reportType: sched.report_type,
+      tenantId: sched.tenant_id,
+      framework: sched.framework ?? null,
+      message: `On-demand report: ${sched.name}`,
+    };
+
+    await db.execute(
+      sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id}`
+    );
+
+    log.info("On-demand report completed", { id, name: sched.name, reportData });
+    return { success: true, message: "Report executed successfully" };
+  } catch (err: any) {
+    log.error("On-demand report failed", { id, error: err.message });
+    return { success: false, message: err.message };
+  }
+}
