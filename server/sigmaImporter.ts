@@ -1,0 +1,467 @@
+/**
+ * Sigma Rule Importer
+ *
+ * Parses Sigma YAML rules (https://sigmahq.io) and converts them to
+ * ExSIEM correlation rules. Supports single and multi-document YAML.
+ */
+
+import yaml from 'js-yaml';
+import { db } from './db';
+import { correlationRules } from '@shared/schema';
+import type { InsertCorrelationRule } from '@shared/schema';
+import { eq, and, sql } from 'drizzle-orm';
+import { createChildLogger } from './logger';
+
+const sigmaLog = createChildLogger('sigma-importer');
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export interface SigmaLogsource {
+  category?: string;
+  product?: string;
+  service?: string;
+}
+
+export interface SigmaRule {
+  title: string;
+  id?: string;
+  status?: string;
+  description?: string;
+  author?: string;
+  logsource?: SigmaLogsource;
+  detection?: Record<string, unknown>;
+  falsepositives?: string[];
+  level?: string;
+  tags?: string[];
+}
+
+export interface SigmaCondition {
+  field: string;
+  operator: string;
+  value: string;
+}
+
+// ── YAML Parsing ───────────────────────────────────────────────────────────────
+
+/**
+ * Parse a Sigma YAML string into a typed SigmaRule object.
+ * Throws on invalid YAML or missing required fields.
+ */
+export function parseSigmaYaml(yamlText: string): SigmaRule {
+  const doc = yaml.load(yamlText) as Record<string, unknown>;
+  if (!doc || typeof doc !== 'object') {
+    throw new Error('Invalid Sigma YAML: document is not an object');
+  }
+  if (!doc.title || typeof doc.title !== 'string') {
+    throw new Error('Invalid Sigma rule: missing required field "title"');
+  }
+  return doc as unknown as SigmaRule;
+}
+
+/**
+ * Parse multiple Sigma rules from a multi-document YAML string (separated by ---).
+ */
+export function parseMultipleSigmaYaml(yamlText: string): SigmaRule[] {
+  const docs = yaml.loadAll(yamlText) as Record<string, unknown>[];
+  return docs
+    .filter((doc): doc is Record<string, unknown> => !!doc && typeof doc === 'object')
+    .map((doc) => {
+      if (!doc.title || typeof doc.title !== 'string') {
+        throw new Error(`Invalid Sigma rule: missing required field "title" in one of the documents`);
+      }
+      return doc as unknown as SigmaRule;
+    });
+}
+
+// ── Field Mapping ──────────────────────────────────────────────────────────────
+
+/**
+ * Map a Sigma field name to an ExSIEM field name.
+ */
+function mapField(sigmaField: string): string {
+  const fieldMap: Record<string, string> = {
+    CommandLine: 'message',
+    EventID: 'message',
+    Image: 'message',
+    ParentImage: 'message',
+    OriginalFileName: 'message',
+    User: 'user',
+    SourceIp: 'sourceIp',
+    DestinationIp: 'destinationIp',
+    DestinationPort: 'message',
+    src_ip: 'sourceIp',
+    dst_ip: 'destinationIp',
+    src_port: 'message',
+    dst_port: 'message',
+    url: 'message',
+    uri: 'message',
+    cs_uri_stem: 'message',
+    cs_uri: 'message',
+    c_ip: 'sourceIp',
+    username: 'user',
+    AccountName: 'user',
+    SubjectUserName: 'user',
+    TargetUserName: 'user',
+    LogonType: 'message',
+    ProcessName: 'message',
+    FileName: 'message',
+    query: 'message',
+    answer: 'message',
+    '*': 'message',
+  };
+  return fieldMap[sigmaField] ?? 'message';
+}
+
+// ── Detection Parsing ──────────────────────────────────────────────────────────
+
+interface ParsedCondition {
+  field: string;
+  operator: string;
+  value: string;
+}
+
+/**
+ * Parse a single Sigma field modifier expression into ExSIEM conditions.
+ * e.g. "CommandLine|contains|all" with value ["powershell", "-enc"]
+ */
+function parseFieldModifier(
+  fieldExpr: string,
+  value: unknown
+): ParsedCondition[] {
+  const parts = fieldExpr.split('|');
+  const fieldName = parts[0];
+  const modifiers = parts.slice(1);
+
+  const exsiemField = mapField(fieldName);
+  const values = Array.isArray(value) ? value : [value];
+  const isAll = modifiers.includes('all');
+  const isAny = modifiers.includes('any');
+  const isContains = modifiers.includes('contains');
+  const isStartsWith = modifiers.includes('startswith');
+  const isEndsWith = modifiers.includes('endswith');
+  const isRe = modifiers.includes('re');
+
+  const conditions: ParsedCondition[] = [];
+
+  for (const v of values) {
+    const strVal = String(v);
+    if (isRe) {
+      conditions.push({ field: exsiemField, operator: 'regex', value: strVal });
+    } else if (isStartsWith) {
+      conditions.push({ field: exsiemField, operator: 'regex', value: `(?i)^${escapeRegex(strVal)}` });
+    } else if (isEndsWith) {
+      conditions.push({ field: exsiemField, operator: 'regex', value: `(?i)${escapeRegex(strVal)}$` });
+    } else if (isContains) {
+      conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
+    } else {
+      // Default: equality → use contains for string fields, regex for EventID
+      if (fieldName === 'EventID') {
+        conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
+      } else {
+        conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
+      }
+    }
+  }
+
+  // For |all: keep all conditions (AND logic preserved by returning all)
+  // For |any: return all conditions with a note that they're OR (caller handles)
+  return conditions;
+}
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Parse a Sigma detection map (one selection block) into a flat list of conditions.
+ */
+function parseSelectionBlock(block: Record<string, unknown>): ParsedCondition[] {
+  const conditions: ParsedCondition[] = [];
+  for (const [key, value] of Object.entries(block)) {
+    if (key === 'keywords') {
+      // Keywords are OR conditions on message field
+      const kws = Array.isArray(value) ? value : [value];
+      for (const kw of kws) {
+        conditions.push({ field: 'message', operator: 'contains', value: String(kw) });
+      }
+      continue;
+    }
+    const parsed = parseFieldModifier(key, value);
+    conditions.push(...parsed);
+  }
+  return conditions;
+}
+
+/**
+ * Parse Sigma detection section into ExSIEM conditions array.
+ * Handles conditions like "selection", "selection1 or selection2", "not filter and selection".
+ */
+function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
+  const conditionExpr = (detection.condition as string) || 'selection';
+
+  // Collect all named selections (exclude 'condition' key)
+  const selections: Record<string, ParsedCondition[]> = {};
+  for (const [key, value] of Object.entries(detection)) {
+    if (key === 'condition') continue;
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      selections[key] = parseSelectionBlock(value as Record<string, unknown>);
+    } else if (Array.isArray(value)) {
+      // Array of maps means OR between them
+      const combined: ParsedCondition[] = [];
+      for (const item of value) {
+        if (typeof item === 'object' && item !== null) {
+          combined.push(...parseSelectionBlock(item as Record<string, unknown>));
+        }
+      }
+      selections[key] = combined;
+    }
+  }
+
+  // Parse the condition expression
+  return resolveConditionExpression(conditionExpr, selections);
+}
+
+function resolveConditionExpression(
+  expr: string,
+  selections: Record<string, ParsedCondition[]>
+): ParsedCondition[] {
+  const trimmed = expr.trim();
+
+  // Handle "not filter and selection" → use selection, skip filter
+  if (/\bnot\b/.test(trimmed)) {
+    // Extract the positive selections (after removing "not <name> and")
+    const withoutNot = trimmed.replace(/not\s+\w+\s+(and\s+)?/gi, '').trim();
+    return resolveConditionExpression(withoutNot, selections);
+  }
+
+  // Handle OR conditions: "selection1 or selection2"
+  if (/\bor\b/.test(trimmed)) {
+    const parts = trimmed.split(/\bor\b/i).map((p) => p.trim());
+    const combined: ParsedCondition[] = [];
+    for (const part of parts) {
+      combined.push(...resolveConditionExpression(part, selections));
+    }
+    return combined;
+  }
+
+  // Handle AND conditions: "selection1 and selection2"
+  if (/\band\b/.test(trimmed)) {
+    const parts = trimmed.split(/\band\b/i).map((p) => p.trim());
+    const combined: ParsedCondition[] = [];
+    for (const part of parts) {
+      combined.push(...resolveConditionExpression(part, selections));
+    }
+    return combined;
+  }
+
+  // Handle "1 of selection*" wildcard
+  if (/^1 of /.test(trimmed)) {
+    const pattern = trimmed.replace(/^1 of /, '').replace(/\*/g, '');
+    const combined: ParsedCondition[] = [];
+    for (const [key, conds] of Object.entries(selections)) {
+      if (key.startsWith(pattern) || pattern === '') {
+        combined.push(...conds);
+      }
+    }
+    return combined;
+  }
+
+  // Handle "all of selection*" wildcard
+  if (/^all of /.test(trimmed)) {
+    const pattern = trimmed.replace(/^all of /, '').replace(/\*/g, '');
+    const combined: ParsedCondition[] = [];
+    for (const [key, conds] of Object.entries(selections)) {
+      if (key.startsWith(pattern) || pattern === '') {
+        combined.push(...conds);
+      }
+    }
+    return combined;
+  }
+
+  // Single selection name
+  if (selections[trimmed]) {
+    return selections[trimmed];
+  }
+
+  // Fallback: return empty
+  sigmaLog.warn('Could not resolve Sigma condition expression', { expr: trimmed });
+  return [];
+}
+
+// ── Level / Tag Mapping ────────────────────────────────────────────────────────
+
+function mapLevel(level?: string): 'critical' | 'high' | 'medium' | 'low' {
+  const map: Record<string, 'critical' | 'high' | 'medium' | 'low'> = {
+    critical: 'critical',
+    high: 'high',
+    medium: 'medium',
+    low: 'low',
+    informational: 'low',
+  };
+  return map[level?.toLowerCase() ?? ''] ?? 'medium';
+}
+
+function mapLogsource(logsource?: SigmaLogsource): string {
+  if (!logsource) return 'threat_detection';
+  const { category, product } = logsource;
+  if (product === 'windows' && category === 'process_creation') return 'Execution';
+  if (product === 'windows' && category === 'security') return 'Authentication';
+  if (product === 'windows') return 'Windows';
+  if (category === 'firewall' || product === 'firewall') return 'Network';
+  if (category === 'proxy' || product === 'proxy') return 'Web';
+  if (category === 'dns' || product === 'dns') return 'Network';
+  if (product === 'linux') return 'Linux';
+  if (category === 'network') return 'Network';
+  if (category === 'web' || category === 'webserver') return 'Web';
+  if (category === 'authentication' || category === 'auth') return 'Authentication';
+  return 'threat_detection';
+}
+
+function extractMitreTechniques(tags?: string[]): string[] {
+  if (!tags) return [];
+  return tags
+    .filter((tag) => /^attack\.t\d+/i.test(tag))
+    .map((tag) => tag.replace(/^attack\./i, '').toUpperCase());
+}
+
+function extractMitreTactics(tags?: string[]): string[] {
+  if (!tags) return [];
+  const tacticMap: Record<string, string> = {
+    'attack.initial_access': 'TA0001',
+    'attack.execution': 'TA0002',
+    'attack.persistence': 'TA0003',
+    'attack.privilege_escalation': 'TA0004',
+    'attack.defense_evasion': 'TA0005',
+    'attack.credential_access': 'TA0006',
+    'attack.discovery': 'TA0007',
+    'attack.lateral_movement': 'TA0008',
+    'attack.collection': 'TA0009',
+    'attack.exfiltration': 'TA0010',
+    'attack.command_and_control': 'TA0011',
+    'attack.impact': 'TA0040',
+    'attack.reconnaissance': 'TA0043',
+    'attack.resource_development': 'TA0042',
+  };
+  const tactics: string[] = [];
+  for (const tag of tags) {
+    const mapped = tacticMap[tag.toLowerCase()];
+    if (mapped && !tactics.includes(mapped)) {
+      tactics.push(mapped);
+    }
+  }
+  return tactics;
+}
+
+// ── Conversion ─────────────────────────────────────────────────────────────────
+
+/**
+ * Convert a parsed SigmaRule to an ExSIEM InsertCorrelationRule.
+ */
+export function convertSigmaToCorrelationRule(
+  sigma: SigmaRule,
+  tenantId: string
+): InsertCorrelationRule {
+  const detection = (sigma.detection ?? {}) as Record<string, unknown>;
+  const conditions = parseDetection(detection);
+
+  const severity = mapLevel(sigma.level);
+  const category = mapLogsource(sigma.logsource);
+  const mitreTechniqueIds = extractMitreTechniques(sigma.tags);
+  const mitreTactics = extractMitreTactics(sigma.tags);
+
+  // Build ruleLogic to store sigma metadata
+  const ruleLogic: Record<string, unknown> = {
+    conditions,
+    timeWindow: 5,
+    threshold: 1,
+    sigmaId: sigma.id ?? null,
+    sigmaStatus: sigma.status ?? null,
+    sigmaAuthor: sigma.author ?? null,
+    falsepositives: sigma.falsepositives ?? [],
+    tags: sigma.tags ?? [],
+  };
+
+  return {
+    tenantId,
+    name: sigma.title,
+    description: sigma.description ?? `Imported from SigmaHQ: ${sigma.title}`,
+    isEnabled: true,
+    ruleType: 'pattern_match',
+    conditions: conditions as unknown as any[],
+    ruleLogic: ruleLogic as unknown as any,
+    timeWindowMinutes: 5,
+    outputSeverity: severity,
+    outputCategory: category,
+    alertTitle: sigma.title,
+    mitreTactics,
+    mitreTechniqueIds,
+    createdBy: null,
+  };
+}
+
+// ── Import Orchestration ───────────────────────────────────────────────────────
+
+/**
+ * Import one or more Sigma rules from a YAML string.
+ * Returns counts of imported, skipped (duplicate sigmaId), and errors.
+ */
+export async function importSigmaRules(
+  yamlText: string,
+  tenantId: string
+): Promise<{ imported: number; skipped: number; errors: string[] }> {
+  const result = { imported: 0, skipped: 0, errors: [] as string[] };
+
+  let sigmaRules: SigmaRule[];
+  try {
+    sigmaRules = parseMultipleSigmaYaml(yamlText);
+  } catch (err: any) {
+    result.errors.push(`YAML parse error: ${err.message}`);
+    return result;
+  }
+
+  for (const sigma of sigmaRules) {
+    try {
+      // Check for duplicate by sigmaId in ruleLogic
+      if (sigma.id) {
+        const dupCheck = await db
+          .select({ id: correlationRules.id })
+          .from(correlationRules)
+          .where(
+            and(
+              eq(correlationRules.tenantId, tenantId),
+              sql`${correlationRules.ruleLogic}->>'sigmaId' = ${sigma.id}`
+            )
+          )
+          .limit(1);
+
+        if (dupCheck.length > 0) {
+          result.skipped++;
+          continue;
+        }
+      }
+
+      const ruleData = convertSigmaToCorrelationRule(sigma, tenantId);
+      await db.insert(correlationRules).values(ruleData as any);
+      result.imported++;
+    } catch (err: any) {
+      result.errors.push(`Rule "${sigma.title}": ${err.message}`);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * List all correlation rules that were imported from Sigma (have a sigmaId in ruleLogic).
+ */
+export async function listSigmaImportedRules(tenantId: string): Promise<any[]> {
+  const rows = await db
+    .select()
+    .from(correlationRules)
+    .where(eq(correlationRules.tenantId, tenantId));
+
+  return rows.filter((r: any) => {
+    const logic = r.ruleLogic as Record<string, unknown> | null;
+    return logic && logic.sigmaId;
+  });
+}
