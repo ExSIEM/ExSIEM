@@ -10879,6 +10879,20 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
     });
 
+    // GET /api/edr-collectors/:id — get single collector
+    app.get("/api/edr-collectors/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const collector = await loadCollectorById(req.params.id);
+        if (!collector || collector.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Collector not found" });
+        }
+        return res.json(collector);
+      } catch (err: any) {
+        return res.status(500).json({ message: err?.message ?? "Internal error" });
+      }
+    });
+
     // PUT /api/edr-collectors/:id — update collector
     app.put("/api/edr-collectors/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: any, res) => {
       try {

@@ -60,7 +60,7 @@ export async function setupTimescaleDB(): Promise<void> {
     const retentionDays = parseInt(process.env.TIMESCALEDB_RETENTION_DAYS ?? "365", 10);
     if (retentionDays > 0) {
       await db.execute(sql`
-        SELECT add_retention_policy('security_logs', INTERVAL ${retentionDays + " days"}, if_not_exists => true)
+        SELECT add_retention_policy('security_logs', INTERVAL '${retentionDays} days', if_not_exists => true)
       `);
     }
 

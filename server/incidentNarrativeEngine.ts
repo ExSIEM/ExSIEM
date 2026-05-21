@@ -178,7 +178,7 @@ export async function generateOffenseNarrative(offenseId: string, tenantId: stri
     .where(
       and(
         eq(offenseNotes.offenseId, offenseId),
-        sql`'ai-narrative' = ANY(${offenseNotes.tags})`
+        sql`'ai-narrative' = ANY(offense_notes.tags)`
       )
     )
     .limit(1);

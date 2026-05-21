@@ -374,7 +374,7 @@ async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry
   if (!queryRes.ok) throw new Error(`CrowdStrike query failed: ${queryRes.status}`);
   const queryData = await queryRes.json() as { resources?: string[] };
   const ids = queryData.resources ?? [];
-  if (ids.length === 0) return { events: [], cursor: cur };
+  if (ids.length === 0) return { events: [], cursor: new Date().toISOString() };
 
   // 3. Fetch detection summaries
   const summaryRes = await fetch(`${baseUrl}/detects/entities/summaries/GET/v1`, {
@@ -430,7 +430,7 @@ async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchLogEntry
   if (!res.ok) throw new Error(`SentinelOne request failed: ${res.status}`);
   const data = await res.json() as { data?: Record<string, unknown>[] };
   const threats = data.data ?? [];
-  if (threats.length === 0) return { events: [], cursor: cur };
+  if (threats.length === 0) return { events: [], cursor: new Date().toISOString() };
 
   let newCursor = cur;
   const events: BatchLogEntry[] = threats.map((threat: Record<string, unknown>) => {
@@ -488,7 +488,7 @@ async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLogEntry[
   if (!alertsRes.ok) throw new Error(`MS Defender alerts failed: ${alertsRes.status}`);
   const alertsData = await alertsRes.json() as { value?: Record<string, unknown>[] };
   const alerts = alertsData.value ?? [];
-  if (alerts.length === 0) return { events: [], cursor: cur };
+  if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
 
   let newCursor = cur;
   const events: BatchLogEntry[] = alerts.map((alert: Record<string, unknown>) => {
@@ -547,7 +547,7 @@ async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: BatchLogEn
   if (!res.ok) throw new Error(`AWS Security Hub request failed: ${res.status}`);
   const data = await res.json() as { Findings?: Record<string, unknown>[] };
   const findings = data.Findings ?? [];
-  if (findings.length === 0) return { events: [], cursor: cur };
+  if (findings.length === 0) return { events: [], cursor: new Date().toISOString() };
 
   let newCursor = cur;
   const events: BatchLogEntry[] = findings.map((finding: Record<string, unknown>) => {
@@ -587,7 +587,7 @@ async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cur
   });
   if (!res.ok) throw new Error(`Okta request failed: ${res.status}`);
   const events = await res.json() as Record<string, unknown>[];
-  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: cur };
+  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: new Date().toISOString() };
 
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
@@ -627,7 +627,7 @@ async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchLogEntry
   });
   if (!res.ok) throw new Error(`GitHub Audit Log request failed: ${res.status}`);
   const events = await res.json() as Record<string, unknown>[];
-  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: cur };
+  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: new Date().toISOString() };
 
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
@@ -674,7 +674,7 @@ async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLogEntry[
   // Cloudflare logs/received returns NDJSON
   const text = await res.text();
   const lines = text.trim().split("\n").filter(Boolean);
-  if (lines.length === 0) return { events: [], cursor: cur };
+  if (lines.length === 0) return { events: [], cursor: new Date().toISOString() };
 
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = lines.map((line) => {
