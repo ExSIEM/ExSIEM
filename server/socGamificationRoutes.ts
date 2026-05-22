@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to server/index.ts:
-// import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
-// registerSOCGamificationRoutes(app);
-
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, real, boolean, index,
 } from "drizzle-orm/pg-core";
@@ -10,6 +6,7 @@ import { randomUUID } from "crypto";
 import { db } from "./db";
 import { tenants, users } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { workerId } from "./cluster";
 import type { Express } from "express";
 
 // ─── Table Definitions ────────────────────────────────────────────────────────
@@ -464,11 +461,12 @@ async function seedDemoAnalysts(tenantId: string): Promise<void> {
 // ─── Route Registration ───────────────────────────────────────────────────────
 
 export function registerSOCGamificationRoutes(app: Express): void {
+  // Create tables once at startup on worker ≤1 only to avoid DDL race conditions
+  if (workerId() <= 1) ensureTables().catch(() => {});
 
   // GET /api/soc-metrics/leaderboard
   app.get("/api/soc-metrics/leaderboard", isAuthenticated, async (req: any, res) => {
     try {
-      await ensureTables();
 
       const tenantId = req.user?.tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
@@ -569,7 +567,6 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/analyst/:userId
   app.get("/api/soc-metrics/analyst/:userId", isAuthenticated, async (req: any, res) => {
     try {
-      await ensureTables();
       const tenantId = req.user?.tenantId;
 
       const rows = await db
@@ -606,7 +603,6 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/me
   app.get("/api/soc-metrics/me", isAuthenticated, async (req: any, res) => {
     try {
-      await ensureTables();
       const tenantId = req.user?.tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
       if (!userId) return res.status(400).json({ error: "No user ID" });
@@ -656,7 +652,6 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/achievements/earned
   app.get("/api/soc-metrics/achievements/earned", isAuthenticated, async (req: any, res) => {
     try {
-      await ensureTables();
       const tenantId = req.user?.tenantId;
 
       const earned = await db
@@ -674,7 +669,6 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // POST /api/soc-metrics/record — record an analyst action
   app.post("/api/soc-metrics/record", isAuthenticated, async (req: any, res) => {
     try {
-      await ensureTables();
       const tenantId = req.user?.tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
       if (!userId) return res.status(400).json({ error: "No user ID" });
@@ -789,7 +783,6 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/team-summary
   app.get("/api/soc-metrics/team-summary", isAuthenticated, async (req: any, res) => {
     try {
-      await ensureTables();
       const tenantId = req.user?.tenantId;
 
       // Seed if empty
