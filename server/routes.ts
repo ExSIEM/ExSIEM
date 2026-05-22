@@ -1993,7 +1993,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get system metrics with authentication
-  app.get("/api/metrics", isAuthenticated, async (_req, res) => {
+  app.get("/api/metrics", apiLimiter, isAuthenticated, requireAdmin, async (_req, res) => {
     try {
       const metrics = await storage.getLatestSystemMetrics();
       if (metrics) {
@@ -10336,7 +10336,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // Tenant-configurable drop/keep rules applied in Layer 2 of the log gate.
   // Changes are applied within 30 seconds (cache TTL).
 
-  app.get("/api/gate-rules", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/gate-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const rules = await db.select().from(gateRules).where(eq(gateRules.tenantId, tenantId)).limit(500);
@@ -10347,7 +10347,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/gate-rules", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/gate-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -10363,7 +10363,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.put("/api/gate-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.put("/api/gate-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -10381,7 +10381,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/gate-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/gate-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
