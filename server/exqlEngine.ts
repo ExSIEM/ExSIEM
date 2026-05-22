@@ -1846,6 +1846,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const byM = seg.match(/\bby\s+(\w+)/i) || seg.match(/^transaction\s+(\w+)(?:\s|$)/i);
         const spanM = seg.match(/maxspan=(\d+)(s|m|h|d)/i);
         const evM = seg.match(/maxevents=(\d+)/i);
+        const swM = seg.match(/\bstartswith\s*=\s*"([^"]+)"/i) || seg.match(/\bstartswith\s*=\s*'([^']+)'/i) || seg.match(/\bstartswith\s*=\s*(\S+)/i);
+        const ewM = seg.match(/\bendswith\s*=\s*"([^"]+)"/i) || seg.match(/\bendswith\s*=\s*'([^']+)'/i) || seg.match(/\bendswith\s*=\s*(\S+)/i);
         const spanMs = spanM
           ? parseInt(spanM[1]) * ({ s: 1000, m: 60000, h: 3600000, d: 86400000 }[spanM[2]] ?? 60000)
           : undefined;
@@ -1853,6 +1855,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           byField: byM ? normalizeField(byM[1]) : undefined,
           maxSpanMs: spanMs,
           maxEvents: evM ? parseInt(evM[1]) : undefined,
+          startswith: swM ? swM[1] : undefined,
+          endswith: ewM ? ewM[1] : undefined,
         }});
         break;
       }
@@ -4365,26 +4369,41 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // Syntax: transaction by <field> [maxspan=5m] [maxevents=100]
   for (const pipe of pipes) {
     if ((pipe.type as string) === "transaction") {
-      const { byField, maxSpanMs, maxEvents } = pipe.args;
-      const groups = new Map<string, { rows: any[]; start: number; end: number }>();
+      const { byField, maxSpanMs, maxEvents, startswith, endswith } = pipe.args;
+      const groups = new Map<string, { rows: any[]; start: number; end: number; open: boolean }>();
       const flushedRows: any[] = [];
-      const inputRows = result.slice(); // snapshot to avoid mutating during iteration
+      const inputRows = result.slice();
       for (const r of inputRows) {
         const key = byField ? String(r[byField] ?? "_") : "_all";
         const ts = r.timestamp ? new Date(r.timestamp).getTime() : Date.now();
+        const msgLower = String(r.message ?? "").toLowerCase();
+        const isStart = startswith ? msgLower.includes(startswith.toLowerCase()) : false;
+        const isEnd = endswith ? msgLower.includes(endswith.toLowerCase()) : false;
         const grp = groups.get(key);
         if (!grp) {
-          groups.set(key, { rows: [r], start: ts, end: ts });
+          // Only start a new group if no startswith defined, or this row matches startswith
+          if (!startswith || isStart) {
+            groups.set(key, { rows: [r], start: ts, end: ts, open: true });
+          }
         } else {
           const spanOk = maxSpanMs ? (ts - grp.start) <= maxSpanMs : true;
           const countOk = maxEvents ? grp.rows.length < maxEvents : true;
-          if (spanOk && countOk) {
+          if (spanOk && countOk && grp.open) {
             grp.rows.push(r);
             grp.end = Math.max(grp.end, ts);
+            // Close group if endswith matched
+            if (endswith && isEnd) {
+              flushedRows.push(buildTransactionRow(grp, byField, key));
+              groups.delete(key);
+            }
           } else {
             // flush current group and start new
             flushedRows.push(buildTransactionRow(grp, byField, key));
-            groups.set(key, { rows: [r], start: ts, end: ts });
+            if (!startswith || isStart) {
+              groups.set(key, { rows: [r], start: ts, end: ts, open: true });
+            } else {
+              groups.delete(key);
+            }
           }
         }
       }
@@ -6080,7 +6099,7 @@ export const EXQL_SYNTAX_HELP = {
     { name: "len",          syntax: "len field [as name]",                              description: "Compute string length of a field" },
     { name: "risk",         syntax: "risk field1=weight1 field2=weight2 as score",      description: "Weighted composite risk score from numeric fields" },
     { name: "lookup",       syntax: "lookup iocs|assets on <field> [as prefix]",        description: "Enrich rows by joining field value against iocs or assets" },
-    { name: "transaction",  syntax: "transaction by <field> [maxspan=5m] [maxevents=100]", description: "Group consecutive events into sessions with duration and count" },
+    { name: "transaction",  syntax: "transaction by <field> [maxspan=5m] [maxevents=100] [startswith=\"login\"] [endswith=\"logout\"]", description: "Group consecutive events into sessions; startswith/endswith demarcate session boundaries" },
     { name: "makeresults",  syntax: "makeresults count=N",                               description: "Generate N synthetic rows for testing pipes and expressions" },
     { name: "multisort",    syntax: "multisort field1 desc, field2 asc",                 description: "Sort by multiple fields with per-field direction" },
     { name: "multistats",   syntax: "multistats count, avg(threatScore) by source, category", description: "Compute multiple stats at once across multiple group-by keys" },

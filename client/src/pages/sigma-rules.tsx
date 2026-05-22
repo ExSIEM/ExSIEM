@@ -119,7 +119,7 @@ export default function SigmaRulesPage() {
       setPreviewRules(data.rules);
       toast({ title: "Preview ready", description: `${data.rules.length} rule(s) parsed successfully.` });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ variant: "destructive", title: "Parse error", description: err.message });
     },
   });
@@ -144,7 +144,7 @@ export default function SigmaRulesPage() {
         setPreviewRules(null);
       }
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ variant: "destructive", title: "Import failed", description: err.message });
     },
   });
@@ -155,7 +155,7 @@ export default function SigmaRulesPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/sigma/rules"] });
       toast({ title: "Rule deleted", description: "Sigma rule removed from correlation rules." });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ variant: "destructive", title: "Delete failed", description: err.message });
     },
   });

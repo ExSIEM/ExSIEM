@@ -104,7 +104,7 @@ export default function LoginPage() {
         setLocation("/");
       }
     },
-    onError: (err: Error) => setErrorMsg(err.message),
+    onError: (err: any) => setErrorMsg(err?.message ?? "Error"),
   });
 
   const registerMutation = useMutation({
@@ -126,7 +126,7 @@ export default function LoginPage() {
       // First user — redirect to onboarding wizard
       setLocation("/onboarding");
     },
-    onError: (err: Error) => setErrorMsg(err.message),
+    onError: (err: any) => setErrorMsg(err?.message ?? "Error"),
   });
 
   const mfaMutation = useMutation({
@@ -153,7 +153,7 @@ export default function LoginPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       setLocation("/");
     },
-    onError: (err: Error) => setErrorMsg(err.message),
+    onError: (err: any) => setErrorMsg(err?.message ?? "Error"),
   });
 
   if (setupLoading || authLoading) {

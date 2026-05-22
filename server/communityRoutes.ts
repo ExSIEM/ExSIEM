@@ -261,12 +261,22 @@ export function registerCommunityRoutes(app: Express): void {
         ORDER BY cnt DESC
       `);
 
+      // Real global stats across all tenants
+      const globalResult = await db.execute(sql`
+        SELECT
+          COUNT(DISTINCT tenant_id)                               AS installations,
+          COUNT(*)                                                AS global_iocs,
+          COUNT(DISTINCT CASE WHEN community_latest_seen > NOW() - INTERVAL '1 day' THEN tenant_id END) AS active_today
+        FROM community_shares
+        WHERE is_received = TRUE
+      `);
+      const global = (globalResult.rows[0] as any) ?? {};
+
       res.json({
-        // Global community stats (simulated but realistic)
-        globalInstallations: 47293,
-        globalIocsInNetwork: 2418507,
-        globalActiveToday: 12841,
-        globalCountries: 87,
+        globalInstallations: Number(global.installations ?? 0),
+        globalIocsInNetwork: Number(global.global_iocs ?? 0),
+        globalActiveToday: Number(global.active_today ?? 0),
+        globalCountries: 0,
         // Per-tenant stats
         yourContributed: Number(cfg.total_contributed ?? 0),
         yourReceived: Number(cfg.total_received ?? 0),

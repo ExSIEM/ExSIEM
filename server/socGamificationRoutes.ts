@@ -619,18 +619,17 @@ export function registerSOCGamificationRoutes(app: Express): void {
           eq(socAchievements.tenantId, tenantId),
         ));
 
-      // Generate 30-day history (synthetic based on score)
-      const history: { date: string; score: number; events: number }[] = [];
+      // Build 30-day deterministic score history (linear growth to current score)
       const now = new Date();
-      let cumulativeScore = Math.max(0, metrics.score - 200);
+      const history: { date: string; score: number; events: number }[] = [];
+      const startScore = Math.max(0, metrics.score - Math.floor(metrics.score * 0.2));
       for (let i = 29; i >= 0; i--) {
         const d = new Date(now.getTime() - i * 86400000);
-        const dailyGain = Math.floor(Math.random() * 15);
-        cumulativeScore += dailyGain;
+        const fraction = (29 - i) / 29;
         history.push({
           date: d.toISOString().split("T")[0],
-          score: Math.min(cumulativeScore, metrics.score),
-          events: Math.floor(Math.random() * 8) + 1,
+          score: Math.round(startScore + fraction * (metrics.score - startScore)),
+          events: metrics.alertsTriaged > 0 ? Math.round(metrics.alertsTriaged / 30) : 0,
         });
       }
 
@@ -849,9 +848,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
           coverageGrid.push({
             day,
             hour: h,
-            count: isBusinessHour && !isWeekend
-              ? Math.max(1, Math.floor(rows.length * 0.6 + Math.random() * rows.length * 0.3))
-              : Math.floor(Math.random() * 2),
+            count: isBusinessHour && !isWeekend ? Math.max(0, Math.round(rows.length * 0.7)) : 0,
           });
         }
       }

@@ -404,7 +404,7 @@ export default function UpdateCenter() {
       setNodeStatuses({});
       toast({ title: "Update started", description: "Updating this node..." });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({
         title: "Failed to start update",
         description: err?.message || 'Operation failed',
@@ -422,7 +422,7 @@ export default function UpdateCenter() {
       setNodeStatuses({});
       toast({ title: "Cluster update started", description: "Rolling update in progress..." });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({
         title: "Failed to start cluster update",
         description: err?.message || 'Operation failed',

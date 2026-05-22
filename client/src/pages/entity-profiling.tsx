@@ -158,7 +158,7 @@ function EntityProfilesTab() {
       queryClient.invalidateQueries({ queryKey: ["/api/entity-profiling/stats"] });
       toast({ title: "Aggregation Complete", description: data?.message || "Entity profiles have been updated." });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Aggregation Failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -171,7 +171,7 @@ function EntityProfilesTab() {
       queryClient.invalidateQueries({ queryKey: ["/api/entity-profiling/stats"] });
       toast({ title: "Status Updated" });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -411,7 +411,7 @@ function ConfigurationTab() {
       queryClient.invalidateQueries({ queryKey: ["/api/entity-profiling-configs"] });
       toast({ title: "Configuration Created" });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -464,7 +464,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
       queryClient.invalidateQueries({ queryKey: ["/api/entity-profiling-configs"] });
       toast({ title: "Configuration Saved" });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });

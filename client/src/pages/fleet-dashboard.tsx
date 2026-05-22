@@ -302,7 +302,7 @@ function NodeCard({ node }: { node: FleetNode }) {
       toast({ title: "Ping successful", description: `${node.nodeName} responded` });
       setTimeout(() => setPingResult(null), 3000);
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       setPingResult("fail");
       toast({
         title: "Ping failed",

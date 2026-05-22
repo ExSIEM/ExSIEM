@@ -202,10 +202,12 @@ export function predictNextMoves(chain: AttackChain): PredictedMove[] {
     let reasoning: string;
 
     if (distance === 1) {
-      probability = 70 + Math.floor(Math.random() * 20); // 70-90%
+      // Base 75% for direct successor; +5% if multiple tactics were observed (active campaign)
+      probability = 75 + Math.min(15, observed.length * 3);
       reasoning = `Directly follows ${TACTIC_MAP.get(observed[observed.length - 1])?.name ?? "observed tactic"} in the kill chain. High likelihood based on observed progression.`;
     } else if (distance === 2) {
-      probability = 40 + Math.floor(Math.random() * 20); // 40-60%
+      // Base 45% for two steps out; +3% per additional observed tactic
+      probability = 45 + Math.min(10, observed.length * 2);
       reasoning = `Two steps ahead in the kill chain. Attackers may skip intermediate phases or execute rapidly.`;
     } else {
       break; // Only predict up to 2 steps ahead

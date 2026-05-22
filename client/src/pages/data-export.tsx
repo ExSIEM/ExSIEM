@@ -116,7 +116,7 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
       reset();
       onClose();
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Failed to create webhook", description: err.message, variant: "destructive" });
     },
   });
@@ -252,7 +252,7 @@ function WebhooksTab() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/data-export/webhooks"] });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Update failed", description: err.message, variant: "destructive" });
     },
   });
@@ -263,7 +263,7 @@ function WebhooksTab() {
       queryClient.invalidateQueries({ queryKey: ["/api/data-export/webhooks"] });
       toast({ title: "Webhook deleted" });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Delete failed", description: err.message, variant: "destructive" });
     },
   });
@@ -460,7 +460,7 @@ function HecTab() {
       queryClient.invalidateQueries({ queryKey: ["/api/data-export/hec/config"] });
       toast({ title: "HEC config saved", description: "Splunk HEC endpoint has been updated." });
     },
-    onError: (err: Error) => {
+    onError: (err: any) => {
       toast({ title: "Failed to save HEC config", description: err.message, variant: "destructive" });
     },
   });

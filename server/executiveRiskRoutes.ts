@@ -343,7 +343,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
           // Approximate daily risk from that day's alert composition
           weeklyTrend.push({
             date: d,
-            riskScore: Math.min(100, Math.max(0, riskScore + (Math.random() * 10 - 5) | 0)),
+            riskScore: Math.min(100, Math.max(0, Math.round(riskScore * (0.9 + (dayData.critical / Math.max(dayData.incidents, 1)) * 0.1)))),
             incidents: dayData.incidents,
             criticalAlerts: dayData.critical,
           });
