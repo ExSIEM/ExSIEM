@@ -31,7 +31,7 @@ export function registerAttackChainRoutes(
   // GET /api/attack-chains — all active chains for tenant
   app.get("/api/attack-chains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       const status = (req.query.status as string) ?? "active";
       let chains = await getAllChainsForTenant(tenantId);
       if (status !== "all") {
@@ -47,7 +47,7 @@ export function registerAttackChainRoutes(
   // GET /api/attack-chains/active — shorthand for status=active
   app.get("/api/attack-chains/active", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const chains = await getActiveChains(req.user?.tenantId);
+      const chains = await getActiveChains((req as any).tenantId);
       res.json({ chains, total: chains.length });
     } catch (err: any) {
       res.status(500).json({ error: "Failed to retrieve active attack chains" });
@@ -57,7 +57,7 @@ export function registerAttackChainRoutes(
   // GET /api/attack-chains/:id — single chain with predictions
   app.get("/api/attack-chains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const chain = await getChainById(req.user?.tenantId, req.params.id);
+      const chain = await getChainById((req as any).tenantId, req.params.id);
       if (!chain) return res.status(404).json({ error: "Attack chain not found" });
       const predictions = predictNextMoves(chain);
       res.json({ chain, predictions });
@@ -69,7 +69,7 @@ export function registerAttackChainRoutes(
   // POST /api/attack-chains/analyze — trigger manual analysis run
   app.post("/api/attack-chains/analyze", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       log.info("Manual attack chain analysis triggered", { tenantId });
       await analyzeAttackChains(tenantId);
       const chains = await getActiveChains(tenantId);
@@ -90,7 +90,7 @@ export function registerAttackChainRoutes(
       const [updated] = await db
         .update(attackChains)
         .set({ status, updatedAt: new Date(), resolvedAt: status === "resolved" ? new Date() : undefined })
-        .where(and(eq(attackChains.id, req.params.id), eq(attackChains.tenantId, req.user?.tenantId)))
+        .where(and(eq(attackChains.id, req.params.id), eq(attackChains.tenantId, (req as any).tenantId)))
         .returning();
       if (!updated) return res.status(404).json({ error: "Chain not found" });
       res.json(updated);

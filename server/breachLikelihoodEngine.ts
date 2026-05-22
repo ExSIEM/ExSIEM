@@ -720,7 +720,7 @@ export function registerBreachLikelihoodRoutes(
     enforceTenantIsolation,
     async (req: any, res: any) => {
       try {
-        const tenantId: string = req.user?.tenantId;
+        const tenantId: string = (req as any).tenantId;
         if (!tenantId) return res.status(400).json({ error: "Tenant context missing" });
 
         const score = await getLatestScore(tenantId);
@@ -747,7 +747,7 @@ export function registerBreachLikelihoodRoutes(
     enforceTenantIsolation,
     (req: any, res: any) => {
       try {
-        const tenantId: string = req.user?.tenantId;
+        const tenantId: string = (req as any).tenantId;
         if (!tenantId) return res.status(400).json({ error: "Tenant context missing" });
 
         const history = scoreHistory.get(tenantId) ?? [];
@@ -776,7 +776,7 @@ export function registerBreachLikelihoodRoutes(
     enforceTenantIsolation,
     async (req: any, res: any) => {
       try {
-        const tenantId: string = req.user?.tenantId;
+        const tenantId: string = (req as any).tenantId;
         if (!tenantId) return res.status(400).json({ error: "Tenant context missing" });
 
         const score = await computeBreachLikelihood(tenantId);

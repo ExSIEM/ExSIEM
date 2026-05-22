@@ -468,7 +468,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   app.get("/api/soc-metrics/leaderboard", isAuthenticated, async (req: any, res) => {
     try {
 
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
 
       // Seed demo data if empty
@@ -567,7 +567,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/analyst/:userId
   app.get("/api/soc-metrics/analyst/:userId", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
 
       const rows = await db
         .select()
@@ -603,7 +603,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/me
   app.get("/api/soc-metrics/me", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
       if (!userId) return res.status(400).json({ error: "No user ID" });
 
@@ -652,7 +652,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/achievements/earned
   app.get("/api/soc-metrics/achievements/earned", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
 
       const earned = await db
         .select()
@@ -669,7 +669,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // POST /api/soc-metrics/record — record an analyst action
   app.post("/api/soc-metrics/record", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
       if (!userId) return res.status(400).json({ error: "No user ID" });
 
@@ -783,7 +783,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   // GET /api/soc-metrics/team-summary
   app.get("/api/soc-metrics/team-summary", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
 
       // Seed if empty
       const existingCount = await db

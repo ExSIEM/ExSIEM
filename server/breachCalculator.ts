@@ -932,7 +932,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
         )
       `);
 
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
       const assessments = await getBreachAssessments(tenantId);
       res.json(assessments);
@@ -944,7 +944,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   // POST /api/breach-assessments
   app.post("/api/breach-assessments", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
 
       const body = req.body;
@@ -1022,7 +1022,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   // GET /api/breach-assessments/:id
   app.get("/api/breach-assessments/:id", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       const [row] = await db
         .select()
         .from(breachAssessments)
@@ -1039,7 +1039,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   // PATCH /api/breach-assessments/:id
   app.patch("/api/breach-assessments/:id", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       const body = req.body;
 
       const [existing] = await db
@@ -1096,7 +1096,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   // POST /api/breach-assessments/:id/recalculate
   app.post("/api/breach-assessments/:id/recalculate", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       const [row] = await db
         .select()
         .from(breachAssessments)
@@ -1127,7 +1127,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   // POST /api/breach-assessments/auto-detect/:offenseId
   app.post("/api/breach-assessments/auto-detect/:offenseId", isAuthenticated, async (req: any, res) => {
     try {
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
       const assessment = await createBreachAssessment(req.params.offenseId, tenantId);
       const exposure = calculateBreachExposure(assessment);
