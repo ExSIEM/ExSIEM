@@ -480,7 +480,7 @@ export async function gateLog(
       if (rule.categoryFilter && !rule.categoryFilter.test(category)) continue;
       if (rule.pattern.test(text)) {
         // Update match count fire-and-forget
-        db.execute(sql`UPDATE gate_rules SET match_count = COALESCE(match_count,0)+1, last_match_at=NOW() WHERE id=${rule.id}`).catch(() => {});
+        db.execute(sql`UPDATE gate_rules SET match_count = COALESCE(match_count,0)+1, last_match_at=NOW() WHERE id=${rule.id} AND tenant_id=${tenantId}`).catch(() => {});
         if (rule.type === 'drop') {
           gateStats.droppedTenantRule++;
           return { action: 'drop', reason: `tenant-rule:${rule.id}`, level, category, message: text, parsedFields: {}, isDuplicate: false };

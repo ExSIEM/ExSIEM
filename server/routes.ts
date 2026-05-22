@@ -3909,15 +3909,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get uploaded files with tenant isolation
   app.get("/api/files", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
-      const { tenantId } = req.query;
-      const files = await storage.getUploadedFiles();
-      
-      // Filter by tenant if specified
-      const filteredFiles = tenantId 
-        ? files.filter((file: any) => file.tenantId === tenantId)
-        : files;
-        
-      res.json(filteredFiles);
+      const tenantId = (req as any).tenantId as string;
+      const files = await storage.getUploadedFiles(tenantId);
+      res.json(files);
     } catch (error: any) {
       routeLog.error("GET /api/files failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch files" });
@@ -3928,7 +3922,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/insights", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 500));
-      const insights = await storage.getRecentInsights(limit);
+      const tenantId = (req as any).tenantId as string;
+      const insights = await storage.getRecentInsights(limit, tenantId);
       res.json(insights);
     } catch (error: any) {
       routeLog.error("GET /api/insights failed", { error: error?.message });
