@@ -272,7 +272,7 @@ export default function ApiKeys() {
                             </div>
                           </TableCell>
                           <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
-                            {new Date(key.createdAt).toLocaleDateString()}
+                            {key.createdAt ? new Date(key.createdAt).toLocaleDateString() : "—"}
                           </TableCell>
                           <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
                             {key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleDateString() : "Never"}

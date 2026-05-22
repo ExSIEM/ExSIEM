@@ -78,7 +78,8 @@ function formatBytes(bytes: number): string {
 
 function formatTimestamp(ts: string | null): string {
   if (!ts) return "Never";
-  return new Date(ts).toLocaleString();
+  const d = new Date(ts);
+  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
 }
 
 function getTableIcon(table: string) {

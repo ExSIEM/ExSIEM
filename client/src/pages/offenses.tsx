@@ -1916,7 +1916,7 @@ export default function OffensesPage() {
                           </div>
                           <p className="text-blue-600 text-sm">
                             This analysis was retrieved from cache (accessed {aiSummary.cacheHitCount} times). 
-                            Generated on {new Date(aiSummary.generatedAt).toLocaleDateString()}.
+                            Generated on {aiSummary.generatedAt ? new Date(aiSummary.generatedAt).toLocaleDateString() : "—"}.
                           </p>
                         </div>
                       )}
@@ -1995,7 +1995,7 @@ export default function OffensesPage() {
                               <p className="text-sm font-semibold text-red-700 dark:text-red-300">Root Cause</p>
                               <p className="text-sm">{chainResult.rootCause.title}</p>
                               <p className="text-xs text-muted-foreground mt-1">
-                                {chainResult.rootCause.mitreTactic} • {new Date(chainResult.rootCause.timestamp).toLocaleString()} • {chainResult.rootCause.sourceIp || "N/A"}
+                                {chainResult.rootCause.mitreTactic} • {chainResult.rootCause.timestamp ? new Date(chainResult.rootCause.timestamp).toLocaleString() : "—"} • {chainResult.rootCause.sourceIp || "N/A"}
                               </p>
                             </div>
                           )}
@@ -2029,7 +2029,7 @@ export default function OffensesPage() {
                                     <div>
                                       <span className="font-medium">{evt.title}</span>
                                       <span className="text-muted-foreground ml-2">{evt.mitreTactic}</span>
-                                      <p className="text-muted-foreground">{new Date(evt.timestamp).toLocaleString()} • {evt.sourceIp || ""}</p>
+                                      <p className="text-muted-foreground">{evt.timestamp ? new Date(evt.timestamp).toLocaleString() : "—"} • {evt.sourceIp || ""}</p>
                                     </div>
                                   </div>
                                 ))}

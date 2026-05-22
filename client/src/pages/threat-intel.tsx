@@ -211,7 +211,7 @@ export default function ThreatIntelHub() {
                     {feed.lastPollAt && (
                       <div className="text-right">
                         <p>Last poll</p>
-                        <p>{new Date(feed.lastPollAt).toLocaleTimeString()}</p>
+                        <p>{feed.lastPollAt && !isNaN(new Date(feed.lastPollAt).getTime()) ? new Date(feed.lastPollAt).toLocaleTimeString() : "—"}</p>
                       </div>
                     )}
                     <Button

@@ -268,8 +268,8 @@ export default function ObservabilityPage() {
                 {data?.healthScore || 0}%
               </div>
               <p className="text-xs text-muted-foreground mt-1">
-                {data?.healthScore! >= 90 ? "All systems operational" :
-                 data?.healthScore! >= 70 ? "Some issues detected" :
+                {(data?.healthScore ?? 0) >= 90 ? "All systems operational" :
+                 (data?.healthScore ?? 0) >= 70 ? "Some issues detected" :
                  "Critical issues detected"}
               </p>
             </CardContent>
