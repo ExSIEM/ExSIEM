@@ -1349,7 +1349,7 @@ export default function SoarPlaybooksPage() {
                             {playbook.lastExecutedAt && (
                               <div className="flex items-center gap-1 text-muted-foreground">
                                 <Clock className="h-4 w-4" />
-                                <span>Last: {playbook.lastExecutedAt ? new Date(playbook.lastExecutedAt).toLocaleString() : "Never"}</span>
+                                <span>Last: {playbook.lastExecutedAt && !isNaN(new Date(playbook.lastExecutedAt).getTime()) ? new Date(playbook.lastExecutedAt).toLocaleString() : "Never"}</span>
                               </div>
                             )}
                           </div>
@@ -1439,7 +1439,7 @@ export default function SoarPlaybooksPage() {
                             <div>
                               <p className="font-medium">{playbook?.name || "Unknown Playbook"}</p>
                               <p className="text-sm text-muted-foreground">
-                                {execution.triggerSource} trigger • {execution.startedAt ? new Date(execution.startedAt).toLocaleString() : "—"}
+                                {execution.triggerSource} trigger • {execution.startedAt && !isNaN(new Date(execution.startedAt).getTime()) ? new Date(execution.startedAt).toLocaleString() : "—"}
                               </p>
                             </div>
                           </div>
