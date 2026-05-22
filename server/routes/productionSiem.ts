@@ -1601,93 +1601,94 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
     
     const days = Math.min(Math.max(parseInt(req.query.days as string) || 30, 1), 365);
     const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-    
-    // Get resolved alerts within period
-    const resolvedAlerts = await db.select().from(alerts)
+
+    // Get SLA configs first so we can embed thresholds into the aggregation query
+    const slaConfigs = await db.select().from(slaConfigurations)
+      .where(eq(slaConfigurations.tenantId, tenantId))
+      .limit(200);
+
+    const cfgBySev = new Map<string, any>();
+    for (const c of slaConfigs) { if (c.severity) cfgBySev.set(c.severity, c); }
+
+    function getSlaThresholds(sev: string) {
+      const c = cfgBySev.get(sev) ?? {};
+      const ackT: number = sev === 'critical' ? (c.criticalResponseMinutes ?? 15) :
+                           sev === 'high'     ? (c.highResponseMinutes ?? 60) :
+                           sev === 'medium'   ? (c.mediumResponseMinutes ?? 240) :
+                                               (c.lowResponseMinutes ?? 1440);
+      const resT: number = sev === 'critical' ? (c.criticalResolutionMinutes ?? 60) :
+                           sev === 'high'     ? (c.highResolutionMinutes ?? 240) :
+                           sev === 'medium'   ? (c.mediumResolutionMinutes ?? 1440) :
+                                               (c.lowResolutionMinutes ?? 4320);
+      return { ackT, resT };
+    }
+
+    const { ackT: ackCrit, resT: resCrit } = getSlaThresholds('critical');
+    const { ackT: ackHigh, resT: resHigh } = getSlaThresholds('high');
+    const { ackT: ackMed,  resT: resMed  } = getSlaThresholds('medium');
+    const { ackT: ackLow,  resT: resLow  } = getSlaThresholds('low');
+    const { ackT: ackInfo, resT: resInfo  } = getSlaThresholds('informational');
+
+    // Single aggregation query — replaces fetching 10k rows + JS iteration loops
+    const aggRows = await db.select({
+      severity: alerts.severity,
+      total: sql<number>`COUNT(*)::int`,
+      avgAckMin: sql<number>`COALESCE(AVG(CASE WHEN ${alerts.acknowledgedAt} IS NOT NULL
+        THEN EXTRACT(EPOCH FROM (${alerts.acknowledgedAt} - ${alerts.createdAt})) / 60.0 END), 0)`,
+      avgResMin: sql<number>`COALESCE(AVG(CASE WHEN ${alerts.resolvedAt} IS NOT NULL
+        THEN EXTRACT(EPOCH FROM (${alerts.resolvedAt} - ${alerts.createdAt})) / 60.0 END), 0)`,
+      ackCompliant: sql<number>`COUNT(CASE WHEN ${alerts.acknowledgedAt} IS NOT NULL
+        AND EXTRACT(EPOCH FROM (${alerts.acknowledgedAt} - ${alerts.createdAt})) / 60.0 BETWEEN 0 AND
+        CASE ${alerts.severity}
+          WHEN 'critical' THEN ${ackCrit} WHEN 'high' THEN ${ackHigh}
+          WHEN 'medium'   THEN ${ackMed}  WHEN 'low'  THEN ${ackLow}
+          ELSE ${ackInfo}
+        END THEN 1 END)::int`,
+      resCompliant: sql<number>`COUNT(CASE WHEN ${alerts.resolvedAt} IS NOT NULL
+        AND EXTRACT(EPOCH FROM (${alerts.resolvedAt} - ${alerts.createdAt})) / 60.0 BETWEEN 0 AND
+        CASE ${alerts.severity}
+          WHEN 'critical' THEN ${resCrit} WHEN 'high' THEN ${resHigh}
+          WHEN 'medium'   THEN ${resMed}  WHEN 'low'  THEN ${resLow}
+          ELSE ${resInfo}
+        END THEN 1 END)::int`,
+    }).from(alerts)
       .where(and(
         eq(alerts.tenantId, tenantId),
         sql`${alerts.resolvedAt} >= ${startDate}`
       ))
-      .limit(10000);
-    
-    // Get SLA configs
-    const slaConfigs = await db.select().from(slaConfigurations)
-      .where(eq(slaConfigurations.tenantId, tenantId))
-      .limit(200);
-    
+      .groupBy(alerts.severity);
+
     const metrics: any = {
       period: { days, startDate: startDate.toISOString() },
-      overall: {
-        totalResolved: resolvedAlerts.length,
-        slaCompliance: { acknowledge: 0, resolve: 0 }
-      },
+      overall: { totalResolved: 0, slaCompliance: { acknowledge: 0, resolve: 0 } },
       bySeverity: {} as Record<string, any>
     };
-    
-    for (const severity of ['critical', 'high', 'medium', 'low', 'informational']) {
-      const severityAlerts = resolvedAlerts.filter((a: any) => a.severity === severity);
-      const slaConfig = slaConfigs.find((s: any) => s.severity === severity);
-      
-      if (severityAlerts.length === 0) continue;
-      
-      let ackCompliant = 0;
-      let resolveCompliant = 0;
-      let totalAckTime = 0;
-      let totalResolveTime = 0;
-      
-      for (const alert of severityAlerts) {
-        const ackTime = alert.acknowledgedAt && alert.createdAt
-          ? (new Date(alert.acknowledgedAt).getTime() - new Date(alert.createdAt).getTime()) / 1000 / 60
-          : 0;
-        const resolveTime = alert.resolvedAt && alert.createdAt
-          ? (new Date(alert.resolvedAt).getTime() - new Date(alert.createdAt).getTime()) / 1000 / 60
-          : 0;
-        
-        totalAckTime += ackTime;
-        totalResolveTime += resolveTime;
-        
-        if (slaConfig) {
-          const sev2 = (alert.severity ?? 'medium') as string;
-          const ackT: number =
-            sev2 === 'critical' ? (slaConfig.criticalResponseMinutes ?? 15) :
-            sev2 === 'high'     ? (slaConfig.highResponseMinutes     ?? 60) :
-            sev2 === 'medium'   ? (slaConfig.mediumResponseMinutes   ?? 240) :
-                                  (slaConfig.lowResponseMinutes      ?? 1440);
-          const resT: number =
-            sev2 === 'critical' ? (slaConfig.criticalResolutionMinutes ?? 60) :
-            sev2 === 'high'     ? (slaConfig.highResolutionMinutes     ?? 240) :
-            sev2 === 'medium'   ? (slaConfig.mediumResolutionMinutes   ?? 1440) :
-                                  (slaConfig.lowResolutionMinutes      ?? 4320);
-          if (ackTime > 0 && ackTime <= ackT) ackCompliant++;
-          if (resolveTime > 0 && resolveTime <= resT) resolveCompliant++;
-        }
-      }
-      
-      metrics.bySeverity[severity] = {
-        count: severityAlerts.length,
-        avgAckTime: Math.round(totalAckTime / severityAlerts.length),
-        avgResolveTime: Math.round(totalResolveTime / severityAlerts.length),
-        ackCompliance: Math.round((ackCompliant / severityAlerts.length) * 100),
-        resolveCompliance: Math.round((resolveCompliant / severityAlerts.length) * 100)
+
+    let totalCount = 0, totalAckCompliant = 0, totalResCompliant = 0;
+
+    for (const row of aggRows) {
+      const sev = row.severity ?? 'unknown';
+      const count = Number(row.total);
+      const ackC = Number(row.ackCompliant);
+      const resC = Number(row.resCompliant);
+      metrics.bySeverity[sev] = {
+        count,
+        avgAckTime: Math.round(Number(row.avgAckMin)),
+        avgResolveTime: Math.round(Number(row.avgResMin)),
+        ackCompliance: count > 0 ? Math.round((ackC / count) * 100) : 0,
+        resolveCompliance: count > 0 ? Math.round((resC / count) * 100) : 0,
       };
+      totalCount += count;
+      totalAckCompliant += ackC;
+      totalResCompliant += resC;
     }
-    
-    // Calculate overall compliance
-    const totalAlerts = resolvedAlerts.length;
-    if (totalAlerts > 0) {
-      let totalAckCompliant = 0;
-      let totalResolveCompliant = 0;
-      
-      for (const severity in metrics.bySeverity) {
-        const s = metrics.bySeverity[severity];
-        totalAckCompliant += (s.ackCompliance / 100) * s.count;
-        totalResolveCompliant += (s.resolveCompliance / 100) * s.count;
-      }
-      
-      metrics.overall.slaCompliance.acknowledge = Math.round((totalAckCompliant / totalAlerts) * 100);
-      metrics.overall.slaCompliance.resolve = Math.round((totalResolveCompliant / totalAlerts) * 100);
+
+    metrics.overall.totalResolved = totalCount;
+    if (totalCount > 0) {
+      metrics.overall.slaCompliance.acknowledge = Math.round((totalAckCompliant / totalCount) * 100);
+      metrics.overall.slaCompliance.resolve = Math.round((totalResCompliant / totalCount) * 100);
     }
-    
+
     res.json(metrics);
   } catch (error: any) {
     siemLog.error("Error fetching SLA metrics:", { error: error?.message });
