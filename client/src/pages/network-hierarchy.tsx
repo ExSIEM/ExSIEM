@@ -113,7 +113,7 @@ export default function NetworkHierarchy() {
         description: "Network segment created successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -127,7 +127,7 @@ export default function NetworkHierarchy() {
       }
       toast({
         title: "Error",
-        description: "Failed to create network segment",
+        description: error?.message || "Failed to create network segment",
         variant: "destructive",
       });
     },
@@ -143,13 +143,13 @@ export default function NetworkHierarchy() {
       setEditingSegment(null);
       toast({ title: "Success", description: "Network segment updated successfully" });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({ title: "Unauthorized", description: "You are logged out. Logging in again...", variant: "destructive" });
         setTimeout(() => { window.location.href = "/api/login"; }, 500);
         return;
       }
-      toast({ title: "Error", description: "Failed to update network segment", variant: "destructive" });
+      toast({ title: "Error", description: error?.message || "Failed to update network segment", variant: "destructive" });
     },
   });
 
@@ -166,7 +166,7 @@ export default function NetworkHierarchy() {
         description: "Network asset created successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -180,7 +180,7 @@ export default function NetworkHierarchy() {
       }
       toast({
         title: "Error",
-        description: "Failed to create network asset",
+        description: error?.message || "Failed to create network asset",
         variant: "destructive",
       });
     },
@@ -199,7 +199,7 @@ export default function NetworkHierarchy() {
         description: "Network asset updated successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -213,7 +213,7 @@ export default function NetworkHierarchy() {
       }
       toast({
         title: "Error",
-        description: "Failed to update network asset",
+        description: error?.message || "Failed to update network asset",
         variant: "destructive",
       });
     },

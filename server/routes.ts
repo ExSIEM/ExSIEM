@@ -1602,7 +1602,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
   
   // Tenant management routes
-  app.get("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const callerTenantId = (req as any).tenantId;
       const callerUser = await storage.getUser((req as any).user?.claims?.sub);
@@ -1630,7 +1630,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const callerUser = await storage.getUser(req.user?.claims?.sub);
       if (!['admin','superadmin'].includes(callerUser?.role || '')) {
@@ -1653,7 +1653,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/tenants/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       // Tenants can only modify their own record
@@ -1693,7 +1693,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // MSSP tenant health endpoint — aggregated per-tenant security posture for SOC operators
   // NOTE: must be registered BEFORE /api/tenants/:id to avoid "health" being parsed as an id
-  app.get("/api/tenants/health", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/tenants/health", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const callerUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(callerUser?.role || '')) {
@@ -1744,7 +1744,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/tenants/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const callerTenantId = (req as any).tenantId;
@@ -1762,7 +1762,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Modern Agent Management API routes
-  app.get("/api/agents", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/agents", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const agents = await storage.getAgents(tenantId);
@@ -1772,7 +1772,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/agents", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/agents", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = (req as any).user?.claims?.sub;
@@ -1792,7 +1792,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/agents/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const agent = await storage.getAgentById(id);
@@ -1807,7 +1807,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/agents/:id/revoke", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/agents/:id/revoke", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const userId = (req as any).user?.id;
@@ -2018,7 +2018,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get real-time system status for dashboard
-  app.get("/api/system-status", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/system-status", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       
@@ -2078,7 +2078,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Compact metrics for mobile dashboard: { criticalAlerts, activeOffenses, threatScore, systemHealth }
-  app.get("/api/dashboard/metrics", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/dashboard/metrics", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const offenses = await storage.getOffenses(tenantId);
@@ -2103,7 +2103,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get comprehensive dashboard statistics for threat visualization
-  app.get("/api/dashboard-stats", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/dashboard-stats", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       
@@ -2212,7 +2212,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Enhanced performance monitoring endpoints
   
   // Get comprehensive performance dashboard metrics
-  app.get("/api/performance/dashboard", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/performance/dashboard", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
@@ -2223,7 +2223,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get API performance analytics
-  app.get("/api/performance/api", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/performance/api", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const apiAnalytics = PerformanceMonitor.getAPIPerformanceAnalytics();
       const analyticsArray = Array.from(apiAnalytics.entries()).map(([endpointKey, metrics]) => ({
@@ -2237,7 +2237,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get system metrics with detailed performance information
-  app.get("/api/performance/system", isAuthenticated, async (req: any, res) => {
+  app.get("/api/performance/system", isAuthenticated, apiLimiter, async (req: any, res) => {
     const callerRole = req.user?.claims?.role ?? req.user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ message: "Admin access required" });
@@ -2251,7 +2251,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get performance alerts
-  app.get("/api/performance/alerts", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/performance/alerts", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { timeWindow } = req.query;
@@ -2278,7 +2278,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Detect performance regressions
-  app.get("/api/performance/regressions", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/performance/regressions", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const regressions = PerformanceMonitor.detectPerformanceRegressions(tenantId);
@@ -2293,7 +2293,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Performance analytics for specific time periods
-  app.get("/api/performance/analytics", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/performance/analytics", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { period = '24h', component } = req.query;
@@ -2339,7 +2339,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // GET /api/logs/live — Server-Sent Events real-time log stream
-  app.get("/api/logs/live", isAuthenticated, enforceTenantIsolation, (req: any, res) => {
+  app.get("/api/logs/live", isAuthenticated, apiLimiter, enforceTenantIsolation, (req: any, res) => {
     const tenantId = req.tenantId as string;
     const levelFilter    = (req.query.level    as string) || undefined;
     const categoryFilter = (req.query.category as string) || undefined;
@@ -2357,14 +2357,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // GET /api/logs/live/stats — how many active SSE subscribers
-  app.get("/api/logs/live/stats", isAuthenticated, (req, res) => {
+  app.get("/api/logs/live/stats", isAuthenticated, apiLimiter, (req, res) => {
     res.json({ activeSubscribers: liveSubscriberCount() });
   });
 
   // Log Management API Endpoints
   
   // Get logs with comprehensive filtering and pagination
-  app.get("/api/logs/management", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/logs/management", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -2448,7 +2448,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get log analytics
-  app.get("/api/logs/analytics", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/logs/analytics", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { logType = 'all', timeRange = '24h' } = req.query;
@@ -2463,7 +2463,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Export logs with real database data
-  app.get("/api/logs/export", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/logs/export", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -2543,7 +2543,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Storage Configuration API Routes
   
   // Get storage configuration for tenant
-  app.get("/api/storage/config", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/storage/config", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!tenantId) {
@@ -2614,7 +2614,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create or update storage configuration — admin only
-  app.post("/api/storage/config", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/config", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -2718,7 +2718,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Test storage connection
-  app.post("/api/storage/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/test", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -2831,7 +2831,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get storage usage statistics
-  app.get("/api/storage/usage", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/storage/usage", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       
@@ -2881,7 +2881,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Storage Bucket Management Routes (multi-bucket per tenant)
   
   // Get all storage buckets for tenant
-  app.get("/api/storage/buckets", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/storage/buckets", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       
@@ -2911,7 +2911,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get a single storage bucket
-  app.get("/api/storage/buckets/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/storage/buckets/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -2939,7 +2939,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create a new storage bucket
-  app.post("/api/storage/buckets", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/buckets", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -3055,7 +3055,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Update a storage bucket
-  app.patch("/api/storage/buckets/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/storage/buckets/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -3172,7 +3172,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Delete a storage bucket
-  app.delete("/api/storage/buckets/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.delete("/api/storage/buckets/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -3199,7 +3199,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Test connection for a specific bucket
-  app.post("/api/storage/buckets/:id/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/buckets/:id/test", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -3291,7 +3291,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Test connection with provided credentials (before saving)
-  app.post("/api/storage/buckets/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/buckets/test", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const {
         storageBackend,
@@ -3385,7 +3385,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // AI Model management routes
-  app.get("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/ai-models", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const cache = CacheService.getInstance();
@@ -3409,7 +3409,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/ai-models", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ai-models", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // SSRF guard: reject private/loopback endpoints before storing.
@@ -3431,7 +3431,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/ai-models/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/ai-models/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -3475,7 +3475,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/ai-models/:id/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ai-models/:id/test", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -3495,7 +3495,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get AI model statuses
-  app.get("/api/ai-model-status", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/ai-model-status", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const statuses = await storage.getAiModelStatuses();
@@ -3517,7 +3517,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const oriService = new OriService(storage);
 
   // Configure Ori.co API access for tenant
-  app.post("/api/ori/configure", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/configure", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { apiToken, projectId } = req.body;
@@ -3542,7 +3542,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get available GPU instance types
-  app.get("/api/ori/instance-types", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/ori/instance-types", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const region = req.query.region as string || "us-east-1";
@@ -3555,7 +3555,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Deploy GPU instance for AI model testing
-  app.post("/api/ori/deploy", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/deploy", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { modelId, instanceType, gpuCount, region, modelConfig } = req.body;
@@ -3587,7 +3587,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get instance status
-  app.get("/api/ori/instances/:instanceId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/ori/instances/:instanceId", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { instanceId } = req.params;
@@ -3604,7 +3604,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Pause instance
-  app.post("/api/ori/instances/:instanceId/pause", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/instances/:instanceId/pause", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { instanceId } = req.params;
@@ -3626,7 +3626,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Resume instance
-  app.post("/api/ori/instances/:instanceId/resume", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/instances/:instanceId/resume", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { instanceId } = req.params;
@@ -3648,7 +3648,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Terminate instance
-  app.delete("/api/ori/instances/:instanceId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.delete("/api/ori/instances/:instanceId", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { instanceId } = req.params;
@@ -3670,7 +3670,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get cost summary
-  app.get("/api/ori/cost-summary", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/ori/cost-summary", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const costSummary = await oriService.getCostSummary(tenantId);
@@ -3681,7 +3681,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Upload files — all authenticated users (analysts upload evidence/screenshots)
-  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation,
+  app.post("/api/files/upload", uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation,
     (req: any, res: any, next: any) => {
       upload.single('file')(req, res, (err: any) => {
         if (err && err.code === 'LIMIT_FILE_SIZE') {
@@ -3841,7 +3841,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get uploaded files with tenant isolation
-  app.get("/api/files", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/files", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const { tenantId } = req.query;
       const files = await storage.getUploadedFiles();
@@ -3858,7 +3858,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get AI insights with tenant isolation
-  app.get("/api/insights", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/insights", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 500));
       const insights = await storage.getRecentInsights(limit);
@@ -3869,7 +3869,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Generate report — content_developer and above
-  app.post("/api/reports/generate", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/reports/generate", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || null;
@@ -3899,7 +3899,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get reports with tenant isolation
-  app.get("/api/reports", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/reports", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 500));
       const reports = await storage.getRecentReports(limit);
@@ -3910,7 +3910,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Report download — generates CSV from stored report data
-  app.get("/api/reports/download/:filename", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/reports/download/:filename", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Sanitize filename to prevent header injection (allow only safe chars)
       const rawFilename = req.params.filename;
@@ -3947,7 +3947,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get threat detection chart data — real monthly counts
-  app.get("/api/chart/cost-reduction", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/chart/cost-reduction", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       
@@ -3993,7 +3993,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // AI Log Search endpoint (rate limited and tenant isolated)
-  app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const { query, timeRange, startDate, endDate, logLevel, tenantId } = req.body;
 
@@ -4252,7 +4252,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Hierarchy CSV Import
-  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
@@ -4456,7 +4456,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Assets CSV Import
-  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
@@ -4543,7 +4543,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Object Storage endpoints for CSV uploads
-  app.post('/api/objects/upload', uploadLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/objects/upload', uploadLimiter, isAuthenticated, apiLimiter, async (req: any, res) => {
     try {
       const objectStorageService = new ObjectStorageService();
       const uploadURL = await objectStorageService.getObjectEntityUploadURL();
@@ -4555,7 +4555,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // CSV Processing endpoints
-  app.post('/api/assets/bulk-import', uploadLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/assets/bulk-import', uploadLimiter, isAuthenticated, apiLimiter, async (req: any, res) => {
     try {
       const { csvUrl, importType } = req.body;
       if (!csvUrl || !importType) {
@@ -5258,7 +5258,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Upload attachment to a note
-  app.post("/api/offense-notes/:noteId/attachments", uploadLimiter, isAuthenticated, enforceTenantIsolation, noteAttachmentUpload.single('file'), async (req: any, res) => {
+  app.post("/api/offense-notes/:noteId/attachments", uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, noteAttachmentUpload.single('file'), async (req: any, res) => {
     try {
       const { noteId } = req.params;
       const tenantId = (req as any).tenantId;
@@ -5661,7 +5661,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const aiCacheService = new AiCacheService(storage as any);
 
   // Offense AI Summary API endpoints
-  app.post("/api/offenses/:offenseId/ai-summary", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offenses/:offenseId/ai-summary", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { offenseId } = req.params;
       const { summaryType = "remediation", aiModel = "gpt-5" } = req.body;
@@ -7000,7 +7000,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // Onboarding API routes
-  app.get("/api/onboarding/progress", isAuthenticated, async (req: any, res) => {
+  app.get("/api/onboarding/progress", isAuthenticated, apiLimiter, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -7029,7 +7029,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/onboarding/complete-step", isAuthenticated, async (req: any, res) => {
+  app.post("/api/onboarding/complete-step", isAuthenticated, apiLimiter, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -7500,7 +7500,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   }
 
   // AI Dashboard Generation API endpoint
-  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -7757,7 +7757,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // AI Dashboard Generation API routes
-  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -7846,7 +7846,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/custom-dashboards/:id/ai-regenerate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/:id/ai-regenerate", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -7926,7 +7926,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/custom-dashboards/ai-preview", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/ai-preview", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -10023,7 +10023,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // GET /api/ueba/entity-timeline/:entityId — risk event timeline for an entity
-  app.get("/api/ueba/entity-timeline/:entityId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/ueba/entity-timeline/:entityId", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { entityId } = req.params;
@@ -10084,7 +10084,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // GET /api/ueba/peer-comparison/:userId — compare user risk vs peers
-  app.get("/api/ueba/peer-comparison/:userId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/ueba/peer-comparison/:userId", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { userId } = req.params;
@@ -10300,7 +10300,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // ── Hardware Info ──────────────────────────────────────────────────────────
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
   // Result is cached after first call (hardware doesn't change at runtime).
-  app.get("/api/system/hardware", isAuthenticated, async (req: any, res) => {
+  app.get("/api/system/hardware", isAuthenticated, apiLimiter, async (req: any, res) => {
     const callerRole = req.user?.claims?.role ?? req.user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ error: "Admin access required" });
@@ -10318,7 +10318,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // Returns ingest gate counters: how many logs were stored vs. dropped,
   // by reason (noise pattern / low security score / duplicate / AI verdict).
   // In cluster mode also returns aggregated stats across all workers.
-  app.get("/api/system/gate-stats", isAuthenticated, (req: any, res) => {
+  app.get("/api/system/gate-stats", isAuthenticated, apiLimiter, (req: any, res) => {
     const callerRole = req.user?.claims?.role ?? req.user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ error: "Admin access required" });
@@ -10527,7 +10527,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ─── AI Analyst: Agentic Investigation ───────────────────────────────────
-  app.get("/api/ai-analyst/actions", isAuthenticated, async (_req, res) => {
+  app.get("/api/ai-analyst/actions", isAuthenticated, apiLimiter, async (_req, res) => {
     try {
       res.json(getAvailableActions());
     } catch (error: any) {
@@ -10961,7 +10961,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // GET /api/timescaledb/status — check if TimescaleDB is active
-  app.get("/api/timescaledb/status", isAuthenticated, async (_req, res) => {
+  app.get("/api/timescaledb/status", isAuthenticated, apiLimiter, async (_req, res) => {
     try {
       const extResult = await db.execute(sql`
         SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'

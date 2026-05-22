@@ -161,7 +161,7 @@ export default function RolesPage() {
       setRoleDialogOpen(false);
       roleForm.reset();
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -174,7 +174,7 @@ export default function RolesPage() {
       setEditingRole(null);
       toast({ title: "Success", description: "Role updated successfully" });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -185,7 +185,7 @@ export default function RolesPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/roles"] });
       toast({ title: "Success", description: "Role deleted successfully" });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -199,7 +199,7 @@ export default function RolesPage() {
       setUserDialogOpen(false);
       userForm.reset();
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({ title: "Unauthorized", description: "You are logged out", variant: "destructive" });
         setTimeout(() => { window.location.href = "/api/login"; }, 500);
@@ -217,7 +217,7 @@ export default function RolesPage() {
       setEditingUser(null);
       toast({ title: "Success", description: "User updated successfully" });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({ title: "Unauthorized", description: "You are logged out", variant: "destructive" });
         setTimeout(() => { window.location.href = "/api/login"; }, 500);
@@ -234,7 +234,7 @@ export default function RolesPage() {
       setDeletingUser(null);
       toast({ title: "Success", description: "User deleted successfully" });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({ title: "Unauthorized", description: "You are logged out", variant: "destructive" });
         setTimeout(() => { window.location.href = "/api/login"; }, 500);

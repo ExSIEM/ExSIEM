@@ -241,7 +241,7 @@ export default function TenantsPage() {
       setOpen(false);
       form.reset();
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error.message || "Failed to create tenant",
@@ -261,7 +261,7 @@ export default function TenantsPage() {
         description: "Tenant updated successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error.message || "Failed to update tenant",

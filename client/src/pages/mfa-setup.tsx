@@ -73,7 +73,7 @@ export default function MFASetup() {
         description: "Scan the QR code with your authenticator app",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -87,7 +87,7 @@ export default function MFASetup() {
       }
       toast({
         title: "Error",
-        description: "Failed to generate MFA secret",
+        description: error?.message || "Failed to generate MFA secret",
         variant: "destructive",
       });
     },
@@ -107,7 +107,7 @@ export default function MFASetup() {
         description: "Two-factor authentication has been enabled for your account",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -121,7 +121,7 @@ export default function MFASetup() {
       }
       toast({
         title: "Error",
-        description: "Invalid verification code. Please try again.",
+        description: error?.message || "Invalid verification code. Please try again.",
         variant: "destructive",
       });
     },
@@ -138,7 +138,7 @@ export default function MFASetup() {
         description: "Two-factor authentication has been disabled",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -152,7 +152,7 @@ export default function MFASetup() {
       }
       toast({
         title: "Error",
-        description: "Invalid verification code or failed to disable MFA",
+        description: error?.message || "Invalid verification code or failed to disable MFA",
         variant: "destructive",
       });
     },
@@ -170,7 +170,7 @@ export default function MFASetup() {
         description: "New backup codes have been generated. Save them securely.",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: "Failed to regenerate backup codes",

@@ -2016,7 +2016,13 @@ export const logIngestionSources = pgTable("log_ingestion_sources", {
   // Rolling EPS window: reset every hour to enable accurate rate calculation
   eventsLastHour: integer("events_last_hour").default(0),
   hourlyWindowStart: timestamp("hourly_window_start"),
-  
+
+  // Cloud API polling (pull-based ingestion)
+  pollIntervalMinutes: integer("poll_interval_minutes").default(5),
+  lastPolledAt: timestamp("last_polled_at"),
+  pollCursor: text("poll_cursor"), // last event ID or ISO timestamp for pagination
+  pollCredentials: jsonb("poll_credentials"), // { authType, token, headers, etc. } — never exposed to client
+
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

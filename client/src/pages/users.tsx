@@ -128,7 +128,7 @@ export default function Users() {
         description: "User created successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -142,7 +142,7 @@ export default function Users() {
       }
       toast({
         title: "Error",
-        description: "Failed to create user",
+        description: error?.message || "Failed to create user",
         variant: "destructive",
       });
     },
@@ -161,7 +161,7 @@ export default function Users() {
         description: "User updated successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -175,7 +175,7 @@ export default function Users() {
       }
       toast({
         title: "Error",
-        description: "Failed to update user",
+        description: error?.message || "Failed to update user",
         variant: "destructive",
       });
     },
@@ -193,7 +193,7 @@ export default function Users() {
         description: "User deleted successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -207,7 +207,7 @@ export default function Users() {
       }
       toast({
         title: "Error",
-        description: "Failed to delete user",
+        description: error?.message || "Failed to delete user",
         variant: "destructive",
       });
     },

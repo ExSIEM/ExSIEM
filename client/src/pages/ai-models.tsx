@@ -166,7 +166,7 @@ export default function AiModelsPage() {
       setOpen(false);
       form.reset();
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error?.message || 'Operation failed',
@@ -188,7 +188,7 @@ export default function AiModelsPage() {
       });
       setTestingModel(null);
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Test Failed",
         description: error?.message || 'Operation failed',
@@ -233,7 +233,7 @@ export default function AiModelsPage() {
       setEditingModel(null);
       editForm.reset();
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error?.message || 'Operation failed',

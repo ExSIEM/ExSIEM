@@ -176,7 +176,7 @@ export default function LogSearchPage() {
         description: `Found ${data.totalCount} matching logs in ${data.executionTime}ms`,
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Search Failed",
         description: error?.message || 'Operation failed',
@@ -205,7 +205,7 @@ export default function LogSearchPage() {
         });
       }
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Failed to Create Offense",
         description: error?.message || 'Operation failed',

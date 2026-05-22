@@ -62,6 +62,7 @@ import { initAILoadBalancer, registerAIPoolRoutes } from "./aiEndpointPool";
 import { startHeartbeatCycle } from "./ingestForwarder";
 import { startFleetMonitor } from "./fleetMonitor";
 import { registerFleetRoutes } from "./fleetRoutes";
+import { startCloudApiPoller, stopCloudApiPoller } from "./cloudApiPoller";
 import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
 import { registerPushRoutes, initPushSchema } from "./pushRoutes";
@@ -305,6 +306,9 @@ async function startServer(): Promise<void> {
       // Start source health monitor (detects silent/dead log sources, 5-min cycle)
       startSourceHealthMonitor();
 
+      // Start cloud API poller (pull-based ingestion for cloud_api type sources, 60s cycle)
+      startCloudApiPoller();
+
       // Start saved search scheduler (runs scheduled ExQL queries every minute)
       startSavedSearchScheduler();
 
@@ -429,6 +433,7 @@ async function startServer(): Promise<void> {
       stopCausalityEngine();
       stopThreatIntelHub();
       stopSourceHealthMonitor();
+      stopCloudApiPoller();
       stopSavedSearchScheduler();
       stopEdrCollectors();
       aiResourceManager.stop();

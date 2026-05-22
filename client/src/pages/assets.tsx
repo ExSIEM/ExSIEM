@@ -196,7 +196,7 @@ export default function AssetsPage() {
       setAssetDialogOpen(false);
       assetForm.reset();
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error?.message || 'Operation failed',
@@ -218,7 +218,7 @@ export default function AssetsPage() {
       setSegmentDialogOpen(false);
       segmentForm.reset();
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error?.message || 'Operation failed',
@@ -239,7 +239,7 @@ export default function AssetsPage() {
         description: "Asset updated successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error?.message || 'Operation failed',
@@ -259,7 +259,7 @@ export default function AssetsPage() {
         description: "Asset deleted successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
         description: error?.message || 'Operation failed',
@@ -279,7 +279,7 @@ export default function AssetsPage() {
       segmentForm.reset();
       toast({ title: "Success", description: "Segment updated successfully" });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -292,7 +292,7 @@ export default function AssetsPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
       toast({ title: "Success", description: "Segment deleted successfully" });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -303,7 +303,7 @@ export default function AssetsPage() {
       toast({ title: "Discovery Triggered", description: "Scanning recent logs for new assets. Refresh in a moment." });
       setTimeout(() => queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] }), 4000);
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({ title: "Discovery Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });

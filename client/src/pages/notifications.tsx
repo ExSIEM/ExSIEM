@@ -84,7 +84,7 @@ export default function Notifications() {
         description: "Notification channel created successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -98,7 +98,7 @@ export default function Notifications() {
       }
       toast({
         title: "Error",
-        description: "Failed to create notification channel",
+        description: error?.message || "Failed to create notification channel",
         variant: "destructive",
       });
     },
@@ -117,7 +117,7 @@ export default function Notifications() {
         description: "Notification channel updated successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -131,7 +131,7 @@ export default function Notifications() {
       }
       toast({
         title: "Error",
-        description: "Failed to update notification channel",
+        description: error?.message || "Failed to update notification channel",
         variant: "destructive",
       });
     },
@@ -148,7 +148,7 @@ export default function Notifications() {
         description: "Notification channel deleted successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         toast({
           title: "Unauthorized",
@@ -162,7 +162,7 @@ export default function Notifications() {
       }
       toast({
         title: "Error",
-        description: "Failed to delete notification channel",
+        description: error?.message || "Failed to delete notification channel",
         variant: "destructive",
       });
     },
@@ -179,7 +179,7 @@ export default function Notifications() {
         description: "Test notification has been sent",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Test Failed",
         description: "Failed to send test notification",

@@ -1,0 +1,251 @@
+/**
+ * Cloud API Poller — pull-based log ingestion for cloud_api type sources.
+ *
+ * Runs every 60 seconds, checks which cloud_api sources are due for polling,
+ * fetches logs from their configured API endpoint, and injects them through
+ * the batchLogWriter pipeline.
+ *
+ * Auth modes supported via pollCredentials.authType:
+ *   bearer   — Authorization: Bearer <token>
+ *   api_key  — configured header name (default X-API-Key)
+ *   basic    — Base64-encoded username:password
+ *   custom   — arbitrary header key/value pairs
+ *
+ * Pagination: after each fetch, pollCursor is updated with the last event's
+ * ISO timestamp or event ID so subsequent polls only fetch new events.
+ */
+
+import { db } from "./db";
+import { logIngestionSources } from "@shared/schema";
+import { eq, and, lte, sql, or, isNull } from "drizzle-orm";
+import { batchLogWriter } from "./batchLogWriter";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("cloud-api-poller");
+
+// Maximum events to ingest per source per poll cycle
+const MAX_EVENTS_PER_POLL = 1000;
+
+// Supported auth types
+type AuthType = "bearer" | "api_key" | "basic" | "custom" | "none";
+
+interface PollCredentials {
+  authType: AuthType;
+  token?: string;           // for bearer
+  apiKeyHeader?: string;    // for api_key (default: X-API-Key)
+  apiKeyValue?: string;     // for api_key
+  username?: string;        // for basic
+  password?: string;        // for basic
+  customHeaders?: Record<string, string>; // for custom
+  // Response parsing config
+  eventsPath?: string;      // dot-notation path to event array (e.g. "data.events")
+  timestampField?: string;  // field name for event timestamp (default: "timestamp")
+  messageField?: string;    // field name for message (default: "message")
+  cursorField?: string;     // field name used for cursor pagination (default: "id")
+  cursorParam?: string;     // query param name for cursor (default: "after")
+}
+
+function buildAuthHeaders(creds: PollCredentials): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+
+  switch (creds.authType) {
+    case "bearer":
+      if (creds.token) headers["Authorization"] = `Bearer ${creds.token}`;
+      break;
+    case "api_key":
+      if (creds.apiKeyValue) {
+        const hdr = creds.apiKeyHeader || "X-API-Key";
+        headers[hdr] = creds.apiKeyValue;
+      }
+      break;
+    case "basic":
+      if (creds.username && creds.password) {
+        const b64 = Buffer.from(`${creds.username}:${creds.password}`).toString("base64");
+        headers["Authorization"] = `Basic ${b64}`;
+      }
+      break;
+    case "custom":
+      if (creds.customHeaders) {
+        Object.assign(headers, creds.customHeaders);
+      }
+      break;
+  }
+  return headers;
+}
+
+function getNestedValue(obj: any, path: string): any {
+  if (!path) return obj;
+  return path.split(".").reduce((cur, key) => (cur && typeof cur === "object" ? cur[key] : undefined), obj);
+}
+
+async function pollSource(source: any): Promise<void> {
+  const creds: PollCredentials = (source.pollCredentials as PollCredentials) || { authType: "none" };
+  const endpoint = source.apiEndpoint;
+
+  if (!endpoint) {
+    log.debug("No apiEndpoint configured, skipping", { sourceId: source.id, name: source.name });
+    return;
+  }
+
+  const headers = buildAuthHeaders(creds);
+  const eventsPath = creds.eventsPath || "";
+  const timestampField = creds.timestampField || "timestamp";
+  const messageField = creds.messageField || "message";
+  const cursorField = creds.cursorField || "id";
+  const cursorParam = creds.cursorParam || "after";
+
+  // Build URL with cursor param
+  let url = endpoint;
+  try {
+    const u = new URL(endpoint);
+    u.searchParams.set("limit", String(MAX_EVENTS_PER_POLL));
+    if (source.pollCursor) {
+      u.searchParams.set(cursorParam, source.pollCursor);
+    }
+    url = u.toString();
+  } catch {
+    // Invalid URL — don't mutate it
+  }
+
+  let responseData: any;
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    }
+    responseData = await res.json();
+  } catch (err: any) {
+    log.warn("Poll fetch failed", { sourceId: source.id, name: source.name, error: err?.message });
+    await db.update(logIngestionSources)
+      .set({ status: "error", errorMessage: err?.message?.slice(0, 500), updatedAt: new Date() })
+      .where(eq(logIngestionSources.id, source.id));
+    return;
+  }
+
+  // Extract event array
+  const events: any[] = Array.isArray(responseData)
+    ? responseData
+    : Array.isArray(getNestedValue(responseData, eventsPath))
+      ? getNestedValue(responseData, eventsPath)
+      : [];
+
+  if (events.length === 0) {
+    // No new events — update lastPolledAt, keep status active
+    await db.update(logIngestionSources)
+      .set({ lastPolledAt: new Date(), status: "active", errorMessage: null, updatedAt: new Date() })
+      .where(eq(logIngestionSources.id, source.id));
+    return;
+  }
+
+  // Determine new cursor from last event
+  const lastEvent = events[events.length - 1];
+  const newCursor = lastEvent?.[cursorField]
+    ? String(lastEvent[cursorField])
+    : lastEvent?.[timestampField]
+      ? String(lastEvent[timestampField])
+      : null;
+
+  // Build log entries for batchLogWriter
+  const entries = events.slice(0, MAX_EVENTS_PER_POLL).map((evt: any) => {
+    const rawTs = evt[timestampField] || evt.time || evt.created_at || evt.eventTime;
+    const ts = rawTs && !isNaN(new Date(rawTs).getTime()) ? new Date(rawTs) : new Date();
+    const message = typeof evt[messageField] === "string"
+      ? evt[messageField]
+      : evt.description || evt.msg || evt.text || JSON.stringify(evt).slice(0, 2000);
+
+    return {
+      tenantId: source.tenantId,
+      sourceId: source.id,
+      source: source.name,
+      timestamp: ts,
+      message,
+      severity: evt.severity || evt.level || "info",
+      category: evt.category || source.category || "general",
+      rawLog: JSON.stringify(evt).slice(0, 10000),
+      format: "json" as const,
+      // Pass through common fields for enrichment
+      sourceIp: evt.source_ip || evt.src_ip || evt.ip || null,
+      user: evt.user || evt.username || evt.actor || null,
+    };
+  });
+
+  // Inject through batchLogWriter
+  if (entries.length > 0) {
+    batchLogWriter.enqueueMany(entries as any[]);
+  }
+
+  // Update source state
+  const now = new Date();
+  const windowAge = source.hourlyWindowStart
+    ? now.getTime() - new Date(source.hourlyWindowStart).getTime()
+    : Infinity;
+  const resetHourly = windowAge > 3_600_000;
+
+  await db.update(logIngestionSources)
+    .set({
+      lastPolledAt: now,
+      lastEventAt: now,
+      status: "active",
+      errorMessage: null,
+      pollCursor: newCursor ?? source.pollCursor,
+      eventsReceived: sql`COALESCE(events_received, 0) + ${entries.length}`,
+      eventsLastHour: resetHourly ? entries.length : sql`COALESCE(events_last_hour, 0) + ${entries.length}`,
+      hourlyWindowStart: resetHourly ? now : source.hourlyWindowStart,
+      updatedAt: now,
+    })
+    .where(eq(logIngestionSources.id, source.id));
+
+  log.info("Poll complete", { sourceId: source.id, name: source.name, ingested: entries.length });
+}
+
+async function runPollCycle(): Promise<void> {
+  try {
+    const now = new Date();
+
+    // Find cloud_api sources that are enabled and due for polling
+    // A source is due when: lastPolledAt IS NULL OR lastPolledAt + pollIntervalMinutes <= now
+    const dueSources = await db.select().from(logIngestionSources)
+      .where(and(
+        eq(logIngestionSources.sourceType, "cloud_api"),
+        eq(logIngestionSources.isEnabled, true),
+        or(
+          isNull(logIngestionSources.lastPolledAt),
+          sql`${logIngestionSources.lastPolledAt} + (${logIngestionSources.pollIntervalMinutes} * interval '1 minute') <= ${now}`,
+        ),
+      ))
+      .limit(50);
+
+    if (dueSources.length === 0) return;
+
+    log.debug("Polling cloud API sources", { count: dueSources.length });
+
+    // Poll all due sources concurrently (max 10 at a time)
+    const CONCURRENCY = 10;
+    for (let i = 0; i < dueSources.length; i += CONCURRENCY) {
+      const batch = dueSources.slice(i, i + CONCURRENCY);
+      await Promise.allSettled(batch.map(pollSource));
+    }
+  } catch (err: any) {
+    log.error("Poll cycle error", { error: err?.message });
+  }
+}
+
+let _pollTimer: NodeJS.Timeout | null = null;
+
+export function startCloudApiPoller(): void {
+  if (_pollTimer) return; // Already running
+  log.info("Cloud API poller started (60s interval)");
+  // Run immediately on start, then every 60 seconds
+  runPollCycle().catch(() => {});
+  _pollTimer = setInterval(() => {
+    runPollCycle().catch(() => {});
+  }, 60_000);
+}
+
+export function stopCloudApiPoller(): void {
+  if (_pollTimer) {
+    clearInterval(_pollTimer);
+    _pollTimer = null;
+    log.info("Cloud API poller stopped");
+  }
+}

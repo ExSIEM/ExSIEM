@@ -40,6 +40,9 @@ import os from "os";
 
 const router = Router();
 
+// Apply rate limiting to all SIEM API routes (webhook/ingest paths have their own higher limits below)
+router.use(apiLimiter);
+
 // ===== VALIDATION SCHEMAS (aligned with database enums) =====
 
 // Log source ingestion types map to DB enum: syslog_udp, syslog_tcp, syslog_tls,
@@ -54,6 +57,22 @@ const logSourceCreateSchema = z.object({
   listenPort: z.number().int().min(1).max(65535).optional(),
   parserType: z.enum(PARSER_TYPES).optional().default('auto'),
   isEnabled: z.boolean().optional().default(true),
+  apiEndpoint: z.string().url().max(2048).optional().nullable(),
+  pollIntervalMinutes: z.number().int().min(1).max(1440).optional().default(5),
+  pollCredentials: z.object({
+    authType: z.enum(["none", "bearer", "api_key", "basic", "custom"]).default("none"),
+    token: z.string().max(2048).optional(),
+    apiKeyHeader: z.string().max(256).optional(),
+    apiKeyValue: z.string().max(2048).optional(),
+    username: z.string().max(256).optional(),
+    password: z.string().max(2048).optional(),
+    customHeaders: z.record(z.string().max(2048)).optional(),
+    eventsPath: z.string().max(256).optional(),
+    timestampField: z.string().max(128).optional(),
+    messageField: z.string().max(128).optional(),
+    cursorField: z.string().max(128).optional(),
+    cursorParam: z.string().max(128).optional(),
+  }).optional().nullable(),
 });
 
 const logSourceUpdateSchema = logSourceCreateSchema.partial().extend({
@@ -228,8 +247,9 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
           eps = Math.round((s.eventsLastHour / windowSec) * 10) / 10;
         }
       }
+      const { pollCredentials: _pc, webhookToken: _wt, ...safeSource } = s;
       return {
-        ...s,
+        ...safeSource,
         errorCount: s.eventsDropped ?? 0,
         lastError: s.errorMessage ?? null,
         eventsPerSecond: eps,

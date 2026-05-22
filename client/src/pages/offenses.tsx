@@ -582,7 +582,7 @@ export default function OffensesPage() {
         description: "New offense has been created successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Failed to Create Offense",
         description: error?.message || 'Operation failed',
@@ -604,7 +604,7 @@ export default function OffensesPage() {
         description: "Offense has been updated successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Failed to Update Offense",
         description: error?.message || 'Operation failed',
@@ -674,7 +674,7 @@ export default function OffensesPage() {
         description: "Offense note has been updated successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Failed to Update Note",
         description: error?.message || 'Operation failed',
@@ -694,7 +694,7 @@ export default function OffensesPage() {
         description: "Offense note has been deleted successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Failed to Delete Note",
         description: error?.message || 'Operation failed',
@@ -715,7 +715,7 @@ export default function OffensesPage() {
         description: "File has been removed successfully",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Failed to Delete Attachment",
         description: error?.message || 'Operation failed',

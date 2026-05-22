@@ -206,7 +206,7 @@ export default function LogManagementPage() {
         description: "Log export has been downloaded",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Export Failed",
         description: error?.message || 'Operation failed',

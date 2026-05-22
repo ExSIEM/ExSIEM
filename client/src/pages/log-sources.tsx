@@ -50,6 +50,9 @@ interface LogSource {
   isEnabled?: boolean;
   status: string;
   lastEventAt?: string;
+  lastPolledAt?: string;
+  pollIntervalMinutes?: number;
+  apiEndpoint?: string;
   eventsReceived: number;
   eventsPerSecond?: number | null;
   errorCount: number;
@@ -164,7 +167,17 @@ export default function LogSources() {
   const [parsedSources, setParsedSources] = useState<ParsedLogSource[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState<{
+    name: string;
+    description: string;
+    sourceType: string;
+    parserType: string;
+    listenPort: number;
+    tenantId: string;
+    apiEndpoint: string;
+    pollIntervalMinutes?: number;
+    pollCredentials?: any;
+  }>({
     name: "",
     description: "",
     sourceType: "syslog_udp",
@@ -172,6 +185,8 @@ export default function LogSources() {
     listenPort: 5514,
     tenantId: "",
     apiEndpoint: "",
+    pollIntervalMinutes: 5,
+    pollCredentials: null,
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -396,6 +411,8 @@ export default function LogSources() {
       listenPort: 5514,
       tenantId: "",
       apiEndpoint: "",
+      pollIntervalMinutes: 5,
+      pollCredentials: null,
     });
   };
 
@@ -570,6 +587,18 @@ export default function LogSources() {
                                   <span className="text-red-500">Errors: {source.errorCount}</span>
                                 )}
                               </div>
+                              {source.sourceType === 'cloud_api' && source.apiEndpoint && (
+                                <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
+                                  <span>
+                                    {source.lastPolledAt && !isNaN(new Date(source.lastPolledAt).getTime())
+                                      ? `Last polled: ${new Date(source.lastPolledAt).toLocaleString()}`
+                                      : "Not yet polled"}
+                                  </span>
+                                  {source.pollIntervalMinutes && (
+                                    <span>· Every {source.pollIntervalMinutes}m</span>
+                                  )}
+                                </div>
+                              )}
                               {source.sourceType === 'webhook' && (
                                 <div className="flex items-center gap-2 mt-1">
                                   <code className="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded font-mono">
@@ -657,6 +686,8 @@ export default function LogSources() {
                                   listenPort: (source as any).listenPort || 5514,
                                   tenantId: source.tenantId || "",
                                   apiEndpoint: (source as any).apiEndpoint || "",
+                                  pollIntervalMinutes: (source as any).pollIntervalMinutes || 5,
+                                  pollCredentials: null, // never pre-fill credentials in UI
                                 });
                               }}
                               data-testid={`btn-edit-${source.id}`}
@@ -769,19 +800,131 @@ export default function LogSources() {
               </div>
             )}
             {formData.sourceType === 'cloud_api' && (
-              <div>
-                <Label htmlFor="apiEndpoint">API Endpoint URL <span className="text-muted-foreground text-xs">(optional — for pull-based sources)</span></Label>
-                <Input
-                  id="apiEndpoint"
-                  type="url"
-                  placeholder="https://api.example.com/v1/logs"
-                  value={formData.apiEndpoint || ""}
-                  onChange={(e) => setFormData({ ...formData, apiEndpoint: e.target.value })}
-                  data-testid="input-api-endpoint"
-                />
-                <p className="text-xs text-gray-500 mt-1">
-                  For push-based ingestion, leave blank — use the auto-generated ingest URL shown after creation.
-                </p>
+              <div className="space-y-3">
+                <div>
+                  <Label htmlFor="apiEndpoint">API Endpoint URL</Label>
+                  <Input
+                    id="apiEndpoint"
+                    type="url"
+                    placeholder="https://api.example.com/v1/logs"
+                    value={formData.apiEndpoint || ""}
+                    onChange={(e) => setFormData({ ...formData, apiEndpoint: e.target.value })}
+                    data-testid="input-api-endpoint"
+                  />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    For pull-based ingestion. Leave blank to use the push ingest URL instead.
+                  </p>
+                </div>
+                {formData.apiEndpoint && (
+                  <>
+                    <div>
+                      <Label htmlFor="pollInterval">Poll Interval (minutes)</Label>
+                      <Input
+                        id="pollInterval"
+                        type="number"
+                        min={1}
+                        max={1440}
+                        placeholder="5"
+                        value={(formData as any).pollIntervalMinutes || 5}
+                        onChange={(e) => setFormData({ ...formData, pollIntervalMinutes: parseInt(e.target.value) || 5 })}
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="authType">Authentication</Label>
+                      <Select
+                        value={(formData as any).pollCredentials?.authType || "none"}
+                        onValueChange={(v) => setFormData({
+                          ...formData,
+                          pollCredentials: { ...((formData as any).pollCredentials || {}), authType: v }
+                        } as any)}
+                      >
+                        <SelectTrigger id="authType">
+                          <SelectValue placeholder="No auth" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">No authentication</SelectItem>
+                          <SelectItem value="bearer">Bearer token</SelectItem>
+                          <SelectItem value="api_key">API key header</SelectItem>
+                          <SelectItem value="basic">Basic auth (username/password)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {(formData as any).pollCredentials?.authType === "bearer" && (
+                      <div>
+                        <Label>Bearer Token</Label>
+                        <Input
+                          type="password"
+                          placeholder="eyJhbGci..."
+                          value={(formData as any).pollCredentials?.token || ""}
+                          onChange={(e) => setFormData({
+                            ...formData,
+                            pollCredentials: { ...((formData as any).pollCredentials || {}), token: e.target.value }
+                          } as any)}
+                        />
+                      </div>
+                    )}
+                    {(formData as any).pollCredentials?.authType === "api_key" && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <Label>Header Name</Label>
+                          <Input
+                            placeholder="X-API-Key"
+                            value={(formData as any).pollCredentials?.apiKeyHeader || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), apiKeyHeader: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                        <div>
+                          <Label>API Key Value</Label>
+                          <Input
+                            type="password"
+                            placeholder="your-api-key"
+                            value={(formData as any).pollCredentials?.apiKeyValue || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), apiKeyValue: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {(formData as any).pollCredentials?.authType === "basic" && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <Label>Username</Label>
+                          <Input
+                            placeholder="admin"
+                            value={(formData as any).pollCredentials?.username || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), username: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                        <div>
+                          <Label>Password</Label>
+                          <Input
+                            type="password"
+                            placeholder="••••••••"
+                            value={(formData as any).pollCredentials?.password || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), password: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <div className="rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+                      <strong>Advanced parsing</strong> (optional): In the source&apos;s <em>parser config</em>, set
+                      <code className="mx-1 rounded bg-background px-1">eventsPath</code>,
+                      <code className="mx-1 rounded bg-background px-1">timestampField</code>, and
+                      <code className="mx-1 rounded bg-background px-1">messageField</code> to control how the JSON response is parsed.
+                    </div>
+                  </>
+                )}
               </div>
             )}
             {isSuperAdmin && tenants.length > 0 && (
