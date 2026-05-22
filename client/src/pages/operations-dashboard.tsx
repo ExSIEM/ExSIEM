@@ -318,18 +318,22 @@ export default function OperationsDashboard() {
               </CardHeader>
               <CardContent>
                 <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={trends?.trends || []}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="date" tick={{ fontSize: 12 }} />
-                      <YAxis tick={{ fontSize: 12 }} />
-                      <Tooltip />
-                      <Bar dataKey="critical" stackId="a" fill="#ef4444" name="Critical" />
-                      <Bar dataKey="high" stackId="a" fill="#f97316" name="High" />
-                      <Bar dataKey="medium" stackId="a" fill="#eab308" name="Medium" />
-                      <Bar dataKey="low" stackId="a" fill="#3b82f6" name="Low" />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  {(trends?.trends || []).length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-muted-foreground text-sm">No alert trend data available</div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={trends?.trends || []}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                        <YAxis tick={{ fontSize: 12 }} />
+                        <Tooltip />
+                        <Bar dataKey="critical" stackId="a" fill="#ef4444" name="Critical" />
+                        <Bar dataKey="high" stackId="a" fill="#f97316" name="High" />
+                        <Bar dataKey="medium" stackId="a" fill="#eab308" name="Medium" />
+                        <Bar dataKey="low" stackId="a" fill="#3b82f6" name="Low" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -341,24 +345,28 @@ export default function OperationsDashboard() {
               </CardHeader>
               <CardContent>
                 <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={severityPieData}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={60}
-                        outerRadius={80}
-                        paddingAngle={2}
-                        dataKey="value"
-                      >
-                        {severityPieData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip />
-                    </PieChart>
-                  </ResponsiveContainer>
+                  {severityPieData.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-muted-foreground text-sm">No alerts to display</div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={severityPieData}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={60}
+                          outerRadius={80}
+                          paddingAngle={2}
+                          dataKey="value"
+                        >
+                          {severityPieData.map((entry, index) => (
+                            <Cell key={`cell-${index}`} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  )}
                 </div>
                 <div className="flex flex-wrap justify-center gap-2 mt-2">
                   {severityPieData.map((entry) => (

@@ -520,6 +520,8 @@ export default function SocCommandCenter() {
               <CardContent>
                 {isInitialLoad ? (
                   <Skeleton className="h-48 w-full rounded-lg" />
+                ) : timelineData.length === 0 ? (
+                  <div className="h-48 flex items-center justify-center text-gray-500 text-sm">No offense data for the last 7 days</div>
                 ) : (
                   <ResponsiveContainer width="100%" height={200}>
                     <AreaChart data={timelineData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>

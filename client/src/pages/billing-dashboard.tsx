@@ -286,24 +286,28 @@ export default function BillingDashboard() {
                   <CardDescription>Monthly billing history</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ResponsiveContainer width="100%" height={300}>
-                    <AreaChart data={usageHistory}>
-                      <defs>
-                        <linearGradient id="costGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.4}/>
-                          <stop offset="95%" stopColor="#06b6d4" stopOpacity={0}/>
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                      <XAxis dataKey="month" stroke="#9ca3af" />
-                      <YAxis stroke="#9ca3af" tickFormatter={(v) => `$${v}`} />
-                      <Tooltip 
-                        contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
-                        formatter={(value: number) => [formatCurrency(value), "Cost"]}
-                      />
-                      <Area type="monotone" dataKey="cost" stroke="#06b6d4" fill="url(#costGradient)" strokeWidth={2} />
-                    </AreaChart>
-                  </ResponsiveContainer>
+                  {usageHistory.length === 0 ? (
+                    <div className="h-[300px] flex items-center justify-center text-muted-foreground text-sm">No billing history available</div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={300}>
+                      <AreaChart data={usageHistory}>
+                        <defs>
+                          <linearGradient id="costGradient" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.4}/>
+                            <stop offset="95%" stopColor="#06b6d4" stopOpacity={0}/>
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                        <XAxis dataKey="month" stroke="#9ca3af" />
+                        <YAxis stroke="#9ca3af" tickFormatter={(v) => `$${v}`} />
+                        <Tooltip
+                          contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                          formatter={(value: number) => [formatCurrency(value), "Cost"]}
+                        />
+                        <Area type="monotone" dataKey="cost" stroke="#06b6d4" fill="url(#costGradient)" strokeWidth={2} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  )}
                 </CardContent>
               </Card>
 
@@ -435,18 +439,22 @@ export default function BillingDashboard() {
                   <CardTitle className="text-gray-900 dark:text-white">Log Volume Trend</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <ResponsiveContainer width="100%" height={250}>
-                    <BarChart data={usageHistory}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                      <XAxis dataKey="month" stroke="#9ca3af" />
-                      <YAxis stroke="#9ca3af" tickFormatter={(v) => formatNumber(v)} />
-                      <Tooltip 
-                        contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
-                        formatter={(value: number) => [formatNumber(value), "Logs"]}
-                      />
-                      <Bar dataKey="logs" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  {usageHistory.length === 0 ? (
+                    <div className="h-[250px] flex items-center justify-center text-muted-foreground text-sm">No log volume data available</div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={250}>
+                      <BarChart data={usageHistory}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                        <XAxis dataKey="month" stroke="#9ca3af" />
+                        <YAxis stroke="#9ca3af" tickFormatter={(v) => formatNumber(v)} />
+                        <Tooltip
+                          contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                          formatter={(value: number) => [formatNumber(value), "Logs"]}
+                        />
+                        <Bar dataKey="logs" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
                 </CardContent>
               </Card>
 
@@ -455,17 +463,21 @@ export default function BillingDashboard() {
                   <CardTitle className="text-gray-900 dark:text-white">AI Query Usage</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <ResponsiveContainer width="100%" height={250}>
-                    <LineChart data={usageHistory}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                      <XAxis dataKey="month" stroke="#9ca3af" />
-                      <YAxis stroke="#9ca3af" />
-                      <Tooltip 
-                        contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
-                      />
-                      <Line type="monotone" dataKey="ai" stroke="#ec4899" strokeWidth={2} dot={{ fill: '#ec4899' }} />
-                    </LineChart>
-                  </ResponsiveContainer>
+                  {usageHistory.length === 0 ? (
+                    <div className="h-[250px] flex items-center justify-center text-muted-foreground text-sm">No AI query data available</div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={250}>
+                      <LineChart data={usageHistory}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                        <XAxis dataKey="month" stroke="#9ca3af" />
+                        <YAxis stroke="#9ca3af" />
+                        <Tooltip
+                          contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                        />
+                        <Line type="monotone" dataKey="ai" stroke="#ec4899" strokeWidth={2} dot={{ fill: '#ec4899' }} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  )}
                 </CardContent>
               </Card>
             </div>
@@ -550,22 +562,26 @@ export default function BillingDashboard() {
                 <CardTitle className="text-gray-900 dark:text-white">Tenant Cost Distribution</CardTitle>
               </CardHeader>
               <CardContent>
-                <ResponsiveContainer width="100%" height={300}>
-                  <BarChart data={tenantUsage} layout="vertical">
-                    <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                    <XAxis type="number" stroke="#9ca3af" tickFormatter={(v) => `$${v}`} />
-                    <YAxis dataKey="tenantName" type="category" stroke="#9ca3af" width={120} />
-                    <Tooltip 
-                      contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
-                      formatter={(value: number) => [formatCurrency(value), "Monthly Charge"]}
-                    />
-                    <Bar dataKey="estimatedCost" radius={[0, 4, 4, 0]}>
-                      {tenantUsage.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
+                {tenantUsage.length === 0 ? (
+                  <div className="h-[300px] flex items-center justify-center text-muted-foreground text-sm">No tenant cost data available</div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={300}>
+                    <BarChart data={tenantUsage} layout="vertical">
+                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                      <XAxis type="number" stroke="#9ca3af" tickFormatter={(v) => `$${v}`} />
+                      <YAxis dataKey="tenantName" type="category" stroke="#9ca3af" width={120} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: '8px' }}
+                        formatter={(value: number) => [formatCurrency(value), "Monthly Charge"]}
+                      />
+                      <Bar dataKey="estimatedCost" radius={[0, 4, 4, 0]}>
+                        {tenantUsage.map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
