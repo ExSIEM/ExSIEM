@@ -177,6 +177,12 @@ async function startServer(): Promise<void> {
   registerAIPoolRoutes(app);
   registerFleetRoutes(app);
 
+  // ── API 404 guard — must be registered after all /api/* routes ──────────────
+  // Prevents the SPA catch-all from returning index.html for undefined API paths.
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Not Found' });
+  });
+
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
     const rawMessage = err.message || "Internal Server Error";

@@ -324,6 +324,7 @@ export function registerCaseRoutes(app: any) {
       const created = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       res.status(201).json(created[0]);
     } catch (error: any) {
+      caseAutoLog.error("Failed to create case", { error: error?.message, code: error?.code });
       res.status(500).json({ error: "Failed to create case" });
     }
   });

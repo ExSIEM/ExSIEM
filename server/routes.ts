@@ -299,14 +299,14 @@ async function testAiModel(model: any) {
     if (model.modelType === "claude-sonnet-4.5" || model.name?.includes("claude")) {
       // Test Claude Sonnet 4.5 connectivity
       const testResult = await claudeService.testConnection();
-      
+
       return {
         success: testResult.success,
         message: testResult.message,
         responseTime: testResult.responseTime,
         modelInfo: testResult.modelInfo
       };
-    } else if (model.modelType === "custom_api" && model.endpoint) {
+    } else if ((model.modelType === "custom_api" || model.modelType === "openai" || model.modelType === "openai_compatible") && model.endpoint) {
       // SSRF guard: reject private/loopback addresses before making the request.
       // custom_api is not a local AI type, so no exemption here.
       if (!isAllowedFetchUrl(model.endpoint, model.modelType)) {
@@ -403,7 +403,7 @@ async function testAiModel(model: any) {
         // Use testEndpoint for the actual request
         model = { ...model, endpoint: testEndpoint };
       } else {
-        // OpenAI and compatible APIs format (including local servers)
+        // OpenAI and compatible APIs format (including local servers and custom endpoints)
         headers["Authorization"] = `Bearer ${model.apiKey || ""}`;
         requestBody = {
           model: modelName,
@@ -413,8 +413,15 @@ async function testAiModel(model: any) {
           max_tokens: 10,
           temperature: 0.1,
         };
+        // Normalize endpoint: if it's a base URL without a path component, append /chat/completions
+        let testEndpoint = model.endpoint.replace(/\/+$/, '');
+        if (!testEndpoint.endsWith('/chat/completions') && !testEndpoint.includes('/completions')) {
+          // Strip any trailing /v1 path and add the full completions path
+          testEndpoint = testEndpoint.replace(/\/v1$/, '') + '/v1/chat/completions';
+        }
+        model = { ...model, endpoint: testEndpoint };
       }
-      
+
       // Test custom API endpoint
       const response = await fetch(model.endpoint, {
         method: "POST",
@@ -1378,8 +1385,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ message: "Failed to fetch user" });
     }
   };
-  app.get('/api/auth/user', authLimiter, isAuthenticated, authUserHandler);
-  app.get('/api/auth/me', authLimiter, isAuthenticated, authUserHandler);
+  app.get('/api/auth/user', apiLimiter, isAuthenticated, authUserHandler);
+  app.get('/api/auth/me', apiLimiter, isAuthenticated, authUserHandler);
 
   // EULA acceptance endpoint
   app.post('/api/auth/accept-eula', authLimiter, isAuthenticated, async (req: any, res) => {
@@ -3345,7 +3352,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenantId = (req as any).tenantId;
       const models = await storage.getAiModels(tenantId);
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
-      res.json(models);
+      // Mask stored API keys — never expose them to the browser
+      res.json((models as any[]).map((m) => ({
+        ...m,
+        apiKey: m.apiKey ? "***hidden***" : null,
+      })));
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch AI models" });
     }
@@ -4564,6 +4575,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.error("Error calculating asset risk score:", { error: error?.message });
       res.status(500).json({ message: "Failed to calculate asset risk score" });
     }
+  });
+
+  // ── Compatibility aliases (audit tools and docs may reference these paths) ───
+  // Forward to canonical endpoints rather than falling through to the SPA catch-all.
+  app.get("/api/siem/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    res.redirect(307, `/api/offenses${req.originalUrl.includes('?') ? '?' + req.originalUrl.split('?')[1] : ''}`);
+  });
+  app.post("/api/logs/search", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    res.redirect(307, '/api/logs/ai-search');
+  });
+  app.post("/api/siem/logs/search", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    res.redirect(307, '/api/logs/ai-search');
+  });
+  app.post("/api/log-search", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    res.redirect(307, '/api/logs/ai-search');
   });
 
   // Offense management API endpoints
