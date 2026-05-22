@@ -133,6 +133,7 @@ export default function BackupDashboard() {
   const {
     data: backups,
     isLoading: backupsLoading,
+    isError: backupsError,
   } = useQuery<BackupMetadata[]>({
     queryKey: ["/api/backups"],
   });
@@ -154,6 +155,17 @@ export default function BackupDashboard() {
     : [];
 
   const isLoading = storageLoading || backupsLoading;
+
+  if (backupsError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+        <div className="text-center text-red-500">
+          <AlertTriangle className="h-8 w-8 mx-auto mb-4" />
+          <p>Failed to load backups.</p>
+        </div>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

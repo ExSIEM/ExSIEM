@@ -61,7 +61,7 @@ export default function ApiKeys() {
     }
   }, [user]);
 
-  const { data: apiKeys, isLoading } = useQuery<ApiKey[]>({
+  const { data: apiKeys, isLoading, isError: apiKeysError } = useQuery<ApiKey[]>({
     queryKey: ["/api/api-keys"],
   });
 
@@ -227,7 +227,12 @@ export default function ApiKeys() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            {isLoading ? (
+            {apiKeysError ? (
+              <div className="flex items-center justify-center py-12 text-red-500">
+                <AlertTriangle className="h-6 w-6 mr-2" />
+                Failed to load API keys.
+              </div>
+            ) : isLoading ? (
               <div className="flex items-center justify-center py-12">
                 <RefreshCw className="h-6 w-6 animate-spin text-cyan-500" />
               </div>

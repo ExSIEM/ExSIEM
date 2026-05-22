@@ -715,7 +715,7 @@ export default function BreachCalculator() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
 
-  const { data: assessments = [], isLoading } = useQuery<BreachAssessment[]>({
+  const { data: assessments = [], isLoading, isError: assessmentsError } = useQuery<BreachAssessment[]>({
     queryKey: ["/api/breach-assessments"],
     retry: false,
   });
@@ -839,7 +839,12 @@ export default function BreachCalculator() {
               </Button>
             </div>
 
-            {isLoading ? (
+            {assessmentsError ? (
+              <div className="flex items-center justify-center h-32 text-red-400">
+                <AlertTriangle className="w-5 h-5 mr-2" />
+                Failed to load assessments.
+              </div>
+            ) : isLoading ? (
               <div className="flex items-center justify-center h-32 text-gray-400">
                 <Loader2 className="w-5 h-5 animate-spin mr-2" />
                 Loading...

@@ -673,7 +673,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function FleetDashboard() {
-  const { data: overview, isLoading: overviewLoading } = useQuery<FleetOverview>({
+  const { data: overview, isLoading: overviewLoading, isError: overviewError } = useQuery<FleetOverview>({
     queryKey: ["/api/fleet/overview"],
     queryFn: () => apiJson<FleetOverview>("/api/fleet/overview"),
     refetchInterval: 60_000,
@@ -745,7 +745,12 @@ export default function FleetDashboard() {
               )}
             </h2>
 
-            {overviewLoading ? (
+            {overviewError ? (
+              <div className="flex items-center gap-2 py-8 text-red-400 text-sm">
+                <AlertTriangle className="w-5 h-5" />
+                Failed to load fleet overview.
+              </div>
+            ) : overviewLoading ? (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {[0, 1, 2].map((i) => (
                   <div key={i} className="rounded-xl border border-gray-700 bg-gray-800/50 p-5 animate-pulse">

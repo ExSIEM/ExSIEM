@@ -167,7 +167,7 @@ export default function ObservabilityPage() {
     onError: (e: any) => toast({ title: 'Error', description: e?.message || 'Operation failed', variant: 'destructive' }),
   });
 
-  const { data, isLoading, refetch, isFetching } = useQuery<ObservabilityData>({
+  const { data, isLoading, isError: dataError, refetch, isFetching } = useQuery<ObservabilityData>({
     queryKey: ["/api/enterprise/observability"],
     refetchInterval: 5000
   });
@@ -181,6 +181,17 @@ export default function ObservabilityPage() {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   };
+
+  if (dataError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <div className="text-center">
+          <XCircle className="h-8 w-8 text-red-500 mx-auto mb-2" />
+          <p className="text-gray-500 dark:text-gray-400">Failed to load observability data.</p>
+        </div>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

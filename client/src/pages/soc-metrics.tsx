@@ -788,7 +788,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
 export default function SOCMetrics() {
   const [activeTab, setActiveTab] = useState("leaderboard");
 
-  const { data: myStats, isLoading: meLoading } = useQuery<MyStats>({
+  const { data: myStats, isLoading: meLoading, isError: myStatsError } = useQuery<MyStats>({
     queryKey: ["/api/soc-metrics/me"],
     queryFn: () => apiJson("/api/soc-metrics/me"),
     retry: false,
@@ -858,7 +858,14 @@ export default function SOCMetrics() {
         </div>
 
         {/* My stats hero card */}
-        {meLoading ? (
+        {myStatsError ? (
+          <Card className="bg-gray-900 border-gray-700 mb-6">
+            <CardContent className="pt-6 flex items-center justify-center h-32">
+              <AlertTriangle className="w-6 h-6 text-red-400 mr-2" />
+              <span className="text-gray-400">Failed to load your stats.</span>
+            </CardContent>
+          </Card>
+        ) : meLoading ? (
           <Card className="bg-gray-900 border-gray-700 mb-6">
             <CardContent className="pt-6 flex items-center justify-center h-32">
               <Loader2 className="w-6 h-6 animate-spin text-yellow-400 mr-2" />

@@ -114,7 +114,7 @@ export default function AttackPathPage() {
     queryKey: ["/api/offenses"],
   });
 
-  const { data: attackPathsData = [], isLoading } = useQuery<AttackPath[]>({
+  const { data: attackPathsData = [], isLoading, isError: attackPathsError } = useQuery<AttackPath[]>({
     queryKey: ["/api/attack-paths", selectedOffense],
     queryFn: async () => {
       const url = selectedOffense && selectedOffense !== "all"
@@ -349,7 +349,12 @@ export default function AttackPathPage() {
                 </div>
               </CardHeader>
               <CardContent>
-                {isLoading ? (
+                {attackPathsError ? (
+                  <div className="flex items-center justify-center py-8 text-red-500">
+                    <AlertTriangle className="h-6 w-6 mr-2" />
+                    Failed to load attack paths.
+                  </div>
+                ) : isLoading ? (
                   <div className="flex items-center justify-center py-8">
                     <Loader2 className="h-6 w-6 animate-spin" />
                   </div>

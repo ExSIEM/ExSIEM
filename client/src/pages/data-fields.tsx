@@ -173,7 +173,7 @@ export default function DataFields() {
     sampleValues: ""
   });
 
-  const { data: fields = [], isLoading, refetch } = useQuery<DataField[]>({
+  const { data: fields = [], isLoading, isError: fieldsError, refetch } = useQuery<DataField[]>({
     queryKey: ["/api/siem/data-fields"]
   });
 
@@ -476,7 +476,12 @@ export default function DataFields() {
           </CardContent>
         </Card>
 
-        {isLoading ? (
+        {fieldsError ? (
+          <div className="flex items-center justify-center py-12 text-red-500">
+            <AlertTriangle className="h-8 w-8 mr-2" />
+            Failed to load data fields.
+          </div>
+        ) : isLoading ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="h-8 w-8 animate-spin text-blue-400" />
           </div>

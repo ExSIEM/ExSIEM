@@ -69,7 +69,7 @@ const defaultThreatValues: ThreatValueEstimate[] = [
 export default function RoiDashboardPage() {
   const [periodType, setPeriodType] = useState("monthly");
 
-  const { data: calculatedMetrics, isLoading: metricsLoading } = useQuery<CostMetric>({
+  const { data: calculatedMetrics, isLoading: metricsLoading, isError: metricsError } = useQuery<CostMetric>({
     queryKey: ["/api/calculated-roi-metrics", periodType],
     queryFn: async () => {
       const res = await fetch(`/api/calculated-roi-metrics?periodType=${periodType}`, { credentials: "include" });
@@ -152,6 +152,13 @@ export default function RoiDashboardPage() {
             </SelectContent>
           </Select>
         </div>
+
+        {metricsError && (
+          <div className="flex items-center gap-2 py-4 text-red-600 dark:text-red-400">
+            <AlertTriangle className="h-5 w-5" />
+            <span className="text-sm">Failed to load ROI metrics.</span>
+          </div>
+        )}
 
         {metricsLoading && (
           <div className="flex items-center justify-center py-8">

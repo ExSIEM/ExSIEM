@@ -332,7 +332,7 @@ export default function FederatedSearchPage() {
   const [pingingId, setPingingId] = useState<string | null>(null);
 
   // Fetch instances
-  const { data: instances = [] as FederatedInstance[], isLoading: loadingInstances } =
+  const { data: instances = [] as FederatedInstance[], isLoading: loadingInstances, isError: instancesError } =
     useQuery<FederatedInstance[]>({
       queryKey: ["/api/federated/instances"],
       refetchInterval: 30_000,
@@ -463,7 +463,11 @@ export default function FederatedSearchPage() {
           <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
             <Server className="h-4 w-4" /> Connected Instances
           </h2>
-          {loadingInstances ? (
+          {instancesError ? (
+            <div className="flex items-center gap-2 text-destructive text-sm">
+              <XCircle className="h-4 w-4" /> Failed to load instances.
+            </div>
+          ) : loadingInstances ? (
             <div className="flex items-center gap-2 text-muted-foreground text-sm">
               <Loader2 className="h-4 w-4 animate-spin" /> Loading instances...
             </div>

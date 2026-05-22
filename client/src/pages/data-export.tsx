@@ -240,7 +240,7 @@ function WebhooksTab() {
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [testingId, setTestingId]         = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery<{ webhooks: Webhook[] }>({
+  const { data, isLoading, isError: webhooksError } = useQuery<{ webhooks: Webhook[] }>({
     queryKey: ["/api/data-export/webhooks"],
   });
 
@@ -318,7 +318,12 @@ function WebhooksTab() {
 
       <Card className="bg-[#0d1829] border-slate-700">
         <CardContent className="p-0">
-          {isLoading ? (
+          {webhooksError ? (
+            <div className="flex items-center justify-center h-32 text-red-400">
+              <XCircle className="h-6 w-6 mr-2" />
+              Failed to load webhooks.
+            </div>
+          ) : isLoading ? (
             <div className="flex items-center justify-center h-32 text-slate-400">
               <Loader2 className="h-6 w-6 animate-spin mr-2" />
               Loading webhooks…

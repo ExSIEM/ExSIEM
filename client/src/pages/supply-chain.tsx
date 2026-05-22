@@ -228,7 +228,7 @@ export default function SupplyChainPage() {
 
   // ── Queries ──────────────────────────────────────────────────────────────────
 
-  const { data: risks = [], isLoading: risksLoading } = useQuery<SupplyChainRisk[]>({
+  const { data: risks = [], isLoading: risksLoading, isError: risksError } = useQuery<SupplyChainRisk[]>({
     queryKey: ["/api/supply-chain/risks", statusFilter, severityFilter, typeFilter],
     queryFn: () => {
       const params = new URLSearchParams();
@@ -621,7 +621,11 @@ export default function SupplyChainPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="p-0">
-                  {risksLoading ? (
+                  {risksError ? (
+                    <div className="flex items-center justify-center py-16 gap-2 text-red-500 dark:text-red-400">
+                      <XCircle className="h-5 w-5" /> Failed to load risks.
+                    </div>
+                  ) : risksLoading ? (
                     <div className="flex items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
                       <Loader2 className="h-5 w-5 animate-spin" /> Loading risks...
                     </div>

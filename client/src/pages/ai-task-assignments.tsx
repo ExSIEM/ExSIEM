@@ -316,7 +316,7 @@ export default function AiTaskAssignmentsPage() {
     queryKey: ["/api/siem/ai-models"],
   });
 
-  const { data: assignments = [], isLoading: loadingAssignments } = useQuery<TaskAssignment[]>({
+  const { data: assignments = [], isLoading: loadingAssignments, isError: assignmentsError } = useQuery<TaskAssignment[]>({
     queryKey: ["/api/siem/ai-task-assignments"],
   });
 
@@ -615,6 +615,13 @@ export default function AiTaskAssignmentsPage() {
             );
           })}
         </div>
+
+        {assignmentsError && (
+          <div className="flex items-center justify-center py-12 text-red-500">
+            <AlertTriangle className="h-8 w-8 mr-2" />
+            Failed to load task assignments.
+          </div>
+        )}
 
         {isLoading && (
           <div className="flex items-center justify-center py-12">

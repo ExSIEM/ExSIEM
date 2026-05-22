@@ -106,6 +106,7 @@ export default function SecurityDashboard() {
   const {
     data: summary,
     isLoading: summaryLoading,
+    isError: summaryError,
     refetch: refetchSummary,
   } = useQuery<DashboardSummary>({
     queryKey: ["/api/security/dashboard-summary"],
@@ -149,6 +150,17 @@ export default function SecurityDashboard() {
 
   const stats = summary?.last24Hours;
   const isLoading = summaryLoading || sessionsLoading;
+
+  if (summaryError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+        <div className="text-center">
+          <ShieldAlert className="h-8 w-8 text-red-500 mx-auto mb-2" />
+          <p className="text-gray-500 dark:text-gray-400">Failed to load security dashboard.</p>
+        </div>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

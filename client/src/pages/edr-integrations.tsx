@@ -55,7 +55,7 @@ export default function EdrIntegrations() {
   const [formPlatform, setFormPlatform] = useState<Platform>("crowdstrike");
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
 
-  const { data: collectors = [], isLoading } = useQuery<EdrCollector[]>({
+  const { data: collectors = [], isLoading, isError: collectorsError } = useQuery<EdrCollector[]>({
     queryKey: ["/api/edr-collectors"],
     queryFn: () => apiJson("/api/edr-collectors"),
     refetchInterval: 60_000,
@@ -197,6 +197,13 @@ export default function EdrIntegrations() {
               </Card>
             );
           })}
+        </div>
+      )}
+
+      {collectorsError && (
+        <div className="flex items-center justify-center py-12 text-red-400">
+          <XCircle className="h-6 w-6 mr-2" />
+          Failed to load integrations.
         </div>
       )}
 
