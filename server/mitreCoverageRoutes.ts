@@ -556,7 +556,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
         },
       });
     } catch (err: any) {
-      res.status(500).json({ message: err?.message ?? "Internal server error" });
+      res.status(500).json({ message: "Internal server error" });
     }
   });
 
@@ -601,7 +601,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
 
       res.json({ gaps });
     } catch (err: any) {
-      res.status(500).json({ message: err?.message ?? "Internal server error" });
+      res.status(500).json({ message: "Internal server error" });
     }
   });
 
@@ -642,7 +642,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.setHeader("Content-Disposition", `attachment; filename="mitre-coverage-${new Date().toISOString().split("T")[0]}.csv"`);
       res.send(csv);
     } catch (err: any) {
-      res.status(500).json({ message: err?.message ?? "Internal server error" });
+      res.status(500).json({ message: "Internal server error" });
     }
   });
 }

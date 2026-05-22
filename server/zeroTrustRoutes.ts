@@ -63,7 +63,7 @@ export function registerZeroTrustRoutes(app: Express): void {
       res.json(assessment);
     } catch (err: any) {
       log.error("POST /api/zero-trust/assess error:", { error: err?.message });
-      res.status(500).json({ message: "Assessment failed: " + err?.message });
+      res.status(500).json({ message: "Assessment failed" });
     }
   });
 

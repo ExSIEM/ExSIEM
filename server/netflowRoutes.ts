@@ -281,7 +281,8 @@ router.get("/collectors", async (req: Request, res: Response) => {
       lastSeen:     sql<string>`max(created_at)`,
     }).from(networkFlows)
       .groupBy(networkFlows.collectorIp)
-      .orderBy(desc(sql`max(created_at)`));
+      .orderBy(desc(sql`max(created_at)`))
+      .limit(1000);
 
     res.json(rows);
   } catch (err: any) {

@@ -829,7 +829,9 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                 return (
                   <p key={idx} className="text-xs text-gray-300 ml-2 mb-1"
                     dangerouslySetInnerHTML={{
-                      __html: line.replace(/^- /, "").replace(/\*\*([^*]+)\*\*/g, "<strong class='text-gray-200'>$1</strong>"),
+                      __html: line.replace(/^- /, "")
+                        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                        .replace(/\*\*([^*]+)\*\*/g, "<strong class='text-gray-200'>$1</strong>"),
                     }}
                   />
                 );
