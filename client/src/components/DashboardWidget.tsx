@@ -263,8 +263,8 @@ function TopSourcesWidget({ config }: { config: any }) {
           <YAxis dataKey="source" type="category" tick={{ fontSize: 10 }} width={80} />
           <Tooltip />
           <Bar dataKey="count" fill="#6366f1" radius={[0, 3, 3, 0]}>
-            {chartData.map((_, i) => (
-              <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+            {chartData.map((entry, i) => (
+              <Cell key={entry.source} fill={CHART_COLORS[i % CHART_COLORS.length]} />
             ))}
           </Bar>
         </RechartsBarChart>
@@ -319,8 +319,8 @@ function CategoryDonutWidget() {
             label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
             labelLine={false}
           >
-            {chartData.map((_, i) => (
-              <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+            {chartData.map((entry, i) => (
+              <Cell key={entry.name} fill={CHART_COLORS[i % CHART_COLORS.length]} />
             ))}
           </Pie>
           <Tooltip />

@@ -374,7 +374,7 @@ export default function ExQLExplorer() {
               const Icon = meta?.icon ?? Filter;
               return (
                 <button
-                  key={i}
+                  key={ex.query}
                   onClick={() => loadQuery(ex.query)}
                   className="text-left p-2.5 rounded border border-slate-700/50 hover:border-cyan-500/30
                              hover:bg-cyan-500/5 transition-all group"

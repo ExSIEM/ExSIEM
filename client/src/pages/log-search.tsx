@@ -1001,8 +1001,8 @@ export default function LogSearchPage() {
                   <div>
                     <label className="text-sm font-medium mb-2 block">Indicators of Compromise</label>
                     <div className="flex flex-wrap gap-2">
-                      {selectedLog.iocs.map((ioc, index) => (
-                        <Badge key={index} variant="destructive" className="text-xs">
+                      {selectedLog.iocs.map((ioc: string) => (
+                        <Badge key={ioc} variant="destructive" className="text-xs">
                           {ioc}
                         </Badge>
                       ))}
