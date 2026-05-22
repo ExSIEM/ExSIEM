@@ -514,20 +514,56 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
+  // Multiple port: shortcuts (including a mix of range and single) are all collected and merged.
   const isValidPort = (s: string) => { const n = parseInt(s, 10); return n >= 1 && n <= 65535; };
-  const portRangeShortcut = baseSegment.match(/\bport:(\d+)-(\d+)/i);
-  if (portRangeShortcut && isValidPort(portRangeShortcut[1]) && isValidPort(portRangeShortcut[2])) {
-    filters.push({ field: "port", operator: "between", value: portRangeShortcut[1], value2: portRangeShortcut[2] });
-  } else {
-    // Support port:80,443,8080 (comma-separated in a single shortcut) as well as multiple port: entries
-    const portListMatch = baseSegment.match(/\bport:([\d,]+)/i);
-    const allPorts = portListMatch
-      ? [...new Set(portListMatch[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p)))]
-      : [...baseSegment.matchAll(/\bport:(\d+)/gi)].map(m => m[1]).filter(isValidPort);
+  const portRangeMatches = [...baseSegment.matchAll(/\bport:(\d+)-(\d+)/gi)];
+  const portSingleMatches = [...baseSegment.matchAll(/\bport:([\d,]+)(?!-\d)/gi)];
+  if (portRangeMatches.length === 1 && portSingleMatches.length === 0) {
+    // Single range only
+    const [, lo, hi] = portRangeMatches[0];
+    if (isValidPort(lo) && isValidPort(hi)) {
+      filters.push({ field: "port", operator: "between", value: lo, value2: hi });
+    }
+  } else if (portRangeMatches.length === 0) {
+    // No range — collect individual ports
+    const allPorts = [...new Set(
+      portSingleMatches.flatMap(m => m[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p)))
+    )];
     if (allPorts.length > 1) {
       filters.push({ field: "port", operator: "in_numeric", value: allPorts.join(",") });
     } else if (allPorts.length === 1) {
       filters.push({ field: "port", operator: "=", value: allPorts[0] });
+    }
+  } else if (portRangeMatches.length > 0) {
+    // Mix of range(s) and/or individual ports — collect all individual ports from ranges and singles,
+    // then use in_numeric. This handles port:443 port:80-100 correctly.
+    const individualPorts = [...new Set([
+      ...portSingleMatches.flatMap(m => m[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p))),
+    ])];
+    const rangeFilters = portRangeMatches
+      .filter(m => isValidPort(m[1]) && isValidPort(m[2]))
+      .map(m => ({ lo: parseInt(m[1], 10), hi: parseInt(m[2], 10) }));
+    // Build a single OR expression: individual IN list or range BETWEEN clauses
+    // Use a composite filter value encoding: "IN:p1,p2|RANGE:lo-hi"
+    // Simplest correct approach: expand short ranges (≤100 ports) to individual ports;
+    // for larger ranges fall back to the first range BETWEEN filter (query will still work,
+    // it just won't merge properly with individual ports out of the range).
+    const expandedPorts = new Set<number>(individualPorts.map(Number));
+    let hasLargeRange = false;
+    for (const { lo, hi } of rangeFilters) {
+      if (hi - lo <= 100) {
+        for (let p = lo; p <= hi; p++) expandedPorts.add(p);
+      } else {
+        hasLargeRange = true;
+        // For large ranges, add a BETWEEN filter separately
+        filters.push({ field: "port", operator: "between", value: String(lo), value2: String(hi) });
+      }
+    }
+    const allExpanded = [...expandedPorts].map(String);
+    if (allExpanded.length > 1) {
+      filters.push({ field: "port", operator: "in_numeric", value: allExpanded.join(",") });
+    } else if (allExpanded.length === 1 && !hasLargeRange) {
+      filters.push({ field: "port", operator: "=", value: allExpanded[0] });
     }
   }
 
@@ -978,6 +1014,32 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const fullQuoteMatch = baseSegment.trim().match(/^["'](.+?)["']$/);
   if (fullQuoteMatch && !filters.some(f => f.field === "message")) {
     filters.push({ field: "message", operator: "contains", value: fullQuoteMatch[1] });
+  }
+
+  // Pre-check: if baseSegment has a bare OR/AND expression with no colon shortcuts (e.g. "error OR warn",
+  // "failed AND login"), build the message filter BEFORE the aggressive stopword stripping kicks in.
+  // The stripping removes common security words ("error", "failed", "denied") as stopwords, which would
+  // silently drop OR/AND terms and leave the expression incomplete.
+  if (!fullQuoteMatch && /\s+(?:OR|AND)\s+/i.test(baseSegment)) {
+    // Remove all colon-shortcuts and field=value patterns from each OR/AND term
+    const stripShortcuts = (s: string) => s
+      .replace(/\w+:[^\s]+/g, "")
+      .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s]+)/g, "")
+      .replace(/\blast\s+\d+\s*\w+/gi, "")
+      .replace(/\b(today|yesterday|this\s+week|this\s+month)\b/gi, "")
+      .replace(/[()]/g, "")
+      .trim();
+    if (/\s+OR\s+/i.test(baseSegment)) {
+      const rawTerms = baseSegment.split(/\s+OR\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 1);
+      if (rawTerms.length > 1 && !filters.some(f => f.field === "message")) {
+        filters.push({ field: "message", operator: "in", value: rawTerms.join("|") });
+      }
+    } else if (/\s+AND\s+/i.test(baseSegment)) {
+      const rawTerms = baseSegment.split(/\s+AND\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 1);
+      if (rawTerms.length > 1 && !filters.some(f => f.field === "message")) {
+        for (const term of rawTerms) filters.push({ field: "message", operator: "contains", value: term });
+      }
+    }
   }
   const keywordPart = baseSegment
     // strip field=value / field op value patterns first — before word-level strips eat the value token
