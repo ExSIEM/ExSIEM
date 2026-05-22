@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -123,6 +123,9 @@ const SAMPLE_LOGS: Record<string, string> = {
 function PatternTester({ pattern, category }: { pattern: string; category: string }) {
   const [input, setInput] = useState(SAMPLE_LOGS[category] ?? "");
   const [tested, setTested] = useState(false);
+
+  // Reset result when pattern changes so stale results don't mislead
+  useEffect(() => { setTested(false); }, [pattern]);
 
   let regex: RegExp | null = null;
   try { regex = new RegExp(pattern, "i"); } catch { /* invalid */ }

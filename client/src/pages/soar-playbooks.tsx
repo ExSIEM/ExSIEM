@@ -1361,6 +1361,7 @@ export default function SoarPlaybooksPage() {
                             size="sm"
                             onClick={() => executeMutation.mutate(playbook.id)}
                             disabled={!playbook.isEnabled || executeMutation.isPending}
+                            title={!playbook.isEnabled ? "Enable the playbook to run it" : "Run playbook now"}
                           >
                             <Play className="h-4 w-4 mr-1" />
                             Run
@@ -1396,7 +1397,11 @@ export default function SoarPlaybooksPage() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => deleteMutation.mutate(playbook.id)}
+                            onClick={() => {
+                              if (confirm(`Delete playbook "${playbook.name}"? This cannot be undone.`)) {
+                                deleteMutation.mutate(playbook.id);
+                              }
+                            }}
                           >
                             <Trash2 className="h-4 w-4 text-red-600" />
                           </Button>

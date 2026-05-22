@@ -379,7 +379,10 @@ export default function LogManagementPage() {
 
                 <div>
                   <label className="block text-sm font-medium mb-1">Time Range</label>
-                  <Select value={query.timeRange} onValueChange={(value) => setQuery(prev => ({ ...prev, timeRange: value }))}>
+                  <Select value={query.timeRange} onValueChange={(value) => {
+                    setQuery(prev => ({ ...prev, timeRange: value }));
+                    if (value !== 'custom') setCustomDateRange({ start: '', end: '' });
+                  }}>
                     <SelectTrigger data-testid="select-time-range">
                       <SelectValue placeholder="Select range" />
                     </SelectTrigger>
@@ -658,7 +661,7 @@ export default function LogManagementPage() {
         </Tabs>
 
         {/* Pagination */}
-        {logs.length === query.limit && (
+        {(query.offset > 0 || logs.length === query.limit) && (
           <div className="flex justify-center mt-6">
             <div className="flex items-center space-x-2">
               <Button
@@ -670,10 +673,12 @@ export default function LogManagementPage() {
                 Previous
               </Button>
               <span className="text-sm text-gray-500">
-                Showing {query.offset + 1} - {query.offset + logs.length}
+                {query.offset + 1} – {query.offset + logs.length}
+                {logs.length < query.limit ? " (last page)" : ""}
               </span>
               <Button
                 variant="outline"
+                disabled={logs.length < query.limit}
                 onClick={() => setQuery(prev => ({ ...prev, offset: prev.offset + prev.limit }))}
                 data-testid="button-next-page"
               >
