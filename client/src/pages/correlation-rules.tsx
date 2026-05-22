@@ -197,7 +197,7 @@ export default function CorrelationRules() {
     }
   }, [initialMitre]);
 
-  const { data: rules = [], isLoading } = useQuery<any, Error, CorrelationRule[]>({
+  const { data: rules = [], isLoading, isError: rulesError } = useQuery<any, Error, CorrelationRule[]>({
     queryKey: ['/api/siem/correlation-rules'],
     select: (data: any) => Array.isArray(data) ? data : (data?.rules ?? []),
   });
@@ -462,6 +462,10 @@ export default function CorrelationRules() {
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                </div>
+              ) : rulesError ? (
+                <div className="text-center py-12 text-red-500">
+                  <p>Failed to load correlation rules. Please refresh the page.</p>
                 </div>
               ) : filteredRules.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">

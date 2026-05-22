@@ -1384,20 +1384,20 @@ export function startUebaEngine(): void {
     anomalyThreshold: `z=${CONFIG.ANOMALY_ZSCORE_THRESHOLD}`,
   });
 
-  async function cycle() {
+  function cycle() {
     cycleCount++;
     const start = Date.now();
-    const result = await runAnalysisCycle();
-    const duration = Date.now() - start;
-
-    if (result.anomaliesFound > 0 || cycleCount % 12 === 0) {
-      log.info(`BLADE cycle #${cycleCount}`, {
-        anomalies: result.anomaliesFound,
-        detectors: result.detectorsRun,
-        profiles: profileCache.size,
-        durationMs: duration,
-      });
-    }
+    runAnalysisCycle().then(result => {
+      const duration = Date.now() - start;
+      if (result.anomaliesFound > 0 || cycleCount % 12 === 0) {
+        log.info(`BLADE cycle #${cycleCount}`, {
+          anomalies: result.anomaliesFound,
+          detectors: result.detectorsRun,
+          profiles: profileCache.size,
+          durationMs: duration,
+        });
+      }
+    }).catch(e => log.error("UEBA cycle error", { error: (e as any)?.message }));
   }
 
   // First run after 30 seconds (let other engines start first)

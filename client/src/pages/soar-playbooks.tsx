@@ -809,11 +809,10 @@ export default function SoarPlaybooksPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: playbooksData = [] } = useQuery<Playbook[]>({
+  const { data: playbooksData = [], isLoading, isError: playbooksError } = useQuery<Playbook[]>({
     queryKey: ["/api/soar/playbooks"],
   });
   const playbooks = Array.isArray(playbooksData) ? playbooksData : [];
-  const isLoading = false;
 
   const { data: executionsData = [] } = useQuery<Execution[]>({
     queryKey: ["/api/soar/executions"],
@@ -1298,6 +1297,12 @@ export default function SoarPlaybooksPage() {
               <div className="flex items-center justify-center p-12">
                 <Loader2 className="h-8 w-8 animate-spin" />
               </div>
+            ) : playbooksError ? (
+              <Card>
+                <CardContent className="p-12 text-center text-red-500">
+                  <p>Failed to load playbooks. Please refresh the page.</p>
+                </CardContent>
+              </Card>
             ) : playbooks.length === 0 ? (
               <Card>
                 <CardContent className="p-12 text-center">

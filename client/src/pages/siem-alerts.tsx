@@ -168,7 +168,7 @@ export default function SIEMAlerts() {
   if (severityFilter !== "all") alertQueryParams.set("severity", severityFilter);
   if (statusFilter !== "all") alertQueryParams.set("status", statusFilter);
 
-  const { data: alerts = [], isLoading } = useQuery<Alert[]>({
+  const { data: alerts = [], isLoading, isError: alertsError } = useQuery<Alert[]>({
     queryKey: ['/api/siem/alerts', severityFilter, statusFilter],
     queryFn: () => fetch(`/api/siem/alerts?${alertQueryParams}`, { credentials: "include" }).then(r => r.json()),
     refetchInterval: 30_000,
@@ -397,6 +397,10 @@ export default function SIEMAlerts() {
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                </div>
+              ) : alertsError ? (
+                <div className="text-center py-12 text-red-500">
+                  <p>Failed to load alerts. Please refresh the page.</p>
                 </div>
               ) : filteredAlerts.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">

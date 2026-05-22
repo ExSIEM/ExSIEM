@@ -505,7 +505,7 @@ export default function AttackChains() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: chains = [], isLoading, refetch } = useQuery<any, Error, AttackChain[]>({
+  const { data: chains = [], isLoading, isError: chainsError, refetch } = useQuery<any, Error, AttackChain[]>({
     queryKey: ["/api/attack-chains"],
     queryFn: () => apiJson("/api/attack-chains"),
     select: (data: any) => Array.isArray(data) ? data : (data?.chains ?? []),
@@ -630,6 +630,10 @@ export default function AttackChains() {
           {isLoading ? (
             <div className="flex items-center justify-center py-20">
               <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+            </div>
+          ) : chainsError ? (
+            <div className="flex items-center justify-center py-20 text-red-500">
+              <p>Failed to load attack chains. Please refresh the page.</p>
             </div>
           ) : (
             <>

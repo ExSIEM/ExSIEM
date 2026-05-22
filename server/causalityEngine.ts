@@ -551,8 +551,8 @@ export function startCausalityEngine(): void {
     minEvents: CONFIG.MIN_EVENTS_FOR_CHAIN,
   });
 
-  async function cycle() {
-    await runCausalityAnalysis();
+  function cycle() {
+    runCausalityAnalysis().catch(e => log.error("Causality cycle error", { error: (e as any)?.message }));
   }
 
   // First run after 2 minutes
