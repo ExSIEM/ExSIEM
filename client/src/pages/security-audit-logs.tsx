@@ -98,7 +98,7 @@ export default function SecurityAuditLogs() {
   const [eventsPage, setEventsPage] = useState(1);
   const [loginsPage, setLoginsPage] = useState(1);
 
-  const { data: auditEvents, isLoading: eventsLoading, refetch: refetchEvents, isFetching: eventsFetching } = useQuery<SecurityAuditEvent[]>({
+  const { data: auditEvents, isLoading: eventsLoading, isError: eventsError, refetch: refetchEvents, isFetching: eventsFetching } = useQuery<SecurityAuditEvent[]>({
     queryKey: ["/api/security/audit-events"],
     refetchInterval: 60000,
   });
@@ -157,6 +157,14 @@ export default function SecurityAuditLogs() {
   const highCount = (auditEvents || []).filter((e) => e.severity === "high").length;
   const failedLogins = (loginEvents || []).filter((e) => !e.success).length;
   const suspiciousLogins = (loginEvents || []).filter((e) => e.suspicious).length;
+
+  if (eventsError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+        <p className="text-red-500 text-lg">Failed to load security audit logs. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (eventsLoading && loginsLoading) {
     return (

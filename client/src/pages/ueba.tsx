@@ -253,7 +253,7 @@ function EntityTimelineTab() {
   const [entityId, setEntityId] = useState("");
   const [days, setDays] = useState(30);
 
-  const { data, isLoading, isFetching } = useQuery<EntityTimelineData>({
+  const { data, isLoading, isFetching, isError: timelineError } = useQuery<EntityTimelineData>({
     queryKey: ["/api/ueba/entity-timeline", entityId, days],
     queryFn: async () => {
       const res = await fetch(
@@ -338,6 +338,15 @@ function EntityTimelineTab() {
           <CardContent className="p-12 text-center">
             <Loader2 className="h-8 w-8 animate-spin mx-auto mb-4 text-cyan-600" />
             <p className="text-muted-foreground">Loading timeline for {entityId}...</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Error */}
+      {entityId && timelineError && !isLoading && (
+        <Card>
+          <CardContent className="p-12 text-center text-red-500">
+            <p>Failed to load entity timeline. Please try again.</p>
           </CardContent>
         </Card>
       )}
