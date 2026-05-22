@@ -99,7 +99,9 @@ class BatchLogWriter {
     if (this.running) return;
     this.running = true;
     for (const [priority, lane] of Object.entries(this.lanes) as [LogPriority, PriorityLane][]) {
-      lane.timer = setInterval(() => this.flush(priority), lane.flushIntervalMs);
+      lane.timer = setInterval(() => {
+        this.flush(priority).catch(err => writerLog.error(`[BatchWriter] setInterval flush error (${priority}):`, { error: (err as any)?.message }));
+      }, lane.flushIntervalMs);
       if (lane.timer.unref) lane.timer.unref();
     }
     writerLog.info("[BatchWriter] Started — flush intervals: critical=10ms high=25ms medium=50ms low=100ms");
@@ -146,7 +148,7 @@ class BatchLogWriter {
 
     // Eager flush when buffer hits half capacity to avoid tail-latency spikes
     if (lane.buffer.length >= lane.maxSize * 0.5) {
-      setImmediate(() => this.flush(priority));
+      setImmediate(() => this.flush(priority).catch(err => writerLog.error(`[BatchWriter] eager flush error (${priority}):`, { error: (err as any)?.message })));
     }
 
     return true;
@@ -313,7 +315,11 @@ class BatchLogWriter {
 
       // Post-write: feed high-value logs to AI analysis pipeline (async, non-blocking)
       if (this.onFlushCallback) {
-        setImmediate(() => this.onFlushCallback!(batch, priority));
+        setImmediate(() => {
+          Promise.resolve(this.onFlushCallback!(batch, priority)).catch(err =>
+            writerLog.error(`[BatchWriter] onFlushCallback error (${priority}):`, { error: (err as any)?.message })
+          );
+        });
       }
     } catch (err: any) {
       writerLog.error(`[BatchWriter] Flush error (${priority}):`, { error: err instanceof Error ? err.message : String(err) });

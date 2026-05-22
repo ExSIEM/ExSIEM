@@ -1124,11 +1124,11 @@ export default function IOCManagement() {
                   <div><span className="font-medium">Owner:</span> {viewingRefSet.owner}</div>
                   <div><span className="font-medium">Updated:</span> {viewingRefSet.updatedAt.toLocaleDateString()}</div>
                 </div>
-                {viewingRefSet.tags.length > 0 && (
+                {(viewingRefSet.tags ?? []).length > 0 && (
                   <div>
                     <p className="text-sm font-medium mb-2">Tags</p>
                     <div className="flex flex-wrap gap-1">
-                      {viewingRefSet.tags.map((tag) => (
+                      {(viewingRefSet.tags ?? []).map((tag) => (
                         <Badge key={tag} variant="secondary" className="text-xs">{tag}</Badge>
                       ))}
                     </div>

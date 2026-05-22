@@ -679,7 +679,7 @@ export default function CorrelationRules() {
                           ruleLogic: {
                             ...formData.ruleLogic,
                             conditions: [
-                              ...formData.ruleLogic.conditions,
+                              ...(formData.ruleLogic?.conditions ?? []),
                               { field: "message", operator: "contains", value: "" }
                             ]
                           }
@@ -690,12 +690,12 @@ export default function CorrelationRules() {
                         Add Condition
                       </Button>
                     </div>
-                    {formData.ruleLogic.conditions.map((cond: any, idx: number) => (
+                    {(formData.ruleLogic?.conditions ?? []).map((cond: any, idx: number) => (
                       <div key={idx} className="flex items-center gap-2" data-testid={`condition-row-${idx}`}>
                         <Select
                           value={cond.field ?? "message"}
                           onValueChange={(v) => {
-                            const updated = formData.ruleLogic.conditions.map((c: any, i: number) =>
+                            const updated = (formData.ruleLogic?.conditions ?? []).map((c: any, i: number) =>
                               i === idx ? { ...c, field: v } : c
                             );
                             setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
@@ -720,7 +720,7 @@ export default function CorrelationRules() {
                         <Select
                           value={cond.operator ?? "contains"}
                           onValueChange={(v) => {
-                            const updated = formData.ruleLogic.conditions.map((c: any, i: number) =>
+                            const updated = (formData.ruleLogic?.conditions ?? []).map((c: any, i: number) =>
                               i === idx ? { ...c, operator: v } : c
                             );
                             setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
@@ -741,7 +741,7 @@ export default function CorrelationRules() {
                           placeholder={cond.operator === "regex" ? "(?i)failed\\s+login" : "value to match"}
                           value={cond.value ?? ""}
                           onChange={(e) => {
-                            const updated = formData.ruleLogic.conditions.map((c: any, i: number) =>
+                            const updated = (formData.ruleLogic?.conditions ?? []).map((c: any, i: number) =>
                               i === idx ? { ...c, value: e.target.value } : c
                             );
                             setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
@@ -753,9 +753,9 @@ export default function CorrelationRules() {
                           size="sm"
                           variant="ghost"
                           className="text-red-400 hover:text-red-600 shrink-0"
-                          disabled={formData.ruleLogic.conditions.length <= 1}
+                          disabled={(formData.ruleLogic?.conditions ?? []).length <= 1}
                           onClick={() => {
-                            const updated = formData.ruleLogic.conditions.filter((_: any, i: number) => i !== idx);
+                            const updated = (formData.ruleLogic?.conditions ?? []).filter((_: any, i: number) => i !== idx);
                             setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
                           }}
                           data-testid={`btn-remove-condition-${idx}`}

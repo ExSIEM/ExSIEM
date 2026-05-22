@@ -1258,9 +1258,9 @@ async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
   const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
     .where(eq(detectionRules.tenantId, tenantId)).limit(1);
   if (existing.length > 0) return; // Already seeded
-  for (const rule of DEFAULT_DETECTION_RULES) {
-    await db.insert(detectionRules).values({ ...rule, tenantId, isEnabled: true }).onConflictDoNothing();
-  }
+  await db.insert(detectionRules)
+    .values(DEFAULT_DETECTION_RULES.map(rule => ({ ...rule, tenantId, isEnabled: true })))
+    .onConflictDoNothing();
 }
 
 async function seedAllTenantsDetectionRules(): Promise<void> {

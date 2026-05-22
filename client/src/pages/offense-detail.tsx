@@ -747,7 +747,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
   }
 
   // Narrative exists — render it
-  const lines = narrativeNote.content.split("\n");
+  const lines = (narrativeNote.content ?? "").split("\n");
 
   return (
     <Card className="bg-gray-900 border-purple-700/50 shadow-lg shadow-purple-900/20">
@@ -1515,9 +1515,9 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
             </div>
 
             {/* Matching techniques */}
-            {m.matchingTechniques.length > 0 && (
+            {(m.matchingTechniques ?? []).length > 0 && (
               <div className="flex flex-wrap gap-1">
-                {m.matchingTechniques.slice(0, 8).map((tid) => (
+                {(m.matchingTechniques ?? []).slice(0, 8).map((tid) => (
                   <a
                     key={tid}
                     href={`https://attack.mitre.org/techniques/${tid.replace(".", "/")}`}
