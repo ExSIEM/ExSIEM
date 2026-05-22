@@ -299,11 +299,11 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
       lastSync: new Date().toISOString()
     };
   } catch (error: any) {
+    routeLog.error("MISP sync failed", { error: error instanceof Error ? error.message : String(error) });
     return {
       success: false,
-      message: `Failed to sync from MISP: ${error instanceof Error ? error.message : String(error)}`,
+      message: "Failed to sync from MISP",
       syncedCount: 0,
-      error: error instanceof Error ? error.message : String(error)
     };
   }
 }
@@ -1507,7 +1507,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (isActive  !== undefined) updateData.isActive  = isActive;
 
       // Prevent self-demotion
-      if (id === req.user?.claims?.sub || req.user?.id && updateData.role && updateData.role !== 'admin') {
+      const callerId = req.user?.claims?.sub ?? req.user?.id;
+      if ((id === callerId) && updateData.role && updateData.role !== 'admin') {
         return res.status(400).json({ message: "Cannot change your own admin role" });
       }
 
@@ -1570,12 +1571,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const isLockdownMode = systemSec?.isLocked && systemSec?.allowSelfDeletion;
       
       // Prevent self-deletion unless in lockdown mode with self-deletion enabled
-      if (id === req.user?.claims?.sub || req.user?.id && !isLockdownMode) {
+      const selfId = req.user?.claims?.sub ?? req.user?.id;
+      if ((id === selfId) && !isLockdownMode) {
         return res.status(400).json({ message: "Cannot delete your own account" });
       }
-      
+
       // If self-deletion in lockdown mode, require confirmation
-      if (id === req.user?.claims?.sub || req.user?.id && isLockdownMode) {
+      if ((id === selfId) && isLockdownMode) {
         const confirmLockdown = req.headers['x-confirm-lockdown-deletion'];
         if (confirmLockdown !== 'true') {
           return res.status(400).json({ 
@@ -2248,11 +2250,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get system metrics with detailed performance information
+  // Get system metrics with detailed performance information — superadmin only (leaks infra details)
   app.get("/api/performance/system", isAuthenticated, apiLimiter, async (req: any, res) => {
     const callerRole = req.user?.claims?.role ?? req.user?.role;
-    if (!["admin", "superadmin"].includes(callerRole)) {
-      return res.status(403).json({ message: "Admin access required" });
+    if (!["superadmin"].includes(callerRole)) {
+      return res.status(403).json({ message: "Superadmin access required" });
     }
     try {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
@@ -8838,6 +8840,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const userId = req.user?.claims?.sub || req.user?.id;
       const execution = await (storage as any).executePlaybook(req.params.id, userId, req.body.triggerEvent);
       res.json(execution);
@@ -8849,6 +8854,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.get("/api/playbooks/:id/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const executions = await (storage as any).getPlaybookExecutions(req.params.id);
       res.json(executions);
     } catch (error: any) {
@@ -8981,7 +8989,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/retention-policies/default", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/retention-policies/default", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     const callerRole = (req as any).user?.claims?.role ?? (req as any).user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ message: "Admin access required" });
@@ -10089,6 +10097,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const days = Math.max(1, Math.min(parseInt(req.query.days as string) || 30, 365));
       const since = new Date(Date.now() - days * 86400000);
 
+      // Escape LIKE special characters so entityId is treated literally
+      const escapedEntityId = entityId.replace(/[\\%_]/g, '\\$&');
       // Get alerts for this entity from security_logs
       const logs = await db.select({
         timestamp: securityLogs.timestamp,
@@ -10099,7 +10109,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }).from(securityLogs)
         .where(and(
           eq(securityLogs.tenantId, tenantId),
-          sql`(${securityLogs.sourceIp} = ${entityId} OR ${securityLogs.message} ILIKE ${'%' + entityId + '%'})`,
+          sql`(${securityLogs.sourceIp} = ${entityId} OR ${securityLogs.message} ILIKE ${'%' + escapedEntityId + '%'} ESCAPE '\\')`,
           sql`${securityLogs.timestamp} >= ${since}`,
         ))
         .orderBy(desc(securityLogs.timestamp))

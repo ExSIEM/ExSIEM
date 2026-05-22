@@ -84,7 +84,13 @@ class WebSocketManager {
       ws.isAlive = true;
       ws.authenticated = false;
 
-      await this.authenticateFromSession(ws, req);
+      try {
+        await this.authenticateFromSession(ws, req);
+      } catch (e: any) {
+        wsLog.error("WebSocket session auth error", { error: e?.message });
+        ws.terminate();
+        return;
+      }
 
       ws.on("pong", () => {
         ws.isAlive = true;
@@ -224,18 +230,23 @@ class WebSocketManager {
         break;
       case "subscribe":
         if (ws.authenticated && ws.tenantId) {
+          if (typeof message.channel !== "string" || message.channel.length === 0 || message.channel.length > 128) {
+            ws.send(JSON.stringify({ type: "error", payload: { message: "Invalid channel name" } }));
+            break;
+          }
           const tenantScopedChannel = `${ws.tenantId}:${message.channel}`;
           this.subscribeToChannel(ws, tenantScopedChannel);
         } else {
-          ws.send(JSON.stringify({ 
-            type: "error", 
+          ws.send(JSON.stringify({
+            type: "error",
             payload: { message: "Authentication required for subscriptions" },
-            timestamp: new Date().toISOString() 
+            timestamp: new Date().toISOString()
           }));
         }
         break;
       case "unsubscribe":
         if (ws.tenantId) {
+          if (typeof message.channel !== "string" || message.channel.length === 0 || message.channel.length > 128) break;
           const tenantScopedChannel = `${ws.tenantId}:${message.channel}`;
           this.unsubscribeFromChannel(ws, tenantScopedChannel);
         }
@@ -298,12 +309,18 @@ class WebSocketManager {
       const subs = this.clientSubCount.get(ws) ?? 0;
       if (subs > 0) this.clientSubCount.set(ws, subs - 1);
     }
+    // Remove empty Set to prevent unbounded Map growth
+    if (this.clients.get(key)?.size === 0) this.clients.delete(key);
   }
 
   private removeClient(ws: WebSocketClient) {
-    this.clients.forEach((clientSet) => {
+    this.clients.forEach((clientSet, key) => {
       clientSet.delete(ws);
+      // Remove empty Set entries to prevent unbounded Map growth
+      if (clientSet.size === 0) this.clients.delete(key);
     });
+    this.clientMsgTimestamps.delete(ws);
+    this.clientSubCount.delete(ws);
   }
 
   broadcastToTenant(tenantId: string, type: string, payload: any) {

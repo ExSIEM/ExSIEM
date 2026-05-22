@@ -36,11 +36,23 @@ winston.addColors(logColors);
 
 // ── Formats ──────────────────────────────────────────────────────────────────
 
+// Safe JSON serializer that handles circular references
+function safeStringify(obj: any): string {
+  const seen = new Set();
+  return JSON.stringify(obj, (_key, value) => {
+    if (typeof value === "object" && value !== null) {
+      if (seen.has(value)) return "[Circular]";
+      seen.add(value);
+    }
+    return value;
+  });
+}
+
 const fileFormat = winston.format.combine(
   winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss.SSS' }),
   winston.format.errors({ stack: true }),
   winston.format.printf(({ timestamp, level, message, ...meta }) => {
-    return JSON.stringify({ timestamp, level, message, ...meta });
+    return safeStringify({ timestamp, level, message, ...meta });
   })
 );
 
@@ -55,7 +67,7 @@ const consoleFormat = winston.format.combine(
     if (ip) msg += ` [${ip}]`;
     msg += ` ${message}`;
     const keys = Object.keys(meta);
-    if (keys.length > 0) msg += ` ${JSON.stringify(meta)}`;
+    if (keys.length > 0) msg += ` ${safeStringify(meta)}`;
     return msg;
   })
 );

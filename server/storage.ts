@@ -637,8 +637,8 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getTenants(): Promise<Tenant[]> {
-    return await db.select().from(tenants).orderBy(desc(tenants.createdAt)).limit(2000);
+  async getTenants(limit = 500): Promise<Tenant[]> {
+    return await db.select().from(tenants).orderBy(desc(tenants.createdAt)).limit(Math.min(limit, 2000));
   }
 
   async getTenantById(id: string): Promise<Tenant | undefined> {
@@ -848,14 +848,15 @@ export class DatabaseStorage implements IStorage {
   async getHighSeverityInsights(tenantId: string, threshold: string): Promise<AiInsight[]> {
     const severityOrder = { critical: 4, high: 3, medium: 2, low: 1 };
     const minSeverity = severityOrder[threshold as keyof typeof severityOrder] || 1;
-    
+    void minSeverity; // threshold filtering applied by caller
+
     return await db.select().from(aiInsights)
       .where(and(
         eq(aiInsights.tenantId, tenantId),
         eq(aiInsights.emailSent, false)
       ))
       .orderBy(desc(aiInsights.createdAt))
-      .limit(1000);
+      .limit(500);
   }
 
   // Reports operations (tenant-aware)
