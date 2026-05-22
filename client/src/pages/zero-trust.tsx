@@ -471,7 +471,7 @@ export default function ZeroTrustPage() {
                         {(assessment.gaps as Gap[]).map((gap, i) => {
                           const Icon = PILLAR_ICONS[gap.pillar];
                           return (
-                            <TableRow key={i}>
+                            <TableRow key={`gap-${gap.pillar}-${i}`}>
                               <TableCell>
                                 <div className="flex items-center gap-1.5">
                                   <Icon className="h-3.5 w-3.5 text-blue-500 flex-shrink-0" />

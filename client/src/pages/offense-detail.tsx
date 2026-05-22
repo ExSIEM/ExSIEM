@@ -962,7 +962,7 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
                 <p className="text-xs font-medium text-gray-400 mb-2">Risk Factors</p>
                 <ul className="space-y-1">
                   {riskFactors.map((rf, i) => (
-                    <li key={i} className="flex items-start gap-2 text-xs text-gray-300">
+                    <li key={`rf-${i}-${rf.slice(0, 20)}`} className="flex items-start gap-2 text-xs text-gray-300">
                       <AlertTriangle className="h-3 w-3 text-orange-400 flex-shrink-0 mt-0.5" />
                       {rf}
                     </li>
@@ -976,7 +976,7 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
                 <p className="text-xs font-medium text-gray-400 mb-2">Recommended Playbooks</p>
                 <div className="flex flex-wrap gap-1.5">
                   {playbooks.map((pb, i) => (
-                    <Badge key={i} variant="outline" className="border-blue-700 text-blue-300 text-xs">
+                    <Badge key={`pb-${i}-${pb.slice(0, 20)}`} variant="outline" className="border-blue-700 text-blue-300 text-xs">
                       <Zap className="h-2.5 w-2.5 mr-1" />
                       {pb}
                     </Badge>

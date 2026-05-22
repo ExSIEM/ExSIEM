@@ -369,7 +369,7 @@ function AiPoolPanel({ pool, isLoading, isError, refetch }: {
               </TableHeader>
               <TableBody>
                 {pool.endpoints.map((ep, i) => (
-                  <TableRow key={i} className="border-gray-700 hover:bg-gray-800/50">
+                  <TableRow key={ep.url ?? i} className="border-gray-700 hover:bg-gray-800/50">
                     <TableCell className="py-2">
                       <span className="font-mono text-xs text-gray-300 break-all">{ep.url}</span>
                     </TableCell>

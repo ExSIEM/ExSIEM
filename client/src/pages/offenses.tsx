@@ -346,7 +346,7 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
                 </CardHeader>
                 <CardContent className="text-xs space-y-1">
                   {dossier.threatIntel.entries.map((e: any, i: number) => (
-                    <div key={i} className="flex items-center gap-2">
+                    <div key={`ti-${e.source ?? i}-${e.threatLevel}`} className="flex items-center gap-2">
                       <Badge variant="outline" className="text-[10px]">{e.threatLevel}</Badge>
                       <span className="font-medium">{e.source}</span>
                       <span className="text-muted-foreground">confidence {e.confidence}%</span>

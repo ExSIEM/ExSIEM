@@ -350,7 +350,7 @@ export default function AIAnalystPage() {
                         <h5 className="text-sm font-medium mb-2">Key Findings</h5>
                         <ul className="text-sm space-y-1">
                           {currentResult.findings.map((f, i) => (
-                            <li key={i} className="flex items-start gap-2">
+                            <li key={`finding-${i}`} className="flex items-start gap-2">
                               <span className="text-blue-500 mt-0.5">•</span>
                               <span className="break-all">{f}</span>
                             </li>
@@ -361,7 +361,7 @@ export default function AIAnalystPage() {
                         <h5 className="text-sm font-medium mb-2">Recommendations</h5>
                         <ul className="text-sm space-y-1">
                           {currentResult.recommendations.map((r, i) => (
-                            <li key={i} className="flex items-start gap-2">
+                            <li key={`rec-${i}`} className="flex items-start gap-2">
                               <span className="text-green-500 mt-0.5">✓</span>
                               <span>{r}</span>
                             </li>
@@ -374,7 +374,7 @@ export default function AIAnalystPage() {
                         <h5 className="text-sm font-medium mb-2">Source IPs / Indicators</h5>
                         <div className="flex flex-wrap gap-2">
                           {currentResult.iocs.map((ioc, i) => (
-                            <Badge key={i} variant="outline" className="font-mono text-xs">{ioc}</Badge>
+                            <Badge key={`ioc-${i}-${ioc}`} variant="outline" className="font-mono text-xs">{ioc}</Badge>
                           ))}
                         </div>
                       </div>
@@ -383,7 +383,7 @@ export default function AIAnalystPage() {
                       <h5 className="text-sm font-medium mb-2">Next Steps</h5>
                       <ul className="text-sm space-y-1">
                         {currentResult.nextSteps.map((s, i) => (
-                          <li key={i} className="flex items-start gap-2">
+                          <li key={`step-${i}`} className="flex items-start gap-2">
                             <span className="text-orange-500 mt-0.5">→</span>
                             <span>{s}</span>
                           </li>

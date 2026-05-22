@@ -154,7 +154,7 @@ function PatternTester({ pattern, category }: { pattern: string; category: strin
       {tested && results.length > 0 && (
         <div className="space-y-1">
           {results.map((r, i) => (
-            <div key={i} className={`flex items-start gap-2 text-xs p-2 rounded font-mono ${
+            <div key={`${r.line ?? i}-${r.match}`} className={`flex items-start gap-2 text-xs p-2 rounded font-mono ${
               r.match ? "bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-300"
                       : "bg-gray-50 dark:bg-gray-800 text-gray-500"
             }`}>
@@ -776,7 +776,7 @@ export default function DetectionRules() {
                     <p className="text-sm font-medium">Rule Conditions (server-side test)</p>
                     <div className="space-y-1">
                       {(testingRule.ruleLogic.conditions as any[]).map((c: any, i: number) => (
-                        <div key={i} className="text-xs font-mono bg-gray-50 dark:bg-gray-800 px-2 py-1 rounded">
+                        <div key={`cond-${i}-${c.field ?? ''}-${c.operator ?? ''}`} className="text-xs font-mono bg-gray-50 dark:bg-gray-800 px-2 py-1 rounded">
                           {c.field} {c.operator} &quot;{c.value}&quot;
                         </div>
                       ))}
@@ -820,7 +820,7 @@ export default function DetectionRules() {
                         {testMatchResult.conditionResults && (
                           <div className="space-y-1">
                             {(testMatchResult.conditionResults as any[]).map((cr: any, i: number) => (
-                              <div key={i} className="flex items-center gap-2 text-xs">
+                              <div key={`cr-${i}-${cr.matched}`} className="flex items-center gap-2 text-xs">
                                 {cr.matched
                                   ? <CheckCircle className="h-3 w-3 text-green-500 shrink-0" />
                                   : <XCircle className="h-3 w-3 text-red-500 shrink-0" />}

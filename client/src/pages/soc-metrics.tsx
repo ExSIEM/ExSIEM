@@ -774,7 +774,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
           <CardContent>
             <div className="space-y-2">
               {(teamSummary.weaknesses || []).map((w, i) => (
-                <div key={i} className="flex items-start gap-2 p-3 rounded-lg bg-red-500/10 border border-red-500/20">
+                <div key={`weakness-${i}`} className="flex items-start gap-2 p-3 rounded-lg bg-red-500/10 border border-red-500/20">
                   <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                   <p className="text-sm text-gray-300">{w}</p>
                 </div>
