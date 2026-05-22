@@ -157,7 +157,7 @@ import {
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, and, sql, gte, lte, count, ilike, isNull } from "drizzle-orm";
+import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 
 // Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
@@ -2178,15 +2178,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   async revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number> {
-    const conditions = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
-    if (excludeSessionId) {
-      const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
-      const toRevoke = activeSessions.filter((s: any) => s.sessionId !== excludeSessionId);
-      for (const s of toRevoke) {
-        await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
-      }
-      return toRevoke.length;
-    }
+    const conditions: any[] = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
+    if (excludeSessionId) conditions.push(ne(sessionAudit.sessionId, excludeSessionId));
     const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
     for (const s of activeSessions) {
       await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
@@ -4911,15 +4904,8 @@ export class MemStorage implements IStorage {
   }
 
   async revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number> {
-    const conditions = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
-    if (excludeSessionId) {
-      const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
-      const toRevoke = activeSessions.filter((s: any) => s.sessionId !== excludeSessionId);
-      for (const s of toRevoke) {
-        await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
-      }
-      return toRevoke.length;
-    }
+    const conditions: any[] = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
+    if (excludeSessionId) conditions.push(ne(sessionAudit.sessionId, excludeSessionId));
     const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
     for (const s of activeSessions) {
       await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');

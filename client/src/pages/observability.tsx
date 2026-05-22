@@ -616,7 +616,7 @@ export default function ObservabilityPage() {
                     <div className="space-y-2">
                       <h4 className="text-sm font-medium">Alerts</h4>
                       {data.budget.alerts.map((alert, i) => (
-                        <div key={i} className="flex items-center gap-2 text-sm text-yellow-600">
+                        <div key={`${alert.message?.slice(0, 20) ?? i}-${i}`} className="flex items-center gap-2 text-sm text-yellow-600">
                           <AlertTriangle className="h-4 w-4" />
                           {alert.message}
                         </div>

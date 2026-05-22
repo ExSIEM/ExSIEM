@@ -207,7 +207,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
   app.get("/api/executive/risk-summary", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const user = (req as any).user;
-      const tenantId: string = user?.tenantId ?? "default";
+      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
 
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
@@ -382,7 +382,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
   app.get("/api/executive/report", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const user = (req as any).user;
-      const tenantId: string = user?.tenantId ?? "default";
+      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
 
       // Fetch the risk summary by re-using the calculation logic
       const summaryRes = await fetch(

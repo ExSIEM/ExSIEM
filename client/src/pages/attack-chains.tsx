@@ -391,7 +391,7 @@ function ChainDetailDialog({ chain, open, onClose }: {
                         <div className="text-xs font-medium mb-1">Defense Recommendations:</div>
                         <ul className="space-y-1">
                           {pred.defenseRecommendations.map((rec, i) => (
-                            <li key={i} className="text-xs text-muted-foreground flex items-start gap-1">
+                            <li key={`${rec.slice(0, 20)}-${i}`} className="text-xs text-muted-foreground flex items-start gap-1">
                               <Shield className="h-3 w-3 shrink-0 mt-0.5 text-blue-500" />
                               {rec}
                             </li>

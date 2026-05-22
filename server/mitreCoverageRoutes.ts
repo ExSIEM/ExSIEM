@@ -507,7 +507,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
   app.get("/api/mitre-coverage", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const user = (req as any).user;
-      const tenantId: string = user?.tenantId ?? "default";
+      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
       const stats = await computeCoverage(tenantId);
 
       let totalTechniques = 0;
@@ -564,7 +564,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
   app.get("/api/mitre-coverage/gaps", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const user = (req as any).user;
-      const tenantId: string = user?.tenantId ?? "default";
+      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
       const stats = await computeCoverage(tenantId);
 
       interface Gap {
@@ -609,7 +609,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
   app.get("/api/mitre-coverage/export", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const user = (req as any).user;
-      const tenantId: string = user?.tenantId ?? "default";
+      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
       const stats = await computeCoverage(tenantId);
 
       const rows: string[] = [

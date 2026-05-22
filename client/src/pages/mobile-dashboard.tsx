@@ -435,7 +435,7 @@ export default function MobileDashboard() {
   const { data: metrics, isLoading: metricsLoading, refetch: refetchMetrics } = useQuery<DashboardMetrics>({
     queryKey: ["/api/dashboard/metrics"],
     queryFn: () => apiJson("/api/dashboard/metrics", "GET"),
-    refetchInterval: 30000,
+    refetchInterval: 60000,
     retry: 1,
   });
 
@@ -443,7 +443,7 @@ export default function MobileDashboard() {
   const { data: alertsData = [], isLoading: alertsLoading, refetch: refetchAlerts } = useQuery<Alert[]>({
     queryKey: ["/api/siem/alerts", { severity: "critical", limit: 10 }],
     queryFn: () => apiJson("/api/siem/alerts?severity=critical&limit=10", "GET"),
-    refetchInterval: 15000,
+    refetchInterval: 30000,
     retry: 1,
   });
 

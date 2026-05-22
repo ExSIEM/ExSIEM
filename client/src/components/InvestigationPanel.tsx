@@ -143,7 +143,7 @@ function ProgressAnimation({ step }: { step: number }) {
         const isActive = i === step;
         const Icon = s.icon;
         return (
-          <div key={i} className="flex items-center gap-3">
+          <div key={s.label ?? i} className="flex items-center gap-3">
             <div
               style={{
                 width: 28,
@@ -217,7 +217,7 @@ function AttackPhaseStepper({
       />
       <div className="flex flex-col gap-1">
         {phases.map((phase, i) => (
-          <div key={i} className="relative pl-8">
+          <div key={phase.phase ?? i} className="relative pl-8">
             {/* Node */}
             <div
               style={{
@@ -380,7 +380,7 @@ function RemediationChecklist({ steps }: { steps: string[] }) {
     <div className="flex flex-col gap-2">
       {steps.map((step, i) => (
         <label
-          key={i}
+          key={`${step?.slice?.(0, 20) ?? i}-${i}`}
           className="flex items-start gap-3 cursor-pointer group"
           onClick={() => toggle(i)}
         >
@@ -429,7 +429,7 @@ function PlaybooksList({
     <div className="flex flex-col gap-2">
       {playbooks.map((pb, i) => (
         <div
-          key={i}
+          key={pb ?? i}
           className="flex items-center justify-between rounded-lg p-3"
           style={{ background: "rgba(30,41,59,0.8)", border: "1px solid rgba(51,65,85,0.6)" }}
         >

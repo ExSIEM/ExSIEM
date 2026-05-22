@@ -529,7 +529,7 @@ export default function ZeroTrustPage() {
                         const Icon = PILLAR_ICONS[item.pillar];
                         return (
                           <div
-                            key={i}
+                            key={`${item.pillar}-${item.action?.slice(0, 20) ?? i}`}
                             className="flex items-start gap-4 p-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
                           >
                             {/* Priority number */}

@@ -19,8 +19,11 @@ const log = createChildLogger("zero-trust-routes");
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function getTenantId(req: Request): string {
-  const user = (req as any).user as { tenantId?: string; id?: string } | undefined;
-  return user?.tenantId ?? user?.id ?? "default";
+  // enforceTenantIsolation sets (req as any).tenantId (null for superadmin)
+  const mid = (req as any).tenantId;
+  if (mid !== undefined) return mid ?? "";
+  const user = (req as any).user as { tenantId?: string } | undefined;
+  return user?.tenantId ?? "";
 }
 
 // ── Route Registration ────────────────────────────────────────────────────────

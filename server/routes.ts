@@ -3981,9 +3981,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Notification Channels API
   app.get('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user?.claims?.sub || req.user?.id;
-      const user = await storage.getUser(userId);
-      const channels = await storage.getNotificationChannels(user?.tenantId ?? undefined);
+      const channels = await storage.getNotificationChannels((req as any).tenantId ?? undefined);
       // Map field names to what the frontend expects
       const enriched = channels.map((ch: any) => ({
         ...ch,
@@ -4132,9 +4130,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Network Segments API
   app.get('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user?.claims?.sub || req.user?.id;
-      const user = await storage.getUser(userId);
-      const segments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
+      const segments = await storage.getNetworkSegments((req as any).tenantId ?? undefined);
       const adapted = segments.map((s: any) => ({ ...s, cidr: s.networkRange, parentId: s.parentSegmentId }));
       res.json(adapted);
     } catch (error: any) {
@@ -4337,9 +4333,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Network Assets API
   async function handleGetNetworkAssets(req: any, res: any) {
     try {
-      const userId = req.user?.claims?.sub || req.user?.id;
-      const user = await storage.getUser(userId);
-      const assets = await storage.getNetworkAssets(user?.tenantId ?? undefined);
+      const assets = await storage.getNetworkAssets((req as any).tenantId ?? undefined);
       res.json(assets);
     } catch (error: any) {
       routeLog.error("Error fetching network assets:", { error: error?.message });

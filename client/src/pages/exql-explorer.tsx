@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -490,9 +490,8 @@ export default function ExQLExplorer() {
                   </thead>
                   <tbody>
                     {result.rows.slice(0, 200).map((row, i) => (
-                      <>
+                      <React.Fragment key={i}>
                         <tr
-                          key={i}
                           className={`border-b border-slate-700/30 cursor-pointer transition-colors ${
                             expandedRow === i
                               ? "bg-cyan-500/5 border-cyan-500/20"
@@ -537,7 +536,7 @@ export default function ExQLExplorer() {
                             </td>
                           </tr>
                         )}
-                      </>
+                      </React.Fragment>
                     ))}
                   </tbody>
                 </table>
