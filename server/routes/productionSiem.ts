@@ -3231,6 +3231,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     
     res.json(metrics);
   } catch (error: any) {
+    siemLog.error("GET /siem/sla-metrics failed", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch SLA metrics" });
   }
 });

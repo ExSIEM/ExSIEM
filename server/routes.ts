@@ -10855,7 +10855,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { isFalsePositive, reason } = req.body;
       await db.execute(sql`UPDATE alerts SET metadata = jsonb_set(COALESCE(metadata, '{}' ::jsonb), '{feedback}', ${JSON.stringify({ isFalsePositive, reason, submittedAt: new Date(), submittedBy: (req as any).user?.email })}::jsonb) WHERE id = ${req.params.id} AND tenant_id = ${tenantId}`);
       res.json({ success: true });
-    } catch (error: any) { res.status(500).json({ error: "Failed to record feedback" }); }
+    } catch (error: any) {
+      routeLog.error("POST /api/alerts/:id/feedback failed", { error: error?.message });
+      res.status(500).json({ error: "Failed to record feedback" });
+    }
   });
 
   // ─── Rule Stats (FP rate) ─────────────────────────────────────────────────
@@ -10869,7 +10872,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const a3 = aS.rows[0] as any; const f3 = fS.rows[0] as any;
       const tot3 = parseInt(a3?.total ?? 0); const fp3 = parseInt(f3?.fp_count ?? 0); const fb3 = parseInt(f3?.feedback_count ?? 0);
       res.json({ ruleId: req.params.id, totalAlerts: tot3, last24h: parseInt(a3?.last_24h ?? 0), last7d: parseInt(a3?.last_7d ?? 0), lastFired: a3?.last_fired, falsePositives: fp3, truePositives: fb3 - fp3, fpRate: fb3 > 0 ? parseFloat((fp3/fb3).toFixed(3)) : null });
-    } catch (error: any) { res.status(500).json({ error: "Failed to get rule stats" }); }
+    } catch (error: any) {
+      routeLog.error("GET /api/correlation-rules/:id/stats failed", { error: error?.message });
+      res.status(500).json({ error: "Failed to get rule stats" });
+    }
   });
 
   // Seed default detection rules for all existing tenants (non-blocking)
