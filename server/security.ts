@@ -48,6 +48,9 @@ export const authLimiter = rateLimit({
 // and internal health checks don't fill up the window during test runs.
 // 500 requests per 15 min per IP:user covers normal navigation (73+ routes) plus
 // polling intervals without false-positive throttling.
+// Auth-check (GET /api/auth/user) is also exempt: it is a passive read, not a login
+// attempt, and excluding it ensures QA test suites that trigger many auth probes cannot
+// starve legitimate browser sessions into an infinite Loading state.
 export const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 500,
@@ -56,7 +59,11 @@ export const apiLimiter = rateLimit({
   legacyHeaders: false,
   skip: (req: Request) => {
     const ip = req.ip || (req.socket as any)?.remoteAddress || '';
-    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') return true;
+    // Auth-check is a passive read — skip rate limiting so heavy test runs don't cause
+    // 429 that freeze the browser on Loading. Brute-force protection remains on /login.
+    if (req.method === 'GET' && (req.path === '/api/auth/user' || req.path === '/api/auth/me')) return true;
+    return false;
   },
   keyGenerator: (req: Request) => {
     const user = (req as any).user;

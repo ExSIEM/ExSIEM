@@ -431,11 +431,15 @@ async function testAiModel(model: any) {
           max_tokens: 10,
           temperature: 0.1,
         };
-        // Normalize endpoint: if it's a base URL without a path component, append /chat/completions
+        // Normalize endpoint: if the user supplied a base URL (no chat/completions path),
+        // append the standard OpenAI-compatible path. If they already supplied the full
+        // path, use it as-is. This supports OpenAI, Together, Groq, Mistral, local vLLM, etc.
         let testEndpoint = model.endpoint.replace(/\/+$/, '');
-        if (!testEndpoint.endsWith('/chat/completions') && !testEndpoint.includes('/completions')) {
-          // Strip any trailing /v1 path and add the full completions path
-          testEndpoint = testEndpoint.replace(/\/v1$/, '') + '/v1/chat/completions';
+        const alreadyHasPath = /\/chat\/completions/i.test(testEndpoint) ||
+                               /\/completions$/i.test(testEndpoint);
+        if (!alreadyHasPath) {
+          // Strip version suffix (e.g. /v1, /v1beta) before appending the standard path
+          testEndpoint = testEndpoint.replace(/\/v\d+(beta)?$/, '') + '/v1/chat/completions';
         }
         model = { ...model, endpoint: testEndpoint };
       }
@@ -456,14 +460,30 @@ async function testAiModel(model: any) {
           success: true,
           message: "Model endpoint is responding correctly",
           responseTime,
+          testedEndpoint: model.endpoint,
           data: data,
         };
       } else {
+        let message: string;
+        if (response.status === 401) {
+          message = "Authentication failed — check your API key";
+        } else if (response.status === 403) {
+          message = "API key lacks permission for this model or organization";
+        } else if (response.status === 404) {
+          message = `Model '${modelName}' not found — verify the model name and endpoint path`;
+        } else if (response.status === 429) {
+          message = "Rate limited by provider — API quota may be exhausted";
+        } else if (response.status >= 500) {
+          message = `Provider error (HTTP ${response.status}) — endpoint may be temporarily unavailable`;
+        } else {
+          message = `HTTP ${response.status}: ${response.statusText}`;
+        }
         return {
           success: false,
-          message: `HTTP ${response.status}: ${response.statusText}`,
+          message,
           responseTime,
-          error: `Failed to connect to ${model.endpoint}`,
+          testedEndpoint: model.endpoint,
+          error: `Provider returned HTTP ${response.status}`,
         };
       }
     } else {

@@ -179,11 +179,14 @@ export default function AiModelsPage() {
     mutationFn: async (modelId: string) => {
       return apiJson<{ success: boolean; message: string }>(`/api/ai-models/${modelId}/test`, "POST", {});
     },
-    onSuccess: (data) => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/ai-model-status"] });
+      const detail = data?.testedEndpoint && !data?.success
+        ? `${data?.message || 'Unknown'} (tested: ${data.testedEndpoint})`
+        : (data?.message || 'Unknown');
       toast({
         title: "Test Completed",
-        description: `Model test ${data?.success ? "passed" : "failed"}: ${data?.message || 'Unknown'}`,
+        description: `Model test ${data?.success ? "passed" : "failed"}: ${detail}`,
         variant: data?.success ? "default" : "destructive",
       });
       setTestingModel(null);
