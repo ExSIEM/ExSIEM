@@ -5110,15 +5110,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!artifact) {
         return res.status(404).json({ message: "Artifact not found" });
       }
-      
-      // Verify tenant isolation via the offense
+
+      // Primary tenant check via artifact.tenantId (direct column)
+      if (tenantId && (artifact as any).tenantId && (artifact as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Artifact not found" });
+      }
+
+      // Secondary check via linked offense (defense-in-depth)
       if (artifact.offenseId) {
         const offense = await storage.getOffense(artifact.offenseId);
         if (tenantId && offense?.tenantId && offense.tenantId !== tenantId) {
           return res.status(404).json({ message: "Artifact not found" });
         }
       }
-      
+
       await storage.deleteOffenseArtifact(id);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_deleted", artifactId: id }, req);
       res.json({ message: "Artifact deleted successfully" });
