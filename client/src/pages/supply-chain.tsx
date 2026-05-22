@@ -536,7 +536,7 @@ export default function SupplyChainPage() {
                               {scan.scanned_at ? new Date(scan.scanned_at).toLocaleString() : "—"}
                             </TableCell>
                             <TableCell className="text-xs">
-                              {scan.logs_analyzed.toLocaleString()}
+                              {(scan.logs_analyzed ?? 0).toLocaleString()}
                             </TableCell>
                             <TableCell className="text-xs">
                               {scan.risks_found > 0 ? (

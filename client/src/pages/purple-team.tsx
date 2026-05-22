@@ -349,7 +349,7 @@ function PurpleTeamInner() {
                               <div className="font-medium text-sm">{tacticName}</div>
                               <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{tacticId}</div>
                             </div>
-                            <div className={`text-2xl font-bold ${coverageColor(data.pct)}`}>{data.pct.toFixed(0)}%</div>
+                            <div className={`text-2xl font-bold ${coverageColor(data.pct ?? 0)}`}>{(data.pct ?? 0).toFixed(0)}%</div>
                           </div>
                           <div className="relative h-2 bg-gray-200 rounded-full overflow-hidden">
                             <div

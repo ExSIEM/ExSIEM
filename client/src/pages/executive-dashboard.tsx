@@ -156,7 +156,7 @@ function formatCurrency(n: number): string {
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return isNaN(d.getTime()) ? "—" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 // ─── Risk Score Gauge ─────────────────────────────────────────────────────────
