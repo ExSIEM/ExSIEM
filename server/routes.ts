@@ -2315,7 +2315,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       searchFilter,
     });
 
+    // Both req.close and res.close can fire depending on how the connection drops
     req.on("close", () => { unsubscribe(); });
+    res.on("close", () => { unsubscribe(); });
   });
 
   // GET /api/logs/live/stats — how many active SSE subscribers

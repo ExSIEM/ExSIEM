@@ -1030,13 +1030,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       .replace(/[()]/g, "")
       .trim();
     if (/\s+OR\s+/i.test(baseSegment)) {
-      const rawTerms = baseSegment.split(/\s+OR\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 1);
+      const rawTerms = baseSegment.split(/\s+OR\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 0);
       if (rawTerms.length > 1 && !filters.some(f => f.field === "message")) {
         filters.push({ field: "message", operator: "in", value: rawTerms.join("|") });
+      } else if (rawTerms.length === 1 && rawTerms[0].length > 0 && !filters.some(f => f.field === "message")) {
+        // Only one term survived stripping — treat as simple contains
+        filters.push({ field: "message", operator: "contains", value: rawTerms[0] });
       }
     } else if (/\s+AND\s+/i.test(baseSegment)) {
-      const rawTerms = baseSegment.split(/\s+AND\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 1);
-      if (rawTerms.length > 1 && !filters.some(f => f.field === "message")) {
+      const rawTerms = baseSegment.split(/\s+AND\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 0);
+      if (rawTerms.length > 0 && !filters.some(f => f.field === "message")) {
         for (const term of rawTerms) filters.push({ field: "message", operator: "contains", value: term });
       }
     }
