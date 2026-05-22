@@ -877,7 +877,7 @@ export default function BreachCalculator() {
                       </span>
                     </div>
                     <p className="text-xs text-gray-500 mt-1">
-                      {new Date(a.createdAt).toLocaleDateString()}
+                      {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleDateString() : "—"}
                     </p>
                   </button>
                 ))}

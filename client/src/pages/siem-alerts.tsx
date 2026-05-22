@@ -585,7 +585,7 @@ export default function SIEMAlerts() {
                 <div><span className="text-gray-500">Rule:</span> {selectedAlert.ruleName || 'N/A'}</div>
                 <div><span className="text-gray-500">MITRE ATT&CK:</span> {selectedAlert.mitreAttackId || 'N/A'}</div>
                 <div><span className="text-gray-500">Duplicates:</span> {selectedAlert.duplicateCount}</div>
-                <div><span className="text-gray-500">Created:</span> {new Date(selectedAlert.createdAt).toLocaleString()}</div>
+                <div><span className="text-gray-500">Created:</span> {selectedAlert.createdAt && !isNaN(new Date(selectedAlert.createdAt).getTime()) ? new Date(selectedAlert.createdAt).toLocaleString() : "—"}</div>
                 {selectedAlert.acknowledgedAt && (
                   <div><span className="text-gray-500">Acknowledged:</span> {new Date(selectedAlert.acknowledgedAt).toLocaleString()}</div>
                 )}

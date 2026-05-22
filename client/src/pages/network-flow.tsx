@@ -165,7 +165,8 @@ function formatDuration(ms: number): string {
 
 function formatTime(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleTimeString();
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "—" : d.toLocaleTimeString();
 }
 
 function formatBucketTime(iso: string): string {

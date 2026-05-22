@@ -352,7 +352,7 @@ function ChainDetailDialog({ chain, open, onClose }: {
                 {sortedTechniques.map((tech, idx) => (
                   <div key={`${tech.techniqueId}-${idx}`} className="flex gap-3 items-start">
                     <div className="shrink-0 w-16 text-[10px] text-muted-foreground text-right pt-1">
-                      {new Date(tech.firstSeen).toLocaleTimeString()}
+                      {tech.firstSeen && !isNaN(new Date(tech.firstSeen).getTime()) ? new Date(tech.firstSeen).toLocaleTimeString() : "—"}
                     </div>
                     <div className="flex-1 border-l-2 border-red-300 pl-3 pb-3">
                       <div className="flex items-center gap-2">

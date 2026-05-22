@@ -155,8 +155,9 @@ function slaHoursRemaining(offense: Offense): number {
     low:      168,
   };
   const slaHours = slaMap[offense.severity?.toLowerCase()] ?? 72;
-  const created  = new Date(offense.createdAt).getTime();
-  const deadline = created + slaHours * 3_600_000;
+  const createdMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
+  if (isNaN(createdMs)) return 0;
+  const deadline = createdMs + slaHours * 3_600_000;
   return (deadline - Date.now()) / 3_600_000;
 }
 

@@ -151,7 +151,8 @@ router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async
 
     const steps = await db.select().from(soarPlaybookSteps)
       .where(eq(soarPlaybookSteps.playbookId, playbook.id))
-      .orderBy(soarPlaybookSteps.stepOrder);
+      .orderBy(soarPlaybookSteps.stepOrder)
+      .limit(500);
 
     res.json({ ...playbook, steps });
   } catch (error: any) {
