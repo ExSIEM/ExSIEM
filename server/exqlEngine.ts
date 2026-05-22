@@ -2813,6 +2813,61 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%veeam%"), ilike(securityLogs.source, "%commvault%"),
                 ilike(securityLogs.message, "%snapshot%"), ilike(securityLogs.source, "%restore%"),
               )); break;
+            case "_virtual_devsecops":
+              conditions.push(or(
+                ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
+                ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%circleci%"),
+                ilike(securityLogs.source, "%azure_devops%"), ilike(securityLogs.source, "%bitbucket%"),
+                ilike(securityLogs.category, "%devsecops%"), ilike(securityLogs.category, "%cicd%"),
+                ilike(securityLogs.source, "%sonarqube%"), ilike(securityLogs.source, "%snyk%"),
+                ilike(securityLogs.message, "%pipeline%"), ilike(securityLogs.message, "%commit%"),
+                ilike(securityLogs.source, "%jfrog%"), ilike(securityLogs.source, "%artifactory%"),
+              )); break;
+            case "_virtual_business":
+              conditions.push(or(
+                ilike(securityLogs.source, "%servicenow%"), ilike(securityLogs.source, "%workday%"),
+                ilike(securityLogs.source, "%salesforce%"), ilike(securityLogs.source, "%sap%"),
+                ilike(securityLogs.source, "%dynamics%"), ilike(securityLogs.source, "%oracle_hrms%"),
+                ilike(securityLogs.category, "%itsm%"), ilike(securityLogs.category, "%hrms%"),
+              )); break;
+            case "_virtual_data_protection":
+              conditions.push(or(
+                ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.source, "%varonis%"),
+                ilike(securityLogs.source, "%symantec_dlp%"), ilike(securityLogs.source, "%forcepoint%"),
+                ilike(securityLogs.source, "%purview%"), ilike(securityLogs.source, "%digital_guardian%"),
+                ilike(securityLogs.category, "%dlp%"), ilike(securityLogs.category, "%data_protection%"),
+                ilike(securityLogs.message, "%data_loss%"), ilike(securityLogs.message, "%exfiltration%"),
+              )); break;
+            case "_virtual_deception":
+              conditions.push(or(
+                ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.source, "%honeytoken%"),
+                ilike(securityLogs.source, "%attivo%"), ilike(securityLogs.source, "%illusive%"),
+                ilike(securityLogs.source, "%canary%"), ilike(securityLogs.category, "%deception%"),
+                ilike(securityLogs.message, "%honeypot%"), ilike(securityLogs.message, "%decoy%"),
+              )); break;
+            case "_virtual_physical":
+              conditions.push(or(
+                ilike(securityLogs.source, "%lenel%"), ilike(securityLogs.source, "%genetec%"),
+                ilike(securityLogs.source, "%ccure%"), ilike(securityLogs.source, "%badge%"),
+                ilike(securityLogs.source, "%pacs%"), ilike(securityLogs.category, "%physical%"),
+                ilike(securityLogs.message, "%badge_access%"), ilike(securityLogs.message, "%door_access%"),
+              )); break;
+            case "_virtual_network":
+              conditions.push(or(
+                ilike(securityLogs.source, "%router%"), ilike(securityLogs.source, "%switch%"),
+                ilike(securityLogs.source, "%meraki%"), ilike(securityLogs.source, "%catalyst%"),
+                ilike(securityLogs.source, "%aruba%"), ilike(securityLogs.category, "%network%"),
+                ilike(securityLogs.source, "%extreme%"), ilike(securityLogs.source, "%juniper%"),
+                ilike(securityLogs.source, "%cisco_ios%"), ilike(securityLogs.source, "%velocloud%"),
+              )); break;
+            case "_virtual_threats":
+              conditions.push(or(
+                ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
+                ilike(securityLogs.source, "%virustotal%"), ilike(securityLogs.source, "%shodan%"),
+                ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%threatconnect%"),
+                ilike(securityLogs.category, "%threat_intel%"), ilike(securityLogs.category, "%ioc%"),
+                ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%anomali%"),
+              )); break;
           }
         }
 
