@@ -141,8 +141,18 @@ function riskContribution(severity: string): number {
 }
 
 // ── In-Memory Profile Cache ──────────────────────────────────────────────────
-
+// Bounded at 100k entries with LRU-style eviction to prevent unbounded memory growth
+const PROFILE_CACHE_MAX = 100_000;
 const profileCache = new Map<string, EntityProfile>();
+
+function profileCacheSet(key: string, profile: EntityProfile): void {
+  if (profileCache.has(key)) {
+    profileCache.delete(key); // refresh LRU position
+  } else if (profileCache.size >= PROFILE_CACHE_MAX) {
+    profileCache.delete(profileCache.keys().next().value!);
+  }
+  profileCacheSet(key, profile);
+}
 
 // ── PROFILING: Build baselines from historical data ──────────────────────────
 
@@ -230,7 +240,7 @@ async function buildUserProfiles(tenantId: string): Promise<void> {
 
     existing.totalEvents = userLogs.length;
     existing.lastUpdated = new Date();
-    profileCache.set(profileKey, existing);
+    profileCacheSet(profileKey, existing);
 
     // Persist baseline to DB
     try {
@@ -341,7 +351,7 @@ async function buildEndpointProfiles(tenantId: string): Promise<void> {
 
     existing.totalEvents = epLogs.length;
     existing.lastUpdated = new Date();
-    profileCache.set(profileKey, existing);
+    profileCacheSet(profileKey, existing);
   }
 }
 
@@ -388,7 +398,7 @@ async function buildNetworkProfiles(tenantId: string): Promise<void> {
 
   existing.totalEvents = logs.length;
   existing.lastUpdated = new Date();
-  profileCache.set(profileKey, existing);
+  profileCacheSet(profileKey, existing);
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

@@ -5149,7 +5149,8 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       return !notInVals.includes(rowStr.toLowerCase());
     }
     case "regex": {
-      try { return new RegExp(f.value, "i").test(rowStr); } catch { return false; }
+      const re = safeRegex(f.value, "i");
+      return re ? re.test(rowStr) : false;
     }
     default:             return true; // unknown operator — pass through
   }
@@ -5236,7 +5237,7 @@ function buildCondition(table: any, filter: Filter): any {
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
-        try { new RegExp(filter.value); } catch { return sql`1=0`; }
+        if (!safeRegex(filter.value)) return sql`1=0`;
         return sql`${jsonExpr} ~* ${filter.value}`;
       }
       default: return sql`${jsonExpr} ILIKE ${filter.value}`;
@@ -5267,7 +5268,7 @@ function buildCondition(table: any, filter: Filter): any {
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
-        try { new RegExp(filter.value); } catch { return sql`1=0`; }
+        if (!safeRegex(filter.value)) return sql`1=0`;
         return sql`${jsonExpr} ~* ${filter.value}`;
       }
       default: return sql`${jsonExpr} ILIKE ${filter.value}`;
@@ -5350,11 +5351,11 @@ function buildCondition(table: any, filter: Filter): any {
       return sql`${col}::numeric >= ${filter.value} AND ${col}::numeric <= ${v2}`;
     }
     case "regex": {
-      try { new RegExp(filter.value); } catch { return sql`1=0`; }
+      if (!safeRegex(filter.value)) return sql`1=0`;
       return sql`${col} ~* ${filter.value}`;
     }
     case "not_regex": {
-      try { new RegExp(filter.value); } catch { return sql`1=1`; }
+      if (!safeRegex(filter.value)) return sql`1=1`;
       return sql`NOT (${col} ~* ${filter.value})`;
     }
     case "in": {

@@ -10931,6 +10931,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       try {
         const tenantId: string = (req as any).tenantId;
         const body = req.body as Record<string, unknown>;
+        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl))) {
+          return res.status(400).json({ message: "baseUrl must be a public HTTPS/HTTP URL (private/loopback addresses blocked)" });
+        }
         const collector = await createCollector({
           tenantId,
           name:         String(body.name ?? ""),
@@ -10972,6 +10975,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           return res.status(404).json({ message: "Collector not found" });
         }
         const body = req.body as Record<string, unknown>;
+        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl))) {
+          return res.status(400).json({ message: "baseUrl must be a public HTTPS/HTTP URL (private/loopback addresses blocked)" });
+        }
         const updated = await updateCollector(req.params.id, {
           name:         body.name !== undefined ? String(body.name) : undefined,
           platform:     body.platform as any,
