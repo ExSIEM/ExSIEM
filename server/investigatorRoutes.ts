@@ -72,7 +72,7 @@ export function registerInvestigatorRoutes(
       const report = await getInvestigationReport(req.params.id);
       if (!report) return res.status(404).json({ error: "Report not found" });
       // Tenant isolation check
-      if (report.tenantId !== req.user?.tenantId) return res.status(403).json({ error: "Forbidden" });
+      if (report.tenantId !== (req as any).tenantId) return res.status(403).json({ error: "Forbidden" });
       res.json(report);
     } catch (err: any) {
       res.status(500).json({ error: "Failed to retrieve report" });

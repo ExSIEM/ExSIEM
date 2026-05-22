@@ -1317,7 +1317,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
     await handleForensicExportRequest(
       req.params.id,
-      req.user?.tenantId,
+      (req as any).tenantId,
       req.user?.claims?.sub ?? req.user?.id ?? "unknown",
       format as "json" | "html" | "both",
       res
@@ -1328,7 +1328,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/logs/normalize-auto", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { line, lines } = req.body;
-      const tenantId = req.user?.tenantId;
+      const tenantId = (req as any).tenantId;
       if (lines && Array.isArray(lines)) {
         const results = await autoNormalizeMany(lines, tenantId);
         return res.json({ results, total: results.length });
