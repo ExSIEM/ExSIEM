@@ -51,6 +51,7 @@ interface LogSource {
   status: string;
   lastEventAt?: string;
   eventsReceived: number;
+  eventsPerSecond?: number | null;
   errorCount: number;
   lastError?: string;
   tenantId: string;
@@ -252,6 +253,19 @@ export default function LogSources() {
     },
     onError: (err: any) => {
       toast({ title: "Test failed", description: err?.message || "Unknown error", variant: "destructive" });
+    },
+  });
+
+  const rotateTokenMutation = useMutation({
+    mutationFn: async (id: string) =>
+      apiJson<{ token: string }>(`/api/siem/log-sources/${id}/rotate-token`, 'POST'),
+    onSuccess: (data) => {
+      navigator.clipboard.writeText(data.token).catch(() => {});
+      toast({ title: "Token rotated", description: "New API token copied to clipboard. Update any integrations using the old token." });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+    },
+    onError: (err: any) => {
+      toast({ title: "Rotation failed", description: err?.message || "Unknown error", variant: "destructive" });
     },
   });
 
@@ -536,6 +550,9 @@ export default function LogSources() {
                               )}
                               <div className="flex items-center gap-4 text-xs text-gray-500">
                                 <span>Events: {(source.eventsReceived || 0).toLocaleString()}</span>
+                                {source.eventsPerSecond != null && (
+                                  <span className="text-blue-500 dark:text-blue-400 font-medium">{source.eventsPerSecond} EPS</span>
+                                )}
                                 {source.lastEventAt && (
                                   <span>Last event: {new Date(source.lastEventAt).toLocaleString()}</span>
                                 )}
@@ -606,6 +623,23 @@ export default function LogSources() {
                                 <CheckCircle className="h-4 w-4" />
                               )}
                             </Button>
+                            {['webhook', 'cloud_api', 'agent', 'beats', 'kafka'].includes(source.sourceType) && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-yellow-600 hover:text-yellow-800 dark:text-yellow-400 dark:hover:text-yellow-200"
+                                title="Rotate API token (copies new token to clipboard)"
+                                onClick={() => {
+                                  if (confirm('Rotate the API token? The old token will stop working immediately.')) {
+                                    rotateTokenMutation.mutate(source.id);
+                                  }
+                                }}
+                                disabled={rotateTokenMutation.isPending}
+                                data-testid={`btn-rotate-${source.id}`}
+                              >
+                                <RefreshCw className="h-4 w-4" />
+                              </Button>
+                            )}
                             <Button
                               size="sm"
                               variant="ghost"

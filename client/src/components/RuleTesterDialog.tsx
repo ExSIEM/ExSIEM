@@ -192,7 +192,7 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
               </div>
               {results.map((r, i) => (
                 <div
-                  key={i}
+                  key={`${r.line?.slice(0, 20) ?? i}-${i}`}
                   className={`rounded-lg border p-3 space-y-2 ${
                     r.overall
                       ? "border-green-300 bg-green-50 dark:bg-green-900/20 dark:border-green-800"

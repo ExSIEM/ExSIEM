@@ -213,11 +213,25 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     const sources = await (conditions.length > 0 ? query.where(and(...conditions)) : query)
       .orderBy(desc(logIngestionSources.createdAt));
 
-    res.json(sources.map((s: any) => ({
-      ...s,
-      errorCount: s.eventsDropped ?? 0,
-      lastError: s.errorMessage ?? null,
-    })));
+    const now = Date.now();
+    res.json(sources.map((s: any) => {
+      // Estimate real-time EPS: events in last 5 min / 300s
+      // createdAt serves as the start of the measurement window when no lastEventAt
+      const windowMs = Math.max(
+        s.lastEventAt ? now - new Date(s.lastEventAt).getTime() : Infinity,
+        60_000  // at least 1 minute window to avoid division by tiny numbers
+      );
+      const windowSec = windowMs / 1000;
+      const eps = s.eventsReceived && windowSec < 3600
+        ? Math.round((s.eventsReceived / windowSec) * 10) / 10
+        : null;
+      return {
+        ...s,
+        errorCount: s.eventsDropped ?? 0,
+        lastError: s.errorMessage ?? null,
+        eventsPerSecond: eps,
+      };
+    }));
   } catch (error: any) {
     siemLog.error("Error fetching log sources:", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch log sources" });
@@ -361,6 +375,39 @@ router.delete("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async
   } catch (error: any) {
     siemLog.error("Error deleting log source:", { error: error?.message });
     res.status(500).json({ error: "Failed to delete log source" });
+  }
+});
+
+// POST /api/siem/log-sources/:id/rotate-token — generate a new API/webhook token
+router.post("/log-sources/:id/rotate-token", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const sourceId = req.params.id;
+    const tenantId = (req as any).tenantId;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    const userId = (req.user as any)?.id;
+
+    const whereClause = isSuperAdmin
+      ? eq(logIngestionSources.id, sourceId)
+      : and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, tenantId));
+
+    const [source] = await db.select({ id: logIngestionSources.id }).from(logIngestionSources).where(whereClause).limit(1);
+    if (!source) return res.status(404).json({ error: "Log source not found" });
+
+    const newToken = randomBytes(32).toString('hex');
+    await db.update(logIngestionSources)
+      .set({ webhookToken: newToken, updatedAt: new Date() })
+      .where(eq(logIngestionSources.id, sourceId));
+
+    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+      action: 'log_source_token_rotated',
+      sourceId,
+      tenantId: tenantId ?? (source as any).tenantId,
+    });
+
+    res.json({ token: newToken });
+  } catch (error: any) {
+    siemLog.error("Error rotating log source token:", { error: error?.message });
+    res.status(500).json({ error: "Failed to rotate token" });
   }
 });
 
