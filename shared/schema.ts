@@ -2102,6 +2102,8 @@ export const alerts = pgTable("alerts", {
   index("idx_alerts_tenant_status").on(table.tenantId, table.status),
   index("idx_alerts_severity").on(table.severity),
   index("idx_alerts_fingerprint").on(table.fingerprint),
+  index("idx_alerts_tenant_created").on(table.tenantId, table.createdAt),
+  index("idx_alerts_tenant_severity_created").on(table.tenantId, table.severity, table.createdAt),
 ]);
 
 // Alert notes and activity log
