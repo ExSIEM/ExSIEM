@@ -1439,7 +1439,7 @@ export default function SoarPlaybooksPage() {
                             <div>
                               <p className="font-medium">{playbook?.name || "Unknown Playbook"}</p>
                               <p className="text-sm text-muted-foreground">
-                                {execution.triggerSource} trigger • {new Date(execution.startedAt).toLocaleString()}
+                                {execution.triggerSource} trigger • {execution.startedAt ? new Date(execution.startedAt).toLocaleString() : "—"}
                               </p>
                             </div>
                           </div>

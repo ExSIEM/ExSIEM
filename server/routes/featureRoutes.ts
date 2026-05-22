@@ -899,49 +899,65 @@ router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async
 import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, getRunHistory } from "../savedSearches";
 
 router.get("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const tenantId = (req as any).tenantId;
-  if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-  res.json(await listSavedSearches(tenantId));
+  try {
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    res.json(await listSavedSearches(tenantId));
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to list saved searches" });
+  }
 });
 
 router.post("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const tenantId = (req as any).tenantId;
-  const userId = (req.user as any)?.claims?.sub;
-  if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-  const search = await createSavedSearch({ ...req.body, tenantId, createdBy: userId, isEnabled: req.body.isEnabled ?? true, alertOnResults: req.body.alertOnResults ?? false, alertSeverity: req.body.alertSeverity || "medium", alertMinResults: req.body.alertMinResults || 1 });
-  res.status(201).json(search);
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.claims?.sub;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const search = await createSavedSearch({ ...req.body, tenantId, createdBy: userId, isEnabled: req.body.isEnabled ?? true, alertOnResults: req.body.alertOnResults ?? false, alertSeverity: req.body.alertSeverity || "medium", alertMinResults: req.body.alertMinResults || 1 });
+    res.status(201).json(search);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to create saved search" });
+  }
 });
 
 router.patch("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const tenantId = (req as any).tenantId;
-  const existing = await getSavedSearch(req.params.id);
-  if (!existing || existing.tenantId !== tenantId) {
-    return res.status(404).json({ error: "Not found" });
+  try {
+    const tenantId = (req as any).tenantId;
+    const existing = await getSavedSearch(req.params.id);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Not found" });
+    }
+    const { name, description, query, schedule, isEnabled, tags, alertOnResults, alertSeverity, alertMinResults } = req.body;
+    const updates: Partial<any> = {};
+    if (name              !== undefined) updates.name              = name;
+    if (description       !== undefined) updates.description       = description;
+    if (query             !== undefined) updates.query             = query;
+    if (schedule          !== undefined) updates.schedule          = schedule;
+    if (isEnabled         !== undefined) updates.isEnabled         = isEnabled;
+    if (tags              !== undefined) updates.tags              = tags;
+    if (alertOnResults    !== undefined) updates.alertOnResults    = alertOnResults;
+    if (alertSeverity     !== undefined) updates.alertSeverity     = alertSeverity;
+    if (alertMinResults   !== undefined) updates.alertMinResults   = alertMinResults;
+    const result = await updateSavedSearch(req.params.id, updates);
+    if (!result) return res.status(404).json({ error: "Not found" });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to update saved search" });
   }
-  const { name, description, query, schedule, isEnabled, tags, alertOnResults, alertSeverity, alertMinResults } = req.body;
-  const updates: Partial<any> = {};
-  if (name              !== undefined) updates.name              = name;
-  if (description       !== undefined) updates.description       = description;
-  if (query             !== undefined) updates.query             = query;
-  if (schedule          !== undefined) updates.schedule          = schedule;
-  if (isEnabled         !== undefined) updates.isEnabled         = isEnabled;
-  if (tags              !== undefined) updates.tags              = tags;
-  if (alertOnResults    !== undefined) updates.alertOnResults    = alertOnResults;
-  if (alertSeverity     !== undefined) updates.alertSeverity     = alertSeverity;
-  if (alertMinResults   !== undefined) updates.alertMinResults   = alertMinResults;
-  const result = await updateSavedSearch(req.params.id, updates);
-  if (!result) return res.status(404).json({ error: "Not found" });
-  res.json(result);
 });
 
 router.delete("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const tenantId = (req as any).tenantId;
-  const existing = await getSavedSearch(req.params.id);
-  if (!existing || existing.tenantId !== tenantId) {
-    return res.status(404).json({ error: "Not found" });
+  try {
+    const tenantId = (req as any).tenantId;
+    const existing = await getSavedSearch(req.params.id);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Not found" });
+    }
+    await deleteSavedSearch(req.params.id);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to delete saved search" });
   }
-  await deleteSavedSearch(req.params.id);
-  res.json({ success: true });
 });
 
 router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -955,12 +971,16 @@ router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, 
 });
 
 router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const tenantId = (req as any).tenantId;
-  const existing = await getSavedSearch(req.params.id);
-  if (!existing || existing.tenantId !== tenantId) {
-    return res.status(404).json({ error: "Not found" });
+  try {
+    const tenantId = (req as any).tenantId;
+    const existing = await getSavedSearch(req.params.id);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Not found" });
+    }
+    res.json(getRunHistory(req.params.id));
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to get run history" });
   }
-  res.json(getRunHistory(req.params.id));
 });
 
 // ===== AI HARNESS =====

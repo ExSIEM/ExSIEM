@@ -5289,8 +5289,10 @@ function buildCondition(table: any, filter: Filter): any {
 
   // JSONB normalized_payload path: np.process.name → normalized_payload #>> '{process,name}'
   if (validField.startsWith("np.")) {
-    const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
-    const jsonExpr = sql.raw(`normalized_payload #>> '${jsonPath}'`);
+    const rawPath = validField.slice(3).replace(/\./g, ",");
+    // Defense-in-depth: safeField() already validated, but confirm only safe chars before sql.raw
+    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return sql`1=0`;
+    const jsonExpr = sql.raw(`normalized_payload #>> '{${rawPath}}'`);
     switch (filter.operator) {
       case "=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
@@ -5318,8 +5320,10 @@ function buildCondition(table: any, filter: Filter): any {
 
   // JSONB raw_payload path: rp.field → raw_payload #>> '{field}'
   if (validField.startsWith("rp.")) {
-    const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
-    const jsonExpr = sql.raw(`raw_payload #>> '${jsonPath}'`);
+    const rawPath = validField.slice(3).replace(/\./g, ",");
+    // Defense-in-depth: safeField() already validated, but confirm only safe chars before sql.raw
+    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return sql`1=0`;
+    const jsonExpr = sql.raw(`raw_payload #>> '{${rawPath}}'`);
     switch (filter.operator) {
       case "=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;

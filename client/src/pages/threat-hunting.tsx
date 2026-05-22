@@ -1071,7 +1071,7 @@ export default function ThreatHunting() {
 
   const avgDurationHours = hunts
     .filter((h) => h.startedAt && h.concludedAt)
-    .map((h) => (new Date(h.concludedAt!).getTime() - new Date(h.startedAt!).getTime()) / 3600000)
+    .map((h) => (new Date(h.concludedAt as string).getTime() - new Date(h.startedAt as string).getTime()) / 3600000)
     .reduce((sum, d, _, arr) => sum + d / arr.length, 0);
 
   const filteredHunts = statusFilter === "all"

@@ -448,7 +448,7 @@ export default function SupplyChainPage() {
                     </p>
                     {lastScan && (
                       <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                        {lastScan.logs_analyzed.toLocaleString()} logs analyzed
+                        {(lastScan.logs_analyzed ?? 0).toLocaleString()} logs analyzed
                       </p>
                     )}
                   </div>
