@@ -339,6 +339,7 @@ async function getOrCreateAllTimeRecord(userId: string, tenantId: string): Promi
     .from(socAnalystMetrics)
     .where(and(
       eq(socAnalystMetrics.userId, userId),
+      eq(socAnalystMetrics.tenantId, tenantId),
       eq(socAnalystMetrics.periodType, "all_time"),
     ));
 
@@ -773,7 +774,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
       await db
         .update(socAnalystMetrics)
         .set(updates)
-        .where(eq(socAnalystMetrics.id, record.id));
+        .where(and(eq(socAnalystMetrics.id, record.id), eq(socAnalystMetrics.tenantId, tenantId)));
 
       res.json({
         pointsEarned: points,

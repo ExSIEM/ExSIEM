@@ -252,10 +252,14 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
     const errors: string[] = [];
     const unsupportedTypes = new Set<string>();
 
+    // Load existing IOCs once — avoids N DB round-trips inside the loop
+    const existingIocs = await storage.getIocEntries(tenantId);
+    const existingIocSet = new Set(existingIocs.map((e: any) => `${e.type}:${e.value}`));
+
     for (const attribute of attributes) {
       try {
         const iocData = MispService.mispAttributeToIoc(attribute, tenantId, userId);
-        
+
         // Track and skip unsupported attribute types
         if (!iocData) {
           unsupportedCount++;
@@ -263,19 +267,16 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
           routeLog.warn(`Skipped unsupported MISP attribute type: ${attribute.type} (value: ${attribute.value})`);
           continue;
         }
-        
-        // Check if IOC already exists
-        const existing = await storage.getIocEntries(tenantId);
-        const isDuplicate = existing.some((e: any) => 
-          e.value === iocData.value && e.type === iocData.type
-        );
-        
-        if (isDuplicate) {
+
+        // Check if IOC already exists (O(1) Set lookup)
+        const iocKey = `${iocData.type}:${iocData.value}`;
+        if (existingIocSet.has(iocKey)) {
           skippedCount++;
           continue;
         }
-        
+
         await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
+        existingIocSet.add(iocKey); // prevent within-batch duplicates
         syncedCount++;
       } catch (error: any) {
         errors.push(`Failed to create IOC ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
@@ -6342,11 +6343,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       let unsupportedCount = 0;
       const errors: string[] = [];
       const unsupportedTypes = new Set<string>();
-      
+
+      // Load existing IOCs once — avoids N DB round-trips inside the loop
+      const existingIocsForImport = await storage.getIocEntries(tenantId);
+      const existingIocSetForImport = new Set(existingIocsForImport.map((e: any) => `${e.type}:${e.value}`));
+
       for (const attribute of attributes) {
         try {
           const iocData = MispService.mispAttributeToIoc(attribute, tenantId, userId);
-          
+
           // Track and skip unsupported attribute types
           if (!iocData) {
             unsupportedCount++;
@@ -6354,19 +6359,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             routeLog.warn(`Skipped unsupported MISP attribute type during import: ${attribute.type} (value: ${attribute.value})`);
             continue;
           }
-          
-          // Check for duplicates
-          const existing = await storage.getIocEntries(tenantId);
-          const isDuplicate = existing.some((e: any) => 
-            e.value === iocData.value && e.type === iocData.type
-          );
-          
-          if (isDuplicate) {
+
+          // Check for duplicates (O(1) Set lookup)
+          const iocKey = `${iocData.type}:${iocData.value}`;
+          if (existingIocSetForImport.has(iocKey)) {
             skippedCount++;
             continue;
           }
-          
+
           await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
+          existingIocSetForImport.add(iocKey); // prevent within-batch duplicates
           importedCount++;
         } catch (error: any) {
           errors.push(`Failed to import ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);

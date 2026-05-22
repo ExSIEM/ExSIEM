@@ -259,7 +259,7 @@ async function buildUserProfiles(tenantId: string): Promise<void> {
           normalLoginHours: normalHours,
           lastActivityAt: new Date(userLogs[userLogs.length - 1]?.timestamp || Date.now()),
           updatedAt: new Date(),
-        }).where(eq(uebaUserProfiles.id, existingProfile.id));
+        }).where(and(eq(uebaUserProfiles.id, existingProfile.id), eq(uebaUserProfiles.tenantId, tenantId)));
       } else {
         await db.insert(uebaUserProfiles).values({
           tenantId,
@@ -1327,7 +1327,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             lastAnomalyAt: new Date(),
             anomalyCount30Days: sql`COALESCE(anomaly_count_30_days, 0) + 1`,
             updatedAt: new Date(),
-          }).where(eq(uebaUserProfiles.id, profile.id));
+          }).where(and(eq(uebaUserProfiles.id, profile.id), eq(uebaUserProfiles.tenantId, tenantId)));
 
           totalAnomalies++;
         } catch (err: any) {
