@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -345,7 +345,7 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="text-xs space-y-1">
-                  {dossier.threatIntel.entries.map((e: any, i: number) => (
+                  {(dossier.threatIntel.entries ?? []).map((e: any, i: number) => (
                     <div key={`ti-${e.source ?? i}-${e.threatLevel}`} className="flex items-center gap-2">
                       <Badge variant="outline" className="text-[10px]">{e.threatLevel}</Badge>
                       <span className="font-medium">{e.source}</span>
@@ -395,7 +395,7 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
               <div>
                 <h3 className="text-sm font-semibold mb-2">Recent Alerts</h3>
                 <div className="space-y-1 max-h-48 overflow-y-auto">
-                  {dossier.alerts.recent.map((a: any) => (
+                  {(dossier.alerts.recent ?? []).map((a: any) => (
                     <div key={a.id} className="flex items-center gap-2 p-2 rounded hover:bg-muted text-xs">
                       <Badge variant="outline" className="text-[10px]">{a.severity}</Badge>
                       <span className="flex-1 truncate">{a.title}</span>
@@ -972,19 +972,21 @@ export default function OffensesPage() {
 
   // Active offenses only - closed/resolved/false_positive go to Artifacts page
   const activeStatuses = ["open", "investigating"];
-  
-  const filteredOffenses = Array.isArray(offenses) ? offenses.filter((offense: Offense) => {
-    // Only show active offenses (open or investigating)
-    if (!activeStatuses.includes(offense.status)) return false;
-    
-    const matchesSearch = (offense.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         (offense.description || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         (offense.category || '').toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesStatus = statusFilter === "all" || offense.status === statusFilter;
-    const matchesSeverity = severityFilter === "all" || offense.severity === severityFilter;
-    
-    return matchesSearch && matchesStatus && matchesSeverity;
-  }) : [];
+
+  const filteredOffenses = useMemo(() => {
+    if (!Array.isArray(offenses)) return [];
+    const q = searchQuery.toLowerCase();
+    return offenses.filter((offense: Offense) => {
+      if (!activeStatuses.includes(offense.status)) return false;
+      const matchesSearch = !q ||
+        (offense.title || '').toLowerCase().includes(q) ||
+        (offense.description || '').toLowerCase().includes(q) ||
+        (offense.category || '').toLowerCase().includes(q);
+      const matchesStatus = statusFilter === "all" || offense.status === statusFilter;
+      const matchesSeverity = severityFilter === "all" || offense.severity === severityFilter;
+      return matchesSearch && matchesStatus && matchesSeverity;
+    });
+  }, [offenses, searchQuery, statusFilter, severityFilter]);
 
   const getSeverityColor = (severity: string) => {
     switch ((severity || 'unknown').toLowerCase()) {
