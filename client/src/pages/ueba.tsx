@@ -876,7 +876,7 @@ export default function UebaPage() {
                                   <div>
                                     <p className="font-medium text-sm">{anomaly.description}</p>
                                     <p className="text-xs text-muted-foreground">
-                                      {anomaly.anomalyType.replace(/_/g, " ")} • {new Date(anomaly.detectedAt).toLocaleString()}
+                                      {anomaly.anomalyType.replace(/_/g, " ")} • {anomaly.detectedAt ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
                                     </p>
                                   </div>
                                 </div>
@@ -948,7 +948,7 @@ export default function UebaPage() {
                               )}
                               <span className="flex items-center gap-1">
                                 <Calendar className="h-3 w-3" />
-                                {new Date(anomaly.detectedAt).toLocaleString()}
+                                {anomaly.detectedAt ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
                               </span>
                             </div>
                           </div>

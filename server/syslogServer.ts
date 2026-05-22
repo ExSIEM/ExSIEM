@@ -33,9 +33,11 @@ const SYSLOG_PORT = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
 
 // Visibility counters for dropped messages — readable via getSyslogStats()
 export const syslogDropStats = {
-  oversizedMessages: 0,   // messages exceeding MAX_MSG_BYTES
-  tenantLookupFailed: 0,  // messages dropped because tenant couldn't be resolved
-  batchWriterDropped: 0,  // messages dropped by batchLogWriter back-pressure
+  oversizedMessages:     0,
+  tenantLookupFailed:    0,
+  batchWriterDropped:    0,
+  ipRateLimited:         0,  // UDP msgs dropped because source IP exceeded 10k/s
+  ipConnectionLimited:   0,  // TCP connections rejected because source IP has 100+ open conns
 };
 
 interface ParsedSyslog {
@@ -281,7 +283,47 @@ function enqueueSyslogBatch(entries: { parsed: ParsedSyslog; sourceIp: string }[
 
 const MAX_MSG_BYTES = 65536; // 64 KB — generous for structured syslog, caps DoS
 
+// Per-IP rate limiting to prevent DoS from a single source
+const UDP_IP_RATE_LIMIT = 10_000;   // max msgs/sec per IP over UDP
+const TCP_IP_MAX_CONNS  = 100;       // max concurrent TCP connections per IP
+
+const _udpIpCounters = new Map<string, { count: number; resetAt: number }>();
+const _tcpIpConns    = new Map<string, number>();
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, e] of _udpIpCounters) { if (now >= e.resetAt) _udpIpCounters.delete(ip); }
+}, 10_000).unref();
+
+function checkUdpIpRate(ip: string): boolean {
+  const now = Date.now();
+  const e = _udpIpCounters.get(ip);
+  if (!e || now >= e.resetAt) {
+    _udpIpCounters.set(ip, { count: 1, resetAt: now + 1000 });
+    return true;
+  }
+  if (++e.count > UDP_IP_RATE_LIMIT) {
+    syslogDropStats.ipRateLimited++;
+    return false;
+  }
+  return true;
+}
+
+function acquireTcpIpSlot(ip: string): boolean {
+  const c = (_tcpIpConns.get(ip) ?? 0) + 1;
+  if (c > TCP_IP_MAX_CONNS) { syslogDropStats.ipConnectionLimited++; return false; }
+  _tcpIpConns.set(ip, c);
+  return true;
+}
+
+function releaseTcpIpSlot(ip: string): void {
+  const c = (_tcpIpConns.get(ip) ?? 1) - 1;
+  if (c <= 0) _tcpIpConns.delete(ip);
+  else _tcpIpConns.set(ip, c);
+}
+
 function handleRawMessage(data: Buffer, sourceIp: string): void {
+  if (!checkUdpIpRate(sourceIp)) return; // per-IP UDP rate limit
   const text = data.toString("utf8");
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -320,6 +362,8 @@ export function startSyslogServer(): void {
   // ── TCP ──────────────────────────────────────────────────────────────────
   tcpServer = net.createServer({ allowHalfOpen: false }, (socket) => {
     const clientIp = socket.remoteAddress ?? "unknown";
+    if (!acquireTcpIpSlot(clientIp)) { socket.destroy(); return; } // per-IP connection limit
+    socket.on("close", () => releaseTcpIpSlot(clientIp));
     socket.setNoDelay(true); // disable Nagle for lower latency
     let buf = "";
 
