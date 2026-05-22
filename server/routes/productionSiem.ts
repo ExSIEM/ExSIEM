@@ -34,7 +34,7 @@ import {
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema
 } from "@shared/schema";
-import { eq, and, or, desc, sql, max, ilike, inArray, gte, count } from "drizzle-orm";
+import { eq, and, or, desc, sql, max, ilike, inArray, gte, count, isNull } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { z } from "zod";
 import os from "os";
@@ -608,7 +608,7 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
           status: 'active',
           updatedAt: now,
         })
-        .where(eq(logIngestionSources.id, sourceId));
+        .where(and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, source.tenantId)));
     }
 
     auditLog('webhook', SecurityEvents.DATA_EXPORT, {
@@ -781,7 +781,7 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
           status: newStatus,
           updatedAt: now,
         })
-        .where(eq(logIngestionSources.id, sourceId))
+        .where(and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, source.tenantId)))
         .catch((err: any) => siemLog.warn("Source stat update failed:", { error: err?.message }));
     }
 
@@ -2657,7 +2657,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
             partialControls: 8,
             notApplicableControls: 2
           })
-          .where(eq(complianceReportRuns.id, run.id));
+          .where(and(eq(complianceReportRuns.id, run.id), eq(complianceReportRuns.tenantId, tenantId)));
       } catch (e) {
         siemLog.error("Error completing report run", { error: (e as any)?.message });
       }
@@ -3874,11 +3874,9 @@ router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: 
     const tenantId = (req as any).tenantId;
     const { category, dataType, schemaStandard, search } = req.query;
     
-    let query = db.select().from(dataFields);
-    
-    // Build conditions - get both tenant-specific and global (null tenant) fields
-    let conditions: any[] = [];
-    
+    // Build conditions — include both tenant-specific and global (null tenantId) fields
+    let conditions: any[] = [or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId))];
+
     if (category) {
       conditions.push(eq(dataFields.category, category as any));
     }
@@ -3888,10 +3886,10 @@ router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: 
     if (schemaStandard) {
       conditions.push(eq(dataFields.schemaStandard, schemaStandard as any));
     }
-    
+
     const results = await db.select()
       .from(dataFields)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(and(...conditions))
       .orderBy(dataFields.category, dataFields.fieldName)
       .limit(2000);
 
@@ -3906,15 +3904,20 @@ router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: 
 router.get("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    
+    const tenantId = (req as any).tenantId;
+
+    // Allow access to both tenant-specific and global (null tenantId) fields
     const [field] = await db.select()
       .from(dataFields)
-      .where(eq(dataFields.id, id));
-    
+      .where(and(
+        eq(dataFields.id, id),
+        or(eq(dataFields.tenantId, tenantId), isNull(dataFields.tenantId))
+      ));
+
     if (!field) {
       return res.status(404).json({ error: "Data field not found" });
     }
-    
+
     res.json(field);
   } catch (error: any) {
     siemLog.error("Error fetching data field:", { error: error?.message });
