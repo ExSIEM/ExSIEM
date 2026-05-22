@@ -223,7 +223,7 @@ function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
                       </Badge>
                     </div>
                     <span className="text-xs text-gray-500">
-                      {event.timestamp ? new Date(event.timestamp).toLocaleString() : "—"}
+                      {event.timestamp && !isNaN(new Date(event.timestamp).getTime()) ? new Date(event.timestamp).toLocaleString() : "—"}
                     </span>
                   </div>
                   <h4 className="font-semibold text-sm text-gray-900 dark:text-white">{event.type}</h4>
@@ -1099,7 +1099,7 @@ export default function Dashboard() {
               <ThreatTrendChart 
                 data={dashboardStats?.recentOffenses?.length ? 
                   dashboardStats.recentOffenses.map((offense: any) => ({
-                    date: offense.createdAt ? new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : "—",
+                    date: offense.createdAt && !isNaN(new Date(offense.createdAt).getTime()) ? new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : "—",
                     threats: 1,
                     resolved: offense.status === 'resolved' || offense.status === 'closed' ? 1 : 0,
                     pending: offense.status === 'open' || offense.status === 'investigating' ? 1 : 0

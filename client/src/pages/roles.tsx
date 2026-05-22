@@ -932,8 +932,8 @@ export default function RolesPage() {
                           </div>
                         </TableCell>
                         <TableCell>{(user as any).lastIpAddress || "—"}</TableCell>
-                        <TableCell>{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "N/A"}</TableCell>
-                        <TableCell>{user.lastLoginAt ? `${Math.floor((Date.now() - new Date(user.lastLoginAt).getTime()) / 60000)} min ago` : "N/A"}</TableCell>
+                        <TableCell>{user.lastLoginAt && !isNaN(new Date(user.lastLoginAt).getTime()) ? new Date(user.lastLoginAt).toLocaleString() : "N/A"}</TableCell>
+                        <TableCell>{user.lastLoginAt && !isNaN(new Date(user.lastLoginAt).getTime()) ? `${Math.floor((Date.now() - new Date(user.lastLoginAt).getTime()) / 60000)} min ago` : "N/A"}</TableCell>
                         <TableCell className="text-right">
                           <Button variant="ghost" size="sm" className="text-destructive" data-testid={`button-terminate-session-${user.id}`}>
                             <LogOut className="h-4 w-4 mr-1" />

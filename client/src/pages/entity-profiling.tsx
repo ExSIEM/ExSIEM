@@ -327,10 +327,10 @@ function EntityProfilesTab() {
                       </Badge>
                       <span className="text-xs text-gray-400 w-16 text-center">{profile.totalSightings} hits</span>
                       <span className="text-xs text-gray-500 w-20 hidden lg:block">
-                        {profile.firstSeen ? new Date(profile.firstSeen).toLocaleDateString() : "—"}
+                        {profile.firstSeen && !isNaN(new Date(profile.firstSeen).getTime()) ? new Date(profile.firstSeen).toLocaleDateString() : "—"}
                       </span>
                       <span className="text-xs text-gray-500 w-20 hidden lg:block">
-                        {profile.lastSeen ? new Date(profile.lastSeen).toLocaleDateString() : "—"}
+                        {profile.lastSeen && !isNaN(new Date(profile.lastSeen).getTime()) ? new Date(profile.lastSeen).toLocaleDateString() : "—"}
                       </span>
                       <Badge variant="outline" className={`${getStatusBadge(profile.status)} text-xs w-24 justify-center`}>
                         {profile.status}
@@ -368,7 +368,7 @@ function EntityProfilesTab() {
                                 <span className="text-gray-300 flex-1 truncate">{s.context}</span>
                                 <span className="text-gray-400 w-12">conf: {((s.confidence ?? 0) * 100).toFixed(0)}%</span>
                                 <Badge className={`${getRiskColor(s.severity)} text-xs`}>{s.severity}</Badge>
-                                <span className="text-gray-500 w-20">{s.timestamp ? new Date(s.timestamp).toLocaleDateString() : "—"}</span>
+                                <span className="text-gray-500 w-20">{s.timestamp && !isNaN(new Date(s.timestamp).getTime()) ? new Date(s.timestamp).toLocaleDateString() : "—"}</span>
                               </div>
                             ))}
                           </div>

@@ -648,7 +648,7 @@ function AchievementsTab({
                       </p>
                       {isUnlocked && earned && (
                         <p className="text-xs text-green-400 mt-1">
-                          ✓ Earned {earned.earnedAt ? new Date(earned.earnedAt).toLocaleDateString() : "—"}
+                          ✓ Earned {earned.earnedAt && !isNaN(new Date(earned.earnedAt).getTime()) ? new Date(earned.earnedAt).toLocaleDateString() : "—"}
                         </p>
                       )}
                     </div>

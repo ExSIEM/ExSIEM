@@ -278,7 +278,7 @@ export default function AiHarnessPage() {
                     {metrics.recent.map((ev: any) => (
                       <TableRow key={ev.id} className={ev.escalated ? "bg-amber-50 dark:bg-amber-900/10" : ""}>
                         <TableCell className="text-xs text-muted-foreground">
-                          {ev.createdAt ? new Date(ev.createdAt).toLocaleTimeString() : "—"}
+                          {ev.createdAt && !isNaN(new Date(ev.createdAt).getTime()) ? new Date(ev.createdAt).toLocaleTimeString() : "—"}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{ev.taskType}</TableCell>
                         <TableCell className="text-xs">{ev.selectedModel}</TableCell>

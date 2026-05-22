@@ -331,7 +331,7 @@ export default function DarkWebMonitoringPage() {
                           </div>
                         </div>
                       </div>
-                      {domain.lastCheckAt && (
+                      {domain.lastCheckAt && !isNaN(new Date(domain.lastCheckAt).getTime()) && (
                         <p className="text-xs text-muted-foreground mt-4">
                           Last checked: {new Date(domain.lastCheckAt).toLocaleString()}
                         </p>
@@ -416,7 +416,7 @@ export default function DarkWebMonitoringPage() {
                         </div>
                       </div>
                       <p className="text-xs text-muted-foreground mt-3">
-                        Discovered: {breach.discoveredAt ? new Date(breach.discoveredAt).toLocaleString() : "—"}
+                        Discovered: {breach.discoveredAt && !isNaN(new Date(breach.discoveredAt).getTime()) ? new Date(breach.discoveredAt).toLocaleString() : "—"}
                       </p>
                     </CardContent>
                   </Card>
@@ -458,7 +458,7 @@ export default function DarkWebMonitoringPage() {
                           <p className="text-sm mb-2">{mention.content}</p>
                           <div className="flex items-center gap-4 text-xs text-muted-foreground">
                             <span>Source: {mention.sourceName || "Unknown"}</span>
-                            <span>Discovered: {mention.discoveredAt ? new Date(mention.discoveredAt).toLocaleString() : "—"}</span>
+                            <span>Discovered: {mention.discoveredAt && !isNaN(new Date(mention.discoveredAt).getTime()) ? new Date(mention.discoveredAt).toLocaleString() : "—"}</span>
                           </div>
                           {mention.matchedKeywords?.length > 0 && (
                             <div className="flex gap-1 mt-2">

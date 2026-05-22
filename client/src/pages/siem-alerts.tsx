@@ -442,7 +442,7 @@ export default function SIEMAlerts() {
                             <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
                               <span className="flex items-center gap-1">
                                 <Clock className="h-3 w-3" />
-                                {alert.createdAt ? new Date(alert.createdAt).toLocaleString() : "—"}
+                                {alert.createdAt && !isNaN(new Date(alert.createdAt).getTime()) ? new Date(alert.createdAt).toLocaleString() : "—"}
                               </span>
                               {alert.source && <span>Source: {alert.source}</span>}
                               {alert.ruleName && <span>Rule: {alert.ruleName}</span>}

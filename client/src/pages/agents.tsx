@@ -292,7 +292,7 @@ export default function AgentsPage() {
                     <Badge className={getStatusColor(agent.status)}>
                       {(agent.status || 'unknown').toUpperCase()}
                     </Badge>
-                    {agent.lastSeen && (
+                    {agent.lastSeen && !isNaN(new Date(agent.lastSeen).getTime()) && (
                       <Badge variant="outline" className="flex items-center">
                         <Activity className="w-3 h-3 mr-1" />
                         {new Date(agent.lastSeen).toLocaleDateString()}
@@ -328,7 +328,7 @@ export default function AgentsPage() {
                   )}
                   <div>
                     <Label className="text-muted-foreground">Created</Label>
-                    <p className="font-medium">{agent.createdAt ? new Date(agent.createdAt).toLocaleDateString() : 'Unknown'}</p>
+                    <p className="font-medium">{agent.createdAt && !isNaN(new Date(agent.createdAt).getTime()) ? new Date(agent.createdAt).toLocaleDateString() : 'Unknown'}</p>
                   </div>
                 </div>
 

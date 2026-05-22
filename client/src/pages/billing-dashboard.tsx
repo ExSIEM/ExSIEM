@@ -615,7 +615,7 @@ export default function BillingDashboard() {
                       <div className="flex items-center gap-6">
                         <div className="text-right">
                           <p className="font-semibold text-gray-900 dark:text-white">{formatCurrency(invoice.amount)}</p>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">{invoice.date ? new Date(invoice.date).toLocaleDateString() : "—"}</p>
+                          <p className="text-sm text-gray-500 dark:text-gray-400">{invoice.date && !isNaN(new Date(invoice.date).getTime()) ? new Date(invoice.date).toLocaleDateString() : "—"}</p>
                         </div>
                         <Badge 
                           className={invoice.status === 'paid'

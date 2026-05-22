@@ -527,7 +527,7 @@ export default function Users() {
                         <div className="flex items-center space-x-1">
                           <Calendar className="h-3 w-3 text-gray-500 dark:text-gray-400" />
                           <span className="text-sm text-gray-600 dark:text-gray-300">
-                            {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}
+                            {user.createdAt && !isNaN(new Date(user.createdAt).getTime()) ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}
                           </span>
                         </div>
                       </TableCell>

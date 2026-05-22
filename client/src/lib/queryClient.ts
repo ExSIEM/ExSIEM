@@ -90,11 +90,18 @@ export const getQueryFn: <T>(options: {
       credentials: "include",
     });
 
-    if (unauthorizedBehavior === "returnNull" && res.status === 401) {
+    // Treat 401 and 429 as "not authenticated" so the auth guard redirects to login
+    // rather than leaving the browser on an infinite loading screen or error state.
+    if (unauthorizedBehavior === "returnNull" && (res.status === 401 || res.status === 429)) {
       return null;
     }
 
     await throwIfResNotOk(res);
+    // Guard against non-JSON responses (e.g., HTML 404 from SPA fallback)
+    const contentType = res.headers.get("content-type");
+    if (!contentType || !contentType.includes("application/json")) {
+      return null;
+    }
     return await res.json();
   };
 

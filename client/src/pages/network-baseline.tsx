@@ -367,7 +367,7 @@ export default function NetworkBaselinePage() {
                           {ip.events.toLocaleString()}
                         </TableCell>
                         <TableCell className="text-xs text-slate-400 py-2">
-                          {ip.lastSeen ? new Date(ip.lastSeen).toLocaleDateString() : "—"}
+                          {ip.lastSeen && !isNaN(new Date(ip.lastSeen).getTime()) ? new Date(ip.lastSeen).toLocaleDateString() : "—"}
                         </TableCell>
                         <TableCell className="py-2">
                           <ChevronRight

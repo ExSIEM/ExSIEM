@@ -682,7 +682,7 @@ export default function TenantsPage() {
                 <div className="flex items-center justify-between text-sm mt-2">
                   <span className="text-gray-600 dark:text-gray-400">Created</span>
                   <span className="text-gray-900 dark:text-white">
-                    {tenant.createdAt ? new Date(tenant.createdAt).toLocaleDateString() : "—"}
+                    {tenant.createdAt && !isNaN(new Date(tenant.createdAt).getTime()) ? new Date(tenant.createdAt).toLocaleDateString() : "—"}
                   </span>
                 </div>
               </div>

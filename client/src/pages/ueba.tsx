@@ -434,7 +434,7 @@ function EntityTimelineTab() {
                           <p className="font-medium">{anom.description || anom.anomalyType}</p>
                           <p className="text-xs text-muted-foreground">
                             {anom.anomalyType?.replace(/_/g, " ")} •{" "}
-                            {anom.detectedAt ? new Date(anom.detectedAt).toLocaleString() : "Unknown time"}
+                            {anom.detectedAt && !isNaN(new Date(anom.detectedAt).getTime()) ? new Date(anom.detectedAt).toLocaleString() : "Unknown time"}
                           </p>
                         </div>
                       </div>
@@ -477,7 +477,7 @@ function EntityTimelineTab() {
                         {log.level?.toUpperCase() ?? "INFO"}
                       </span>
                       <span className="text-muted-foreground shrink-0">
-                        {log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : ""}
+                        {log.timestamp && !isNaN(new Date(log.timestamp).getTime()) ? new Date(log.timestamp).toLocaleTimeString() : ""}
                       </span>
                       <span className="flex-1 font-mono truncate">{log.message}</span>
                     </div>
@@ -876,7 +876,7 @@ export default function UebaPage() {
                                   <div>
                                     <p className="font-medium text-sm">{anomaly.description}</p>
                                     <p className="text-xs text-muted-foreground">
-                                      {anomaly.anomalyType.replace(/_/g, " ")} • {anomaly.detectedAt ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
+                                      {anomaly.anomalyType.replace(/_/g, " ")} • {anomaly.detectedAt && !isNaN(new Date(anomaly.detectedAt).getTime()) ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
                                     </p>
                                   </div>
                                 </div>
@@ -948,7 +948,7 @@ export default function UebaPage() {
                               )}
                               <span className="flex items-center gap-1">
                                 <Calendar className="h-3 w-3" />
-                                {anomaly.detectedAt ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
+                                {anomaly.detectedAt && !isNaN(new Date(anomaly.detectedAt).getTime()) ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
                               </span>
                             </div>
                           </div>
@@ -1042,8 +1042,8 @@ export default function UebaPage() {
                           <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
                             <span>Impact: +{rule.riskScoreImpact} points</span>
                             <span>Triggered: {rule.triggerCount || 0} times</span>
-                            {rule.lastTriggeredAt && (
-                              <span>Last: {rule.lastTriggeredAt ? new Date(rule.lastTriggeredAt).toLocaleDateString() : "Never"}</span>
+                            {rule.lastTriggeredAt && !isNaN(new Date(rule.lastTriggeredAt).getTime()) && (
+                              <span>Last: {new Date(rule.lastTriggeredAt).toLocaleDateString()}</span>
                             )}
                           </div>
                         </div>

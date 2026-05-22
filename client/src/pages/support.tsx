@@ -134,9 +134,9 @@ export default function SupportPage() {
               <CheckCircle className="h-5 w-5 text-green-500 mt-0.5 shrink-0" />
               <div className="space-y-1">
                 <p className="text-sm font-medium">Installation registered</p>
-                {status.registeredAt && (
+                {status.registeredAt && !isNaN(new Date(status.registeredAt).getTime()) && (
                   <p className="text-sm text-muted-foreground">
-                    Registered on {status.registeredAt ? new Date(status.registeredAt).toLocaleDateString() : "—"}
+                    Registered on {new Date(status.registeredAt).toLocaleDateString()}
                   </p>
                 )}
               </div>

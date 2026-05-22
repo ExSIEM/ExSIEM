@@ -970,7 +970,7 @@ export default function NetworkFlowPage() {
                           <TableCell className="font-mono text-xs">{c.collectorIp}</TableCell>
                           <TableCell className="text-right text-xs">{(c.totalFlows ?? 0).toLocaleString()}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            {c.lastSeen ? new Date(c.lastSeen).toLocaleString() : "—"}
+                            {c.lastSeen && !isNaN(new Date(c.lastSeen).getTime()) ? new Date(c.lastSeen).toLocaleString() : "—"}
                           </TableCell>
                         </TableRow>
                       ))}
