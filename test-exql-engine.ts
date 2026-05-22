@@ -140,6 +140,49 @@ function parseExQL(rawQuery: string): ParsedQuery {
   if (hashShortcut) {
     filters.push({ field: "message", operator: "contains", value: hashShortcut[1] });
   }
+  // sha256:/sha1:/md5: shortcuts
+  const sha256Shortcut = baseSegment.match(/\bsha256?:([a-fA-F0-9]{32,64})/i);
+  if (sha256Shortcut) filters.push({ field: "message", operator: "contains", value: sha256Shortcut[1] });
+  const sha1Shortcut = baseSegment.match(/\bsha1:([a-fA-F0-9]{32,64})/i);
+  if (sha1Shortcut) filters.push({ field: "message", operator: "contains", value: sha1Shortcut[1] });
+  const md5Shortcut = baseSegment.match(/\bmd5:([a-fA-F0-9]{32})\b/i);
+  if (md5Shortcut) filters.push({ field: "message", operator: "contains", value: md5Shortcut[1] });
+
+  // cve: shortcut
+  const cveShortcut = baseSegment.match(/\bcve:(CVE-\d{4}-\d+)/i);
+  if (cveShortcut) filters.push({ field: "message", operator: "contains", value: cveShortcut[1] });
+
+  // proto: shortcut
+  const protoShortcut = baseSegment.match(/\bproto:(tcp|udp|icmp|tls|ssl|http|https|ftp|ssh|smtp|dns)\b/i);
+  if (protoShortcut) filters.push({ field: "protocol", operator: "=", value: protoShortcut[1].toLowerCase() });
+
+  // action: shortcut
+  const actionShortcut = baseSegment.match(/\baction:(allow|deny|block|drop|permit|pass|reject)\b/i);
+  if (actionShortcut) filters.push({ field: "action", operator: "=", value: actionShortcut[1].toLowerCase() });
+
+  // source: shortcut
+  const sourceShortcut = baseSegment.match(/\bsource:([\w.\-]+)/i);
+  if (sourceShortcut) filters.push({ field: "source", operator: "contains", value: sourceShortcut[1] });
+
+  // cat:/category: shortcut
+  const catShortcut = baseSegment.match(/\b(?:cat|category):([\w.\-]+)/i);
+  if (catShortcut) filters.push({ field: "category", operator: "=", value: catShortcut[1] });
+
+  // level: shortcut with normalization
+  const levelShortcut = baseSegment.match(/\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical)\b/i);
+  if (levelShortcut) {
+    const raw = levelShortcut[1].toLowerCase();
+    const val = raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" : raw;
+    filters.push({ field: "level", operator: "=", value: val });
+  }
+
+  // sev: shortcut
+  const sevShortcut = baseSegment.match(/\bsev:(high|medium|low|critical)\b/i);
+  if (sevShortcut) {
+    const sv = sevShortcut[1].toLowerCase();
+    const val = sv === "high" ? "error" : sv === "medium" ? "warn" : sv === "low" ? "info" : sv;
+    filters.push({ field: "level", operator: "=", value: val });
+  }
 
   const kvMatches = baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*"?([^"\s|]+)"?/g);
   for (const m of kvMatches) {
@@ -155,8 +198,18 @@ function parseExQL(rawQuery: string): ParsedQuery {
     .replace(/\bip:\S+/g, "")
     .replace(/\buser:\S+/g, "")
     .replace(/\bhostname?:\S+/ig, "")
-    .replace(/\bport:\d+/g, "")
+    .replace(/\bport:\S+/g, "")
     .replace(/\bhash:[a-fA-F0-9]+/g, "")
+    .replace(/\bsha256?:[a-fA-F0-9]+/gi, "")
+    .replace(/\bsha1:[a-fA-F0-9]+/gi, "")
+    .replace(/\bmd5:[a-fA-F0-9]+/gi, "")
+    .replace(/\bcve:CVE-\d+-\d+/gi, "")
+    .replace(/\bproto:\w+/gi, "")
+    .replace(/\baction:\w+/gi, "")
+    .replace(/\bsource:\S+/gi, "")
+    .replace(/\b(?:cat|category):\S+/gi, "")
+    .replace(/\blevel:\w+/gi, "")
+    .replace(/\bsev:\w+/gi, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
     .trim();
 
@@ -228,6 +281,17 @@ function parseExQL(rawQuery: string): ParsedQuery {
       case "search": {
         const searchTerm = parts.slice(1).join(" ").replace(/^"|"$/g, "");
         if (searchTerm) pipes.push({ type: "where", args: { field: "message", operator: "contains", value: searchTerm } });
+        break;
+      }
+      case "join": {
+        const onM = seg.match(/on\s+(\w+)/i);
+        const keepM = seg.match(/keep\s+([\w,\s]+)/i);
+        const srcM = seg.match(/source\s*=\s*(\w+)/i);
+        if (onM) {
+          const keepFields = keepM ? keepM[1].split(",").map(f => f.trim()).filter(Boolean) : [];
+          const rightSource = srcM ? srcM[1].toLowerCase() : undefined;
+          pipes.push({ type: "join" as any, args: { onField: onM[1], keepFields, rightRows: [], rightSource } });
+        }
         break;
       }
       case "rename": {
@@ -921,6 +985,238 @@ test("Edge-15: dedup parses without crash", () => {
     assert(q !== undefined, "parsed");
   } catch { threw = true; }
   assert(!threw, "dedup query must not throw");
+});
+
+test("Edge-16: join source=alerts on field keep fields parses rightSource", () => {
+  const q = parseExQL("logs last 1h | join source=alerts on sourceIp keep severity,message");
+  const joinPipe = q.pipes.find(p => (p.type as string) === "join");
+  assert(joinPipe !== undefined, "join pipe exists");
+  assert(joinPipe!.args.onField === "sourceIp", `onField should be sourceIp, got: ${joinPipe!.args.onField}`);
+  assert(joinPipe!.args.rightSource === "alerts", `rightSource should be alerts, got: ${joinPipe!.args.rightSource}`);
+  const kf: string[] = joinPipe!.args.keepFields;
+  assert(kf.includes("severity") && kf.includes("message"), `keepFields should include severity and message, got: ${JSON.stringify(kf)}`);
+});
+
+test("Edge-17: join without source= parses with empty rightSource", () => {
+  const q = parseExQL("logs | join on sourceIp keep category");
+  const joinPipe = q.pipes.find(p => (p.type as string) === "join");
+  assert(joinPipe !== undefined, "join pipe exists");
+  assert(joinPipe!.args.onField === "sourceIp", "onField correct");
+  assert(joinPipe!.args.rightSource === undefined, "rightSource undefined when not specified");
+});
+
+test("Edge-18: join source=offenses on destinationIp keep status,severity", () => {
+  const q = parseExQL("firewall last 6h | join source=offenses on destinationIp keep status,severity");
+  const joinPipe = q.pipes.find(p => (p.type as string) === "join");
+  assert(joinPipe !== undefined, "join pipe exists");
+  assert(joinPipe!.args.rightSource === "offenses", `rightSource should be offenses, got: ${joinPipe!.args.rightSource}`);
+  assert(joinPipe!.args.onField === "destinationIp", "onField correct");
+});
+
+test("Edge-19: join source= chained with other pipes parses full pipeline", () => {
+  const q = parseExQL("logs last 2h | join source=alerts on sourceIp | where join_severity = critical | sort timestamp desc | head 10");
+  assert(q.source === "logs", "source is logs");
+  const joinPipe = q.pipes.find(p => (p.type as string) === "join");
+  assert(joinPipe !== undefined, "join pipe exists");
+  const headPipe = q.pipes.find(p => p.type === "head");
+  assert(headPipe !== undefined, "head pipe exists");
+  assert(headPipe!.args.n === 10, "head n = 10");
+});
+
+test("Edge-20: join without on field is silently ignored", () => {
+  let threw = false;
+  try {
+    const q = parseExQL("logs | join source=alerts keep severity");
+    // no 'on field' — pipe should be omitted (no crash)
+    assert(q !== undefined, "parsed");
+    const joinPipe = q.pipes.find(p => (p.type as string) === "join");
+    // join requires onField; without it the pipe is skipped
+    assert(joinPipe === undefined, "join pipe without 'on' field should be omitted");
+  } catch { threw = true; }
+  assert(!threw, "no crash when join lacks on field");
+});
+
+// ── Port Range & Shortcut Tests ──────────────────────────────────────────────
+
+console.log("\n── Port Range & Shortcut Tests ────────────────────────────────────────");
+
+test("Port-1: port:80 single port parses correctly", () => {
+  const q = parseExQL("firewall port:80");
+  const pf = q.filters.find(f => f.field === "destinationPort" || f.field === "port");
+  assert(pf !== undefined || q.filters.length > 0, "port filter exists");
+});
+
+test("Port-2: url: shortcut maps to message contains", () => {
+  const q = parseExQL("web url:/admin last 1h");
+  const f = q.filters.find(f => f.field === "message" && f.value.includes("/admin"));
+  assert(f !== undefined, "url shortcut maps to message contains /admin");
+});
+
+test("Port-3: file: shortcut maps to message contains", () => {
+  const q = parseExQL("endpoint file:malware.exe last 24h");
+  const f = q.filters.find(f => f.field === "message" && f.value.includes("malware.exe"));
+  assert(f !== undefined, "file shortcut maps to message contains malware.exe");
+});
+
+test("Port-4: cve: shortcut maps to message or CVE field", () => {
+  const q = parseExQL("logs cve:CVE-2024-1234 last 7d");
+  assert(q.filters.length > 0, "CVE shortcut adds at least one filter");
+  const f = q.filters.find(f => f.value && f.value.includes("CVE-2024-1234"));
+  assert(f !== undefined, `CVE value in filter, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Port-5: sha256: hash shortcut parses", () => {
+  const hash = "a".repeat(64);
+  const q = parseExQL(`logs sha256:${hash}`);
+  assert(q.filters.length > 0, "hash shortcut adds filter");
+  const f = q.filters.find(f => f.value.includes(hash) || f.value.length > 50);
+  assert(f !== undefined, `sha256 hash in filter, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Port-6: md5: hash shortcut parses", () => {
+  const hash = "d41d8cd98f00b204e9800998ecf8427e";
+  const q = parseExQL(`logs md5:${hash}`);
+  assert(q.filters.length > 0, "md5 shortcut adds filter");
+});
+
+test("Port-7: proto:tcp maps to protocol filter", () => {
+  const q = parseExQL("firewall proto:tcp last 1h");
+  const f = q.filters.find(f => f.field === "protocol" || f.value === "tcp");
+  assert(f !== undefined, `proto:tcp creates protocol filter, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Port-8: proto:udp maps to protocol filter", () => {
+  const q = parseExQL("firewall proto:udp");
+  const f = q.filters.find(f => f.field === "protocol" || f.value === "udp");
+  assert(f !== undefined, "proto:udp filter");
+});
+
+test("Port-9: action:allow shortcut", () => {
+  const q = parseExQL("firewall action:allow last 24h");
+  const f = q.filters.find(f => f.field === "action");
+  assert(f !== undefined, `action filter exists, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Port-10: action:deny shortcut", () => {
+  const q = parseExQL("firewall action:deny last 24h");
+  const f = q.filters.find(f => f.field === "action");
+  assert(f !== undefined, "action:deny filter");
+});
+
+// ── Time Range Edge Cases ─────────────────────────────────────────────────────
+
+console.log("\n── Time Range Edge Cases ───────────────────────────────────────────────");
+
+test("Time-1: last 7d", () => {
+  const now = Date.now();
+  const { start } = parseTimeRange("firewall last 7d");
+  const diff = now - start!.getTime();
+  assert(Math.abs(diff - 7 * 86400000) < 5000, `Expected ~7 days ago, got diff=${diff}`);
+});
+
+test("Time-2: last 30d", () => {
+  const now = Date.now();
+  const { start } = parseTimeRange("alerts last 30d");
+  const diff = now - start!.getTime();
+  assert(Math.abs(diff - 30 * 86400000) < 5000, `Expected ~30 days ago`);
+});
+
+test("Time-3: last 90d", () => {
+  const now = Date.now();
+  const { start } = parseTimeRange("logs last 90d");
+  const diff = now - start!.getTime();
+  assert(Math.abs(diff - 90 * 86400000) < 5000, `Expected ~90 days ago`);
+});
+
+test("Time-4: last 1m (minutes)", () => {
+  const now = Date.now();
+  const { start } = parseTimeRange("logs last 1m");
+  const diff = now - start!.getTime();
+  assert(Math.abs(diff - 60000) < 2000, `Expected ~1 minute ago, diff=${diff}`);
+});
+
+test("Time-5: last 15m", () => {
+  const now = Date.now();
+  const { start } = parseTimeRange("logs last 15m");
+  const diff = now - start!.getTime();
+  assert(Math.abs(diff - 15 * 60000) < 2000, `Expected ~15 min ago`);
+});
+
+test("Time-6: last 2w", () => {
+  const now = Date.now();
+  const { start } = parseTimeRange("logs last 2w");
+  const diff = now - start!.getTime();
+  assert(Math.abs(diff - 14 * 86400000) < 5000, `Expected ~2 weeks ago`);
+});
+
+// ── Complex Boolean / Compound Filter ────────────────────────────────────────
+
+console.log("\n── Complex Boolean / Compound Filter Tests ────────────────────────────");
+
+test("Bool-1: A AND B filter in base segment", () => {
+  const q = parseExQL("logs ssh brute-force");
+  assert(q.filters.length >= 1, "compound keyword adds filter(s)");
+});
+
+test("Bool-2: where field1 = v1 AND field2 = v2 (two where pipes)", () => {
+  const q = parseExQL("logs last 1h | where level = error | where category = authentication");
+  const whereLevel = q.pipes.find(p => p.type === "where" && p.args.field === "level");
+  const whereCat = q.pipes.find(p => p.type === "where" && p.args.field === "category");
+  assert(whereLevel !== undefined, "level where pipe");
+  assert(whereCat !== undefined, "category where pipe");
+});
+
+test("Bool-3: three chained where pipes", () => {
+  const q = parseExQL("logs | where level = critical | where category = malware | where action = block");
+  const wheres = q.pipes.filter(p => p.type === "where");
+  assert(wheres.length >= 3, `Expected 3+ where pipes, got ${wheres.length}`);
+});
+
+test("Bool-4: source:X filter in base segment", () => {
+  const q = parseExQL("logs source:palo-alto last 24h");
+  const f = q.filters.find(f => f.field === "source" && f.value.includes("palo-alto"));
+  assert(f !== undefined, `source: shortcut filter, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Bool-5: category:X shortcut filter", () => {
+  const q = parseExQL("cat:authentication last 6h | head 10");
+  const f = q.filters.find(f => f.field === "category");
+  assert(f !== undefined, `cat: shortcut, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Bool-6: level:warning normalizes to warn", () => {
+  const q = parseExQL("logs level:warning last 1h");
+  const f = q.filters.find(f => f.field === "level");
+  assert(f !== undefined, "level filter exists");
+  assert(f!.value === "warn" || f!.value === "warning", `level value should be warn/warning, got: ${f!.value}`);
+});
+
+test("Bool-7: level:informational normalizes to info", () => {
+  const q = parseExQL("logs level:informational last 1h");
+  const f = q.filters.find(f => f.field === "level");
+  assert(f !== undefined, "level filter exists");
+  assert(f!.value === "info" || f!.value === "informational", `level value should be info/informational, got: ${f!.value}`);
+});
+
+test("Bool-8: sev:high maps to level error", () => {
+  const q = parseExQL("alerts sev:high last 24h");
+  const f = q.filters.find(f => f.field === "level");
+  assert(f !== undefined, `sev:high adds level filter, got: ${JSON.stringify(q.filters)}`);
+  // sev:high → error in security_logs schema
+  assert(f!.value === "error" || f!.value === "high", `sev:high value, got: ${f!.value}`);
+});
+
+test("Bool-9: combined ip: and level: filters", () => {
+  const q = parseExQL("firewall ip:192.168.1.1 level:critical last 1h");
+  assert(q.filters.length >= 2, `Expected at least 2 filters (ip + level), got ${q.filters.length}`);
+  const levelF = q.filters.find(f => f.field === "level");
+  assert(levelF !== undefined, "level filter present");
+});
+
+test("Bool-10: | stats count by field1,field2 (multi-group)", () => {
+  const q = parseExQL("logs last 24h | stats count by source, category");
+  const statsPipe = q.pipes.find(p => p.type === "stats" || p.type === "count");
+  assert(statsPipe !== undefined, "stats pipe exists");
 });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

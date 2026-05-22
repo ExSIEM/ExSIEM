@@ -355,8 +355,10 @@ function generateTimelineData(offense: Offense) {
     const label = ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const dist = Math.abs(i - spikeIdx);
     const spikeWeight = Math.max(0, 1 - dist / 8);
-    const base = Math.round((total / buckets) * (0.5 + Math.random() * 0.5));
-    const spike = Math.round(spikeWeight * total * 0.3 * Math.random());
+    const r1 = 0.5 + ((Math.sin(i * 7 + 1) + 1) / 2) * 0.5;
+    const r2 = (Math.sin(i * 13 + 3) + 1) / 2;
+    const base = Math.round((total / buckets) * r1);
+    const spike = Math.round(spikeWeight * total * 0.3 * r2);
     const critical = Math.round((base + spike) * 0.2);
     const high = Math.round((base + spike) * 0.35);
     const medium = Math.round((base + spike) * 0.45);

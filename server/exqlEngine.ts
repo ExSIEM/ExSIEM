@@ -1892,13 +1892,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields } });
         break;
       }
-      // join on <field> [keep f1,f2] — join with right-side rows (populated by executor)
+      // join source=<src> on <field> [keep f1,f2] — enriches left rows with matching right-source rows
+      // Example: logs | join source=alerts on sourceIp keep severity,message
       case "join": {
         const onM = seg.match(/on\s+(\w+)/i);
         const keepM = seg.match(/keep\s+([\w,\s]+)/i);
+        const srcM = seg.match(/source\s*=\s*(\w+)/i);
         if (onM) {
           const keepFields = keepM ? keepM[1].split(",").map(f => normalizeField(f.trim())).filter(Boolean) : [];
-          pipes.push({ type: "join", args: { onField: normalizeField(onM[1]), keepFields, rightRows: [] } });
+          const rightSource = srcM ? srcM[1].toLowerCase() : undefined;
+          pipes.push({ type: "join", args: { onField: normalizeField(onM[1]), keepFields, rightRows: [], rightSource } });
         }
         break;
       }
@@ -2994,6 +2997,15 @@ export async function executeExQL(query: string, tenantId: string | null, offset
           : (iocPipeAhead && skipDbAgg)
             ? parsed.pipes.filter(p => p !== aggPipe && (p.type as string) !== "multistats")
             : parsed.pipes;
+        // Pre-populate rightRows for join pipes that specify a source= sub-query
+        for (const pipe of parsed.pipes) {
+          if ((pipe.type as string) === "join" && pipe.args.rightSource && pipe.args.rightRows.length === 0) {
+            try {
+              const subResult = await executeExQL(pipe.args.rightSource, tenantId);
+              if (subResult.success) pipe.args.rightRows = subResult.rows;
+            } catch { /* leave rightRows empty on sub-query failure */ }
+          }
+        }
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
         const lateComputedWheres = computedWheres.filter(f => computedFieldNames.has(f.value));
         const earlyComputedWheres = computedWheres.filter(f => !computedFieldNames.has(f.value));
@@ -6069,6 +6081,10 @@ export const EXQL_SYNTAX_HELP = {
     { category: "Eval Expressions", query: "auth last 24h | eval label = upper(user) . \" [\" . source . \"]\" | count by label | head 10", description: "Build readable user+source label with string concat" },
     { category: "Eval Expressions", query: "logs last 12h | eval score = case(level = \"critical\", 100, level = \"high\", 75, level = \"medium\", 50, true(), 10) | stats avg(score) by source | sort avg_score desc", description: "Numeric severity score from level strings using case()" },
     { category: "Eval Expressions", query: "makeresults count=5 | eval test_ts = now() | eval age = age_hours(test_ts) | table _row,test_ts,age", description: "Generate test rows and compute field age" },
+    // ── Cross-Source Join ─────────────────────────────────────────────────────
+    { category: "Cross-Source Join", query: "logs last 1h | join source=alerts on sourceIp keep severity,message | where join_severity = critical | sort timestamp desc | head 20", description: "Enrich firewall logs with matching critical alerts on the same source IP" },
+    { category: "Cross-Source Join", query: "logs last 24h | join source=offenses on sourceIp keep status | table timestamp,sourceIp,message,join_status | head 50", description: "Annotate logs with open offense status for the same IP" },
+    { category: "Cross-Source Join", query: "alerts last 6h | join source=logs on sourceIp keep category,level | count by join_category | sort count desc | head 10", description: "Alert context: which log categories correlate with recent alerts by IP" },
   ],
   pipes: [
     { name: "where",        syntax: "where <field> <op> <value>",                      description: "Filter rows — see operators section for all ops" },
@@ -6116,7 +6132,7 @@ export const EXQL_SYNTAX_HELP = {
     { name: "multisort",    syntax: "multisort field1 desc, field2 asc",                 description: "Sort by multiple fields with per-field direction" },
     { name: "multistats",   syntax: "multistats count, avg(threatScore) by source, category", description: "Compute multiple stats at once across multiple group-by keys" },
     { name: "sequence",     syntax: "sequence [field=value] [field2=value2] ...",        description: "Find events matching an ordered step-by-step pattern" },
-    { name: "join",         syntax: "join on <field> [keep f1,f2]",                     description: "Join enrichment data onto rows matching a common field" },
+    { name: "join",         syntax: "join source=<src> on <field> [keep f1,f2]",        description: "Enrich left rows with fields from a second source matched on a common key (e.g. join source=alerts on sourceIp keep severity)" },
   ],
   operators: [
     { op: "=",              description: "Exact match" },

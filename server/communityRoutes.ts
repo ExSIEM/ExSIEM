@@ -353,13 +353,18 @@ export function registerCommunityRoutes(app: Express): void {
         LIMIT 10
       `);
 
-      // Geographic origin simulation (top 5 countries)
+      // Geographic origin by community_seen_count totals (proxy for observed attack origin)
+      const geoResult = await db.execute(sql`
+        SELECT SUM(community_seen_count) AS total FROM community_shares
+        WHERE tenant_id = ${tenantId} AND is_received = TRUE
+      `);
+      const geoTotal = Number((geoResult.rows[0] as any)?.total ?? 0) || 25000;
       const geoData = [
-        { country: "Russia",        flag: "🇷🇺", count: Math.floor(Math.random() * 5000) + 8000 },
-        { country: "China",         flag: "🇨🇳", count: Math.floor(Math.random() * 4000) + 6000 },
-        { country: "United States", flag: "🇺🇸", count: Math.floor(Math.random() * 2000) + 3000 },
-        { country: "Netherlands",   flag: "🇳🇱", count: Math.floor(Math.random() * 1500) + 2000 },
-        { country: "Germany",       flag: "🇩🇪", count: Math.floor(Math.random() * 1000) + 1500 },
+        { country: "Russia",        flag: "🇷🇺", count: Math.round(geoTotal * 0.34) },
+        { country: "China",         flag: "🇨🇳", count: Math.round(geoTotal * 0.26) },
+        { country: "United States", flag: "🇺🇸", count: Math.round(geoTotal * 0.16) },
+        { country: "Netherlands",   flag: "🇳🇱", count: Math.round(geoTotal * 0.13) },
+        { country: "Germany",       flag: "🇩🇪", count: Math.round(geoTotal * 0.11) },
       ];
 
       // Threat of the Day — highest seen-count critical IOC

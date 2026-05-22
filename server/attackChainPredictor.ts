@@ -143,12 +143,13 @@ const TECHNIQUE_TACTIC_MAP: Record<string, string> = {
 // Chain name generator
 const CHAIN_ADJECTIVES = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Theta", "Sigma", "Omega", "Lambda"];
 const CHAIN_NOUNS = ["Campaign", "Operation", "Incident", "Intrusion", "Activity"];
-let chainCounter = Math.floor(Math.random() * 900) + 100;
+let chainCounter = 100;
 
 function generateChainName(): string {
-  const adj = CHAIN_ADJECTIVES[Math.floor(Math.random() * CHAIN_ADJECTIVES.length)];
-  const noun = CHAIN_NOUNS[Math.floor(Math.random() * CHAIN_NOUNS.length)];
-  return `APT ${noun} ${adj}-${chainCounter++}`;
+  const n = chainCounter++;
+  const adj = CHAIN_ADJECTIVES[n % CHAIN_ADJECTIVES.length];
+  const noun = CHAIN_NOUNS[(n + 2) % CHAIN_NOUNS.length];
+  return `APT ${noun} ${adj}-${n}`;
 }
 
 // ── Core Logic ────────────────────────────────────────────────────────────────

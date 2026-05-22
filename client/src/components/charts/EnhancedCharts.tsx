@@ -643,46 +643,49 @@ export function AttackVectorChart({ data, title = "Top Attack Vectors" }: Attack
   );
 }
 
+// Deterministic pseudo-random for stable chart rendering (no flicker on re-render)
+function stableRand(seed: number): number {
+  const x = Math.sin(seed + 1) * 10000;
+  return x - Math.floor(x);
+}
+
 export function generateHeatmapData() {
   const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const data: { hour: number; day: string; value: number }[] = [];
-  
-  days.forEach(day => {
+
+  days.forEach((day, di) => {
     for (let hour = 0; hour < 24; hour++) {
       const baseValue = day === "Sat" || day === "Sun" ? 5 : 15;
       const hourModifier = hour >= 9 && hour <= 17 ? 2 : 0.5;
-      const randomness = Math.random();
-      data.push({
-        day,
-        hour,
-        value: Math.floor(baseValue * hourModifier * randomness * 4)
-      });
+      const r = stableRand(di * 24 + hour);
+      data.push({ day, hour, value: Math.floor(baseValue * hourModifier * r * 4) });
     }
   });
-  
+
   return data;
 }
 
 export function generateTrendData(days: number = 14) {
   const data = [];
   const now = new Date();
-  
+
   for (let i = days - 1; i >= 0; i--) {
     const date = new Date(now);
     date.setDate(date.getDate() - i);
+    const seed = i * 3;
     data.push({
       date: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-      threats: Math.floor(Math.random() * 50) + 20,
-      resolved: Math.floor(Math.random() * 40) + 15,
-      pending: Math.floor(Math.random() * 20) + 5
+      threats:  Math.floor(stableRand(seed)     * 50) + 20,
+      resolved: Math.floor(stableRand(seed + 1) * 40) + 15,
+      pending:  Math.floor(stableRand(seed + 2) * 20) + 5
     });
   }
-  
+
   return data;
 }
 
 export function generateSparklineData(points: number = 12) {
-  return Array.from({ length: points }, () => Math.floor(Math.random() * 100));
+  return Array.from({ length: points }, (_, i) => Math.floor(stableRand(i) * 100));
 }
 
 interface SeverityTrendProps {

@@ -449,7 +449,7 @@ async function seedDemoAnalysts(tenantId: string): Promise<void> {
         meanTimeToResolve: analyst.mttr,
         threatHuntsCompleted: analyst.hunts,
         truePositivesFound: Math.floor(analyst.offenses * 0.7),
-        streakDays: Math.floor(Math.random() * 20),
+        streakDays: Math.min(20, Math.floor(analyst.alerts / 10)),
         score: analyst.score,
         rank: rank.name,
         badges: [],
