@@ -213,7 +213,7 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
             const ioc = iocs.find(i => i.value === ip);
             await db.insert(alerts).values({
               tenantId,
-              alertNumber: Math.floor(Date.now() / 1000) % 1000000, // unique sequential-ish
+              alertNumber: Math.floor(Math.random() * 999_999_999) + 1, // randomized to avoid collisions
               title: `Threat Intel Match: ${ip}`,
               description: `IP ${ip} matched threat intelligence feed "${ioc?.feedName || "unknown"}". ${ioc?.description || ""} Tags: ${ioc?.tags?.join(", ") || "none"}. Seen in log from ${logMatch.source} at ${logMatch.timestamp}.`,
               severity: ioc?.threatLevel === "critical" ? "critical" : ioc?.threatLevel === "high" ? "high" : "medium",
@@ -310,7 +310,8 @@ export async function pollFeed(feed: ThreatFeed, tenantId: string): Promise<{ in
     return { ingested: normalized.length, matched };
   } catch (err: any) {
     feed.status = "error";
-    feed.lastError = err instanceof Error ? err.message : String(err);
+    log.error("Feed poll error", { feedId: feed.id, error: err instanceof Error ? err.message : String(err) });
+    feed.lastError = "Feed poll failed";
     log.error(`Feed poll failed: ${feed.name}`, { error: err instanceof Error ? err.message : String(err) });
     return { ingested: 0, matched: 0 };
   }
@@ -326,7 +327,7 @@ export async function runThreatIntelCycle(): Promise<{ feeds: number; totalInges
   let feedsPolled = 0;
 
   try {
-    const allTenants = await db.select({ id: tenants.id }).from(tenants);
+    const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(1000);
 
     for (const tenant of allTenants) {
       for (const feed of feedRegistry) {

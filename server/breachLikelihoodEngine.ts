@@ -45,8 +45,25 @@ export interface BreachLikelihoodScore {
 
 // Ring buffer: up to 288 entries per tenant (5-min intervals × 24h)
 const HISTORY_LIMIT = 288;
+const MAX_TENANT_ENTRIES = 5000; // cap latestScores to prevent unbounded growth
 const scoreHistory = new Map<string, BreachLikelihoodScore[]>();
 const latestScores  = new Map<string, BreachLikelihoodScore>();
+
+// Periodic eviction: remove stale tenant entries older than 48h
+setInterval(() => {
+  const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+  for (const [tenantId, score] of latestScores) {
+    if (new Date(score.computedAt).getTime() < cutoff) {
+      latestScores.delete(tenantId);
+      scoreHistory.delete(tenantId);
+    }
+  }
+  // Hard cap if still too large
+  if (latestScores.size > MAX_TENANT_ENTRIES) {
+    const oldest = [...latestScores.entries()].sort((a, b) => new Date(a[1].computedAt).getTime() - new Date(b[1].computedAt).getTime());
+    oldest.slice(0, latestScores.size - MAX_TENANT_ENTRIES).forEach(([k]) => { latestScores.delete(k); scoreHistory.delete(k); });
+  }
+}, 60 * 60 * 1000).unref();
 
 let schedulerTimer: NodeJS.Timeout | null = null;
 const SCHEDULER_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
@@ -166,7 +183,8 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
           eq(attackChains.status, "active"),
           gte(attackChains.lastActivityAt, ago4h),
         ),
-      );
+      )
+      .limit(10000);
 
     const uniqueTargets = new Set<string>();
     for (const chain of chains4h) {

@@ -131,14 +131,16 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
       const offenseIds: string[] = row.offense_ids || [];
       if (offenseIds.length < 2) continue;
 
-      // Update linkedOffenseCount on all artifacts with this value
+      // Update linkedOffenseCount on all artifacts with this value (guard against NULL tenant_id)
+      if (!row.tenant_id) continue;
       await db.execute(sql`
-        UPDATE offense_artifacts 
+        UPDATE offense_artifacts
         SET linked_offense_count = ${offenseIds.length},
             last_seen = GREATEST(last_seen, NOW())
-        WHERE value = ${row.value} 
+        WHERE value = ${row.value}
           AND artifact_type = ${row.artifact_type}
           AND tenant_id = ${row.tenant_id}
+          AND tenant_id IS NOT NULL
       `);
 
       correlated++;
@@ -215,18 +217,26 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
     `);
     expiresSet = (setResult as any).rowCount || 0;
 
-    // Delete expired artifacts
+    // Delete expired artifacts in batches to avoid lock escalation on large tables
     const deleteResult = await db.execute(sql`
-      DELETE FROM offense_artifacts 
-      WHERE expires_at IS NOT NULL AND expires_at < NOW()
+      DELETE FROM offense_artifacts
+      WHERE id IN (
+        SELECT id FROM offense_artifacts
+        WHERE expires_at IS NOT NULL AND expires_at < NOW()
+        LIMIT 1000
+      )
     `);
     expired = (deleteResult as any).rowCount || 0;
 
-    // Also delete artifacts with relevance score = 0 and age > 365 days
+    // Also delete artifacts with relevance score = 0 and age > 365 days (batched)
     const zeroRelevanceResult = await db.execute(sql`
-      DELETE FROM offense_artifacts 
-      WHERE relevance_score <= 0 
-        AND created_at < NOW() - INTERVAL '365 days'
+      DELETE FROM offense_artifacts
+      WHERE id IN (
+        SELECT id FROM offense_artifacts
+        WHERE relevance_score <= 0
+          AND created_at < NOW() - INTERVAL '365 days'
+        LIMIT 1000
+      )
     `);
     expired += (zeroRelevanceResult as any).rowCount || 0;
 
@@ -305,7 +315,8 @@ export async function getRelatedOffensesForArtifact(value: string, tenantId: str
       eq(offenseArtifacts.value, value),
       eq(offenseArtifacts.tenantId, tenantId),
     ))
-    .orderBy(desc(offenseArtifacts.lastSeen));
+    .orderBy(desc(offenseArtifacts.lastSeen))
+    .limit(100);
 
   // Enrich with offense details
   const results = [];

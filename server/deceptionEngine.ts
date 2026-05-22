@@ -505,7 +505,8 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
           eq(honeypots.isActive, true),
           sql`${honeypots.path} IS NOT NULL`,
         ),
-      );
+      )
+      .limit(500);
 
     for (const hp of active) {
       registerHoneypotRoute(app, hp);

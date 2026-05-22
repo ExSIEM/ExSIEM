@@ -165,11 +165,21 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
     )
   `);
 
-  // Fetch all asset IDs for this tenant
-  const assets = await db
-    .select({ id: networkAssets.id })
-    .from(networkAssets)
-    .where(eq(networkAssets.tenantId, tenantId));
+  // Fetch asset IDs for this tenant in batches to avoid loading all rows into memory
+  const BATCH_SIZE = 500;
+  let offset = 0;
+  const assets: { id: string }[] = [];
+  while (true) {
+    const batch = await db
+      .select({ id: networkAssets.id })
+      .from(networkAssets)
+      .where(eq(networkAssets.tenantId, tenantId))
+      .limit(BATCH_SIZE)
+      .offset(offset);
+    assets.push(...batch);
+    if (batch.length < BATCH_SIZE) break;
+    offset += BATCH_SIZE;
+  }
 
   let updated = 0;
   for (const { id } of assets) {
@@ -220,7 +230,7 @@ export function scheduleAssetRiskScoring(): void {
   async function runAll() {
     try {
       const tenantRows = await db.execute(
-        sql`SELECT id FROM tenants`,
+        sql`SELECT id FROM tenants LIMIT 1000`,
       );
       for (const { id } of (tenantRows.rows as Array<{ id: string }>) ) {
         await updateAllAssetRiskScores(id).catch((e: any) =>
