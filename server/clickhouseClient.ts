@@ -174,8 +174,9 @@ class ClickHouseService {
     const where = conditions.join(" AND ");
     const limit = Math.min(opts.limit || 100, 10_000);
     const offset = opts.offset || 0;
-    const orderBy = opts.orderBy || "timestamp";
-    const orderDir = opts.orderDir || "DESC";
+    const SAFE_COLS = new Set(["timestamp", "ai_threat_score", "level", "source", "source_ip"]);
+    const orderBy = SAFE_COLS.has(opts.orderBy ?? "") ? opts.orderBy! : "timestamp";
+    const orderDir = opts.orderDir === "ASC" ? "ASC" : "DESC";
 
     const [rowsResult, countResult] = await Promise.all([
       this.client.query({

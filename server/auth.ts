@@ -10,7 +10,7 @@ import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
-import { SecurityEvents } from "./security";
+import { SecurityEvents, authLimiter } from "./security";
 
 function parseUserAgent(ua: string | undefined): string {
   if (!ua) return 'Unknown';
@@ -302,7 +302,7 @@ export async function setupAuth(app: Express) {
   passport.serializeUser((user: Express.User, cb) => cb(null, user));
   passport.deserializeUser((user: Express.User, cb) => cb(null, user));
 
-  app.get("/api/login", (req, res, next) => {
+  app.get("/api/login", authLimiter, (req, res, next) => {
     // Use primary domain for authentication to avoid issues with internal hostnames
     const authDomain = PRIMARY_AUTH_DOMAIN;
     ensureStrategy(authDomain);
@@ -313,7 +313,7 @@ export async function setupAuth(app: Express) {
     })(req, res, next);
   });
 
-  app.get("/api/callback", (req, res, next) => {
+  app.get("/api/callback", authLimiter, (req, res, next) => {
     const authDomain = PRIMARY_AUTH_DOMAIN;
     ensureStrategy(authDomain);
     authLog.info(`Callback received - using auth domain: ${authDomain} (request hostname: ${req.hostname})`);
@@ -339,6 +339,7 @@ export async function setupAuth(app: Express) {
         req.session.regenerate?.((regenerateErr: any) => {
           if (regenerateErr) {
             authLog.error("Session regeneration failed:", { error: (regenerateErr as any)?.message || regenerateErr });
+            return res.redirect("/login?error=session");
           }
           req.logIn(user, () => {
             res.redirect("/");

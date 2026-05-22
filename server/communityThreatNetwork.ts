@@ -589,6 +589,15 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
     try {
       const endpoint = process.env.COMMUNITY_ENDPOINT;
       if (endpoint) {
+        // Validate endpoint is a public HTTPS URL (prevent SSRF via env var)
+        let epUrl: URL;
+        try { epUrl = new URL(endpoint); } catch { throw new Error("Invalid COMMUNITY_ENDPOINT"); }
+        if (epUrl.protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS");
+        const h = epUrl.hostname.toLowerCase();
+        if (h === "localhost" || h === "::1" || h.endsWith(".local") || h.endsWith(".internal") ||
+            /^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h)) {
+          throw new Error("COMMUNITY_ENDPOINT must be a public host");
+        }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
         await fetch(`${endpoint}/api/v1/contribute`, {
@@ -790,7 +799,7 @@ export function startCommunitySyncCycle(): void {
       await ensureTables();
 
       const result = await db.execute(sql`
-        SELECT DISTINCT tenant_id FROM community_feed_config WHERE is_opted_in = TRUE
+        SELECT DISTINCT tenant_id FROM community_feed_config WHERE is_opted_in = TRUE LIMIT 1000
       `);
       const tenantIds: string[] = result.rows.map((r: any) => r.tenant_id);
 

@@ -334,7 +334,7 @@ export default function SecurityDashboard() {
                 {summary?.suspiciousLogins && summary.suspiciousLogins.length > 0 ? (
                   summary.suspiciousLogins.map((login, idx) => (
                     <div
-                      key={login.id || idx}
+                      key={login.id ?? `login-${idx}`}
                       className="flex items-start gap-3 p-3 rounded-lg bg-gray-800/50 dark:bg-gray-800/50 border border-yellow-500/20"
                     >
                       <AlertTriangle className="h-5 w-5 text-yellow-400 mt-0.5 shrink-0" />
@@ -373,7 +373,7 @@ export default function SecurityDashboard() {
                 {summary?.recentCriticalEvents && summary.recentCriticalEvents.length > 0 ? (
                   summary.recentCriticalEvents.slice(0, 5).map((event, idx) => (
                     <div
-                      key={event.id || idx}
+                      key={event.id ?? `event-${idx}`}
                       className="flex items-start gap-3 p-3 rounded-lg bg-gray-800/50 dark:bg-gray-800/50 border border-red-500/20"
                     >
                       <ShieldAlert className="h-5 w-5 text-red-400 mt-0.5 shrink-0" />

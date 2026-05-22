@@ -509,7 +509,7 @@ function QueryBuilderTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () =>
                         <div className="space-y-1">
                           {q.results.slice(0, 10).map((row: any, i: number) => (
                             <div
-                              key={i}
+                              key={row.id ?? `row-${i}`}
                               className="text-[10px] font-mono bg-background rounded p-1.5 border flex items-start justify-between gap-2"
                             >
                               <span className="flex-1 truncate">{row.message ?? JSON.stringify(row)}</span>

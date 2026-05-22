@@ -274,7 +274,7 @@ export default function Compliance() {
                       </TableHeader>
                       <TableBody>
                         {report.controls.map((ctrl, i) => (
-                          <TableRow key={ctrl.controlId ?? i}>
+                          <TableRow key={ctrl.controlId ?? `ctrl-${i}`}>
                             <TableCell>
                               <code className="text-xs font-mono">{ctrl.controlId}</code>
                             </TableCell>

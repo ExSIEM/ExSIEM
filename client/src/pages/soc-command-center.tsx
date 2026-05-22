@@ -687,8 +687,8 @@ export default function SocCommandCenter() {
                         <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">
                           Top Driving Factors
                         </p>
-                        {factors.map((f, i) => (
-                          <div key={i} className="space-y-0.5">
+                        {factors.map((f) => (
+                          <div key={f.name} className="space-y-0.5">
                             <div className="flex items-center justify-between text-xs">
                               <span className="text-gray-700 dark:text-gray-300 font-medium truncate max-w-[70%]">
                                 {f.name}

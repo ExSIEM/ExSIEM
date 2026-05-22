@@ -804,8 +804,8 @@ export default function AiModelsPage() {
                     <div className="pt-2 border-t">
                       <p className="text-sm text-muted-foreground mb-2">Capabilities</p>
                       <div className="flex flex-wrap gap-1">
-                        {(model.capabilities as any[]).map((capability, index) => (
-                          <Badge key={index} variant="secondary" className="text-xs">
+                        {(model.capabilities as any[]).map((capability) => (
+                          <Badge key={String(capability)} variant="secondary" className="text-xs">
                             {String(capability).replace('_', ' ')}
                           </Badge>
                         ))}
