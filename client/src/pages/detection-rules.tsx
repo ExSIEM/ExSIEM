@@ -282,6 +282,9 @@ export default function DetectionRules() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
     },
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to toggle rule.", variant: "destructive" });
+    },
   });
 
   const filteredRules = rules.filter((r: DetectionRule) => {

@@ -311,6 +311,9 @@ export default function SupplyChainPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/supply-chain/allowlist"] });
       toast({ title: "Removed from allowlist" });
     },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to remove from allowlist", variant: "destructive" });
+    },
   });
 
   // ── Derived values ──────────────────────────────────────────────────────────

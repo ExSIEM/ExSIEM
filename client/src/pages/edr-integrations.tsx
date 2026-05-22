@@ -76,11 +76,13 @@ export default function EdrIntegrations() {
   const deleteMut = useMutation({
     mutationFn: (id: string) => apiJson(`/api/edr-collectors/${id}`, "DELETE"),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/edr-collectors"] }); toast({ title: "Removed" }); },
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Failed to remove integration", variant: "destructive" }),
   });
 
   const toggleMut = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => apiJson(`/api/edr-collectors/${id}`, "PUT", { enabled }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/edr-collectors"] }),
+    onError: (e: any) => toast({ title: "Error", description: e?.message || "Failed to toggle integration", variant: "destructive" }),
   });
 
   const pollMut = useMutation({

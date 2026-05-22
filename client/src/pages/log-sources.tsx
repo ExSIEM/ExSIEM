@@ -1302,6 +1302,7 @@ function CustomParsersSection() {
       queryClient.invalidateQueries({ queryKey: ["/api/custom-parsers"] });
       toast({ title: "Parser deleted" });
     },
+    onError: (e: any) => toast({ title: "Failed", description: e?.message || "Failed to delete parser", variant: "destructive" }),
   });
 
   const testMutation = useMutation({

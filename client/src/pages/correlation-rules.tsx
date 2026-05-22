@@ -271,7 +271,10 @@ export default function CorrelationRules() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
-    }
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to toggle rule.", variant: "destructive" });
+    },
   });
 
   const aiGenerateMutation = useMutation({

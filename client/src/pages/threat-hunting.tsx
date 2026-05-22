@@ -290,6 +290,9 @@ function HypothesisTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => v
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
       onUpdate();
     },
+    onError: (err: any) => {
+      toast({ title: "Failed to start hunt", description: err?.message || "Operation failed", variant: "destructive" });
+    },
   });
 
   return (
@@ -563,6 +566,9 @@ function EvidenceTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
       onUpdate();
     },
+    onError: (err: any) => {
+      toast({ title: "Failed to remove evidence", description: err?.message || "Operation failed", variant: "destructive" });
+    },
   });
 
   const updateRelevanceMutation = useMutation({
@@ -571,6 +577,9 @@ function EvidenceTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
       onUpdate();
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to update relevance", description: err?.message || "Operation failed", variant: "destructive" });
     },
   });
 
@@ -1063,6 +1072,9 @@ export default function ThreatHunting() {
       toast({ title: "Hunt deleted" });
       if (selectedHuntId) setSelectedHuntId(null);
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to delete hunt", variant: "destructive" });
     },
   });
 
