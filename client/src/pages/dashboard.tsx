@@ -899,7 +899,7 @@ export default function Dashboard() {
   // Fetch real dashboard statistics
   const { data: dashboardStats } = useQuery<DashboardStats>({
     queryKey: ["/api/dashboard-stats"],
-    refetchInterval: 30000, // Refresh every 30 seconds
+    refetchInterval: 60000, // Refresh every 60 seconds
   });
 
   return (

@@ -147,10 +147,10 @@ export default function OnboardingWizard() {
         description: "Your progress has been saved successfully.",
       });
     },
-    onError: (error) => {
+    onError: (error: any) => {
       toast({
         title: "Error",
-        description: "Failed to save progress. Please try again.",
+        description: error?.message || "Failed to save progress. Please try again.",
         variant: "destructive",
       });
     },

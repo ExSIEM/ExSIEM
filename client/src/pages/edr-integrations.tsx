@@ -58,7 +58,7 @@ export default function EdrIntegrations() {
   const { data: collectors = [], isLoading } = useQuery<EdrCollector[]>({
     queryKey: ["/api/edr-collectors"],
     queryFn: () => apiJson("/api/edr-collectors"),
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
   });
 
   const createMut = useMutation({

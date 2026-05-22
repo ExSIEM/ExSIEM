@@ -100,12 +100,12 @@ export default function SecurityAuditLogs() {
 
   const { data: auditEvents, isLoading: eventsLoading, refetch: refetchEvents, isFetching: eventsFetching } = useQuery<SecurityAuditEvent[]>({
     queryKey: ["/api/security/audit-events"],
-    refetchInterval: 30000,
+    refetchInterval: 60000,
   });
 
   const { data: loginEvents, isLoading: loginsLoading, refetch: refetchLogins, isFetching: loginsFetching } = useQuery<LoginEvent[]>({
     queryKey: ["/api/security/login-events"],
-    refetchInterval: 30000,
+    refetchInterval: 60000,
   });
 
   const filteredEvents = (auditEvents || []).filter((event) => {

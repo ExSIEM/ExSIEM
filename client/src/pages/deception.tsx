@@ -240,7 +240,7 @@ export default function DeceptionPage() {
 
   const { data: stats } = useQuery<DeceptionStats>({
     queryKey: ["/api/deception/stats"],
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
   });
 
   const { data: eventsData, isLoading: eventsLoading } = useQuery<EventsResponse>({

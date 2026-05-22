@@ -61,7 +61,7 @@ export default function AiHarnessPage() {
   const metricsQuery = useQuery({
     queryKey: ["/api/ai/harness/metrics"],
     queryFn: () => apiRequest("/api/ai/harness/metrics", "GET").then((r) => r.json()),
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
   });
 
   const recsQuery = useQuery({
