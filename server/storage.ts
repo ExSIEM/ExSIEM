@@ -908,18 +908,14 @@ export class DatabaseStorage implements IStorage {
   }
 
   async updateAiModelStatus(modelId: string, status: InsertAiModelStatus): Promise<AiModelStatus> {
-    const [existingModel] = await db.select().from(aiModelStatus).where(eq(aiModelStatus.modelId, modelId));
-
-    if (existingModel) {
-      const [result] = await db.update(aiModelStatus)
-        .set({ ...status, updatedAt: new Date() })
-        .where(eq(aiModelStatus.modelId, modelId))
-        .returning();
-      return result;
-    } else {
-      const [result] = await db.insert(aiModelStatus).values({ ...status, modelId: modelId } as any).returning();
-      return result;
-    }
+    const [result] = await db.insert(aiModelStatus)
+      .values({ ...status, modelId } as any)
+      .onConflictDoUpdate({
+        target: aiModelStatus.modelId,
+        set: { ...status, updatedAt: new Date() },
+      })
+      .returning();
+    return result;
   }
 
   // System security and lockdown operations

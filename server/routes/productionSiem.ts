@@ -2007,7 +2007,7 @@ router.get("/mitre/techniques", isAuthenticated, async (req: Request, res: Respo
       query = query.where(sql`${tactic} = ANY(${mitreAttackTechniques.tacticIds})`);
     }
     
-    const techniques = await query.orderBy(mitreAttackTechniques.id);
+    const techniques = await query.orderBy(mitreAttackTechniques.id).limit(2000);
     
     // Apply search filter if provided
     let filteredTechniques = techniques;
@@ -3811,8 +3811,9 @@ router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: 
     const results = await db.select()
       .from(dataFields)
       .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(dataFields.category, dataFields.fieldName);
-    
+      .orderBy(dataFields.category, dataFields.fieldName)
+      .limit(2000);
+
     res.json(results);
   } catch (error: any) {
     siemLog.error("Error fetching data fields:", { error: error?.message });
@@ -4507,7 +4508,8 @@ router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, 
             / CAST(COALESCE(${correlationRules.triggerCount}, 1) AS FLOAT) > 0.30`,
       ))
       .orderBy(sql`CAST(COALESCE(${correlationRules.falsePositiveCount}, 0) AS FLOAT)
-                    / CAST(COALESCE(${correlationRules.triggerCount}, 1) AS FLOAT) DESC`);
+                    / CAST(COALESCE(${correlationRules.triggerCount}, 1) AS FLOAT) DESC`)
+      .limit(200);
 
     const enriched = rules.map((r: (typeof rules)[number]) => ({
       ...r,
