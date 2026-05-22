@@ -525,26 +525,23 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
     if (!printRef.current) return;
     const win = window.open("", "_blank");
     if (!win) return;
-    win.document.write(`
-      <html>
-        <head>
-          <title>ExSIEM Investigation Report</title>
-          <style>
-            body { font-family: -apple-system, sans-serif; background: #0f172a; color: #f1f5f9; padding: 24px; }
-            h1 { color: #dc2626; }
-            h3 { color: #60a5fa; border-bottom: 1px solid #1e293b; padding-bottom: 6px; }
-            pre { background: #1e293b; padding: 12px; border-radius: 6px; font-size: 12px; }
-            table { border-collapse: collapse; width: 100%; }
-            th, td { border: 1px solid #334155; padding: 6px 10px; font-size: 12px; text-align: left; }
-            th { background: #1e293b; }
-          </style>
-        </head>
-        <body>
-          ${printRef.current.innerHTML}
-        </body>
-      </html>
-    `);
-    win.document.close();
+    const doc = win.document;
+    // Use DOM APIs instead of document.write with string interpolation to avoid
+    // injecting arbitrary HTML into the print window.
+    doc.title = "ExSIEM Investigation Report";
+    const style = doc.createElement("style");
+    style.textContent = [
+      "body { font-family: -apple-system, sans-serif; background: #0f172a; color: #f1f5f9; padding: 24px; }",
+      "h1 { color: #dc2626; }",
+      "h3 { color: #60a5fa; border-bottom: 1px solid #1e293b; padding-bottom: 6px; }",
+      "pre { background: #1e293b; padding: 12px; border-radius: 6px; font-size: 12px; }",
+      "table { border-collapse: collapse; width: 100%; }",
+      "th, td { border: 1px solid #334155; padding: 6px 10px; font-size: 12px; text-align: left; }",
+      "th { background: #1e293b; }",
+    ].join("\n");
+    doc.head.appendChild(style);
+    doc.body.appendChild(printRef.current.cloneNode(true));
+    doc.close();
     win.print();
   };
 

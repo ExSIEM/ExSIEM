@@ -140,9 +140,14 @@ router.post("/offenses/bulk/update", isAuthenticated, enforceTenantIsolation, as
     if (!offenseIds || !Array.isArray(offenseIds)) return res.status(400).json({ error: "offenseIds array required" });
     if (offenseIds.length > 1000) return res.status(400).json({ error: "Max 1000 offenses per request" });
 
+    const VALID_STATUSES = ["open", "closed", "investigating", "escalated"];
+    const VALID_SEVERITIES = ["critical", "high", "medium", "low", "informational"];
+    if (status && !VALID_STATUSES.includes(status)) return res.status(400).json({ error: "Invalid status" });
+    if (severity && !VALID_SEVERITIES.includes(severity)) return res.status(400).json({ error: "Invalid severity" });
+
     const updates: any = { lastUpdated: new Date() };
     if (status) updates.status = status;
-    if (assignedTo) updates.assignedTo = assignedTo;
+    if (assignedTo) updates.assignedTo = String(assignedTo).slice(0, 255);
     if (severity) updates.severity = severity;
 
     await db.update(offenses).set(updates)
@@ -257,15 +262,16 @@ router.post("/response/watch-user", isAuthenticated, enforceTenantIsolation, asy
     const userId = (req.user as any)?.claims?.sub;
     const { username, reason } = req.body;
     if (!username) return res.status(400).json({ error: "username required" });
+    const safeReason = reason ? String(reason).slice(0, 500) : "SOC API";
 
     const [profile] = await db.select().from(uebaUserProfiles)
       .where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.username, username)));
 
     if (profile) {
       await db.update(uebaUserProfiles).set({
-        isWatched: true, watchReason: reason || "SOC API",
+        isWatched: true, watchReason: safeReason,
         watchedBy: userId, watchedAt: new Date(), updatedAt: new Date(),
-      }).where(eq(uebaUserProfiles.id, profile.id));
+      }).where(and(eq(uebaUserProfiles.id, profile.id), eq(uebaUserProfiles.tenantId, tenantId)));
     } else {
       await db.insert(uebaUserProfiles).values({
         tenantId, username, riskScore: 0, riskLevel: "low",
