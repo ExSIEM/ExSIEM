@@ -176,8 +176,8 @@ function DashboardListView() {
                 {/* Tags */}
                 {dashboard.tags && dashboard.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1">
-                    {dashboard.tags.slice(0, 4).map((tag, i) => (
-                      <Badge key={i} variant="outline" className="text-xs">
+                    {dashboard.tags.slice(0, 4).map((tag) => (
+                      <Badge key={tag} variant="outline" className="text-xs">
                         <Tag className="h-2.5 w-2.5 mr-1" />
                         {tag}
                       </Badge>
