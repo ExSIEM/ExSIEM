@@ -60,7 +60,7 @@ export default function IpAccessRules() {
       setExpiresAt("");
       toast({ title: "Rule Created", description: "IP access rule has been added." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         window.location.href = "/api/login";
         return;
@@ -78,7 +78,7 @@ export default function IpAccessRules() {
       queryClient.invalidateQueries({ queryKey: ["/api/ip-access-rules"] });
       toast({ title: "Rule Updated", description: "Rule status has been toggled." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         window.location.href = "/api/login";
         return;
@@ -95,7 +95,7 @@ export default function IpAccessRules() {
       queryClient.invalidateQueries({ queryKey: ["/api/ip-access-rules"] });
       toast({ title: "Rule Deleted", description: "IP access rule has been removed." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         window.location.href = "/api/login";
         return;

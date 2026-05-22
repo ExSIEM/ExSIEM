@@ -756,7 +756,7 @@ export default function OffensesPage() {
         description: "Digital artifact has been added successfully",
       });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({
         title: "Failed to Add Artifact",
         description: error?.message || 'Operation failed',

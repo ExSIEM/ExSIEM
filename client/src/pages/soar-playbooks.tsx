@@ -844,7 +844,7 @@ export default function SoarPlaybooksPage() {
       setIsCreateOpen(false);
       setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [] });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
@@ -855,7 +855,7 @@ export default function SoarPlaybooksPage() {
       toast({ title: "Playbook Triggered", description: "Playbook execution has been started" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/executions"] });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Execution Failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
@@ -866,7 +866,7 @@ export default function SoarPlaybooksPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error.message || "Failed to toggle playbook", variant: "destructive" });
     },
   });
@@ -877,7 +877,7 @@ export default function SoarPlaybooksPage() {
       toast({ title: "Playbook Deleted" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error.message || "Failed to delete playbook", variant: "destructive" });
     },
   });
@@ -890,7 +890,7 @@ export default function SoarPlaybooksPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
       setIsEditOpen(false);
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
@@ -944,7 +944,7 @@ export default function SoarPlaybooksPage() {
         });
       }
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Save Failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });

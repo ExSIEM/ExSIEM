@@ -175,7 +175,7 @@ export default function RetentionSettings() {
       toast({ title: "Success", description: "Retention policy created successfully" });
       resetForm();
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -188,7 +188,7 @@ export default function RetentionSettings() {
       toast({ title: "Success", description: "Retention policy updated successfully" });
       resetForm();
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -199,7 +199,7 @@ export default function RetentionSettings() {
       queryClient.invalidateQueries({ queryKey: ['/api/retention-policies'] });
       toast({ title: "Success", description: "Retention policy deleted successfully" });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });

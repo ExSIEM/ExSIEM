@@ -58,7 +58,7 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
       toast({ title: "Success", description: `Retention policy assigned to ${tenant.name}` });
       setShowAssign(false);
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });

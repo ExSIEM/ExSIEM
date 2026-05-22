@@ -754,7 +754,7 @@ export default function UebaPage() {
                         <div className="space-y-2">
                           <div className="flex items-center justify-between text-sm">
                             <span>Risk Score</span>
-                            <span className="font-medium">{user.riskScore?.toFixed(0) || 0}%</span>
+                            <span className="font-medium">{(user.riskScore ?? 0).toFixed(0)}%</span>
                           </div>
                           {/* Risk score sparkline/color bar */}
                           <RiskScoreBar score={user.riskScore || 0} />
@@ -802,7 +802,7 @@ export default function UebaPage() {
                       <CardContent>
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
                           <div className="text-center p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                            <p className="text-2xl font-bold">{selectedUser.riskScore?.toFixed(0) || 0}</p>
+                            <p className="text-2xl font-bold">{( selectedUser.riskScore ?? 0).toFixed(0)}</p>
                             <p className="text-xs text-muted-foreground">Risk Score</p>
                           </div>
                           <div className="text-center p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">

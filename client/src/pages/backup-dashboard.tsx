@@ -144,7 +144,7 @@ export default function BackupDashboard() {
       queryClient.invalidateQueries({ queryKey: ["/api/storage-info"] });
       toast({ title: "Backup Created", description: "A new backup has been initiated successfully." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Backup Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });

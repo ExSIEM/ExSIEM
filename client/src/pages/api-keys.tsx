@@ -78,7 +78,7 @@ export default function ApiKeys() {
       setExpiresAt("");
       toast({ title: "API Key Created", description: "Your new API key has been generated." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         window.location.href = "/api/login";
         return;
@@ -95,7 +95,7 @@ export default function ApiKeys() {
       queryClient.invalidateQueries({ queryKey: ["/api/api-keys"] });
       toast({ title: "Key Revoked", description: "The API key has been revoked." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       if (isUnauthorizedError(error)) {
         window.location.href = "/api/login";
         return;

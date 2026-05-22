@@ -129,7 +129,7 @@ export default function SecurityDashboard() {
       queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/active"] });
       toast({ title: "Session Revoked", description: "The session has been revoked successfully." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
@@ -142,7 +142,7 @@ export default function SecurityDashboard() {
       queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/active"] });
       toast({ title: "Sessions Revoked", description: "All other sessions have been revoked." });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
