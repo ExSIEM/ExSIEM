@@ -502,6 +502,76 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // Vendor-specific aliases — threat intelligence platforms
   else if (/^(?:misp|opencti|taxii|stix|threatconnect|anomali)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" }); }
   else if (/^(?:recorded_future|virustotal|vt|shodan|greynoise)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" }); }
+  // Vendor-specific aliases — cloud provider native security
+  else if (/^(?:aws_guardduty|guardduty|gd_findings)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:aws_cloudtrail|cloudtrail|aws_ct)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:aws_vpc_flow|vpc_flow|aws_flow)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:aws_waf|aws_config|aws_inspector|securityhub|aws_sh)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:azure_sentinel|sentinel_siem|microsoft_sentinel)\b/i.test(baseSegment)) { source = "logs"; }
+  else if (/^(?:azure_ad|aad|entra|entra_id|azure_iam)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  else if (/^(?:azure_activity|azure_monitor|azure_logs|azure_firewall)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:gcp_audit|google_cloud_audit|gcp_logging)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:gcp_vpc|gcp_flow|google_vpc_flow)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:google_workspace|gsuite|google_admin)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  // Vendor-specific aliases — CASB/cloud access security
+  else if (/^(?:netskope|mcafee_mvision|mvision_cloud|bitglass)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  else if (/^(?:microsoft_defender_cloud|defender_for_cloud|azure_security_center|asc)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:prisma_cloud|prisma_access|cortex_xsoar|xsoar)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:wiz|orca|lacework|aqua|twistlock)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  // Vendor-specific aliases — WAF products
+  else if (/^(?:f5_waf|f5_asm|f5_awaf|bigip_waf)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  else if (/^(?:barracuda_waf|modsecurity|owasp_crs|imperva_waf|incapsula)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  else if (/^(?:aws_elb|aws_alb|nginx_waf|haproxy)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  // Vendor-specific aliases — DLP products
+  else if (/^(?:symantec_dlp|forcepoint_dlp|digital_guardian|dlp)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_data_protection", operator: "=", value: "data_protection" }); }
+  else if (/^(?:microsoft_purview|purview|compliance_center|o365_dlp)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_data_protection", operator: "=", value: "data_protection" }); }
+  else if (/^(?:varonis|nextdlp|tessian|nightfall)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_data_protection", operator: "=", value: "data_protection" }); }
+  // Vendor-specific aliases — SD-WAN/network management
+  else if (/^(?:cisco_meraki|meraki|meraki_mx|meraki_ms)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:velocloud|vmware_sdwan|silver_peak|aruba)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:aruba_clearpass|clearpass|hpe_aruba)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:extreme_networks|extreme|exos|voss)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:cisco_catalyst|cisco_ios|cisco_nx|cisco_router)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:palo_prisma|prisma_sdwan|cloudgenix)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  // Vendor-specific aliases — OT/ICS/SCADA
+  else if (/^(?:claroty|dragos|nozomi|armis_ot|ot_ics)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_ot", operator: "=", value: "ot" }); }
+  else if (/^(?:scada|ics|plc|hmi|dcs|modbus|dnp3|profinet)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_ot", operator: "=", value: "ot" }); }
+  else if (/^(?:schneider|siemens_s7|rockwell|ge_scada|honeywell_ot)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_ot", operator: "=", value: "ot" }); }
+  // Vendor-specific aliases — identity/SSO
+  else if (/^(?:ping_identity|pingfederate|ping|forgerock|auth0)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  else if (/^(?:keycloak|shibboleth|adfs|active_directory_fs|ldap)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  else if (/^(?:jumpcloud|hashicorp_vault|vault_iam|aws_iam)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  // Vendor-specific aliases — DevSecOps/code security
+  else if (/^(?:github|github_audit|github_security|ghes)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:gitlab|gitlab_audit|gitlab_ci)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:jira|confluence|bitbucket|atlassian)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:jenkins|circleci|github_actions|azure_devops|ado)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:snyk|veracode|checkmarx|sonarqube|semgrep)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  // Vendor-specific aliases — HR/ITSM/business apps
+  else if (/^(?:servicenow|snow_itsm|servicenow_audit)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_business", operator: "=", value: "business" }); }
+  else if (/^(?:workday|sap|oracle_hrms|successfactors)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_business", operator: "=", value: "business" }); }
+  else if (/^(?:salesforce|sfdc|dynamics365|m365)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_business", operator: "=", value: "business" }); }
+  else if (/^(?:o365|office365|microsoft_365|exchange_online)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" }); }
+  // Vendor-specific aliases — database security
+  else if (/^(?:imperva_dba|guardium|db_activity|dbam|dba)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_database", operator: "=", value: "database" }); }
+  else if (/^(?:oracle_db|mssql_audit|mysql_audit|postgres_audit|db_logs)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_database", operator: "=", value: "database" }); }
+  // Vendor-specific aliases — physical security / badge access
+  else if (/^(?:lenel|genetec|ccure|physical_access|badge|pacs)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_physical", operator: "=", value: "physical" }); }
+  // Vendor-specific aliases — mobile device management
+  else if (/^(?:jamf|intune|mdm|mobile_iron|workspace_one)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  // Vendor-specific aliases — backup/storage security
+  else if (/^(?:veeam|commvault|rubrik|cohesity|backup)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_storage", operator: "=", value: "storage" }); }
+  else if (/^(?:netapp|pure_storage|dell_emc|emc_isilon)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_storage", operator: "=", value: "storage" }); }
+  // Vendor-specific aliases — deception/honeypot
+  else if (/^(?:attivo|illusive|canarytokens|honeypot|deception)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_deception", operator: "=", value: "deception" }); }
+  // Vendor-specific aliases — additional monitoring/observability
+  else if (/^(?:grafana|prometheus|splunk_o11y|kibana|graylog)\b/i.test(baseSegment)) { source = "logs"; }
+  else if (/^(?:solarwinds|nagios|zabbix|prtg|logicmonitor)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  // Vendor-specific aliases — email/collaboration
+  else if (/^(?:teams|slack|zoom|webex|skype)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" }); }
+  // Vendor-specific aliases — more IAM/MFA
+  else if (/^(?:rsa_securid|rsa_mfa|thales_safenet|entrust)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_auth", operator: "=", value: "auth" }); }
+  else if (/^(?:microsoft_mfa|azure_mfa|totp|fido2)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_auth", operator: "=", value: "auth" }); }
 
   // ── Shortcuts ──
 

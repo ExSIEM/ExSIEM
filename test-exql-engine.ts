@@ -118,8 +118,17 @@ function parseExQL(rawQuery: string): ParsedQuery {
   else if (/^(?:auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing|waf|dlp)\b/i.test(baseSegment)) {
     source = "logs"; /* virtual source filter added separately */
   }
-  else if (/^(?:aws|cloudtrail|azure|azuread|entra|gcp|googlecloud|o365|office365)\b/i.test(baseSegment)) {
-    source = "logs";
+  else if (/^(?:aws|azure|azuread|gcp|googlecloud)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" });
+  }
+  else if (/^(?:cloudtrail|aws_cloudtrail|aws_ct|aws_guardduty|guardduty)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" });
+  }
+  else if (/^(?:o365|office365|microsoft_365|exchange_online)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" });
+  }
+  else if (/^(?:entra|azure_ad|aad|entra_id)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" });
   }
   // Vendor-specific aliases
   else if (/^(?:crowdstrike|falcon_edr|cs_falcon|falcon)\b/i.test(baseSegment)) {
@@ -187,6 +196,43 @@ function parseExQL(rawQuery: string): ParsedQuery {
   }
   else if (/^(?:recorded_future|virustotal|vt|shodan|greynoise)\b/i.test(baseSegment)) {
     source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" });
+  }
+  else if (/^(?:aws_guardduty|guardduty|gd_findings)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:aws_cloudtrail|cloudtrail|aws_ct)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:aws_vpc_flow|vpc_flow|aws_flow)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:aws_waf|aws_config|aws_inspector|securityhub|aws_sh)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:azure_ad|aad|entra|entra_id|azure_iam)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  else if (/^(?:azure_activity|azure_monitor|azure_logs|azure_firewall)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:gcp_audit|google_cloud_audit|gcp_logging)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:google_workspace|gsuite|google_admin)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  else if (/^(?:netskope|mcafee_mvision|mvision_cloud|bitglass)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  else if (/^(?:prisma_cloud|prisma_access|cortex_xsoar|xsoar)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:wiz|orca|lacework|aqua|twistlock)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cloud", operator: "=", value: "cloud" }); }
+  else if (/^(?:f5_waf|f5_asm|barracuda_waf|modsecurity|imperva_waf)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  else if (/^(?:symantec_dlp|forcepoint_dlp|digital_guardian|dlp)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_data_protection", operator: "=", value: "data_protection" }); }
+  else if (/^(?:microsoft_purview|purview|varonis|nextdlp|tessian)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_data_protection", operator: "=", value: "data_protection" }); }
+  else if (/^(?:cisco_meraki|meraki|meraki_mx)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:velocloud|vmware_sdwan|aruba|hpe_aruba)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  else if (/^(?:claroty|dragos|nozomi|armis_ot|ot_ics)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_ot", operator: "=", value: "ot" }); }
+  else if (/^(?:scada|ics|plc|hmi|dcs)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_ot", operator: "=", value: "ot" }); }
+  else if (/^(?:ping_identity|pingfederate|auth0|keycloak)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  else if (/^(?:github|github_audit|ghes)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:gitlab|gitlab_audit|gitlab_ci)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:jira|confluence|bitbucket|atlassian)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:snyk|veracode|checkmarx|sonarqube)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devsecops", operator: "=", value: "devsecops" }); }
+  else if (/^(?:servicenow|snow_itsm)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_business", operator: "=", value: "business" }); }
+  else if (/^(?:workday|sap|oracle_hrms|salesforce|sfdc)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_business", operator: "=", value: "business" }); }
+  else if (/^(?:o365|office365|microsoft_365|exchange_online)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" }); }
+  else if (/^(?:imperva_dba|guardium|oracle_db|mssql_audit|db_logs)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_database", operator: "=", value: "database" }); }
+  else if (/^(?:jamf|intune|mdm|mobile_iron|workspace_one)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  else if (/^(?:veeam|commvault|rubrik|cohesity|netapp|pure_storage)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_storage", operator: "=", value: "storage" }); }
+  else if (/^(?:attivo|illusive|canarytokens|honeypot|deception)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_deception", operator: "=", value: "deception" }); }
+  else if (/^(?:grafana|prometheus|kibana|graylog)\b/i.test(baseSegment)) { source = "logs"; }
+  else if (/^(?:solarwinds|nagios|zabbix|prtg)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_network", operator: "=", value: "network" }); }
+  // blade: catch-all for any vendor name
+  else {
+    const bladeM = baseSegment.match(/^blade:(\w[\w.-]*)/i);
+    if (bladeM) { source = "logs"; filters.push({ field: "source", operator: "contains", value: bladeM[1] }); }
   }
 
   const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d+)?)/);
@@ -1806,6 +1852,160 @@ test("Adv-25: proto:tcp filter", () => {
   const f = q.filters.find(f => f.field === "protocol" || f.field === "proto");
   assert(f !== undefined, "proto:tcp should produce a protocol filter");
   assert(f!.value === "tcp" || (f!.value as string)?.toLowerCase() === "tcp", `proto:tcp should have value tcp, got: ${f!.value}`);
+});
+
+// ── Vendor Alias Tests ────────────────────────────────────────────────────────
+
+test("Vendor-1: crowdstrike → endpoint virtual filter", () => {
+  const q = parseExQL("crowdstrike last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_endpoint");
+  assert(f !== undefined, "crowdstrike should map to _virtual_endpoint");
+  assertEquals(q.source, "logs");
+});
+
+test("Vendor-2: sentinelone → endpoint", () => {
+  const q = parseExQL("sentinelone last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_endpoint");
+  assert(f !== undefined, "sentinelone should map to _virtual_endpoint");
+});
+
+test("Vendor-3: okta → iam", () => {
+  const q = parseExQL("okta last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_iam");
+  assert(f !== undefined, "okta should map to _virtual_iam");
+});
+
+test("Vendor-4: palo_alto → firewall", () => {
+  const q = parseExQL("palo_alto last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "palo_alto should map to _virtual_firewall");
+});
+
+test("Vendor-5: snort → intrusion", () => {
+  const q = parseExQL("snort last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_intrusion");
+  assert(f !== undefined, "snort should map to _virtual_intrusion");
+});
+
+test("Vendor-6: zscaler → web", () => {
+  const q = parseExQL("zscaler last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_web");
+  assert(f !== undefined, "zscaler should map to _virtual_web");
+});
+
+test("Vendor-7: tenable → vuln", () => {
+  const q = parseExQL("tenable last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_vuln");
+  assert(f !== undefined, "tenable should map to _virtual_vuln");
+});
+
+test("Vendor-8: guardduty → cloud", () => {
+  const q = parseExQL("aws_guardduty last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_cloud");
+  assert(f !== undefined, "aws_guardduty should map to _virtual_cloud");
+});
+
+test("Vendor-9: cloudtrail → cloud", () => {
+  const q = parseExQL("cloudtrail last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_cloud");
+  assert(f !== undefined, "cloudtrail should map to _virtual_cloud");
+});
+
+test("Vendor-10: azure_ad → iam", () => {
+  const q = parseExQL("azure_ad last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_iam");
+  assert(f !== undefined, "azure_ad should map to _virtual_iam");
+});
+
+test("Vendor-11: fortinet → firewall", () => {
+  const q = parseExQL("fortinet last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "fortinet should map to _virtual_firewall");
+});
+
+test("Vendor-12: checkpoint → firewall", () => {
+  const q = parseExQL("checkpoint last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "checkpoint should map to _virtual_firewall");
+});
+
+test("Vendor-13: darktrace → intrusion", () => {
+  const q = parseExQL("darktrace last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_intrusion");
+  assert(f !== undefined, "darktrace should map to _virtual_intrusion");
+});
+
+test("Vendor-14: cloudflare → cdn", () => {
+  const q = parseExQL("cloudflare last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_cdn");
+  assert(f !== undefined, "cloudflare should map to _virtual_cdn");
+});
+
+test("Vendor-15: netskope → web (CASB)", () => {
+  const q = parseExQL("netskope last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_web");
+  assert(f !== undefined, "netskope should map to _virtual_web");
+});
+
+test("Vendor-16: github → devsecops", () => {
+  const q = parseExQL("github last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_devsecops");
+  assert(f !== undefined, "github should map to _virtual_devsecops");
+});
+
+test("Vendor-17: claroty → ot", () => {
+  const q = parseExQL("claroty last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_ot");
+  assert(f !== undefined, "claroty should map to _virtual_ot");
+});
+
+test("Vendor-18: meraki → network", () => {
+  const q = parseExQL("cisco_meraki last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_network");
+  assert(f !== undefined, "cisco_meraki should map to _virtual_network");
+});
+
+test("Vendor-19: jamf → endpoint (MDM)", () => {
+  const q = parseExQL("jamf last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_endpoint");
+  assert(f !== undefined, "jamf should map to _virtual_endpoint");
+});
+
+test("Vendor-20: varonis → data_protection (DLP)", () => {
+  const q = parseExQL("varonis last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_data_protection");
+  assert(f !== undefined, "varonis should map to _virtual_data_protection");
+});
+
+test("Vendor-21: splunk → general logs (pass-through)", () => {
+  const q = parseExQL("splunk last 1h");
+  assertEquals(q.source, "logs", "splunk should fall through to general logs");
+});
+
+test("Vendor-22: wiz → cloud (CSPM)", () => {
+  const q = parseExQL("wiz last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_cloud");
+  assert(f !== undefined, "wiz should map to _virtual_cloud");
+});
+
+test("Vendor-23: servicenow → business", () => {
+  const q = parseExQL("servicenow last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_business");
+  assert(f !== undefined, "servicenow should map to _virtual_business");
+});
+
+test("Vendor-24: o365 → email", () => {
+  const q = parseExQL("o365 last 1h");
+  const f = q.filters.find(f => f.field === "_virtual_email");
+  assert(f !== undefined, "o365 should map to _virtual_email");
+});
+
+test("Vendor-25: blade: catch-all for any vendor", () => {
+  const q = parseExQL("blade:myvendor last 1h");
+  assertEquals(q.source, "logs");
+  const f = q.filters.find(f => f.field === "source" && f.operator === "contains");
+  assert(f !== undefined, "blade:myvendor should use source contains filter");
+  assertEquals(f!.value, "myvendor");
 });
 
 // ── Summary ──────────────────────────────────────────────────────────────────
