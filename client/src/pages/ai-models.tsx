@@ -312,14 +312,17 @@ export default function AiModelsPage() {
 
   const onEditSubmit = (data: any) => {
     if (!editingModel) return;
-    // Auto-set endpoint if using a known provider
     const provider = AI_PROVIDERS.find(p => p.id === editProvider);
+    const providerToModelType: Record<string, string> = {
+      openai: "openai", anthropic: "anthropic", google: "google",
+      azure: "azure", local: "local", custom: "custom_api",
+    };
     const processedData = {
       ...data,
-      capabilities: editCapabilities.length > 0 
-        ? editCapabilities 
+      modelType: providerToModelType[editProvider] ?? data.modelType ?? "custom_api",
+      capabilities: editCapabilities.length > 0
+        ? editCapabilities
         : ["threat_detection", "log_analysis"],
-      // Ensure endpoint is set based on provider selection
       endpoint: data.endpoint || provider?.endpoint || "",
     };
     updateModelMutation.mutate({ id: editingModel.id, data: processedData });
@@ -358,14 +361,19 @@ export default function AiModelsPage() {
   };
 
   const onSubmit = (data: any) => {
-    // Auto-set endpoint if using a known provider
+    // Auto-set endpoint and modelType based on provider selection
     const provider = AI_PROVIDERS.find(p => p.id === selectedProvider);
+    // Map provider ID to backend modelType enum value
+    const providerToModelType: Record<string, string> = {
+      openai: "openai", anthropic: "anthropic", google: "google",
+      azure: "azure", local: "local", custom: "custom_api",
+    };
     const processedData = {
       ...data,
-      capabilities: selectedCapabilities.length > 0 
-        ? selectedCapabilities 
+      modelType: providerToModelType[selectedProvider] ?? data.modelType ?? "custom_api",
+      capabilities: selectedCapabilities.length > 0
+        ? selectedCapabilities
         : ["threat_detection", "log_analysis"],
-      // Ensure endpoint is set based on provider selection
       endpoint: data.endpoint || provider?.endpoint || "",
     };
     createModelMutation.mutate(processedData);

@@ -1150,12 +1150,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^([\w.]+)\s*(==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^([\w.]+)\s*(=~|!~|==|!=|>=|<=|>|<|=|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) {
             const nf = normalizeField(wMatch[1]);
             const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
-            // Map SQL-style operators to internal operator names (== is alias for =)
-            const op = (rawOp === "==" ? "=" : rawOp === "like" ? "ilike" : rawOp === "not_like" ? "not_ilike" : rawOp) as Filter["operator"];
+            // Map SQL-style operators to internal operator names
+            // =~ → regex (SPL-style), !~ → not_regex, == → =, like → ilike, not_like → not_ilike
+            const op = (
+              rawOp === "=~" ? "regex" :
+              rawOp === "!~" ? "not_regex" :
+              rawOp === "==" ? "=" :
+              rawOp === "like" ? "ilike" :
+              rawOp === "not_like" ? "not_ilike" : rawOp
+            ) as Filter["operator"];
             return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: wMatch[4].trim() };
           }
           return null;
