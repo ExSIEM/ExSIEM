@@ -325,21 +325,26 @@ router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async 
       ? eq(logIngestionSources.id, req.params.id)
       : and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId));
 
+    // Sync isEnabled with status: pausing a source must also disable ingest
+    const updateData: Record<string, any> = { ...validation.data, updatedAt: new Date() };
+    if (validation.data.status === 'paused') updateData.isEnabled = false;
+    else if (validation.data.status === 'active') updateData.isEnabled = true;
+
     const [source] = await db.update(logIngestionSources)
-      .set({ ...validation.data, updatedAt: new Date() })
+      .set(updateData)
       .where(whereClause)
       .returning();
-    
+
     if (!source) {
       return res.status(404).json({ error: "Log source not found" });
     }
-    
+
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
       action: 'log_source_updated',
       sourceId: source.id,
       tenantId
     });
-    
+
     res.json(source);
   } catch (error: any) {
     siemLog.error("Error updating log source:", { error: error?.message });
