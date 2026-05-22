@@ -192,7 +192,7 @@ function BaselinePanel({ ip }: { ip: string }) {
           <div className="space-y-2">
             {anomalies.map((anomaly, idx) => (
               <div
-                key={idx}
+                key={`${anomaly.anomalyType ?? "a"}-${anomaly.severity ?? "s"}-${idx}`}
                 className="flex items-start gap-3 p-3 rounded bg-slate-900/60 border border-slate-700"
               >
                 <Badge

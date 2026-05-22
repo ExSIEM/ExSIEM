@@ -475,17 +475,18 @@ async function performAiLogSearch(query: string, filters: {
   startDate?: string;
   endDate?: string;
   logLevel?: string;
-  tenantId?: string;
+  tenantId?: string | null;
 }) {
   const startTime = Date.now();
   const { executeExQL } = await import("./exqlEngine");
-  const tenantId = filters.tenantId || "default";
+  // null = superadmin (no tenant filter); empty string falls back to null too
+  const tenantId = filters.tenantId || null;
 
   // Step 1: Translate natural language → ExQL query
   const exqlQuery = translateNaturalLanguageToExQL(query, filters);
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
-  const result = await executeExQL(exqlQuery, tenantId);
+  const result = await executeExQL(exqlQuery, tenantId ?? null);
 
   // Step 3: Build AI summary (works without LLM — keyword-based fallback)
   const aiSummary = buildSearchSummary(query, result);
@@ -1379,7 +1380,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Strip sensitive fields before sending to browser
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
-      res.json(safeUser);
+      return res.json(safeUser);
     } catch (error: any) {
       routeLog.error("Error fetching user:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch user" });

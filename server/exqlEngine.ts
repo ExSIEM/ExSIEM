@@ -2113,7 +2113,7 @@ function dbColName(field: string): string {
 
 // ── Query Executor ───────────────────────────────────────────────────────────
 
-export async function executeExQL(query: string, tenantId: string, offset = 0): Promise<ExQLResult> {
+export async function executeExQL(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
   const t0 = Date.now();
 
   if (!query || query.trim().length === 0 || query.length > 4000) {
@@ -2130,7 +2130,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── LOGS ──────────────────────────────────────────────────────────────
       case "logs": {
-        const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(securityLogs.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(securityLogs.timestamp, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(securityLogs.timestamp, parsed.timeRange.end));
 
@@ -3122,7 +3122,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
             const chResult = await Promise.allSettled([
               clickhouse.queryLogs({
-                tenantId,
+                tenantId: tenantId ?? "",
                 since,
                 until: chCutoff,
                 level: levelFilter,
@@ -3155,7 +3155,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── ALERTS ───────────────────────────────────────────────────────────
       case "alerts": {
-        const conditions: any[] = [eq(alerts.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(alerts.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(alerts.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(alerts.createdAt, parsed.timeRange.end));
         for (const f of parsed.filters) conditions.push(buildAlertCondition(f));
@@ -3185,7 +3185,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── OFFENSES ─────────────────────────────────────────────────────────
       case "offenses": {
-        const conditions: any[] = [eq(offenses.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(offenses.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(offenses.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(offenses.createdAt, parsed.timeRange.end));
 
@@ -3251,7 +3251,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── UEBA ANOMALIES ────────────────────────────────────────────────────
       case "anomalies": {
-        const conditions: any[] = [eq(uebaAnomalies.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(uebaAnomalies.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(uebaAnomalies.detectedAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(uebaAnomalies.detectedAt, parsed.timeRange.end));
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
@@ -3278,7 +3278,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── UEBA PROFILES ─────────────────────────────────────────────────────
       case "profiles": {
-        const conditions: any[] = [eq(uebaUserProfiles.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(uebaUserProfiles.tenantId, tenantId)] : [];
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "username" || f.field === "user" || f.field === "entity" || f.field === "message") {
             conditions.push(ilike(uebaUserProfiles.username, `%${escapeLike(f.value)}%`));
@@ -3308,7 +3308,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── IOCs ──────────────────────────────────────────────────────────────
       case "iocs": {
-        const conditions: any[] = [eq(iocEntries.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(iocEntries.tenantId, tenantId)] : [];
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "value") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
           else if (f.field === "type")   conditions.push(eq(iocEntries.type, f.value as any));
@@ -3342,7 +3342,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── ASSETS ────────────────────────────────────────────────────────────
       case "assets": {
-        const conditions: any[] = [eq(networkAssets.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(networkAssets.tenantId, tenantId)] : [];
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name")   conditions.push(ilike(networkAssets.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "hostname")   conditions.push(ilike(networkAssets.hostname, `%${escapeLike(f.value)}%`));
@@ -3382,7 +3382,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── CORRELATION RULES ─────────────────────────────────────────────────
       case "rules": {
-        const conditions: any[] = [eq(correlationRules.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(correlationRules.tenantId, tenantId)] : [];
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(correlationRules.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "severity" || f.field === "outputSeverity") conditions.push(eq(correlationRules.outputSeverity, f.value as any));
@@ -3431,7 +3431,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── USERS (never expose credentials) ─────────────────────────────────
       case "users": {
-        const conditions: any[] = [eq(users.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(users.tenantId, tenantId)] : [];
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "user" || f.field === "username" || f.field === "message") {
             conditions.push(or(
@@ -3465,7 +3465,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── SOAR PLAYBOOKS ────────────────────────────────────────────────────
       case "playbooks": {
-        const conditions: any[] = [eq(soarPlaybooks.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(soarPlaybooks.tenantId, tenantId)] : [];
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name" || f.field === "title") conditions.push(ilike(soarPlaybooks.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "category") conditions.push(ilike(soarPlaybooks.category, `%${escapeLike(f.value)}%`));
@@ -3506,7 +3506,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
       // ── AGENTS ────────────────────────────────────────────────────────────
       case "agents": {
-        const conditions: any[] = [eq(agents.tenantId, tenantId)];
+        const conditions: any[] = tenantId ? [eq(agents.tenantId, tenantId)] : [];
         for (const f of [...parsed.filters, ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter)]) {
           if (f.field === "message" || f.field === "name") conditions.push(ilike(agents.name, `%${escapeLike(f.value)}%`));
           else if (f.field === "hostname")   conditions.push(ilike(agents.hostname, `%${escapeLike(f.value)}%`));
@@ -3538,7 +3538,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         const tenantNameFilter = parsed.filters.find(f => f.field === "_tenant_name");
         if (tenantNameFilter) {
           conditions.push(ilike(tenants.name, `%${escapeLike(tenantNameFilter.value)}%`));
-        } else {
+        } else if (tenantId) {
           // Default: return only the caller's own tenant record
           conditions.push(eq(tenants.id, tenantId));
         }
@@ -5229,23 +5229,22 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
   }
 }
 
-async function applyIOCLookup(rows: any[], field: string, tenantId: string): Promise<any[]> {
+async function applyIOCLookup(rows: any[], field: string, tenantId: string | null): Promise<any[]> {
   const values = [...new Set(rows.map(r => r[field]).filter(Boolean).map(String))].slice(0, 500);
   if (values.length === 0) {
     return rows.map(r => ({ ...r, ioc_match: false, ioc_threat_level: null, ioc_type: null, ioc_confidence: null, ioc_source: null }));
   }
   try {
+    const iocWhere = tenantId
+      ? and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.isActive, true), inArray(iocEntries.value, values))
+      : and(eq(iocEntries.isActive, true), inArray(iocEntries.value, values));
     const matches: Array<{ value: string; threatLevel: string | null; type: string | null; confidence: number | null; source: string | null }> = await db.select({
       value: iocEntries.value,
       threatLevel: iocEntries.threatLevel,
       type: iocEntries.type,
       confidence: iocEntries.confidence,
       source: iocEntries.source,
-    }).from(iocEntries).where(and(
-      eq(iocEntries.tenantId, tenantId),
-      eq(iocEntries.isActive, true),
-      inArray(iocEntries.value, values),
-    ));
+    }).from(iocEntries).where(iocWhere);
     const iocMap = new Map(matches.map(m => [m.value, m]));
     return rows.map(r => {
       const val = String(r[field] ?? "");
@@ -5492,7 +5491,7 @@ function fieldSqlExpr(field: string): string {
 }
 
 async function executeAggregation(
-  query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number,
+  query: string, tenantId: string | null, table: any, where: any, pipe: Pipe, t0: number,
   allPipes?: Pipe[],
 ): Promise<ExQLResult> {
   // stats/count without by field → single-row aggregate across all matched rows

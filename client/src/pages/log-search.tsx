@@ -398,9 +398,9 @@ export default function LogSearchPage() {
                         <p className="text-xs font-medium text-muted-foreground mb-2">Recent Searches</p>
                         <div className="flex flex-wrap gap-2">
                           {queryHistory.slice(0, 5).map((query, idx) => (
-                            <Badge 
-                              key={idx} 
-                              variant="outline" 
+                            <Badge
+                              key={`hist-${idx}-${query.slice(0, 20)}`}
+                              variant="outline"
                               className="cursor-pointer hover:bg-primary/10"
                               onClick={() => {
                                 setSearchQuery(query);
@@ -421,9 +421,9 @@ export default function LogSearchPage() {
                         <p className="text-xs font-medium text-muted-foreground mb-2">Saved Searches</p>
                         <div className="flex flex-wrap gap-2">
                           {savedSearches.map((saved, idx) => (
-                            <Badge 
-                              key={idx} 
-                              variant="secondary" 
+                            <Badge
+                              key={saved.name ?? idx}
+                              variant="secondary"
                               className="cursor-pointer hover:bg-primary/20"
                               onClick={() => {
                                 loadSavedSearch(saved);
@@ -441,7 +441,7 @@ export default function LogSearchPage() {
                     {/* Category Suggestions */}
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {querySuggestions.map((category, idx) => (
-                        <div key={idx}>
+                        <div key={category.category ?? idx}>
                           <p className="text-xs font-medium text-muted-foreground mb-2">{category.category}</p>
                           <div className="space-y-1">
                             {category.queries.map((query, qIdx) => (

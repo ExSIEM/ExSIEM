@@ -438,7 +438,7 @@ export default function SuppressionRules() {
                 </p>
               ) : (
                 suggestions.map((s, i) => (
-                  <div key={i} className="border rounded-lg p-4 space-y-2">
+                  <div key={s.name ?? `suggestion-${i}`} className="border rounded-lg p-4 space-y-2">
                     <div className="flex items-start justify-between gap-4">
                       <div>
                         <p className="font-medium">{s.name ?? "Unnamed suggestion"}</p>

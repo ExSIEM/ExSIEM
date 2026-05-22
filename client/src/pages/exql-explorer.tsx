@@ -570,7 +570,7 @@ export default function ExQLExplorer() {
             </div>
             <div className="space-y-1 max-h-48 overflow-y-auto">
               {history.map((h, i) => (
-                <div key={i} className="flex items-center gap-2 group">
+                <div key={`${i}-${h.slice(0, 30)}`} className="flex items-center gap-2 group">
                   <button
                     onClick={() => { loadQuery(h); executeMutation.mutate(h); }}
                     className="flex-1 text-left py-1 px-2 rounded text-xs font-mono hover:bg-slate-700/30

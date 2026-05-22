@@ -766,7 +766,7 @@ export default function FederatedSearchPage() {
                     <div className="space-y-1">
                       {history.slice(0, 10).map((h: any, i: number) => (
                         <div
-                          key={i}
+                          key={h.query_id ?? `hist-${i}`}
                           className="flex items-center justify-between text-xs px-2 py-1 rounded hover:bg-muted/30"
                         >
                           <span className="text-muted-foreground font-mono truncate max-w-xs">

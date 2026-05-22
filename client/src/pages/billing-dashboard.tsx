@@ -340,7 +340,7 @@ export default function BillingDashboard() {
                   </ResponsiveContainer>
                   <div className="space-y-2 mt-4">
                     {costBreakdown.map((item, idx) => (
-                      <div key={idx} className="flex items-center justify-between text-sm">
+                      <div key={item.name ?? idx} className="flex items-center justify-between text-sm">
                         <div className="flex items-center gap-2">
                           <div className="w-3 h-3 rounded-full" style={{ backgroundColor: item.color }} />
                           <span className="text-gray-600 dark:text-gray-300">{item.name}</span>
