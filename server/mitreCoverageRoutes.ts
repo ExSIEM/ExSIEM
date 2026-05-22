@@ -1,12 +1,12 @@
-// INTEGRATION: import { registerMitreCoverageRoutes } from "./mitreCoverageRoutes"; registerMitreCoverageRoutes(app);
-// ADD ROUTE: app.get("/api/mitre-coverage", ...) etc
-
 import { sql, eq, gte, and, inArray } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, correlationRules } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { CacheService } from "./cacheService";
+import { createChildLogger } from "./logger";
 import type { Express, Request, Response } from "express";
+
+const mitreLog = createChildLogger("mitre-coverage");
 
 // ─── MITRE ATT&CK Framework Inline (all 14 tactics + ~200 techniques) ────────
 
@@ -568,6 +568,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(payload);
     } catch (err: any) {
+      mitreLog.error("Route error", { error: err?.message });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -625,6 +626,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(gapsPayload);
     } catch (err: any) {
+      mitreLog.error("Route error", { error: err?.message });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -666,6 +668,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.setHeader("Content-Disposition", `attachment; filename="mitre-coverage-${new Date().toISOString().split("T")[0]}.csv"`);
       res.send(csv);
     } catch (err: any) {
+      mitreLog.error("Route error", { error: err?.message });
       res.status(500).json({ message: "Internal server error" });
     }
   });

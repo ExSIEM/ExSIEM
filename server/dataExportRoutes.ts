@@ -143,7 +143,14 @@ async function sendHecTest(
 
 /* ─── Route registration ─────────────────────────────────────── */
 
-export function registerDataExportRoutes(app: Express): void {
+export function registerDataExportRoutes(
+  app: Express,
+  isAuthenticated: (...a: any[]) => any,
+  enforceTenantIsolation: (...a: any[]) => any,
+  apiLimiter: (...a: any[]) => any,
+): void {
+  const mw = [apiLimiter, isAuthenticated, enforceTenantIsolation];
+
   // Ensure tables exist at startup (non-blocking — only runs on worker 1 to avoid DDL races)
   if (workerId() <= 1) {
     ensureTables().catch((err: unknown) => {
@@ -155,7 +162,7 @@ export function registerDataExportRoutes(app: Express): void {
   /* ── Webhooks ── */
 
   // GET /api/data-export/webhooks
-  app.get("/api/data-export/webhooks", async (req: any, res: any) => {
+  app.get("/api/data-export/webhooks", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const rows = await db.execute(
@@ -170,7 +177,7 @@ export function registerDataExportRoutes(app: Express): void {
   });
 
   // POST /api/data-export/webhooks
-  app.post("/api/data-export/webhooks", async (req: any, res: any) => {
+  app.post("/api/data-export/webhooks", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const { name, url, secret, format = "json", events = [] } = req.body as {
@@ -209,7 +216,7 @@ export function registerDataExportRoutes(app: Express): void {
   });
 
   // PUT /api/data-export/webhooks/:id
-  app.put("/api/data-export/webhooks/:id", async (req: any, res: any) => {
+  app.put("/api/data-export/webhooks/:id", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const { id } = req.params as { id: string };
@@ -258,7 +265,7 @@ export function registerDataExportRoutes(app: Express): void {
   });
 
   // DELETE /api/data-export/webhooks/:id
-  app.delete("/api/data-export/webhooks/:id", async (req: any, res: any) => {
+  app.delete("/api/data-export/webhooks/:id", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const { id } = req.params as { id: string };
@@ -275,7 +282,7 @@ export function registerDataExportRoutes(app: Express): void {
   });
 
   // POST /api/data-export/webhooks/:id/test
-  app.post("/api/data-export/webhooks/:id/test", async (req: any, res: any) => {
+  app.post("/api/data-export/webhooks/:id/test", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const { id } = req.params as { id: string };
@@ -300,7 +307,7 @@ export function registerDataExportRoutes(app: Express): void {
   /* ── Splunk HEC ── */
 
   // GET /api/data-export/hec/config
-  app.get("/api/data-export/hec/config", async (req: any, res: any) => {
+  app.get("/api/data-export/hec/config", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const rows = await db.execute(
@@ -317,7 +324,7 @@ export function registerDataExportRoutes(app: Express): void {
   });
 
   // POST /api/data-export/hec/config
-  app.post("/api/data-export/hec/config", async (req: any, res: any) => {
+  app.post("/api/data-export/hec/config", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const { splunkUrl, token, index = "main", source = "exsiem" } = req.body as {
@@ -354,7 +361,7 @@ export function registerDataExportRoutes(app: Express): void {
   });
 
   // POST /api/data-export/hec/test
-  app.post("/api/data-export/hec/test", async (req: any, res: any) => {
+  app.post("/api/data-export/hec/test", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
       const rows = await db.execute(
