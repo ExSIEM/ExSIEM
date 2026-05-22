@@ -6822,11 +6822,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // ── LDAP / Active Directory Routes ─────────────────────────────────────────
 
   // POST /api/ldap/test — test LDAP connection
-  app.post("/api/ldap/test", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.post("/api/ldap/test", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const config = {
         ...req.body,
-        tenantId: req.body.tenantId || (req as any).tenantId,
+        tenantId: (req as any).tenantId,
         port: req.body.port || 389,
         userFilter: req.body.userFilter || "(objectClass=user)",
         emailAttr: req.body.emailAttr || "mail",
@@ -6849,11 +6849,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // POST /api/ldap/sync — trigger user sync
-  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const config = {
         ...req.body,
-        tenantId: req.body.tenantId || (req as any).tenantId,
+        tenantId: (req as any).tenantId,
         port: req.body.port || 389,
         userFilter: req.body.userFilter || "(objectClass=user)",
         emailAttr: req.body.emailAttr || "mail",

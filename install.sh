@@ -20,6 +20,9 @@ APP_PORT="${EXSIEM_PORT:-5000}"
 SERVICE_USER="${EXSIEM_SERVICE_USER:-exsiem}"
 DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
 DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
+# Validate DB identifier format (prevents SQL injection in heredocs below)
+[[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { echo "ERROR: DB_NAME must be a valid PostgreSQL identifier (a-z, 0-9, _)" >&2; exit 1; }
+[[ "$DB_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { echo "ERROR: DB_USER must be a valid PostgreSQL identifier (a-z, 0-9, _)" >&2; exit 1; }
 DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
@@ -339,11 +342,17 @@ select_deployment_mode() {
 
             local default_db_name="$DB_NAME"
             read -rp "  Enter database name [${default_db_name}]: " db_name_input
-            [[ -n "$db_name_input" ]] && DB_NAME="$db_name_input"
+            if [[ -n "$db_name_input" ]]; then
+                [[ "$db_name_input" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { print_error "Database name must be a valid PostgreSQL identifier (a-z, 0-9, _)"; exit 1; }
+                DB_NAME="$db_name_input"
+            fi
 
             local default_db_user="$DB_USER"
             read -rp "  Enter database user [${default_db_user}]: " db_user_input
-            [[ -n "$db_user_input" ]] && DB_USER="$db_user_input"
+            if [[ -n "$db_user_input" ]]; then
+                [[ "$db_user_input" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { print_error "Database user must be a valid PostgreSQL identifier (a-z, 0-9, _)"; exit 1; }
+                DB_USER="$db_user_input"
+            fi
             ;;
 
         standalone)
@@ -561,12 +570,13 @@ SQL
             [[ "$client_ip" != */* ]] && client_ip="${client_ip}/32"
             # Validate the IP/CIDR before writing to pg_hba — malformed entries
             # break PostgreSQL startup (the file is parsed at reload/restart).
-            if [[ ! "$client_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; then
+            # Tighter regex: each octet must be 0-255, prefix must be 0-32
+            if [[ ! "$client_ip" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])/(3[0-2]|[12][0-9]|[0-9])$ ]]; then
                 print_warning "Skipping invalid CIDR '${client_ip}' in ALLOWED_DB_CLIENTS"
                 continue
             fi
-            # Idempotent — only add if not already present
-            if ! grep -q "$client_ip" "$pg_hba" 2>/dev/null; then
+            # Idempotent — use fixed-string match to prevent regex metachar abuse
+            if ! grep -qF "$client_ip" "$pg_hba" 2>/dev/null; then
                 echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
                 print_status "pg_hba: allowed ${client_ip}"
             fi
