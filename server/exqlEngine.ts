@@ -670,10 +670,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_email", operator: "=", value: emailShortcut[1] });
   }
 
-  // process:cmd.exe — query normalized_payload.process.name (JSONB) + message fallback
+  // process:cmd.exe — query normalized_payload.process.name (JSONB) with message fallback
   const processShortcut = baseSegment.match(/\bprocess:([\w.\-]+)/i);
   if (processShortcut) {
-    filters.push({ field: "np.process.name", operator: "contains", value: processShortcut[1] });
+    filters.push({ field: "_process", operator: "contains", value: processShortcut[1] });
   }
 
   // eventid:4625 or eid:4625 — query normalized_payload.winlog.event_id (JSONB)
@@ -1557,7 +1557,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       case "timechart": {
         // timechart span=1h count  OR  timechart span=15m count by source
-        const spanMatch = seg.match(/span=(\d+)(w|d|h|m)/i);
+        const spanMatch = seg.match(/span=(\d+)(w|d|h|m|s)/i);
         const byIdx = parts.indexOf("by");
         const fn = parts.find(p => ["count", "avg", "sum", "min", "max"].includes(p.toLowerCase())) || "count";
         const byField = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : undefined;
@@ -1565,6 +1565,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           ? (spanMatch[2].toLowerCase() === "w" ? parseInt(spanMatch[1]) * 10080
            : spanMatch[2].toLowerCase() === "d" ? parseInt(spanMatch[1]) * 1440
            : spanMatch[2].toLowerCase() === "h" ? parseInt(spanMatch[1]) * 60
+           : spanMatch[2].toLowerCase() === "s" ? Math.max(1, Math.ceil(parseInt(spanMatch[1]) / 60))
            : parseInt(spanMatch[1]))
           : 60;
         // Cap: 1 min minimum, 52 weeks (525,600 min) maximum
@@ -2173,7 +2174,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const emailFilters = parsed.filters.filter(f => f.field === "_email");
         const ruleFilters = parsed.filters.filter(f => f.field === "_rule");
         const orgFilters = parsed.filters.filter(f => f.field === "_org");
-        const specialFields = new Set(["_cidr", "_domain", "_hostname", "_email", "_rule", "_org", ...virtualFilters.map(f => f.field)]);
+        const processFilters = parsed.filters.filter(f => f.field === "_process");
+        const specialFields = new Set(["_cidr", "_domain", "_hostname", "_email", "_rule", "_org", "_process", ...virtualFilters.map(f => f.field)]);
         const regularFilters = parsed.filters.filter(f => !specialFields.has(f.field) && f.field !== "sourceIp" && f.field !== "destinationIp");
 
         // Virtual source category matching
@@ -2713,6 +2715,15 @@ export async function executeExQL(query: string, tenantId: string | null, offset
           conditions.push(or(
             ilike(securityLogs.category, `%${escapeLike(of_.value)}%`),
             ilike(securityLogs.user, `%${escapeLike(of_.value)}%`),
+          ));
+        }
+
+        // process: shortcut — np.process.name JSONB OR message ILIKE fallback
+        for (const pf of processFilters) {
+          const npPath = sql.raw(`normalized_payload #>> '{process,name}'`);
+          conditions.push(or(
+            sql`${npPath} ILIKE ${"%" + escapeLike(pf.value) + "%"}`,
+            ilike(securityLogs.message, `%${escapeLike(pf.value)}%`),
           ));
         }
 
