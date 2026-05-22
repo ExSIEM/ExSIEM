@@ -541,20 +541,27 @@ export default function AIAnalystPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="space-y-3">
-                    <div className="flex justify-between">
-                      <span className="text-sm">Total Analyses</span>
-                      <span className="font-medium">47</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-sm">High Confidence</span>
-                      <span className="font-medium">32</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-sm">Critical Findings</span>
-                      <span className="font-medium text-red-600">8</span>
-                    </div>
-                  </div>
+                  {(() => {
+                    const total = Array.isArray(fileInsights) ? fileInsights.length : 0;
+                    const highConf = Array.isArray(fileInsights) ? fileInsights.filter((i: any) => parseFloat(i.confidence ?? 0) >= 0.8).length : 0;
+                    const critical = Array.isArray(fileInsights) ? fileInsights.filter((i: any) => i.severity === "critical").length : 0;
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex justify-between">
+                          <span className="text-sm">Total Analyses</span>
+                          <span className="font-medium">{total}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-sm">High Confidence</span>
+                          <span className="font-medium">{highConf}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-sm">Critical Findings</span>
+                          <span className="font-medium text-red-600">{critical}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </CardContent>
               </Card>
 
@@ -566,35 +573,34 @@ export default function AIAnalystPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="space-y-2">
-                    <div className="text-sm">
-                      <div className="flex justify-between mb-1">
-                        <span>Lateral Movement</span>
-                        <span>15</span>
+                  {(() => {
+                    const catCounts: Record<string, number> = {};
+                    if (Array.isArray(fileInsights)) {
+                      for (const i of fileInsights as any[]) {
+                        const c = i.category || "Unknown";
+                        catCounts[c] = (catCounts[c] || 0) + 1;
+                      }
+                    }
+                    const top = Object.entries(catCounts).sort((a, b) => b[1] - a[1]).slice(0, 3);
+                    const max = top[0]?.[1] || 1;
+                    const colors = ["bg-red-600", "bg-orange-600", "bg-yellow-600"];
+                    if (top.length === 0) return <p className="text-sm text-gray-500">No analysis data yet.</p>;
+                    return (
+                      <div className="space-y-2">
+                        {top.map(([cat, count], i) => (
+                          <div key={cat} className="text-sm">
+                            <div className="flex justify-between mb-1">
+                              <span className="truncate max-w-[120px]">{cat}</span>
+                              <span>{count}</span>
+                            </div>
+                            <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1">
+                              <div className={`${colors[i]} h-1 rounded-full`} style={{width: `${Math.round((count / max) * 100)}%`}}></div>
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1">
-                        <div className="bg-red-600 h-1 rounded-full" style={{width: '75%'}}></div>
-                      </div>
-                    </div>
-                    <div className="text-sm">
-                      <div className="flex justify-between mb-1">
-                        <span>Data Exfiltration</span>
-                        <span>12</span>
-                      </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1">
-                        <div className="bg-orange-600 h-1 rounded-full" style={{width: '60%'}}></div>
-                      </div>
-                    </div>
-                    <div className="text-sm">
-                      <div className="flex justify-between mb-1">
-                        <span>Credential Abuse</span>
-                        <span>8</span>
-                      </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1">
-                        <div className="bg-yellow-600 h-1 rounded-full" style={{width: '40%'}}></div>
-                      </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </CardContent>
               </Card>
 
@@ -606,20 +612,29 @@ export default function AIAnalystPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="space-y-3">
-                    <div className="flex justify-between">
-                      <span className="text-sm">Avg Confidence</span>
-                      <span className="font-medium">87.3%</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-sm">Response Time</span>
-                      <span className="font-medium">2.1s</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-sm">Success Rate</span>
-                      <span className="font-medium text-green-600">94.2%</span>
-                    </div>
-                  </div>
+                  {(() => {
+                    const all = Array.isArray(fileInsights) ? fileInsights as any[] : [];
+                    const confs = all.map(i => parseFloat(i.confidence ?? 0)).filter(n => !isNaN(n));
+                    const avgConf = confs.length ? confs.reduce((a, b) => a + b, 0) / confs.length : 0;
+                    const completed = all.filter(i => i.status !== "failed").length;
+                    const successRate = all.length ? (completed / all.length) * 100 : 0;
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex justify-between">
+                          <span className="text-sm">Avg Confidence</span>
+                          <span className="font-medium">{all.length ? `${(avgConf * 100).toFixed(1)}%` : "—"}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-sm">Analyses Stored</span>
+                          <span className="font-medium">{all.length}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-sm">Success Rate</span>
+                          <span className="font-medium text-green-600">{all.length ? `${successRate.toFixed(1)}%` : "—"}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </CardContent>
               </Card>
             </div>

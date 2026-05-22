@@ -94,7 +94,7 @@ export default function LiveLogs() {
       if (isPaused) return;
       try {
         const entry: LiveLogEntry = JSON.parse(event.data);
-        entry.id = `${Date.now()}-${Math.random()}`;
+        if (!entry.id) entry.id = crypto.randomUUID();
         pendingRef.current.push(entry);
 
         if (!frameRef.current) {
