@@ -111,7 +111,7 @@ export async function createSavedSearch(data: Omit<SavedSearch, "id" | "createdA
   return rowToSearch(row);
 }
 
-export async function updateSavedSearch(id: string, updates: Partial<SavedSearch>): Promise<SavedSearch | null> {
+export async function updateSavedSearch(id: string, updates: Partial<SavedSearch>, tenantId?: string): Promise<SavedSearch | null> {
   const allowed: Record<string, any> = {};
   const fields = ["name", "description", "query", "schedule", "isEnabled", "tags", "alertOnResults", "alertSeverity", "alertMinResults"] as const;
   for (const f of fields) {
@@ -119,13 +119,19 @@ export async function updateSavedSearch(id: string, updates: Partial<SavedSearch
   }
   if (Object.keys(allowed).length === 0) return getSavedSearch(id);
   allowed.updatedAt = new Date();
-  const [row] = await db.update(savedSearchesTable).set(allowed).where(eq(savedSearchesTable.id, id)).returning();
+  const whereClause = tenantId
+    ? and(eq(savedSearchesTable.id, id), eq(savedSearchesTable.tenantId, tenantId))
+    : eq(savedSearchesTable.id, id);
+  const [row] = await db.update(savedSearchesTable).set(allowed).where(whereClause).returning();
   return row ? rowToSearch(row) : null;
 }
 
-export async function deleteSavedSearch(id: string): Promise<boolean> {
+export async function deleteSavedSearch(id: string, tenantId?: string): Promise<boolean> {
   runHistory.delete(id);
-  const result = await db.delete(savedSearchesTable).where(eq(savedSearchesTable.id, id)).returning({ id: savedSearchesTable.id });
+  const whereClause = tenantId
+    ? and(eq(savedSearchesTable.id, id), eq(savedSearchesTable.tenantId, tenantId))
+    : eq(savedSearchesTable.id, id);
+  const result = await db.delete(savedSearchesTable).where(whereClause).returning({ id: savedSearchesTable.id });
   return result.length > 0;
 }
 

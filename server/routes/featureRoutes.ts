@@ -979,7 +979,7 @@ router.patch("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, asy
     if (alertOnResults    !== undefined) updates.alertOnResults    = alertOnResults;
     if (alertSeverity     !== undefined) updates.alertSeverity     = alertSeverity;
     if (alertMinResults   !== undefined) updates.alertMinResults   = alertMinResults;
-    const result = await updateSavedSearch(req.params.id, updates);
+    const result = await updateSavedSearch(req.params.id, updates, tenantId);
     if (!result) return res.status(404).json({ error: "Not found" });
     res.json(result);
   } catch (err: any) {
@@ -995,7 +995,7 @@ router.delete("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, as
     if (!existing || existing.tenantId !== tenantId) {
       return res.status(404).json({ error: "Not found" });
     }
-    await deleteSavedSearch(req.params.id);
+    await deleteSavedSearch(req.params.id, tenantId);
     res.json({ success: true });
   } catch (err: any) {
     featureLog.error("Route error", { error: err?.message });
