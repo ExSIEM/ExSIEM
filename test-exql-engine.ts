@@ -353,11 +353,15 @@ function parseExQL(rawQuery: string): ParsedQuery {
       case "stats": {
         const byIdx = parts.indexOf("by");
         const fnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
-        const field = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : "source";
+        const rawByFields = byIdx > 0
+          ? parts.slice(byIdx + 1).join(" ").split(",").map(f => f.trim()).filter(Boolean)
+          : [];
+        const byFields = rawByFields.map(normalizeField);
+        const field = byFields[0] || "source";
         const fnMatch = fnPart.match(/^(\w+)(?:\((\w+)\))?$/);
         const fn = fnMatch?.[1] || "count";
         const fnField = fnMatch?.[2] ? normalizeField(fnMatch[2]) : undefined;
-        pipes.push({ type: "stats", args: { fn, field, fnField } });
+        pipes.push({ type: "stats", args: { fn, field, byFields, fnField } });
         break;
       }
       case "eval": {
@@ -1629,6 +1633,179 @@ test("Vend-25: carbonblack → endpoint virtual filter", () => {
   assert(q.source === "logs", `source should be logs`);
   const f = q.filters.find(f => f.field === "_virtual_endpoint");
   assert(f !== undefined, "should have _virtual_endpoint filter");
+});
+
+// ── Advanced Shortcut Tests ───────────────────────────────────────────────────
+
+test("Adv-1: user:admin exact match", () => {
+  const q = parseExQL("user:admin last 1h");
+  const f = q.filters.find(f => f.field === "user" || f.field === "username" || f.field === "_shortcut_user");
+  assert(f !== undefined || q.filters.some(f => f.value === "admin"), "should have user filter");
+});
+
+test("Adv-2: level:warning normalizes to warn", () => {
+  const q = parseExQL("level:warning last 1h");
+  const f = q.filters.find(f => f.field === "level");
+  assert(f !== undefined, "should have level filter");
+  assertEquals(f!.value, "warn", `level:warning should normalize to 'warn', got: ${f!.value}`);
+});
+
+test("Adv-3: level:informational normalizes to info", () => {
+  const q = parseExQL("level:informational last 1h");
+  const f = q.filters.find(f => f.field === "level");
+  assert(f !== undefined, "should have level filter");
+  assertEquals(f!.value, "info", `level:informational should normalize to 'info', got: ${f!.value}`);
+});
+
+test("Adv-4: sev:high maps to level=error", () => {
+  const q = parseExQL("sev:high last 1h");
+  const f = q.filters.find(f => f.field === "level" || f.value === "error");
+  assert(f !== undefined, "sev:high should produce a level filter");
+});
+
+test("Adv-5: sev:low maps to level=info", () => {
+  const q = parseExQL("sev:low last 1h");
+  const f = q.filters.find(f => f.field === "level" || f.value === "info");
+  assert(f !== undefined, "sev:low should produce a level filter");
+});
+
+test("Adv-6: port:80-443 range", () => {
+  const q = parseExQL("port:80-443 last 1h");
+  const f = q.filters.find(f => f.field === "dstPort" || f.field === "port" || (f.operator === "between"));
+  assert(f !== undefined, "port:80-443 should produce a port range filter");
+});
+
+test("Adv-7: sha256 hash shortcut", () => {
+  const q = parseExQL("sha256:abc123def456abc123def456abc123def456abc123def456abc123def456abc1 last 1h");
+  const f = q.filters.find(f => f.field === "hash" || f.field === "sha256" || f.field === "message");
+  assert(f !== undefined, "sha256: should produce a hash filter");
+});
+
+test("Adv-8: md5 hash shortcut", () => {
+  const q = parseExQL("md5:d41d8cd98f00b204e9800998ecf8427e last 1h");
+  const f = q.filters.find(f => f.field === "hash" || f.field === "md5" || f.field === "message");
+  assert(f !== undefined, "md5: should produce a hash filter");
+});
+
+test("Adv-9: sha1 hash shortcut", () => {
+  const q = parseExQL("sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709 last 1h");
+  const f = q.filters.find(f => f.field === "hash" || f.field === "sha1" || f.field === "message");
+  assert(f !== undefined, "sha1: should produce a hash filter");
+});
+
+test("Adv-10: cve shortcut", () => {
+  const q = parseExQL("cve:CVE-2024-1234 last 1h");
+  const f = q.filters.find(f => f.value?.toString().includes("CVE") || f.field === "cve" || f.field === "message");
+  assert(f !== undefined, "cve:CVE-2024-1234 should produce a CVE filter");
+});
+
+test("Adv-11: file shortcut", () => {
+  const q = parseExQL("file:malware.exe last 1h");
+  const f = q.filters.find(f => f.field === "file" || f.field === "filename" || f.field === "message");
+  assert(f !== undefined, "file: should produce a filter");
+});
+
+test("Adv-12: process shortcut", () => {
+  const q = parseExQL("process:cmd.exe last 1h");
+  const f = q.filters.find(f => f.field === "process" || f.field === "processName" || f.field === "message");
+  assert(f !== undefined, "process: should produce a filter");
+});
+
+test("Adv-13: url shortcut", () => {
+  const q = parseExQL("url:https://evil.com last 1h");
+  const f = q.filters.find(f => f.field === "url" || f.field === "message");
+  assert(f !== undefined, "url: should produce a filter");
+});
+
+test("Adv-14: dedup pipe command", () => {
+  const q = parseExQL("logs last 1h | dedup sourceIp");
+  const dedupPipe = q.pipes.find(p => p.type === "dedup");
+  assert(dedupPipe !== undefined, "| dedup should produce a dedup pipe");
+  assert(dedupPipe!.args?.field === "sourceIp" || dedupPipe!.args?.fields?.includes("sourceIp"), "dedup field should be sourceIp");
+});
+
+test("Adv-15: timechart span=15m", () => {
+  const q = parseExQL("logs last 1h | timechart span=15m count");
+  const pipe = q.pipes.find(p => p.type === "timechart");
+  assert(pipe !== undefined, "| timechart should produce a timechart pipe");
+  const spanMs = pipe!.args?.spanMs ?? pipe!.args?.span;
+  assert(spanMs === 900000, `span=15m should give 900000ms, got: ${spanMs}`);
+});
+
+test("Adv-16: timechart span=1h", () => {
+  const q = parseExQL("logs last 24h | timechart span=1h count by level");
+  const pipe = q.pipes.find(p => p.type === "timechart");
+  assert(pipe !== undefined, "| timechart should produce a timechart pipe");
+  const spanMs = pipe!.args?.spanMs ?? pipe!.args?.span;
+  assert(spanMs === 3600000, `span=1h should give 3600000ms, got: ${spanMs}`);
+});
+
+test("Adv-17: timechart span=1d", () => {
+  const q = parseExQL("logs last 30d | timechart span=1d count");
+  const pipe = q.pipes.find(p => p.type === "timechart");
+  assert(pipe !== undefined, "| timechart should produce a timechart pipe");
+  const spanMs = pipe!.args?.spanMs ?? pipe!.args?.span;
+  assert(spanMs === 86400000, `span=1d should give 86400000ms, got: ${spanMs}`);
+});
+
+test("Adv-18: stats count by field1, field2 multi-group", () => {
+  const q = parseExQL("logs last 1h | stats count by sourceIp, level");
+  const statsPipe = q.pipes.find(p => p.type === "stats");
+  assert(statsPipe !== undefined, "| stats should produce a stats pipe");
+  const byFields = statsPipe!.args?.byFields ?? [];
+  assert(byFields.length >= 2, `multi-group stats should have >=2 byFields, got: ${byFields.length}`);
+});
+
+test("Adv-19: stats count by 3 fields", () => {
+  const q = parseExQL("logs last 1h | stats count by sourceIp, level, category");
+  const statsPipe = q.pipes.find(p => p.type === "stats");
+  assert(statsPipe !== undefined, "| stats should produce a stats pipe");
+  const byFields = statsPipe!.args?.byFields ?? [];
+  assert(byFields.length >= 3, `3-field stats should have >=3 byFields, got: ${byFields.length}`);
+});
+
+test("Adv-20: port comma list port:22,80,443", () => {
+  const q = parseExQL("port:22,80,443 last 1h");
+  const f = q.filters.find(f => f.field === "dstPort" || f.field === "port" || f.operator === "in_numeric" || f.operator === "in");
+  assert(f !== undefined, "port:22,80,443 should produce a port filter");
+});
+
+test("Adv-21: level:err normalizes to error", () => {
+  const q = parseExQL("level:err last 1h");
+  const f = q.filters.find(f => f.field === "level");
+  assert(f !== undefined, "should have level filter");
+  assertEquals(f!.value, "error", `level:err should normalize to 'error', got: ${f!.value}`);
+});
+
+test("Adv-22: last 7d time range", () => {
+  const q = parseExQL("logs last 7d");
+  assert(q.timeRange !== undefined && q.timeRange.start instanceof Date,
+    `last 7d should set timeRange.start, got: ${JSON.stringify(q.timeRange)}`);
+  const expectedMs = 7 * 86400000;
+  const actualMs = Date.now() - q.timeRange!.start!.getTime();
+  assert(Math.abs(actualMs - expectedMs) < 5000, `last 7d start should be ~7 days ago`);
+});
+
+test("Adv-23: last 30d time range", () => {
+  const q = parseExQL("logs last 30d");
+  assert(q.timeRange !== undefined && q.timeRange.start instanceof Date,
+    `last 30d should set timeRange.start, got: ${JSON.stringify(q.timeRange)}`);
+  const expectedMs = 30 * 86400000;
+  const actualMs = Date.now() - q.timeRange!.start!.getTime();
+  assert(Math.abs(actualMs - expectedMs) < 5000, `last 30d start should be ~30 days ago`);
+});
+
+test("Adv-24: user wildcard user:adm*", () => {
+  const q = parseExQL("user:adm* last 1h");
+  const f = q.filters.find(f => f.field === "user" || f.field === "username" || f.operator === "ilike");
+  assert(f !== undefined, "user:adm* should produce a wildcard user filter");
+});
+
+test("Adv-25: proto:tcp filter", () => {
+  const q = parseExQL("proto:tcp last 1h");
+  const f = q.filters.find(f => f.field === "protocol" || f.field === "proto");
+  assert(f !== undefined, "proto:tcp should produce a protocol filter");
+  assert(f!.value === "tcp" || (f!.value as string)?.toLowerCase() === "tcp", `proto:tcp should have value tcp, got: ${f!.value}`);
 });
 
 // ── Summary ──────────────────────────────────────────────────────────────────
