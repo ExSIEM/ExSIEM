@@ -142,7 +142,8 @@ export class CacheService {
     const cache = this.caches.get(category);
     if (!cache) return 0;
     
-    const regex = new RegExp(pattern);
+    let regex: RegExp;
+    try { regex = new RegExp(pattern); } catch { return 0; }
     let deleted = 0;
     
     for (const key of cache.keys()) {
@@ -325,10 +326,11 @@ export function setCachedAiResponse<T>(tenantId: string, taskType: string, input
 }
 
 export function invalidateTenantCache(tenantId: string): number {
+  const escapedId = tenantId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let total = 0;
-  total += cache.deletePattern('ioc', `^${tenantId}:`);
-  total += cache.deletePattern('misp', `^${tenantId}:`);
-  total += cache.deletePattern('ai', `^${tenantId}:`);
-  total += cache.deletePattern('query', `^${tenantId}:`);
+  total += cache.deletePattern('ioc', `^${escapedId}:`);
+  total += cache.deletePattern('misp', `^${escapedId}:`);
+  total += cache.deletePattern('ai', `^${escapedId}:`);
+  total += cache.deletePattern('query', `^${escapedId}:`);
   return total;
 }

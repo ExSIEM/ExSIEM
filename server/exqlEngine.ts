@@ -4269,7 +4269,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     if ((pipe.type as string) === "transaction") {
       const { byField, maxSpanMs, maxEvents } = pipe.args;
       const groups = new Map<string, { rows: any[]; start: number; end: number }>();
-      for (const r of result) {
+      const flushedRows: any[] = [];
+      const inputRows = result.slice(); // snapshot to avoid mutating during iteration
+      for (const r of inputRows) {
         const key = byField ? String(r[byField] ?? "_") : "_all";
         const ts = r.timestamp ? new Date(r.timestamp).getTime() : Date.now();
         const grp = groups.get(key);
@@ -4283,16 +4285,15 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
             grp.end = Math.max(grp.end, ts);
           } else {
             // flush current group and start new
-            result.push(buildTransactionRow(grp, byField, key));
+            flushedRows.push(buildTransactionRow(grp, byField, key));
             groups.set(key, { rows: [r], start: ts, end: ts });
           }
         }
       }
-      const txRows: any[] = [];
       for (const [key, grp] of groups) {
-        txRows.push(buildTransactionRow(grp, byField, key));
+        flushedRows.push(buildTransactionRow(grp, byField, key));
       }
-      result = txRows;
+      result = flushedRows;
     }
   }
 
@@ -5103,7 +5104,7 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal === null || rawVal === undefined;
       // Handle boolean comparison: ioc_match = true/false
       if (cmpStr.toLowerCase() === "true")  return rawVal === true || rawVal === "true" || rawVal === 1;
-      if (cmpStr.toLowerCase() === "false") return rawVal === false || rawVal === "false" || rawVal === 0 || rawVal === null || rawVal === undefined;
+      if (cmpStr.toLowerCase() === "false") return rawVal === false || rawVal === "false" || rawVal === 0;
       return rowStr.toLowerCase() === cmpStr.toLowerCase();
     }
     case "!=": {
