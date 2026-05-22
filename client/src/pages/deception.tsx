@@ -162,9 +162,11 @@ function maskToken(token: string | null): string {
 function formatDate(ts: string | null | undefined): string {
   if (!ts) return "Never";
   try {
-    return new Date(ts).toLocaleString();
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return "—";
+    return d.toLocaleString();
   } catch {
-    return ts;
+    return "—";
   }
 }
 

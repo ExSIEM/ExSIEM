@@ -729,7 +729,8 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
 
     // Pull all related data
     const linkedAlerts = await db.select().from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), eq(alerts.offenseId, offenseId)));
+      .where(and(eq(alerts.tenantId, tenantId), eq(alerts.offenseId, offenseId)))
+      .limit(500);
 
     // Extract entities from offense
     const ips = new Set<string>();
@@ -754,7 +755,8 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
           eq(iocEntries.tenantId, tenantId),
           eq(iocEntries.isActive, true),
           inArray(iocEntries.value, ipList),
-        ));
+        ))
+        .limit(500);
     }
 
     const report = {
@@ -853,7 +855,8 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
         eq(iocEntries.tenantId, tenantId),
         eq(iocEntries.value, value),
         eq(iocEntries.isActive, true),
-      ));
+      ))
+      .limit(10);
     result.enrichments.localIocs = localIocs.map((i: any) => ({
       threatLevel: i.threatLevel,
       source: i.source,
@@ -1013,7 +1016,8 @@ router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async
     const { logIngestionSources } = await import("@shared/schema");
 
     const sources = await db.select().from(logIngestionSources)
-      .where(eq(logIngestionSources.tenantId, tenantId));
+      .where(eq(logIngestionSources.tenantId, tenantId))
+      .limit(1000);
 
     const now = Date.now();
     const silentThresholdMs = 15 * 60 * 1000;    // 15 min = silent warning
@@ -1140,7 +1144,8 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
           .where(and(
             eq(offenses.tenantId, tenantId),
             inArray(offenses.id, offenseIds),
-          ));
+          ))
+          .limit(100);
         dossier.offenses = {
           total: relatedOffenses.length,
           list: relatedOffenses.map((o: any) => ({
@@ -1187,7 +1192,8 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
           eq(iocEntries.tenantId, tenantId),
           eq(iocEntries.value, value),
           eq(iocEntries.isActive, true),
-        ));
+        ))
+        .limit(10);
 
       dossier.threatIntel = {
         matched: iocs.length > 0,
