@@ -50,6 +50,7 @@ router.get("/entity-profiles", isAuthenticated, async (req: Request, res: Respon
     });
     res.json(profiles);
   } catch (error: any) {
+    entityLog.error("GET /entity-profiles failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -64,6 +65,7 @@ router.get("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Re
     }
     res.json(profile);
   } catch (error: any) {
+    entityLog.error("GET /entity-profiles/:id failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -79,6 +81,7 @@ router.get("/entity-profiles/:id/sightings", isAuthenticated, async (req: Reques
     const sightings = await storage.getEntitySightings(req.params.id);
     res.json(sightings);
   } catch (error: any) {
+    entityLog.error("GET /entity-profiles/:id/sightings failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -94,6 +97,7 @@ router.delete("/entity-profiles/:id", isAuthenticated, async (req: Request, res:
     await storage.deleteEntityProfile(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
+    entityLog.error("DELETE /entity-profiles/:id failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -111,6 +115,7 @@ router.patch("/entity-profiles/:id", isAuthenticated, async (req: Request, res: 
     res.json(updated);
   } catch (error: any) {
     if (error instanceof z.ZodError) {
+      entityLog.error("PATCH /entity-profiles/:id failed", { error: error?.message });
       return res.status(400).json({ error: "Invalid input", details: error.errors });
     }
     res.status(500).json({ error: "Internal server error" });
@@ -124,6 +129,7 @@ router.get("/entity-profiling-configs", isAuthenticated, async (req: Request, re
     const configs = await storage.getEntityProfilingConfigs(tenantId);
     res.json(configs);
   } catch (error: any) {
+    entityLog.error("GET /entity-profiling-configs failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -137,6 +143,7 @@ router.post("/entity-profiling-configs", isAuthenticated, async (req: Request, r
     res.json(config);
   } catch (error: any) {
     if (error instanceof z.ZodError) {
+      entityLog.error("POST /entity-profiling-configs failed", { error: error?.message });
       return res.status(400).json({ error: "Invalid input", details: error.errors });
     }
     res.status(500).json({ error: "Internal server error" });
@@ -157,6 +164,7 @@ router.patch("/entity-profiling-configs/:id", isAuthenticated, async (req: Reque
     res.json(config);
   } catch (error: any) {
     if (error instanceof z.ZodError) {
+      entityLog.error("PATCH /entity-profiling-configs/:id failed", { error: error?.message });
       return res.status(400).json({ error: "Invalid input", details: error.errors });
     }
     res.status(500).json({ error: "Internal server error" });
@@ -174,6 +182,7 @@ router.delete("/entity-profiling-configs/:id", isAuthenticated, async (req: Requ
     await storage.deleteEntityProfilingConfig(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
+    entityLog.error("DELETE /entity-profiling-configs/:id failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -307,6 +316,7 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
     res.json(results);
   } catch (error: any) {
     entityLog.error("Entity aggregation error:", { error: (error as any)?.message });
+    entityLog.error("route failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -338,6 +348,7 @@ router.get("/entity-profiling/stats", isAuthenticated, async (req: Request, res:
 
     res.json(stats);
   } catch (error: any) {
+    entityLog.error("GET /entity-profiling/stats failed", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });

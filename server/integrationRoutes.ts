@@ -29,8 +29,9 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
     }));
 
     return res.json(sanitizedConnectors);
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error fetching integrations:', { error: (error as any)?.message });
+    intRouteLog.error("GET / failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to fetch integrations' });
   }
 });
@@ -56,8 +57,9 @@ router.get('/:id', isAuthenticated, async (req: Request, res: Response) => {
       ...connector,
       config: sanitizeConfig(connector.config as Record<string, any>, connector.provider),
     });
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error fetching integration:', { error: (error as any)?.message });
+    intRouteLog.error("GET /:id failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to fetch integration' });
   }
 });
@@ -98,8 +100,9 @@ router.post('/', isAuthenticated, async (req: Request, res: Response) => {
       .returning();
 
     return res.status(201).json(connector);
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error creating integration:', { error: (error as any)?.message });
+    intRouteLog.error("POST / failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to create integration' });
   }
 });
@@ -139,8 +142,9 @@ router.patch('/:id', isAuthenticated, async (req: Request, res: Response) => {
       .returning();
 
     return res.json(updated);
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error updating integration:', { error: (error as any)?.message });
+    intRouteLog.error("PATCH /:id failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to update integration' });
   }
 });
@@ -162,8 +166,9 @@ router.delete('/:id', isAuthenticated, async (req: Request, res: Response) => {
     }
 
     return res.json({ success: true, id: deleted.id });
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error deleting integration:', { error: (error as any)?.message });
+    intRouteLog.error("DELETE /:id failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to delete integration' });
   }
 });
@@ -202,8 +207,9 @@ router.post('/:id/test', isAuthenticated, async (req: Request, res: Response) =>
     }
 
     return res.json(result);
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error testing integration:', { error: (error as any)?.message });
+    intRouteLog.error("POST /:id/test failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to test integration' });
   }
 });
@@ -231,8 +237,9 @@ router.post('/:id/toggle', isAuthenticated, async (req: Request, res: Response) 
       .returning();
 
     return res.json(updated);
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error toggling integration:', { error: (error as any)?.message });
+    intRouteLog.error("POST /:id/toggle failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to toggle integration' });
   }
 });
@@ -274,8 +281,9 @@ router.post('/broadcast', isAuthenticated, async (req: Request, res: Response) =
       sent: results.filter(r => r.success).length,
       failed: results.filter(r => !r.success).length,
     });
-  } catch (error) {
+  } catch (error: any) {
     intRouteLog.error('Error broadcasting notification:', { error: (error as any)?.message });
+    intRouteLog.error("POST /broadcast failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to broadcast notification' });
   }
 });
