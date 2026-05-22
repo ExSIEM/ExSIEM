@@ -282,7 +282,7 @@ export default function OperationsDashboard() {
           </div>
 
           <div className="grid grid-cols-6 gap-4 mb-6">
-            {summary?.cards.map((card) => {
+            {(summary?.cards ?? []).map((card) => {
               const Icon = getCardIcon(card.icon);
               return (
                 <Card key={card.id} data-testid={`card-${card.id}`}>

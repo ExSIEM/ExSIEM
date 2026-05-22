@@ -519,7 +519,7 @@ export default function BillingDashboard() {
                             </td>
                             <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(logs)}</td>
                             <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.storageUsedGb ?? 0} GB</td>
-                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(tenant.aiQueries)}</td>
+                            <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{formatNumber(tenant.aiQueries ?? 0)}</td>
                             <td className="text-right py-3 px-4 text-gray-600 dark:text-gray-300">{tenant.activeUsers ?? 0}</td>
                             <td className="text-right py-3 px-4 text-gray-900 dark:text-white font-semibold">{formatCurrency(charge)}</td>
                             <td className="text-right py-3 px-4">
@@ -615,7 +615,7 @@ export default function BillingDashboard() {
                       <div className="flex items-center gap-6">
                         <div className="text-right">
                           <p className="font-semibold text-gray-900 dark:text-white">{formatCurrency(invoice.amount)}</p>
-                          <p className="text-sm text-gray-500 dark:text-gray-400">{new Date(invoice.date).toLocaleDateString()}</p>
+                          <p className="text-sm text-gray-500 dark:text-gray-400">{invoice.date ? new Date(invoice.date).toLocaleDateString() : "—"}</p>
                         </div>
                         <Badge 
                           className={invoice.status === 'paid'

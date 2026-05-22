@@ -211,8 +211,10 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
 
     const query = db.select().from(logIngestionSources);
     const sources = await (conditions.length > 0 ? query.where(and(...conditions)) : query)
-      .orderBy(desc(logIngestionSources.createdAt));
+      .orderBy(desc(logIngestionSources.createdAt))
+      .limit(500);
 
+    res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=120");
     const now = Date.now();
     res.json(sources.map((s: any) => {
       // Estimate real-time EPS: events in last 5 min / 300s
@@ -842,8 +844,10 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
     const level = req.query.level as string;
     const source = req.query.source as string;
     const category = req.query.category as string;
-    const startDate = req.query.startDate ? new Date(req.query.startDate as string) : undefined;
-    const endDate = req.query.endDate ? new Date(req.query.endDate as string) : undefined;
+    const _sd = req.query.startDate ? new Date(req.query.startDate as string) : undefined;
+    const _ed = req.query.endDate ? new Date(req.query.endDate as string) : undefined;
+    const startDate = _sd && !isNaN(_sd.getTime()) ? _sd : undefined;
+    const endDate   = _ed && !isNaN(_ed.getTime()) ? _ed : undefined;
     const sourceIp = req.query.sourceIp as string;
 
     const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
