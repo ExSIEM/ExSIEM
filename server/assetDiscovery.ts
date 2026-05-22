@@ -72,7 +72,7 @@ async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
         await db
           .update(networkAssets)
           .set({ lastSeen: new Date(), updatedAt: new Date() })
-          .where(eq(networkAssets.id, existing[0].id));
+          .where(and(eq(networkAssets.id, existing[0].id), eq(networkAssets.tenantId, tenantId)));
       } else {
         await db.insert(networkAssets).values({
           name: ip,

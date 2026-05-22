@@ -186,6 +186,10 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // DELETE /api/cluster/nodes/:id
   app.delete("/api/cluster/nodes/:id", isAuthenticated, async (req: any, res) => {
     try {
+      const userRole = req.user?.role || req.user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) {
+        return res.status(403).json({ error: "Admin access required" });
+      }
       const { id } = req.params as { id: string };
 
       await db.execute(sql`
