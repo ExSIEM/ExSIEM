@@ -158,7 +158,7 @@ interface ParsedLogSource {
 export default function LogSources() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [newSourceToken, setNewSourceToken] = useState<{ name: string; token: string; id: string } | null>(null);
+  const [newSourceToken, setNewSourceToken] = useState<{ name: string; token: string; id: string; sourceType?: string } | null>(null);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [selectedSource, setSelectedSource] = useState<LogSource | null>(null);
   const [parsedSources, setParsedSources] = useState<ParsedLogSource[]>([]);
@@ -195,7 +195,7 @@ export default function LogSources() {
       setIsCreateOpen(false);
       resetForm();
       if (data?.webhookToken) {
-        setNewSourceToken({ name: data.name, token: data.webhookToken, id: data.id });
+        setNewSourceToken({ name: data.name, token: data.webhookToken, id: data.id, sourceType: data.sourceType });
       } else {
         toast({ title: "Source created", description: "Log source has been created." });
       }
@@ -1016,50 +1016,98 @@ export default function LogSources() {
 
       {/* Token reveal dialog — shown once after a push-type source is created */}
       <Dialog open={!!newSourceToken} onOpenChange={() => setNewSourceToken(null)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Log Source Created — Save Your API Token</DialogTitle>
+            <DialogTitle>Log Source Created — Integration Setup</DialogTitle>
             <DialogDescription>
-              This token is shown once. Copy it now and store it securely. Use it as the{" "}
-              <code className="text-xs bg-muted px-1 rounded">x-api-key</code> header when posting
-              logs to this source.
+              Your API token is shown once. Copy it now and store it securely.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3">
-            <div>
-              <Label className="text-xs text-muted-foreground">Source name</Label>
-              <p className="font-medium">{newSourceToken?.name}</p>
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs text-muted-foreground">Source name</Label>
+                <p className="font-medium text-sm">{newSourceToken?.name}</p>
+              </div>
+              <div>
+                <Label className="text-xs text-muted-foreground">Type</Label>
+                <p className="font-medium text-sm">{SOURCE_TYPE_LABELS[newSourceToken?.sourceType ?? ""] ?? newSourceToken?.sourceType}</p>
+              </div>
             </div>
+
             <div>
               <Label className="text-xs text-muted-foreground">Ingest endpoint</Label>
-              <code className="block text-xs bg-muted p-2 rounded break-all">
-                POST {window.location.origin}/api/siem/log-sources/{newSourceToken?.id}/ingest
-              </code>
-            </div>
-            <div>
-              <Label className="text-xs text-muted-foreground">API token (copy now — not shown again)</Label>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 text-xs bg-muted p-2 rounded break-all select-all font-mono">
-                  {newSourceToken?.token}
+              <div className="flex items-center gap-2 mt-1">
+                <code className="flex-1 text-xs bg-muted p-2 rounded break-all">
+                  POST {window.location.origin}/api/siem/log-sources/{newSourceToken?.id}/ingest
                 </code>
-                <Button
-                  size="icon"
-                  variant="outline"
-                  className="shrink-0"
-                  onClick={() => {
-                    if (newSourceToken?.token) {
-                      navigator.clipboard.writeText(newSourceToken.token);
-                      toast({ title: "Copied", description: "API token copied to clipboard." });
-                    }
-                  }}
-                >
+                <Button size="icon" variant="outline" className="shrink-0"
+                  onClick={() => { navigator.clipboard.writeText(`${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest`); toast({ title: "Copied", description: "Endpoint URL copied." }); }}>
                   <Copy className="h-4 w-4" />
                 </Button>
               </div>
             </div>
+
+            <div>
+              <Label className="text-xs text-muted-foreground">API token (copy now — not shown again)</Label>
+              <div className="flex items-center gap-2 mt-1">
+                <code className="flex-1 text-xs bg-muted p-2 rounded break-all select-all font-mono">
+                  {newSourceToken?.token}
+                </code>
+                <Button size="icon" variant="outline" className="shrink-0"
+                  onClick={() => { if (newSourceToken?.token) { navigator.clipboard.writeText(newSourceToken.token); toast({ title: "Copied", description: "API token copied to clipboard." }); } }}>
+                  <Copy className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+
+            <div className="border rounded-lg p-3 bg-muted/40 space-y-2">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Quick Start Example</p>
+              {newSourceToken?.sourceType === "beats" ? (
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Add to your Filebeat/Metricbeat output config:</p>
+                  <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`output.http:
+  enabled: true
+  hosts: ["${window.location.origin}"]
+  path: "/api/siem/log-sources/${newSourceToken?.id}/ingest"
+  headers:
+    x-api-key: "${newSourceToken?.token}"`}</pre>
+                </div>
+              ) : newSourceToken?.sourceType === "kafka" ? (
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Configure Kafka Connect HTTP Sink:</p>
+                  <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`connector.class=io.confluent.connect.http.HttpSinkConnector
+http.api.url=${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest
+request.method=POST
+headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
+                </div>
+              ) : newSourceToken?.sourceType === "cloud_api" ? (
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Configure your cloud service to forward events to ExSIEM. Example using curl:</p>
+                  <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`curl -X POST \\
+  ${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest \\
+  -H "x-api-key: ${newSourceToken?.token}" \\
+  -H "Content-Type: application/json" \\
+  -d '[{"timestamp":"2024-01-01T00:00:00Z","level":"info","message":"...","source":"cloud"}]'`}</pre>
+                  <p className="text-xs text-muted-foreground mt-2">For AWS: use EventBridge → Lambda → HTTP POST<br/>For Azure: use Event Hub → Azure Function → HTTP POST<br/>For GCP: use Pub/Sub → Cloud Function → HTTP POST</p>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">Send JSON logs via HTTP POST:</p>
+                  <pre className="text-xs bg-background p-2 rounded overflow-x-auto">{`curl -X POST \\
+  ${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest \\
+  -H "x-api-key: ${newSourceToken?.token}" \\
+  -H "Content-Type: application/json" \\
+  -d '[{"timestamp":"2024-01-01T00:00:00Z","level":"warn","message":"Login failed","source":"app"}]'`}</pre>
+                </div>
+              )}
+            </div>
           </div>
-          <DialogFooter>
-            <Button onClick={() => setNewSourceToken(null)}>I've saved the token</Button>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => { navigator.clipboard.writeText(newSourceToken?.token ?? ""); toast({ title: "Copied" }); }}>
+              <Copy className="h-4 w-4 mr-2" /> Copy Token
+            </Button>
+            <Button onClick={() => setNewSourceToken(null)}>Done</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
