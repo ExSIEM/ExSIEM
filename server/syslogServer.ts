@@ -212,6 +212,71 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
   }).catch(() => { syslogDropStats.tenantLookupFailed++; });
 }
 
+// Batch path — called from TCP handler when multiple lines arrive in one chunk
+function enqueueSyslogBatch(entries: { parsed: ParsedSyslog; sourceIp: string }[]): void {
+  if (entries.length === 0) return;
+  if (entries.length === 1) {
+    enqueueSyslogEntry(entries[0].parsed, entries[0].sourceIp);
+    return;
+  }
+
+  const doEnqueueMany = (tenantId: string, gated: Array<{ parsed: ParsedSyslog; gate: Awaited<ReturnType<typeof gateLog>>; sourceIp: string }>) => {
+    const batch = gated
+      .filter(({ gate }) => gate.action !== 'drop')
+      .map(({ parsed, gate, sourceIp }) => ({
+        tenantId,
+        source:          parsed.hostname,
+        level:           gate.level,
+        category:        gate.category,
+        message:         gate.message,
+        timestamp:       parsed.timestamp,
+        sourceIp:        gate.parsedFields.sourceIp ?? sourceIp,
+        destinationIp:   gate.parsedFields.destinationIp,
+        port:            gate.parsedFields.port,
+        protocol:        gate.parsedFields.protocol ?? "syslog",
+        user:            gate.parsedFields.user,
+        action:          gate.parsedFields.action,
+        sourceAgentType: "syslog",
+        rawPayload: {
+          raw:        parsed.raw,
+          facility:   parsed.facility,
+          severity:   parsed.severity,
+          appName:    parsed.appName || gate.parsedFields.application,
+          hostname:   gate.parsedFields.hostname,
+          parserUsed: gate.parserUsed,
+          gateReason: gate.reason,
+        },
+      } as any));
+    if (batch.length === 0) return;
+    const { dropped } = batchLogWriter.enqueueMany(batch);
+    syslogDropStats.batchWriterDropped += dropped;
+  };
+
+  const runGates = (tenantId: string) =>
+    Promise.all(entries.map(({ parsed, sourceIp }) => {
+      const level    = SEVERITY_LEVEL[parsed.severity] ?? "info";
+      const category = FACILITY_CATEGORY[parsed.facility] ?? "syslog";
+      return gateLog(parsed.raw, parsed.hostname, level, category)
+        .then(gate => ({ parsed, gate, sourceIp }));
+    })).then(gated => doEnqueueMany(tenantId, gated)).catch(() => {});
+
+  if (cachedTenantId) {
+    runGates(cachedTenantId);
+    return;
+  }
+
+  if (!tenantResolutionPromise) {
+    tenantResolutionPromise = resolveTenantId().finally(() => { tenantResolutionPromise = null; });
+  }
+  tenantResolutionPromise.then(tenantId => {
+    if (!tenantId) {
+      syslogDropStats.tenantLookupFailed += entries.length;
+      return;
+    }
+    return runGates(tenantId);
+  }).catch(() => { syslogDropStats.tenantLookupFailed += entries.length; });
+}
+
 // ── UDP / TCP handlers ───────────────────────────────────────────────────────
 
 const MAX_MSG_BYTES = 65536; // 64 KB — generous for structured syslog, caps DoS
@@ -268,12 +333,14 @@ export function startSyslogServer(): void {
       }
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
+      const batch: { parsed: ParsedSyslog; sourceIp: string }[] = [];
       for (const line of lines) {
         if (!line.trim()) continue;
         if (line.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
         const parsed = parseSyslogMessage(line);
-        if (parsed) enqueueSyslogEntry(parsed, clientIp);
+        if (parsed) batch.push({ parsed, sourceIp: clientIp });
       }
+      if (batch.length > 0) enqueueSyslogBatch(batch);
     });
 
     socket.on("error", () => socket.destroy());

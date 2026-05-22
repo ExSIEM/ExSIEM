@@ -5,6 +5,7 @@ import { requireContentDev, requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
+import { CacheService } from "../cacheService";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter } from "../security";
@@ -1548,6 +1549,14 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 500);
     const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
 
+    const cache = CacheService.getInstance();
+    const cacheKey = `corrules:${tenantId}:${limit}:${offset}`;
+    const cached = cache.get<any>('query', cacheKey);
+    if (cached) {
+      res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
+      return res.json(cached);
+    }
+
     const [{ total }] = await db.select({ total: sql<number>`count(*)::int` })
       .from(correlationRules)
       .where(eq(correlationRules.tenantId, tenantId));
@@ -1567,8 +1576,10 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       mitreAttackIds: rule.mitreTechniqueIds || [],
     }));
 
+    const payload = { rules: enriched, total, limit, offset };
+    cache.set('query', cacheKey, payload);
     res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
-    res.json({ rules: enriched, total, limit, offset });
+    res.json(payload);
   } catch (error: any) {
     siemLog.error("Error fetching correlation rules:", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch rules" });
@@ -1675,6 +1686,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       matchCount: rule.triggerCount || 0,
       mitreAttackIds: rule.mitreTechniqueIds || [],
     });
+    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
   } catch (error: any) {
     siemLog.error("Error creating correlation rule:", { error: error?.message });
     res.status(500).json({ error: "Failed to create rule" });
@@ -1730,6 +1742,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       matchCount: rule.triggerCount || 0,
       mitreAttackIds: rule.mitreTechniqueIds || [],
     });
+    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
   } catch (error: any) {
     siemLog.error("Error updating correlation rule:", { error: error?.message });
     res.status(500).json({ error: "Failed to update rule" });
@@ -1757,7 +1770,7 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       ruleId: req.params.id,
       tenantId
     });
-
+    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.status(204).send();
   } catch (error: any) {
     siemLog.error("Error deleting correlation rule:", { error: error?.message });
