@@ -263,6 +263,14 @@ function RiskTrendChart({ data }: { data: DayTrend[] }) {
     Critical: d.criticalAlerts,
   }));
 
+  if (chartData.length === 0) {
+    return (
+      <div className="flex items-center justify-center h-[200px] text-gray-500 text-sm">
+        No trend data available
+      </div>
+    );
+  }
+
   return (
     <ResponsiveContainer width="100%" height={200}>
       <LineChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
