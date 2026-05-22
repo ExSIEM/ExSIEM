@@ -315,8 +315,7 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
 
     res.json(results);
   } catch (error: any) {
-    entityLog.error("Entity aggregation error:", { error: (error as any)?.message });
-    entityLog.error("route failed", { error: error?.message });
+    entityLog.error("Entity aggregation error", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });

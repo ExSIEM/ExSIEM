@@ -10811,13 +10811,17 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/correlation-rules/:id/backtest", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const days = Math.min(parseInt(req.body?.days ?? 7), 90);
+      const days = Math.min(Math.max(parseInt(req.body?.days ?? "7", 10) || 7, 1), 90);
       const since = new Date(Date.now() - days * 86400000);
       const rr = await db.execute(sql`SELECT * FROM correlation_rules WHERE id = ${req.params.id} AND tenant_id = ${tenantId} LIMIT 1`);
       if (!rr.rows.length) return res.status(404).json({ error: "Rule not found" });
       const rule = rr.rows[0] as any;
-      const conditions = (typeof rule.conditions === "string" ? JSON.parse(rule.conditions) : rule.conditions) ?? [];
-      const ruleLogic2 = (typeof rule.rule_logic === "string" ? JSON.parse(rule.rule_logic) : rule.rule_logic) ?? {};
+      let conditions: any[] = [];
+      let ruleLogic2: any = {};
+      try {
+        conditions = (typeof rule.conditions === "string" ? JSON.parse(rule.conditions) : rule.conditions) ?? [];
+        ruleLogic2 = (typeof rule.rule_logic === "string" ? JSON.parse(rule.rule_logic) : rule.rule_logic) ?? {};
+      } catch { /* malformed JSON in rule — use defaults */ }
       const threshold2 = ruleLogic2.threshold ?? 1;
       let matchCount = 0; let sampleMatches2: any[] = [];
       if (conditions.length > 0) {

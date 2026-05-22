@@ -59,7 +59,6 @@ export function registerPushRoutes(app: Express): void {
 
       res.json({ subscribed: true });
     } catch (err: any) {
-      pushLog.error("Subscribe failed", { error: err?.message });
       pushLog.error("POST /api/push/subscribe failed", { error: err?.message });
       res.status(500).json({ message: "Failed to save subscription" });
     }
@@ -77,7 +76,6 @@ export function registerPushRoutes(app: Express): void {
       `);
       res.json({ unsubscribed: true });
     } catch (err: any) {
-      pushLog.error("Unsubscribe failed", { error: err?.message });
       pushLog.error("DELETE /api/push/unsubscribe failed", { error: err?.message });
       res.status(500).json({ message: "Failed to remove subscription" });
     }
