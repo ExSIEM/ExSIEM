@@ -523,11 +523,12 @@ async function updateSmartScores(): Promise<number> {
 let stitchTimer: NodeJS.Timeout | null = null;
 
 export function startAlertStitching(): void {
-  async function cycle() {
-    const result = await stitchAlerts();
-    if (result.stitched > 0 || result.newOffenses > 0) {
-      log.info(`Stitched ${result.stitched} alerts into existing offenses, created ${result.newOffenses} new offenses, scored ${result.scored}`);
-    }
+  function cycle() {
+    stitchAlerts().then(result => {
+      if (result.stitched > 0 || result.newOffenses > 0) {
+        log.info(`Stitched ${result.stitched} alerts into existing offenses, created ${result.newOffenses} new offenses, scored ${result.scored}`);
+      }
+    }).catch(e => log.error("Alert stitching cycle error", { error: (e as any)?.message }));
   }
 
   // First run after 15 seconds
