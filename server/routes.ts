@@ -2291,7 +2291,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await enrichAlert(alertId, tenantId);
       res.json(result);
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -3626,7 +3626,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(413).json({ message: "File too large. Maximum file size is 10MB." });
         }
         if (err) {
-          return res.status(400).json({ message: err.message || "File upload rejected" });
+          return res.status(400).json({ message: "File upload rejected" });
         }
         next();
       });
@@ -4562,7 +4562,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(result);
     } catch (error: any) {
       routeLog.error("Error calculating asset risk score:", { error: error?.message });
-      res.status(500).json({ message: error?.message ?? "Failed to calculate asset risk score" });
+      res.status(500).json({ message: "Failed to calculate asset risk score" });
     }
   });
 
@@ -6844,7 +6844,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(result);
     } catch (error: any) {
       routeLog.error("LDAP test error", { error: error?.message });
-      res.status(500).json({ success: false, message: error?.message || "LDAP test failed" });
+      res.status(500).json({ success: false, message: "LDAP test failed" });
     }
   });
 
@@ -6872,7 +6872,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(result);
     } catch (error: any) {
       routeLog.error("LDAP sync error", { error: error?.message });
-      res.status(500).json({ synced: 0, created: 0, updated: 0, errors: [error?.message || "Sync failed"] });
+      res.status(500).json({ synced: 0, created: 0, updated: 0, errors: ["LDAP sync failed"] });
     }
   });
 
@@ -8605,7 +8605,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error running detection rule backtest:", { error: error?.message });
-      res.status(500).json({ message: "Backtest failed: " + error?.message });
+      res.status(500).json({ message: "Detection rule backtest failed" });
     }
   });
 
@@ -9997,7 +9997,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       res.json({ entityId, timeline, recentLogs: logs.slice(0, 20), anomalies: anomalies.slice(0, 10) });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -10029,7 +10029,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         totalPeers: peers.length,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -10556,7 +10556,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ success: true, ...result });
     } catch (error: any) {
       routeLog.error("Full integration seed failed", { error: error?.message, stack: error?.stack });
-      res.status(500).json({ error: "Integration seed failed", detail: error?.message });
+      res.status(500).json({ error: "Integration seed failed" });
     }
   });
 
@@ -10644,7 +10644,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const reputation = await getIpReputation(ip, tenantId);
       res.json(reputation);
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -10658,7 +10658,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const results = await batchIpReputation(ips, tenantId);
       res.json(Object.fromEntries(results));
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -10690,7 +10690,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const apd = matchCount / days; const whf = threshold2 > 0 ? Math.floor(matchCount / threshold2) : matchCount;
       const rec2 = matchCount === 0 ? "No matches — tune conditions or add more data" : apd > 100 ? `Too noisy (${apd.toFixed(0)}/day) — raise threshold` : apd > 20 ? `High volume (${apd.toFixed(1)}/day) — consider raising threshold` : whf > 0 ? `Good coverage — ~${whf} alert(s) over ${days} days` : `Low activity — reduce threshold from ${threshold2}`;
       res.json({ ruleId: req.params.id, ruleName: rule.name, period: `${days}d`, since: since.toISOString(), totalMatchingEvents: matchCount, avgEventsPerDay: parseFloat(apd.toFixed(2)), wouldHaveFired: whf, threshold: threshold2, sampleMatches: sampleMatches2, recommendation: rec2 });
-    } catch (error: any) { routeLog.error("Backtest error:", { error: error?.message }); res.status(500).json({ error: "Backtest failed", detail: error?.message }); }
+    } catch (error: any) { routeLog.error("Backtest error:", { error: error?.message }); res.status(500).json({ error: "Backtest failed" }); }
   });
 
   // ─── Alert FP Feedback ────────────────────────────────────────────────────
@@ -10731,7 +10731,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const result = await seedCloudDetectionRules(tenantId);
       res.json({ success: true, ...result });
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to seed cloud detection rules", detail: error?.message });
+      res.status(500).json({ error: "Failed to seed cloud detection rules" });
     }
   });
 
@@ -10770,7 +10770,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       scheduleReport(created);
       res.status(201).json(created);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to create scheduled report", detail: error?.message });
+      res.status(500).json({ error: "Failed to create scheduled report" });
     }
   });
 
@@ -10798,7 +10798,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (updated.is_active) scheduleReport(updated);
       res.json(updated);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to update scheduled report", detail: error?.message });
+      res.status(500).json({ error: "Failed to update scheduled report" });
     }
   });
 
@@ -10849,7 +10849,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const anomalies = await detectNetworkAnomalies(ip, tenantId, baseline);
       res.json({ baseline, anomalies });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -10862,7 +10862,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const ips = await getTopActiveIps(tenantId, limit);
       res.json({ ips });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -10922,7 +10922,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         }));
         res.json(redacted);
       } catch (err: any) {
-        res.status(500).json({ message: err?.message ?? "Failed to list EDR collectors" });
+        res.status(500).json({ message: "Failed to list EDR collectors" });
       }
     });
 
@@ -10945,7 +10945,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         });
         res.status(201).json(collector);
       } catch (err: any) {
-        res.status(400).json({ message: err?.message ?? "Failed to create EDR collector" });
+        res.status(400).json({ message: "Failed to create EDR collector" });
       }
     });
 
@@ -10959,7 +10959,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         }
         return res.json(collector);
       } catch (err: any) {
-        return res.status(500).json({ message: err?.message ?? "Internal error" });
+        return res.status(500).json({ message: "Internal server error" });
       }
     });
 
@@ -10986,7 +10986,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         if (!updated) return res.status(404).json({ message: "Collector not found after update" });
         res.json(updated);
       } catch (err: any) {
-        res.status(400).json({ message: err?.message ?? "Failed to update EDR collector" });
+        res.status(400).json({ message: "Failed to update EDR collector" });
       }
     });
 
@@ -11001,7 +11001,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         await deleteCollector(req.params.id);
         res.json({ message: "Deleted" });
       } catch (err: any) {
-        res.status(500).json({ message: err?.message ?? "Failed to delete EDR collector" });
+        res.status(500).json({ message: "Failed to delete EDR collector" });
       }
     });
 
@@ -11016,7 +11016,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const result = await testCollectorConnectivity(collector);
         res.json(result);
       } catch (err: any) {
-        res.status(500).json({ message: err?.message ?? "Test failed" });
+        res.status(500).json({ message: "EDR connection test failed" });
       }
     });
 
@@ -11031,7 +11031,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const result = await runCollectorPoll(collector);
         res.json({ eventsIngested: result.eventsIngested, cursor: result.cursor });
       } catch (err: any) {
-        res.status(500).json({ message: err?.message ?? "Poll failed" });
+        res.status(500).json({ message: "EDR poll failed" });
       }
     });
 
@@ -11054,7 +11054,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           lastError:       collector.lastError,
         });
       } catch (err: any) {
-        res.status(500).json({ message: err?.message ?? "Failed to get stats" });
+        res.status(500).json({ message: "Failed to get stats" });
       }
     });
   }

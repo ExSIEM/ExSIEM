@@ -337,6 +337,47 @@ function GapsTable({ gaps }: { gaps: GapData[] }) {
 
 // ─── Strong coverage table ────────────────────────────────────────────────────
 
+function StrongTechRows({ techs }: { techs: (TechniqueData & { tacticName: string })[] }) {
+  const maxAlerts = techs.reduce((m, t) => Math.max(m, t.alertCount), 0);
+  return (
+    <>
+      {techs.map((tech) => {
+        const pct = maxAlerts > 0 ? Math.round((tech.alertCount / maxAlerts) * 100) : 0;
+        const color = techniqueColor(tech);
+        return (
+          <TableRow key={tech.id} className="border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/40">
+            <TableCell>
+              <div>
+                <p className="font-mono text-sm text-cyan-600 dark:text-cyan-400">{tech.id}</p>
+                <p className="text-xs text-gray-600 dark:text-gray-300">{tech.name}</p>
+              </div>
+            </TableCell>
+            <TableCell>
+              <p className="text-sm text-gray-700 dark:text-gray-300">{tech.tacticName}</p>
+            </TableCell>
+            <TableCell>
+              <div className="flex items-center gap-2">
+                <div className="h-2 w-24 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                  <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
+                </div>
+                <span className="text-sm font-medium" style={{ color }}>{tech.alertCount}</span>
+              </div>
+            </TableCell>
+            <TableCell>
+              <Badge className="text-xs border" style={{ backgroundColor: `${color}20`, color, borderColor: `${color}50` }}>
+                {coverageLabel(tech)}
+              </Badge>
+            </TableCell>
+            <TableCell>
+              <span className="text-sm text-gray-500 dark:text-gray-400">{formatDate(tech.lastDetected)}</span>
+            </TableCell>
+          </TableRow>
+        );
+      })}
+    </>
+  );
+}
+
 function StrongCoverageTable({ tactics }: { tactics: TacticData[] }) {
   const strongTechs = tactics
     .flatMap((tactic) =>
@@ -370,51 +411,7 @@ function StrongCoverageTable({ tactics }: { tactics: TacticData[] }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {strongTechs.map((tech) => {
-            const maxAlerts = Math.max(...strongTechs.map((t) => t.alertCount));
-            const pct = maxAlerts > 0 ? Math.round((tech.alertCount / maxAlerts) * 100) : 0;
-            const color = techniqueColor(tech);
-
-            return (
-              <TableRow key={tech.id} className="border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/40">
-                <TableCell>
-                  <div>
-                    <p className="font-mono text-sm text-cyan-600 dark:text-cyan-400">{tech.id}</p>
-                    <p className="text-xs text-gray-600 dark:text-gray-300">{tech.name}</p>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <p className="text-sm text-gray-700 dark:text-gray-300">{(tech as any).tacticName}</p>
-                </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-2">
-                    <div className="h-2 w-24 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${pct}%`, backgroundColor: color }}
-                      />
-                    </div>
-                    <span className="text-sm font-medium" style={{ color }}>{tech.alertCount}</span>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <Badge
-                    className="text-xs border"
-                    style={{
-                      backgroundColor: `${color}20`,
-                      color: color,
-                      borderColor: `${color}50`,
-                    }}
-                  >
-                    {coverageLabel(tech)}
-                  </Badge>
-                </TableCell>
-                <TableCell>
-                  <span className="text-sm text-gray-500 dark:text-gray-400">{formatDate(tech.lastDetected)}</span>
-                </TableCell>
-              </TableRow>
-            );
-          })}
+          <StrongTechRows techs={strongTechs} />
         </TableBody>
       </Table>
     </div>

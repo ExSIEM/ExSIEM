@@ -76,7 +76,7 @@ export function registerAttackChainRoutes(
       res.json({ triggered: true, activeChains: chains.length, chains });
     } catch (err: any) {
       log.error("POST /api/attack-chains/analyze failed", { error: err.message });
-      res.status(500).json({ error: "Analysis failed", detail: err.message });
+      res.status(500).json({ error: "Attack chain analysis failed" });
     }
   });
 

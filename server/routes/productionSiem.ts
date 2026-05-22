@@ -1146,7 +1146,8 @@ router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (
     
     const notes = await db.select().from(alertNotes)
       .where(eq(alertNotes.alertId, req.params.id))
-      .orderBy(desc(alertNotes.createdAt));
+      .orderBy(desc(alertNotes.createdAt))
+      .limit(500);
     
     res.json(notes);
   } catch (error: any) {
@@ -1336,7 +1337,8 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
       .where(and(
         eq(alerts.tenantId, tenantId),
         sql`${alerts.status} NOT IN ('resolved', 'closed', 'false_positive')`
-      ));
+      ))
+      .limit(10000);
     
     const now = new Date();
     const breaches: any[] = [];
@@ -1448,7 +1450,8 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
       .where(and(
         eq(alerts.tenantId, tenantId),
         sql`${alerts.resolvedAt} >= ${startDate}`
-      ));
+      ))
+      .limit(10000);
     
     // Get SLA configs
     const slaConfigs = await db.select().from(slaConfigurations)
@@ -2386,7 +2389,8 @@ router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async
     }
     const reports = await db.select().from(complianceReports)
       .where(eq(complianceReports.tenantId, tenantId))
-      .orderBy(desc(complianceReports.createdAt));
+      .orderBy(desc(complianceReports.createdAt))
+      .limit(500);
     res.json(reports);
   } catch (error: any) {
     siemLog.error("Error fetching compliance reports:", { error: error?.message });
@@ -2509,7 +2513,8 @@ router.get("/compliance-reports/:id/runs", isAuthenticated, enforceTenantIsolati
         eq(complianceReportRuns.reportId, req.params.id),
         eq(complianceReportRuns.tenantId, tenantId)
       ))
-      .orderBy(desc(complianceReportRuns.createdAt));
+      .orderBy(desc(complianceReportRuns.createdAt))
+      .limit(200);
     res.json(runs);
   } catch (error: any) {
     siemLog.error("Error fetching report runs:", { error: error?.message });
@@ -2771,7 +2776,8 @@ router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req:
     }
     const connectors = await db.select().from(integrationConnectors)
       .where(eq(integrationConnectors.tenantId, tenantId))
-      .orderBy(desc(integrationConnectors.createdAt));
+      .orderBy(desc(integrationConnectors.createdAt))
+      .limit(1000);
     res.json(connectors);
   } catch (error: any) {
     siemLog.error("Error fetching integrations:", { error: error?.message });
@@ -2953,7 +2959,8 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
       return res.status(400).json({ error: "Tenant context required" });
     }
     const configs = await db.select().from(slaConfigurations)
-      .where(eq(slaConfigurations.tenantId, tenantId));
+      .where(eq(slaConfigurations.tenantId, tenantId))
+      .limit(100);
     res.json(configs);
   } catch (error: any) {
     siemLog.error("Error fetching SLA configs:", { error: error?.message });
@@ -3019,7 +3026,8 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     
     const resolvedAlerts = await db.select().from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.resolvedAt} >= ${startDate}`));
+      .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.resolvedAt} >= ${startDate}`))
+      .limit(10000);
     
     const slaConfigs = await db.select().from(slaConfigurations)
       .where(eq(slaConfigurations.tenantId, tenantId));

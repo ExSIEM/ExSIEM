@@ -178,7 +178,7 @@ export function registerSupplyChainRoutes(app: Express): void {
       });
     } catch (err: any) {
       log.error("POST /api/supply-chain/scan error:", { error: err?.message });
-      res.status(500).json({ message: "Scan failed: " + err?.message });
+      res.status(500).json({ message: "Supply chain scan failed" });
     }
   });
 

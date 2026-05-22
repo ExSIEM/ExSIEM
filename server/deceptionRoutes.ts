@@ -290,7 +290,8 @@ export function registerDeceptionRoutes(app: Express): void {
       res.json({ success: true, message: "Test trigger fired successfully" });
     } catch (err: any) {
       log.error("POST /test/:id error", { error: err?.message });
-      res.status(err.message === "Honeypot not found" ? 404 : 500).json({ message: err.message || "Internal server error" });
+      const status = err?.message === "Honeypot not found" ? 404 : 500;
+      res.status(status).json({ message: status === 404 ? "Honeypot not found" : "Failed to trigger honeypot test" });
     }
   });
 

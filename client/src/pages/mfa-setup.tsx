@@ -838,9 +838,9 @@ export default function MFASetup() {
                     </Button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {backupCodes.map((code: string, index: number) => (
+                    {backupCodes.map((code: string) => (
                       <code
-                        key={index}
+                        key={code}
                         className="block bg-white dark:bg-gray-700 p-2 rounded border text-center font-mono text-sm tracking-widest"
                       >
                         {code}
