@@ -6275,6 +6275,33 @@ export const EXQL_SYNTAX_HELP = {
     { category: "Cross-Source Join", query: "logs last 1h | join source=alerts on sourceIp keep severity,message | where join_severity = critical | sort timestamp desc | head 20", description: "Enrich firewall logs with matching critical alerts on the same source IP" },
     { category: "Cross-Source Join", query: "logs last 24h | join source=offenses on sourceIp keep status | table timestamp,sourceIp,message,join_status | head 50", description: "Annotate logs with open offense status for the same IP" },
     { category: "Cross-Source Join", query: "alerts last 6h | join source=logs on sourceIp keep category,level | count by join_category | sort count desc | head 10", description: "Alert context: which log categories correlate with recent alerts by IP" },
+    // ── Cloud Provider Logs ────────────────────────────────────────────────────
+    { category: "Cloud Security", query: "cloudtrail last 24h | where message contains root | count by user | head 10", description: "AWS CloudTrail root account activity" },
+    { category: "Cloud Security", query: "aws_guardduty last 7d | where level = critical | table timestamp,user,message,sourceIp", description: "GuardDuty critical findings this week" },
+    { category: "Cloud Security", query: "azure_ad last 24h | where message contains ConditionalAccess OR message contains SignIn | where level = error | count by user | head 10", description: "Azure AD conditional access failures" },
+    { category: "Cloud Security", query: "gcp_audit last 24h | where message contains setIamPolicy | count by user | head 10", description: "GCP IAM policy changes" },
+    { category: "Cloud Security", query: "wiz last 7d | where level = critical | table timestamp,message | head 20", description: "Critical CSPM findings from Wiz" },
+    // ── DevSecOps / CI-CD ─────────────────────────────────────────────────────
+    { category: "DevSecOps", query: "github last 24h | where message contains push OR message contains force_push | count by user | head 10", description: "GitHub push events by user (force-push detection)" },
+    { category: "DevSecOps", query: "gitlab last 24h | where message contains secret OR message contains credential | table timestamp,user,message | head 20", description: "GitLab secret exposure in commits" },
+    { category: "DevSecOps", query: "snyk last 7d | where level = critical | table timestamp,message | head 20", description: "Critical Snyk vulnerabilities this week" },
+    { category: "DevSecOps", query: "jenkins last 24h | where message contains FAILED | count by user | head 10", description: "Jenkins build failures by user" },
+    // ── OT / ICS / SCADA ──────────────────────────────────────────────────────
+    { category: "OT / ICS", query: "claroty last 24h | where level = critical | table timestamp,sourceIp,message | head 20", description: "Claroty critical OT events today" },
+    { category: "OT / ICS", query: "scada last 1h | where message contains alarm | count by source | head 10", description: "SCADA alarm events by source" },
+    { category: "OT / ICS", query: "ot last 24h | where message contains modbus OR message contains dnp3 | count by sourceIp | head 10", description: "Industrial protocol activity (Modbus/DNP3)" },
+    { category: "OT / ICS", query: "dragos last 7d | where level = high | timeline", description: "Dragos high-severity OT alerts this week" },
+    // ── Data Protection / DLP ─────────────────────────────────────────────────
+    { category: "DLP", query: "varonis last 24h | where message contains sensitive OR message contains PII | count by user | head 10", description: "Varonis sensitive data access by user" },
+    { category: "DLP", query: "purview last 7d | where level = critical | table timestamp,user,message | head 20", description: "Microsoft Purview critical DLP violations" },
+    { category: "DLP", query: "forcepoint_dlp last 24h | count by user | sort count desc | head 10", description: "DLP policy violations by user (Forcepoint)" },
+    // ── Threat Intelligence ────────────────────────────────────────────────────
+    { category: "IOC / Threat Intel", query: "misp last 24h | count by category | sort count desc | head 10", description: "MISP threat intelligence events by category" },
+    { category: "IOC / Threat Intel", query: "recorded_future last 7d | where level = critical | table timestamp,message | head 20", description: "Recorded Future critical intelligence" },
+    { category: "IOC / Threat Intel", query: "virustotal last 24h | where message contains malicious | count by sourceIp | head 10", description: "VirusTotal malicious hits by source IP" },
+    // ── MDM / Mobile ──────────────────────────────────────────────────────────
+    { category: "Infrastructure", query: "jamf last 24h | where message contains jailbreak OR message contains non-compliant | count by hostname | head 10", description: "Jamf non-compliant or jailbroken devices" },
+    { category: "Infrastructure", query: "intune last 24h | where level = error | table timestamp,message | head 20", description: "Intune MDM compliance errors" },
   ],
   pipes: [
     { name: "where",        syntax: "where <field> <op> <value>",                      description: "Filter rows — see operators section for all ops" },
