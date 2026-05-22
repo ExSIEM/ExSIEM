@@ -63,7 +63,7 @@ export default function SavedSearchesPage() {
   const [runningId, setRunningId] = useState<string | null>(null);
   const [lastRunResult, setLastRunResult] = useState<any>(null);
 
-  const { data: searches = [], isLoading } = useQuery<SavedSearch[]>({
+  const { data: searches = [], isLoading, isError: searchesError } = useQuery<SavedSearch[]>({
     queryKey: ["/api/saved-searches"],
     refetchInterval: 30000,
   });
@@ -290,6 +290,12 @@ export default function SavedSearchesPage() {
         {/* Saved search list */}
         {isLoading ? (
           <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin" /></div>
+        ) : searchesError ? (
+          <Card>
+            <CardContent className="py-12 text-center text-red-500">
+              <p>Failed to load saved searches. Please refresh the page.</p>
+            </CardContent>
+          </Card>
         ) : searches.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center text-muted-foreground">

@@ -229,7 +229,7 @@ export default function DeceptionPage() {
 
   // ── Queries ─────────────────────────────────────────────────────────────────
 
-  const { data: honeypots = [], isLoading: honeypotsLoading } = useQuery<Honeypot[]>({
+  const { data: honeypots = [], isLoading: honeypotsLoading, isError: honeypotsError } = useQuery<Honeypot[]>({
     queryKey: ["/api/deception/honeypots"],
   });
   const safeHoneypots = Array.isArray(honeypots) ? honeypots : [];
@@ -628,6 +628,10 @@ export default function DeceptionPage() {
                 {honeypotsLoading ? (
                   <div className="flex justify-center py-8">
                     <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                  </div>
+                ) : honeypotsError ? (
+                  <div className="text-center py-8 text-red-500">
+                    <p>Failed to load honeypots. Please refresh the page.</p>
                   </div>
                 ) : nonTokenHoneypots.length === 0 ? (
                   <div className="text-center py-8 text-muted-foreground">

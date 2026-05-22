@@ -120,7 +120,7 @@ function PurpleTeamInner() {
   const [activeRun, setActiveRun] = useState<SimulationRun | null>(null);
   const [filterTactic, setFilterTactic] = useState<string>("all");
 
-  const { data: scenariosData, isLoading: scenariosLoading } = useQuery({
+  const { data: scenariosData, isLoading: scenariosLoading, isError: scenariosError } = useQuery({
     queryKey: ["/api/purple-team/scenarios"],
     queryFn: () => apiJson("/api/purple-team/scenarios") as Promise<{ scenarios: PurpleTeamScenario[] }>,
   });
@@ -266,6 +266,12 @@ function PurpleTeamInner() {
               {scenariosLoading && (
                 <div className="flex items-center gap-2 text-gray-500 py-8 justify-center">
                   <Loader2 className="h-5 w-5 animate-spin" /> Loading scenarios...
+                </div>
+              )}
+
+              {scenariosError && (
+                <div className="text-center py-8 text-red-500">
+                  <p>Failed to load scenarios. Please refresh the page.</p>
                 </div>
               )}
 

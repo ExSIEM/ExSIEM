@@ -245,7 +245,7 @@ export default function ScheduledReportsPage() {
   const [showNewDialog, setShowNewDialog] = useState(false);
 
   // Fetch schedules
-  const { data: schedules = [], isLoading, refetch } = useQuery<ScheduledReport[]>({
+  const { data: schedules = [], isLoading, isError: schedulesError, refetch } = useQuery<ScheduledReport[]>({
     queryKey: ["/api/scheduled-reports"],
     staleTime: 30_000,
   });
@@ -350,6 +350,10 @@ export default function ScheduledReportsPage() {
           {isLoading ? (
             <div className="flex items-center justify-center h-32">
               <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+            </div>
+          ) : schedulesError ? (
+            <div className="flex items-center justify-center h-32 text-red-500">
+              <p className="text-sm">Failed to load scheduled reports. Please refresh the page.</p>
             </div>
           ) : schedules.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-40 gap-3 text-slate-500">

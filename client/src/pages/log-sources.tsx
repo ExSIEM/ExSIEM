@@ -182,6 +182,15 @@ const CLOUD_API_TEMPLATES: Array<{
   { name: "Duo Security Auth Log", label: "Duo Security", endpoint: "https://api-{host}.duosecurity.com/admin/v2/logs/authentication", authType: "basic", eventsPath: "response.authlogs", timestampField: "isotimestamp", messageField: "reason", cursorField: "next_offset", cursorParam: "next_offset" },
   { name: "GitHub Audit Log", label: "GitHub Audit", endpoint: "https://api.github.com/orgs/{org}/audit-log", authType: "bearer", eventsPath: "", timestampField: "@timestamp", messageField: "action", cursorField: "id", cursorParam: "after" },
   { name: "Darktrace", label: "Darktrace", endpoint: "https://your-instance.darktrace.com/modelbreaches", authType: "custom", eventsPath: "", timestampField: "time", messageField: "model.name", cursorField: "pbid", cursorParam: "starttime" },
+  { name: "Tenable.io Vulnerabilities", label: "Tenable", endpoint: "https://cloud.tenable.com/workbenches/assets/vulnerabilities/vulnerability/info", authType: "api_key", eventsPath: "data", timestampField: "last_seen", messageField: "plugin.name", cursorField: "id", cursorParam: "last_updated" },
+  { name: "Qualys VMDR", label: "Qualys", endpoint: "https://qualysapi.qg1.apps.qualys.com/api/2.0/fo/asset/host/vm/detection/", authType: "basic", eventsPath: "HOST_LIST.HOST", timestampField: "LAST_SCAN_DATETIME", messageField: "DNS", cursorField: "ID", cursorParam: "id_min" },
+  { name: "Zscaler NSS", label: "Zscaler", endpoint: "https://{tenant}.zscalerthree.net/api/v1/nssAlerts", authType: "bearer", eventsPath: "alerts", timestampField: "time", messageField: "action", cursorField: "id", cursorParam: "startTime" },
+  { name: "Vectra AI Detections", label: "Vectra AI", endpoint: "https://{brain-ip}/api/v3.3/search/detections", authType: "bearer", eventsPath: "results", timestampField: "last_timestamp", messageField: "type_vname", cursorField: "id", cursorParam: "ordering" },
+  { name: "Proofpoint SIEM API", label: "Proofpoint", endpoint: "https://tap-api-v2.proofpoint.com/v2/siem/all", authType: "basic", eventsPath: "messagesDelivered", timestampField: "GUID", messageField: "subject", cursorField: "sinceSeconds", cursorParam: "sinceSeconds" },
+  { name: "Mimecast SIEM API", label: "Mimecast", endpoint: "https://eu-api.mimecast.com/api/audit/get-siem-logs", authType: "custom", eventsPath: "data", timestampField: "datetime", messageField: "action", cursorField: "pageToken", cursorParam: "pageToken" },
+  { name: "Jamf Pro Audit", label: "Jamf Pro", endpoint: "https://{yourJamfInstance}.jamfcloud.com/JSSResource/audit", authType: "basic", eventsPath: "audit_logs", timestampField: "datetime", messageField: "action", cursorField: "id", cursorParam: "start" },
+  { name: "Atlassian Jira Audit", label: "Jira Audit", endpoint: "https://{yourDomain}.atlassian.net/rest/api/3/auditing/record", authType: "basic", eventsPath: "records", timestampField: "created", messageField: "summary", cursorField: "offset", cursorParam: "offset" },
+  { name: "Salesforce Event Log", label: "Salesforce", endpoint: "https://{instance}.salesforce.com/services/data/v59.0/query?q=SELECT+Id,EventType,LogDate+FROM+EventLogFile", authType: "bearer", eventsPath: "records", timestampField: "LogDate", messageField: "EventType", cursorField: "Id", cursorParam: "cursor" },
   { name: "Generic REST API", label: "Custom API", endpoint: "", authType: "bearer", eventsPath: "data", timestampField: "timestamp", messageField: "message", cursorField: "id", cursorParam: "after" },
 ];
 
@@ -224,7 +233,7 @@ export default function LogSources() {
     enabled: isSuperAdmin,
   });
 
-  const { data: sources = [], isLoading } = useQuery<LogSource[]>({
+  const { data: sources = [], isLoading, isError: sourcesError } = useQuery<LogSource[]>({
     queryKey: ['/api/siem/log-sources'],
   });
 
@@ -566,6 +575,10 @@ export default function LogSources() {
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                </div>
+              ) : sourcesError ? (
+                <div className="text-center py-12 text-red-500">
+                  <p>Failed to load log sources. Please refresh the page.</p>
                 </div>
               ) : filteredSources.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
