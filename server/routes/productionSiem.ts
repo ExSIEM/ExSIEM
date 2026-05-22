@@ -7,7 +7,7 @@ import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
-import { pollSourceById } from "../cloudApiPoller";
+import { pollSourceById, validateCloudApiEndpoint } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
@@ -442,6 +442,21 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, enforceTenantIsola
   } catch (error: any) {
     siemLog.error("Error rotating log source token:", { error: error?.message });
     res.status(500).json({ error: "Failed to rotate token" });
+  }
+});
+
+// POST /api/siem/log-sources/validate-endpoint — test cloud API credentials before creating a source
+router.post("/log-sources/validate-endpoint", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const { apiEndpoint, pollCredentials, eventsPath, timestampField, messageField } = req.body;
+    if (!apiEndpoint || typeof apiEndpoint !== "string") {
+      return res.status(400).json({ ok: false, error: "apiEndpoint is required" });
+    }
+    const result = await validateCloudApiEndpoint({ apiEndpoint, pollCredentials, eventsPath, timestampField, messageField });
+    return res.json(result);
+  } catch (error: any) {
+    siemLog.error("Error validating endpoint:", { error: error?.message });
+    return res.status(500).json({ ok: false, error: "Validation failed" });
   }
 });
 

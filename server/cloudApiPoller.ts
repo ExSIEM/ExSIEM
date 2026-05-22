@@ -311,3 +311,68 @@ export function stopCloudApiPoller(): void {
     log.info("Cloud API poller stopped");
   }
 }
+
+/**
+ * Validate a cloud API endpoint configuration without creating a source.
+ * Makes a live test request and returns the first few parsed events or an error.
+ * Respects the same SSRF guard as production polling.
+ */
+export async function validateCloudApiEndpoint(config: {
+  apiEndpoint: string;
+  pollCredentials?: PollCredentials;
+  eventsPath?: string;
+  timestampField?: string;
+  messageField?: string;
+}): Promise<{ ok: boolean; eventCount: number; sample: any[]; error?: string }> {
+  const { apiEndpoint, pollCredentials, eventsPath = "", timestampField = "timestamp", messageField = "message" } = config;
+
+  if (!apiEndpoint) return { ok: false, eventCount: 0, sample: [], error: "No endpoint URL provided" };
+
+  if (!isAllowedCloudApiUrl(apiEndpoint)) {
+    return { ok: false, eventCount: 0, sample: [], error: "Endpoint URL is not allowed (private/loopback addresses blocked)" };
+  }
+
+  const creds: PollCredentials = pollCredentials || { authType: "none" };
+  const headers = buildAuthHeaders(creds);
+
+  let url = apiEndpoint;
+  try {
+    const u = new URL(apiEndpoint);
+    u.searchParams.set("limit", "5");
+    url = u.toString();
+  } catch {
+    return { ok: false, eventCount: 0, sample: [], error: "Invalid URL format" };
+  }
+
+  let responseData: any;
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) {
+      return { ok: false, eventCount: 0, sample: [], error: `HTTP ${res.status} ${res.statusText}` };
+    }
+    responseData = await res.json();
+  } catch (err: any) {
+    const msg = err?.name === "TimeoutError" ? "Request timed out (10s)" : (err?.message?.slice(0, 200) ?? "Connection failed");
+    return { ok: false, eventCount: 0, sample: [], error: msg };
+  }
+
+  const events: any[] = Array.isArray(responseData)
+    ? responseData
+    : Array.isArray(getNestedValue(responseData, eventsPath))
+      ? getNestedValue(responseData, eventsPath)
+      : [];
+
+  if (events.length === 0) {
+    return { ok: true, eventCount: 0, sample: [], error: undefined };
+  }
+
+  const sample = events.slice(0, 3).map((evt: any) => ({
+    timestamp: evt[timestampField] || evt.time || evt.created_at || new Date().toISOString(),
+    message: typeof evt[messageField] === "string"
+      ? evt[messageField]
+      : evt.description || evt.msg || JSON.stringify(evt).slice(0, 200),
+    raw: JSON.stringify(evt).slice(0, 500),
+  }));
+
+  return { ok: true, eventCount: events.length, sample };
+}

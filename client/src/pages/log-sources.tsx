@@ -224,6 +224,9 @@ export default function LogSources() {
     pollIntervalMinutes: 5,
     pollCredentials: null,
   });
+  const [endpointValidation, setEndpointValidation] = useState<{
+    ok: boolean; eventCount: number; sample: any[]; error?: string;
+  } | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { isSuperAdmin } = useRole();
@@ -336,6 +339,19 @@ export default function LogSources() {
     },
     onError: (err: any) => {
       toast({ title: "Poll failed", description: err?.message || "Could not poll source", variant: "destructive" });
+    },
+  });
+
+  const validateEndpointMutation = useMutation({
+    mutationFn: async (config: { apiEndpoint: string; pollCredentials?: any; eventsPath?: string; timestampField?: string; messageField?: string }) =>
+      apiJson<{ ok: boolean; eventCount: number; sample: any[]; error?: string }>(
+        '/api/siem/log-sources/validate-endpoint', 'POST', config
+      ),
+    onSuccess: (data) => {
+      setEndpointValidation(data);
+    },
+    onError: (err: any) => {
+      setEndpointValidation({ ok: false, eventCount: 0, sample: [], error: err?.message || "Validation failed" });
     },
   });
 
@@ -906,14 +922,65 @@ export default function LogSources() {
                 </div>
                 <div>
                   <Label htmlFor="apiEndpoint">API Endpoint URL</Label>
-                  <Input
-                    id="apiEndpoint"
-                    type="url"
-                    placeholder="https://api.example.com/v1/logs"
-                    value={formData.apiEndpoint || ""}
-                    onChange={(e) => setFormData({ ...formData, apiEndpoint: e.target.value })}
-                    data-testid="input-api-endpoint"
-                  />
+                  <div className="flex gap-2">
+                    <Input
+                      id="apiEndpoint"
+                      type="url"
+                      placeholder="https://api.example.com/v1/logs"
+                      value={formData.apiEndpoint || ""}
+                      onChange={(e) => {
+                        setFormData({ ...formData, apiEndpoint: e.target.value });
+                        setEndpointValidation(null);
+                      }}
+                      data-testid="input-api-endpoint"
+                    />
+                    {formData.apiEndpoint && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="whitespace-nowrap"
+                        disabled={validateEndpointMutation.isPending}
+                        onClick={() => {
+                          setEndpointValidation(null);
+                          validateEndpointMutation.mutate({
+                            apiEndpoint: formData.apiEndpoint,
+                            pollCredentials: (formData as any).pollCredentials,
+                            eventsPath: (formData as any).pollCredentials?.eventsPath,
+                            timestampField: (formData as any).pollCredentials?.timestampField,
+                            messageField: (formData as any).pollCredentials?.messageField,
+                          });
+                        }}
+                      >
+                        {validateEndpointMutation.isPending ? (
+                          <><Loader2 className="h-3 w-3 mr-1 animate-spin" />Testing…</>
+                        ) : (
+                          <><Wifi className="h-3 w-3 mr-1" />Validate</>
+                        )}
+                      </Button>
+                    )}
+                  </div>
+                  {endpointValidation && (
+                    <div className={`mt-2 p-2 rounded text-xs border ${endpointValidation.ok ? 'bg-green-950/30 border-green-800 text-green-300' : 'bg-red-950/30 border-red-800 text-red-300'}`}>
+                      {endpointValidation.ok ? (
+                        <>
+                          <span className="font-semibold text-green-400">✓ Connection successful</span>
+                          {endpointValidation.eventCount > 0
+                            ? ` — ${endpointValidation.eventCount} event(s) found`
+                            : ' — endpoint reachable (no events returned)'}
+                          {endpointValidation.sample.length > 0 && (
+                            <div className="mt-1 space-y-1">
+                              {endpointValidation.sample.map((e, i) => (
+                                <div key={i} className="text-gray-400 truncate">• {e.message}</div>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <><span className="font-semibold text-red-400">✗ Connection failed</span>{endpointValidation.error ? `: ${endpointValidation.error}` : ''}</>
+                      )}
+                    </div>
+                  )}
                   <p className="text-xs text-muted-foreground mt-1">
                     For pull-based ingestion. Leave blank to use the push ingest URL instead.
                   </p>
