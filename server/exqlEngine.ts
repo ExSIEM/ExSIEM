@@ -5561,10 +5561,10 @@ function buildCondition(table: any, filter: Filter): any {
     switch (filter.operator) {
       case "=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
-        return sql`${jsonExpr} ILIKE ${filter.value}`;
+        return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
       case "!=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+        return sql`${jsonExpr} NOT ILIKE ${escapeLike(filter.value)}`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
@@ -5579,7 +5579,7 @@ function buildCondition(table: any, filter: Filter): any {
         if (!safeRegex(filter.value)) return sql`1=0`;
         return sql`${jsonExpr} ~* ${filter.value}`;
       }
-      default: return sql`${jsonExpr} ILIKE ${filter.value}`;
+      default: return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
     }
   }
 
@@ -5592,10 +5592,10 @@ function buildCondition(table: any, filter: Filter): any {
     switch (filter.operator) {
       case "=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
-        return sql`${jsonExpr} ILIKE ${filter.value}`;
+        return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
       case "!=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+        return sql`${jsonExpr} NOT ILIKE ${escapeLike(filter.value)}`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "starts_with":
@@ -5612,7 +5612,7 @@ function buildCondition(table: any, filter: Filter): any {
         if (!safeRegex(filter.value)) return sql`1=0`;
         return sql`${jsonExpr} ~* ${filter.value}`;
       }
-      default: return sql`${jsonExpr} ILIKE ${filter.value}`;
+      default: return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
     }
   }
 
