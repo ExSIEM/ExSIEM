@@ -1360,6 +1360,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       return res.status(400).json({ error: "Provide 'line' (string) or 'lines' (string[])" });
     } catch (err: any) {
+      routeLog.error("POST /api/logs/normalize-auto failed", { error: err?.message });
       res.status(500).json({ error: "Normalization failed" });
     }
   });
@@ -1626,6 +1627,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(result);
       }
     } catch (error: any) {
+      routeLog.error("GET /api/tenants failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch tenants" });
     }
   });
@@ -1649,6 +1651,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       CacheService.getInstance().delete('query', 'tenants:all');
       res.status(201).json(tenant);
     } catch (error: any) {
+      routeLog.error("POST /api/tenants failed", { error: error?.message });
       res.status(400).json({ message: "Invalid tenant data" });
     }
   });
@@ -1757,6 +1760,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(tenant);
     } catch (error: any) {
+      routeLog.error("GET /api/tenants/:id failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch tenant" });
     }
   });
@@ -1768,6 +1772,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agents = await storage.getAgents(tenantId);
       res.json(agents);
     } catch (error: any) {
+      routeLog.error("GET /api/agents failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch agents" });
     }
   });
@@ -1788,6 +1793,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await storage.createAgent(agentData as any);
       res.status(201).json(agent);
     } catch (error: any) {
+      routeLog.error("POST /api/agents failed", { error: error?.message });
       res.status(400).json({ message: "Failed to create agent" });
     }
   });
@@ -1803,6 +1809,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
       res.json(agent);
     } catch (error: any) {
+      routeLog.error("GET /api/agents/:id failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch agent" });
     }
   });
@@ -1823,6 +1830,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const revokedAgent = await storage.revokeAgent(id, userId);
       res.json(revokedAgent);
     } catch (error: any) {
+      routeLog.error("POST /api/agents/:id/revoke failed", { error: error?.message });
       res.status(500).json({ message: "Failed to revoke agent" });
     }
   });
@@ -1988,6 +1996,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tenant: tenant.name
       });
     } catch (error: any) {
+      routeLog.error("POST /api/bindplane/logs/:agentId failed", { error: error?.message });
       res.status(500).json({ message: "Failed to process uploaded log file" });
     }
   });
@@ -2013,6 +2022,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
     } catch (error: any) {
+      routeLog.error("GET /api/metrics failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch system metrics" });
     }
   });
@@ -2218,6 +2228,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
       res.json(dashboardMetrics);
     } catch (error: any) {
+      routeLog.error("GET /api/performance/dashboard failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch dashboard metrics" });
     }
   });
@@ -2232,6 +2243,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
       res.json(analyticsArray);
     } catch (error: any) {
+      routeLog.error("GET /api/performance/api failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch API performance analytics" });
     }
   });
@@ -2246,6 +2258,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
       res.json(systemMetrics);
     } catch (error: any) {
+      routeLog.error("GET /api/performance/system failed", { error: error?.message });
       res.status(500).json({ message: "Failed to collect system metrics" });
     }
   });
@@ -2273,6 +2286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
     } catch (error: any) {
+      routeLog.error("GET /api/performance/alerts failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch performance alerts" });
     }
   });
@@ -2288,6 +2302,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         timestamp: new Date().toISOString()
       });
     } catch (error: any) {
+      routeLog.error("GET /api/performance/regressions failed", { error: error?.message });
       res.status(500).json({ message: "Failed to detect performance regressions" });
     }
   });
@@ -2322,6 +2337,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         generatedAt: new Date().toISOString()
       });
     } catch (error: any) {
+      routeLog.error("GET /api/performance/analytics failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch performance analytics" });
     }
   });
@@ -2334,6 +2350,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await enrichAlert(alertId, tenantId);
       res.json(result);
     } catch (err: any) {
+      routeLog.error("POST /api/alerts/:id/enrich failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -2361,6 +2378,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       res.json({ activeSubscribers: liveSubscriberCount() });
     } catch (e: any) {
+      routeLog.error("GET /api/logs/live/stats failed", { error: e?.message });
       res.status(500).json({ error: "Failed to fetch live stats" });
     }
   });
@@ -2447,6 +2465,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         limit: parseInt(limit as string) || 50
       });
     } catch (error: any) {
+      routeLog.error("GET /api/logs/management failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch logs" });
     }
   });
@@ -2462,6 +2481,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(analytics);
     } catch (error: any) {
+      routeLog.error("GET /api/logs/analytics failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch log analytics" });
     }
   });
@@ -2540,6 +2560,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
       }
     } catch (error: any) {
+      routeLog.error("GET /api/logs/export failed", { error: error?.message });
       res.status(500).json({ message: "Failed to export logs" });
     }
   });
@@ -2613,6 +2634,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(config);
     } catch (error: any) {
+      routeLog.error("GET /api/storage/config failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch storage config" });
     }
   });
@@ -2717,6 +2739,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(config);
     } catch (error: any) {
+      routeLog.error("POST /api/storage/config failed", { error: error?.message });
       res.status(400).json({ message: "Failed to save storage config" });
     }
   });
@@ -2830,6 +2853,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
+      routeLog.error("route failed", { error: error?.message });
       res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
@@ -2878,6 +2902,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         lastCalculated: new Date().toISOString(),
       });
     } catch (error: any) {
+      routeLog.error("GET /api/storage/usage failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch storage usage" });
     }
   });
@@ -2910,6 +2935,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(maskedBuckets);
     } catch (error: any) {
+      routeLog.error("GET /api/storage/buckets failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch storage buckets" });
     }
   });
@@ -2938,6 +2964,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(maskedBucket);
     } catch (error: any) {
+      routeLog.error("GET /api/storage/buckets/:id failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch storage bucket" });
     }
   });
@@ -3054,6 +3081,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(maskedBucket);
     } catch (error: any) {
+      routeLog.error("route failed", { error: error?.message });
       res.status(400).json({ message: "Failed to create storage bucket" });
     }
   });
@@ -3171,6 +3199,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(maskedBucket);
     } catch (error: any) {
+      routeLog.error("route failed", { error: error?.message });
       res.status(400).json({ message: "Failed to update storage bucket" });
     }
   });
@@ -3198,6 +3227,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Bucket deleted successfully" });
     } catch (error: any) {
+      routeLog.error("DELETE /api/storage/buckets/:id failed", { error: error?.message });
       res.status(500).json({ message: "Failed to delete storage bucket" });
     }
   });
@@ -3290,6 +3320,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
+      routeLog.error("POST /api/storage/buckets/:id/test failed", { error: error?.message });
       res.status(500).json({ message: "Bucket test failed", success: false });
     }
   });
@@ -3384,6 +3415,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
+      routeLog.error("POST /api/storage/buckets/test failed", { error: error?.message });
       res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
@@ -3409,6 +3441,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(masked);
     } catch (error: any) {
+      routeLog.error("GET /api/ai-models failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch AI models" });
     }
   });
@@ -3494,6 +3527,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
+      routeLog.error("POST /api/ai-models/:id/test failed", { error: error?.message });
       res.status(500).json({ message: "Model test failed" });
     }
   });
@@ -3513,6 +3547,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(filteredStatuses);
     } catch (error: any) {
+      routeLog.error("GET /api/ai-model-status failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch model statuses" });
     }
   });
@@ -3554,6 +3589,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const instanceTypes = await oriService.getAvailableInstanceTypes(tenantId, region);
       res.json(instanceTypes);
     } catch (error: any) {
+      routeLog.error("GET /api/ori/instance-types failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch instance types" });
     }
   });
@@ -3603,6 +3639,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(status);
     } catch (error: any) {
+      routeLog.error("GET /api/ori/instances/:instanceId failed", { error: error?.message });
       res.status(500).json({ message: "Failed to get instance status" });
     }
   });
@@ -3680,6 +3717,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const costSummary = await oriService.getCostSummary(tenantId);
       res.json(costSummary);
     } catch (error: any) {
+      routeLog.error("GET /api/ori/cost-summary failed", { error: error?.message });
       res.status(500).json({ message: "Failed to get cost summary" });
     }
   });
@@ -3840,6 +3878,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(uploadedFile);
     } catch (error: any) {
+      routeLog.error("route failed", { error: error?.message });
       res.status(500).json({ message: "Failed to upload file" });
     }
   });
@@ -3857,6 +3896,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         
       res.json(filteredFiles);
     } catch (error: any) {
+      routeLog.error("GET /api/files failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch files" });
     }
   });
@@ -3868,6 +3908,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const insights = await storage.getRecentInsights(limit);
       res.json(insights);
     } catch (error: any) {
+      routeLog.error("GET /api/insights failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch insights" });
     }
   });
@@ -3909,6 +3950,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const reports = await storage.getRecentReports(limit);
       res.json(reports);
     } catch (error: any) {
+      routeLog.error("GET /api/reports failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch reports" });
     }
   });
@@ -3992,6 +4034,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }]
       });
     } catch (error: any) {
+      routeLog.error("GET /api/chart/cost-reduction failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch chart data" });
     }
   });
@@ -4601,6 +4644,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       startAssetDiscovery(24 * 60 * 60 * 1000);
       res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
     } catch (error: any) {
+      routeLog.error("POST /api/network-assets/discover failed", { error: error?.message });
       res.status(500).json({ error: "Failed to trigger asset discovery" });
     }
   });
@@ -4909,6 +4953,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       res.json({ events, total: events.length });
     } catch (error: any) {
+      routeLog.error("GET /api/offenses/:offenseId/timeline failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch timeline" });
     }
   });
@@ -4926,6 +4971,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .limit(200);
       res.json(artifacts);
     } catch (error: any) {
+      routeLog.error("GET /api/offenses/:offenseId/artifacts failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch artifacts" });
     }
   });
@@ -4942,6 +4988,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .limit(200);
       res.json(activities);
     } catch (error: any) {
+      routeLog.error("GET /api/offenses/:offenseId/activities failed", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch activities" });
     }
   });
@@ -5608,6 +5655,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, action: "tags_added", tags: toAdd }, req);
       res.json({ id, tags: merged, offense: updated });
     } catch (e: any) {
+      routeLog.error("POST /api/offenses/:id/tags failed", { error: e?.message });
       res.status(500).json({ message: "Failed to add tags" });
     }
   });
@@ -5626,6 +5674,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, action: "tag_removed", tag }, req);
       res.json({ id, tags: filtered, offense: updated });
     } catch (e: any) {
+      routeLog.error("DELETE /api/offenses/:id/tags failed", { error: e?.message });
       res.status(500).json({ message: "Failed to remove tag" });
     }
   });
@@ -5639,6 +5688,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Offense")) return;
       res.json({ id, tags: (existing as any).mispTags ?? [] });
     } catch (e: any) {
+      routeLog.error("GET /api/offenses/:id/tags failed", { error: e?.message });
       res.status(500).json({ message: "Failed to get tags" });
     }
   });
@@ -5816,7 +5866,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/ai-cache-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const days = parseInt(req.query.days as string) || 30;
+      const days = Math.max(1, Math.min(parseInt(req.query.days as string) || 30, 365));
 
       const cacheStats = await aiCacheService.getCacheStats(tenantId, days);
       res.json(cacheStats);
@@ -9300,6 +9350,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       await checkAndTriggerPlaybooks(eventType, severity || 'medium', tenantId, eventData || {});
       res.json({ message: "Trigger check completed" });
     } catch (error: any) {
+      routeLog.error("POST /api/soar/check-triggers failed", { error: error?.message });
       res.status(500).json({ message: "Failed to check triggers" });
     }
   });
@@ -10031,7 +10082,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const { entityId } = req.params;
-      const days = parseInt(req.query.days as string) || 30;
+      const days = Math.max(1, Math.min(parseInt(req.query.days as string) || 30, 365));
       const since = new Date(Date.now() - days * 86400000);
 
       // Get alerts for this entity from security_logs
@@ -10083,6 +10134,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       res.json({ entityId, timeline, recentLogs: logs.slice(0, 20), anomalies: anomalies.slice(0, 10) });
     } catch (err: any) {
+      routeLog.error("GET /api/ueba/entity-timeline/:entityId failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -10115,6 +10167,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         totalPeers: peers.length,
       });
     } catch (err: any) {
+      routeLog.error("GET /api/ueba/peer-comparison/:userId failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -10462,6 +10515,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         ),
       });
     } catch (error: any) {
+      routeLog.error("GET /api/ai/discover-local failed", { error: error?.message });
       res.status(500).json({ detected: false, servers: [], models: [] });
     }
   });
@@ -10526,6 +10580,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           : `Found ${result.models.length} model(s) at ${result.serverType}. Set autoRegister=true to add them.`,
       });
     } catch (error: any) {
+      routeLog.error("POST /api/ai/probe-endpoint failed", { error: error?.message });
       res.status(500).json({ reachable: false });
     }
   });
@@ -10728,6 +10783,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const reputation = await getIpReputation(ip, tenantId);
       res.json(reputation);
     } catch (err: any) {
+      routeLog.error("GET /api/reputation/ip/:ip failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -10742,6 +10798,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const results = await batchIpReputation(ips, tenantId);
       res.json(Object.fromEntries(results));
     } catch (err: any) {
+      routeLog.error("POST /api/reputation/ips failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -10829,6 +10886,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const result = await seedCloudDetectionRules(tenantId);
       res.json({ success: true, ...result });
     } catch (error: any) {
+      routeLog.error("POST /api/detection-rules/seed-cloud failed", { error: error?.message });
       res.status(500).json({ error: "Failed to seed cloud detection rules" });
     }
   });
@@ -10845,6 +10903,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const rows = ((result as any).rows ?? result) as any[];
       res.json(rows);
     } catch (error: any) {
+      routeLog.error("GET /api/scheduled-reports failed", { error: error?.message });
       res.status(500).json({ error: "Failed to fetch scheduled reports" });
     }
   });
@@ -10868,6 +10927,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       scheduleReport(created);
       res.status(201).json(created);
     } catch (error: any) {
+      routeLog.error("POST /api/scheduled-reports failed", { error: error?.message });
       res.status(500).json({ error: "Failed to create scheduled report" });
     }
   });
@@ -10896,6 +10956,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (updated.is_active) scheduleReport(updated);
       res.json(updated);
     } catch (error: any) {
+      routeLog.error("PUT /api/scheduled-reports/:id failed", { error: error?.message });
       res.status(500).json({ error: "Failed to update scheduled report" });
     }
   });
@@ -10915,6 +10976,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       );
       res.json({ success: true });
     } catch (error: any) {
+      routeLog.error("DELETE /api/scheduled-reports/:id failed", { error: error?.message });
       res.status(500).json({ error: "Failed to delete scheduled report" });
     }
   });
@@ -10932,6 +10994,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const result = await runReportNow(id);
       res.json(result);
     } catch (error: any) {
+      routeLog.error("POST /api/scheduled-reports/:id/run-now failed", { error: error?.message });
       res.status(500).json({ error: "Failed to run scheduled report" });
     }
   });
@@ -10947,6 +11010,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const anomalies = await detectNetworkAnomalies(ip, tenantId, baseline);
       res.json({ baseline, anomalies });
     } catch (err: any) {
+      routeLog.error("GET /api/network/baseline/:ip failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11010,6 +11074,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         }));
         res.json(redacted);
       } catch (err: any) {
+        routeLog.error("GET /api/edr-collectors failed", { error: err?.message });
         res.status(500).json({ message: "Failed to list EDR collectors" });
       }
     });
@@ -11036,6 +11101,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         });
         res.status(201).json(collector);
       } catch (err: any) {
+        routeLog.error("POST /api/edr-collectors failed", { error: err?.message });
         res.status(400).json({ message: "Failed to create EDR collector" });
       }
     });
@@ -11050,6 +11116,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         }
         return res.json(collector);
       } catch (err: any) {
+        routeLog.error("GET /api/edr-collectors/:id failed", { error: err?.message });
         return res.status(500).json({ message: "Internal server error" });
       }
     });
@@ -11080,6 +11147,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         if (!updated) return res.status(404).json({ message: "Collector not found after update" });
         res.json(updated);
       } catch (err: any) {
+        routeLog.error("PUT /api/edr-collectors/:id failed", { error: err?.message });
         res.status(400).json({ message: "Failed to update EDR collector" });
       }
     });
@@ -11095,6 +11163,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         await deleteCollector(req.params.id);
         res.json({ message: "Deleted" });
       } catch (err: any) {
+        routeLog.error("DELETE /api/edr-collectors/:id failed", { error: err?.message });
         res.status(500).json({ message: "Failed to delete EDR collector" });
       }
     });
@@ -11110,6 +11179,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const result = await testCollectorConnectivity(collector);
         res.json(result);
       } catch (err: any) {
+        routeLog.error("POST /api/edr-collectors/:id/test failed", { error: err?.message });
         res.status(500).json({ message: "EDR connection test failed" });
       }
     });
@@ -11125,6 +11195,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const result = await runCollectorPoll(collector);
         res.json({ eventsIngested: result.eventsIngested, cursor: result.cursor });
       } catch (err: any) {
+        routeLog.error("POST /api/edr-collectors/:id/poll failed", { error: err?.message });
         res.status(500).json({ message: "EDR poll failed" });
       }
     });
@@ -11148,6 +11219,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           lastError:       collector.lastError,
         });
       } catch (err: any) {
+        routeLog.error("GET /api/edr-collectors/:id/stats failed", { error: err?.message });
         res.status(500).json({ message: "Failed to get stats" });
       }
     });
