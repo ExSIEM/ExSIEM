@@ -420,7 +420,7 @@ install_nodejs() {
     if [[ "$installed" = false ]]; then
         print_warning "Package managers failed — trying direct binary download..."
         local node_url="https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz"
-        local node_sha256="21d9cf02aa3b96dc9f5a36b6af68c1ecddc9f0671a9c74e9f68f5e8a4c57dc15"
+        local node_sha256="22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f"
         local node_tar="/tmp/node22.tar.xz"
         if curl -fsSL --max-time 120 "$node_url" -o "$node_tar" 2>/dev/null; then
             # Verify checksum before extracting
