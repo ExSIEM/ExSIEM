@@ -2744,7 +2744,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio') {
         // Test S3/MinIO connection
@@ -2768,7 +2768,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed. Check your credentials and endpoint configuration.`, details: {} };
         }
       } else if (storageBackend === 'azure_blob') {
         // Test Azure Blob connection
@@ -2784,7 +2784,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             details: { account: azureStorageAccountName, container: bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: "Azure Blob connection failed. Check your storage account name, container, and access key.", details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
@@ -3213,7 +3213,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
       } else if (bucket.storageBackend === 's3' || bucket.storageBackend === 'minio') {
         try {
@@ -3233,7 +3233,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             details: { bucket: bucket.bucketName, region: bucket.bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed. Check your credentials and endpoint configuration.`, details: {} };
         }
       } else if (bucket.storageBackend === 'azure_blob') {
         try {
@@ -3247,7 +3247,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             details: { account: bucket.azureAccountName, container: bucket.bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: "Azure Blob connection failed. Check your storage account name, container, and access key.", details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${bucket.storageBackend}`, details: {} };
@@ -3314,7 +3314,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: "GCS connection failed. Check your service account credentials and bucket permissions.", details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio') {
         try {
@@ -3334,7 +3334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed. Check your credentials and endpoint configuration.`, details: {} };
         }
       } else if (storageBackend === 'azure_blob') {
         try {
@@ -3348,7 +3348,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             details: { account: azureAccountName, container: bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
+          testResult = { success: false, message: "Azure Blob connection failed. Check your storage account name, container, and access key.", details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
@@ -7504,9 +7504,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         userId: req.user?.claims?.sub
       }, req);
       
-      res.status(500).json({ 
-        message: "Failed to generate dashboard", 
-        error: error instanceof Error ? error.message : String(error),
+      res.status(500).json({
+        message: "Failed to generate dashboard",
+        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined,
         suggestion: "Try simplifying your prompt or check if the requested data sources are available."
       });
     }

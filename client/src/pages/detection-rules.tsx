@@ -699,7 +699,7 @@ export default function DetectionRules() {
                               </div>
                               <div>
                                 <p className="text-xs font-medium text-gray-500 mb-1">Last Triggered</p>
-                                <p>{rule.lastTriggered ? new Date(rule.lastTriggered).toLocaleString() : "Never"}</p>
+                                <p>{rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) ? new Date(rule.lastTriggered).toLocaleString() : "Never"}</p>
                               </div>
                               {rule.matchPattern && (
                                 <div className="col-span-2">
