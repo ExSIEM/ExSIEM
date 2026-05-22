@@ -132,7 +132,7 @@ export default function AiHarnessPage() {
             Hardware Profile
           </CardTitle>
           <CardDescription>
-            {hw ? `Detected at ${new Date(hw.detectedAt).toLocaleString()}` : "Loading…"}
+            {hw ? `Detected at ${hw.detectedAt && !isNaN(new Date(hw.detectedAt).getTime()) ? new Date(hw.detectedAt).toLocaleString() : "—"}` : "Loading…"}
           </CardDescription>
         </CardHeader>
         <CardContent>

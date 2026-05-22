@@ -2161,11 +2161,11 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getActiveSessions(userId: string): Promise<SessionAuditRecord[]> {
-    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt)).limit(500);
   }
 
   async getSessionAuditByTenant(tenantId: string): Promise<SessionAuditRecord[]> {
-    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt)).limit(1000);
   }
 
   async updateSessionLastSeen(sessionId: string): Promise<void> {
@@ -4891,11 +4891,11 @@ export class MemStorage implements IStorage {
   }
 
   async getActiveSessions(userId: string): Promise<SessionAuditRecord[]> {
-    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt)).limit(500);
   }
 
   async getSessionAuditByTenant(tenantId: string): Promise<SessionAuditRecord[]> {
-    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt)).limit(1000);
   }
 
   async updateSessionLastSeen(sessionId: string): Promise<void> {
