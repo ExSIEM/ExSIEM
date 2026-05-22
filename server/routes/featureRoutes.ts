@@ -948,7 +948,7 @@ router.get("/saved-searches", isAuthenticated, enforceTenantIsolation, async (re
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     res.json(await listSavedSearches(tenantId));
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to list saved searches" });
   }
 });
@@ -961,7 +961,7 @@ router.post("/saved-searches", isAuthenticated, enforceTenantIsolation, async (r
     const search = await createSavedSearch({ ...req.body, tenantId, createdBy: userId, isEnabled: req.body.isEnabled ?? true, alertOnResults: req.body.alertOnResults ?? false, alertSeverity: req.body.alertSeverity || "medium", alertMinResults: req.body.alertMinResults || 1 });
     res.status(201).json(search);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to create saved search" });
   }
 });
@@ -988,7 +988,7 @@ router.patch("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, asy
     if (!result) return res.status(404).json({ error: "Not found" });
     res.json(result);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to update saved search" });
   }
 });
@@ -1003,7 +1003,7 @@ router.delete("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, as
     await deleteSavedSearch(req.params.id);
     res.json({ success: true });
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to delete saved search" });
   }
 });
@@ -1028,7 +1028,7 @@ router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolatio
     }
     res.json(getRunHistory(req.params.id));
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to get run history" });
   }
 });
@@ -1063,7 +1063,7 @@ router.get("/ai/harness/hardware", isAuthenticated, async (req: Request, res: Re
       refreshed: refresh,
     });
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Hardware detection failed" });
   }
 });
@@ -1074,7 +1074,7 @@ router.get("/ai/harness/config", isAuthenticated, async (_req: Request, res: Res
     const policies = await db.select().from(aiTaskPolicies).orderBy(aiTaskPolicies.taskType).limit(200);
     res.json({ policies });
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Config load failed" });
   }
 });
@@ -1116,7 +1116,7 @@ router.get("/ai/harness/metrics", isAuthenticated, async (req: Request, res: Res
       recent,
     });
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Metrics load failed" });
   }
 });
@@ -1138,7 +1138,7 @@ router.get("/ai/harness/recommendations", isAuthenticated, enforceTenantIsolatio
       .limit(20);
     res.json(recs);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Recommendations load failed" });
   }
 });
@@ -1158,7 +1158,7 @@ router.patch("/ai/harness/recommendations/:id", isAuthenticated, async (req: Req
     if (!updated) return res.status(404).json({ error: "Not found" });
     res.json(updated);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Update failed" });
   }
 });
@@ -1190,7 +1190,7 @@ router.get("/ai/harness/feedback/stats", isAuthenticated, enforceTenantIsolation
       falseNegativeRate: total > 0 ? fn / total : 0,
     });
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Feedback stats load failed" });
   }
 });
@@ -1226,7 +1226,7 @@ router.get("/siem/ai-models", isAuthenticated, enforceTenantIsolation, async (re
     const models = await storage.getAiModels(tenantId);
     res.json(models);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to load models" });
   }
 });
@@ -1239,7 +1239,7 @@ router.get("/siem/ai-task-assignments", isAuthenticated, enforceTenantIsolation,
     const rows = await storage.getAiTaskAssignments(tenantId, taskType);
     res.json(rows);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to load assignments" });
   }
 });
@@ -1251,7 +1251,7 @@ router.post("/siem/ai-task-assignments", isAuthenticated, enforceTenantIsolation
     const row = await storage.createAiTaskAssignment({ ...req.body, tenantId });
     res.status(201).json(row);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to create assignment" });
   }
 });
@@ -1262,7 +1262,7 @@ router.patch("/siem/ai-task-assignments/:id", isAuthenticated, enforceTenantIsol
     const row = await storage.updateAiTaskAssignment(req.params.id, req.body);
     res.json(row);
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to update assignment" });
   }
 });
@@ -1273,7 +1273,7 @@ router.delete("/siem/ai-task-assignments/:id", isAuthenticated, enforceTenantIso
     await storage.deleteAiTaskAssignment(req.params.id);
     res.status(204).end();
   } catch (err: any) {
-    featureLog.error("Route error", { error: error?.message });
+    featureLog.error("Route error", { error: err?.message });
     res.status(500).json({ error: "Failed to delete assignment" });
   }
 });
