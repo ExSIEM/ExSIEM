@@ -1414,8 +1414,9 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
     
     // Get active SLA configurations
     const slaConfigs = await db.select().from(slaConfigurations)
-      .where(eq(slaConfigurations.tenantId, tenantId));
-    
+      .where(eq(slaConfigurations.tenantId, tenantId))
+      .limit(200);
+
     // Get open alerts (not resolved/closed)
     const openAlerts = await db.select().from(alerts)
       .where(and(
@@ -1539,7 +1540,8 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
     
     // Get SLA configs
     const slaConfigs = await db.select().from(slaConfigurations)
-      .where(eq(slaConfigurations.tenantId, tenantId));
+      .where(eq(slaConfigurations.tenantId, tenantId))
+      .limit(200);
     
     const metrics: any = {
       period: { days, startDate: startDate.toISOString() },

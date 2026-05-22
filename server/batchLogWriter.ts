@@ -305,6 +305,7 @@ class BatchLogWriter {
                 .where(and(
                   eq(logIngestionSources.tenantId, tenantId),
                   inArray(logIngestionSources.sourceType as any, sourceTypes),
+                  sql`${logIngestionSources.status} != 'paused'`,
                 )),
             ];
           })
