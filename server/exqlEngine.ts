@@ -833,8 +833,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (/\bmed(?:ium)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "medium" });
   if (/\blow:\b/i.test(baseSegment))    filters.push({ field: "level", operator: "=", value: "low" });
   if (/\bcrit(?:ical)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "critical" });
-  if (/\bwarn(?:ing)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "warning" });
-  if (/\binfo(?:rmational)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "informational" });
+  if (/\bwarn(?:ing)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "warn" });
+  if (/\binfo(?:rmational)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "info" });
   if (/\b(?:err(?:or)?|errors?):\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "error" });
 
   // allowed: — action allow/permit/pass
