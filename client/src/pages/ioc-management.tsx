@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -477,6 +478,7 @@ export default function IOCManagement() {
   };
 
   return (
+    <RoleGuard minimum="analyst" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       {/* Header */}
       <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
@@ -1787,5 +1789,6 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
         </div>
       </div>
     </div>
+    </RoleGuard>
   );
 }

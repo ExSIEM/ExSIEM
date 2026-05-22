@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRoute, useLocation } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -454,8 +455,16 @@ export default function CustomDashboardsPage() {
   const [matchDetail, paramsDetail] = useRoute("/custom-dashboards/:id");
 
   if (matchDetail && paramsDetail?.id) {
-    return <DashboardDetailView dashboardId={paramsDetail.id} />;
+    return (
+      <RoleGuard minimum="analyst" fallback="page">
+        <DashboardDetailView dashboardId={paramsDetail.id} />
+      </RoleGuard>
+    );
   }
 
-  return <DashboardListView />;
+  return (
+    <RoleGuard minimum="analyst" fallback="page">
+      <DashboardListView />
+    </RoleGuard>
+  );
 }

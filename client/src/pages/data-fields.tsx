@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -331,6 +332,7 @@ export default function DataFields() {
   };
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-slate-950">
       <SIEMNavigation title="Data Fields" />
       
@@ -813,5 +815,6 @@ export default function DataFields() {
         </DialogContent>
       </Dialog>
     </div>
+    </RoleGuard>
   );
 }

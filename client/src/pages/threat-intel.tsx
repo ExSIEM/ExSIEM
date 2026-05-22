@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -98,6 +99,7 @@ export default function ThreatIntelHub() {
   };
 
   return (
+    <RoleGuard minimum="analyst" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="Threat Intelligence Hub" />
 
@@ -285,5 +287,6 @@ export default function ThreatIntelHub() {
         </Dialog>
       </div>
     </div>
+    </RoleGuard>
   );
 }

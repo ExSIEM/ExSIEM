@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -630,6 +631,7 @@ function HecTab() {
 
 export default function DataExportPage() {
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="p-6 space-y-6 min-h-screen bg-[#060e1a]">
       <div className="flex items-center gap-3">
         <Share2 className="h-7 w-7 text-cyan-400" />
@@ -666,5 +668,6 @@ export default function DataExportPage() {
         </TabsContent>
       </Tabs>
     </div>
+    </RoleGuard>
   );
 }
