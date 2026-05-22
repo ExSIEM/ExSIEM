@@ -6053,6 +6053,7 @@ export const EXQL_SYNTAX_HELP = {
     { category: "Session Analysis", query: "web last 6h | transaction by sourceIp maxspan=5m maxevents=50 | where _tx_count > 20 | table sourceIp,_tx_count,_tx_duration_s", description: "Potential scrapers — IPs with >20 web hits in 5 min" },
     { category: "Session Analysis", query: "vpn last 24h | transaction by user maxspan=1h | where _tx_duration_s > 3600 | sort _tx_duration_ms desc | head 10", description: "Long VPN sessions over 1 hour" },
     { category: "Session Analysis", query: "endpoint last 12h | transaction by hostname maxspan=10m | sort _tx_count desc | head 10", description: "Most active hosts by event burst in 10-min windows" },
+    { category: "Session Analysis", query: "auth last 24h | transaction by user startswith=\"login\" endswith=\"logout\" maxspan=8h | table user,_tx_count,_tx_duration_s", description: "Login-to-logout user sessions demarcated by auth events" },
     { category: "Sequence Detection", query: "auth last 24h | sequence [action=fail] [action=fail] [action=success]", description: "Brute-force pattern: two failures followed by success" },
     { category: "Sequence Detection", query: "firewall last 6h | sequence [action=block] [action=allow]", description: "Blocked then allowed — possible firewall bypass" },
     { category: "Sequence Detection", query: "endpoint last 24h | sequence [category=process] [category=network] [category=file]", description: "Process-network-file activity chain (lateral movement indicator)" },
