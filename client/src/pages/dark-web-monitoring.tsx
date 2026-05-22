@@ -378,7 +378,7 @@ export default function DarkWebMonitoringPage() {
                             </div>
                             <p className="text-sm text-muted-foreground mb-2">
                               Found in: <strong>{breach.breachSource}</strong>
-                              {breach.breachDate && ` • Breach date: ${new Date(breach.breachDate).toLocaleDateString()}`}
+                              {breach.breachDate && !isNaN(new Date(breach.breachDate).getTime()) && ` • Breach date: ${new Date(breach.breachDate).toLocaleDateString()}`}
                             </p>
                             <div className="flex flex-wrap gap-2">
                               {breach.dataTypesExposed?.map((type, idx) => (

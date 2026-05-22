@@ -1303,8 +1303,9 @@ export class DatabaseStorage implements IStorage {
     })
     .from(logOffenseMapping)
     .leftJoin(securityLogs, eq(logOffenseMapping.logId, securityLogs.id))
-    .where(eq(logOffenseMapping.offenseId, offenseId));
-    
+    .where(eq(logOffenseMapping.offenseId, offenseId))
+    .limit(500);
+
     return mappings.map((m: any) => m.log).filter(Boolean) as SecurityLog[];
   }
 
@@ -1336,7 +1337,7 @@ export class DatabaseStorage implements IStorage {
       ));
     }
     
-    return await query.orderBy(desc(offenseNotes.createdAt));
+    return await query.orderBy(desc(offenseNotes.createdAt)).limit(500);
   }
 
   async getOffenseNote(id: string): Promise<OffenseNote | undefined> {
@@ -1395,7 +1396,8 @@ export class DatabaseStorage implements IStorage {
   async getAttachmentsByOffense(offenseId: string): Promise<NoteAttachment[]> {
     return await db.select().from(noteAttachments)
       .where(eq(noteAttachments.offenseId, offenseId))
-      .orderBy(desc(noteAttachments.createdAt));
+      .orderBy(desc(noteAttachments.createdAt))
+      .limit(200);
   }
 
   // Offense Artifact operations
@@ -1412,7 +1414,8 @@ export class DatabaseStorage implements IStorage {
   async getOffenseArtifacts(offenseId: string): Promise<OffenseArtifact[]> {
     return await db.select().from(offenseArtifacts)
       .where(eq(offenseArtifacts.offenseId, offenseId))
-      .orderBy(desc(offenseArtifacts.createdAt));
+      .orderBy(desc(offenseArtifacts.createdAt))
+      .limit(200);
   }
 
   async getAllArtifacts(tenantId?: string): Promise<OffenseArtifact[]> {
@@ -1592,7 +1595,8 @@ export class DatabaseStorage implements IStorage {
   async getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]> {
     return await db.select().from(networkAssets)
       .where(eq(networkAssets.segmentId, segmentId))
-      .orderBy(desc(networkAssets.createdAt));
+      .orderBy(desc(networkAssets.createdAt))
+      .limit(500);
   }
 
   // MISP configuration operations
@@ -1865,7 +1869,7 @@ export class DatabaseStorage implements IStorage {
 
   // Agent Management - Real database implementations
   async getAgents(tenantId: string): Promise<Agent[]> {
-    return await db.select().from(agents).where(eq(agents.tenantId, tenantId));
+    return await db.select().from(agents).where(eq(agents.tenantId, tenantId)).limit(1000);
   }
 
   async createAgent(agent: InsertAgent): Promise<Agent> {
@@ -2197,7 +2201,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getApiKeys(tenantId: string): Promise<ApiKey[]> {
-    return await db.select().from(apiKeys).where(eq(apiKeys.tenantId, tenantId)).orderBy(desc(apiKeys.createdAt));
+    return await db.select().from(apiKeys).where(eq(apiKeys.tenantId, tenantId)).orderBy(desc(apiKeys.createdAt)).limit(200);
   }
 
   async getApiKeyByHash(keyHash: string): Promise<ApiKey | undefined> {
@@ -2270,7 +2274,8 @@ export class DatabaseStorage implements IStorage {
     if (!tenantId) throw new Error("tenantId required for getComplianceReports");
     return await db.select().from(complianceReports)
       .where(eq(complianceReports.tenantId, tenantId))
-      .orderBy(desc(complianceReports.createdAt));
+      .orderBy(desc(complianceReports.createdAt))
+      .limit(500);
   }
 
   async createComplianceReport(report: InsertComplianceReport): Promise<ComplianceReport> {
@@ -2394,9 +2399,10 @@ export class DatabaseStorage implements IStorage {
         .select()
         .from(integrationWebhooks)
         .where(eq(integrationWebhooks.tenantId, tenantId))
-        .orderBy(desc(integrationWebhooks.createdAt));
+        .orderBy(desc(integrationWebhooks.createdAt))
+        .limit(200);
     }
-    return await db.select().from(integrationWebhooks).orderBy(desc(integrationWebhooks.createdAt));
+    return await db.select().from(integrationWebhooks).orderBy(desc(integrationWebhooks.createdAt)).limit(200);
   }
 
 
@@ -2543,7 +2549,8 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(logEncryptionKeys)
       .where(eq(logEncryptionKeys.tenantId, tenantId))
-      .orderBy(desc(logEncryptionKeys.createdAt));
+      .orderBy(desc(logEncryptionKeys.createdAt))
+      .limit(200);
   }
 
 
@@ -4167,9 +4174,10 @@ export class MemStorage implements IStorage {
         .select()
         .from(integrationWebhooks)
         .where(eq(integrationWebhooks.tenantId, tenantId))
-        .orderBy(desc(integrationWebhooks.createdAt));
+        .orderBy(desc(integrationWebhooks.createdAt))
+        .limit(200);
     }
-    return await db.select().from(integrationWebhooks).orderBy(desc(integrationWebhooks.createdAt));
+    return await db.select().from(integrationWebhooks).orderBy(desc(integrationWebhooks.createdAt)).limit(200);
   }
 
   async getIntegrationWebhook(id: string): Promise<IntegrationWebhook | undefined> {
@@ -4299,7 +4307,8 @@ export class MemStorage implements IStorage {
       .select()
       .from(logEncryptionKeys)
       .where(eq(logEncryptionKeys.tenantId, tenantId))
-      .orderBy(desc(logEncryptionKeys.createdAt));
+      .orderBy(desc(logEncryptionKeys.createdAt))
+      .limit(200);
   }
 
   async getLogEncryptionKeyById(keyId: string): Promise<LogEncryptionKey | undefined> {

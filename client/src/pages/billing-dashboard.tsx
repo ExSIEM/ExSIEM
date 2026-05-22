@@ -265,7 +265,7 @@ export default function BillingDashboard() {
                     <div>
                       <p className="text-sm text-gray-500 dark:text-gray-400">Next Billing</p>
                       <p className="text-3xl font-bold text-gray-900 dark:text-white">
-                        {billingInfo?.nextBillingDate 
+                        {billingInfo?.nextBillingDate && !isNaN(new Date(billingInfo.nextBillingDate).getTime())
                           ? new Date(billingInfo.nextBillingDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
                           : "--"}
                       </p>

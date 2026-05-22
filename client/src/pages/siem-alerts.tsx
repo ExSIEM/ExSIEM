@@ -504,13 +504,13 @@ export default function SIEMAlerts() {
                             {alert.acknowledgedAt && (
                               <div>
                                 <span className="text-gray-500">Acknowledged:</span>
-                                <span className="ml-2">{new Date(alert.acknowledgedAt).toLocaleString()}</span>
+                                <span className="ml-2">{!isNaN(new Date(alert.acknowledgedAt).getTime()) ? new Date(alert.acknowledgedAt).toLocaleString() : "—"}</span>
                               </div>
                             )}
                             {alert.escalatedAt && (
                               <div>
                                 <span className="text-gray-500">Escalated:</span>
-                                <span className="ml-2">{new Date(alert.escalatedAt).toLocaleString()}</span>
+                                <span className="ml-2">{!isNaN(new Date(alert.escalatedAt).getTime()) ? new Date(alert.escalatedAt).toLocaleString() : "—"}</span>
                               </div>
                             )}
                           </div>
@@ -587,7 +587,7 @@ export default function SIEMAlerts() {
                 <div><span className="text-gray-500">Duplicates:</span> {selectedAlert.duplicateCount}</div>
                 <div><span className="text-gray-500">Created:</span> {selectedAlert.createdAt && !isNaN(new Date(selectedAlert.createdAt).getTime()) ? new Date(selectedAlert.createdAt).toLocaleString() : "—"}</div>
                 {selectedAlert.acknowledgedAt && (
-                  <div><span className="text-gray-500">Acknowledged:</span> {new Date(selectedAlert.acknowledgedAt).toLocaleString()}</div>
+                  <div><span className="text-gray-500">Acknowledged:</span> {!isNaN(new Date(selectedAlert.acknowledgedAt).getTime()) ? new Date(selectedAlert.acknowledgedAt).toLocaleString() : "—"}</div>
                 )}
               </div>
             </div>

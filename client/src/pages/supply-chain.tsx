@@ -324,7 +324,7 @@ export default function SupplyChainPage() {
   }));
 
   const lastScan = stats?.lastScan;
-  const lastScanTime = lastScan
+  const lastScanTime = lastScan && lastScan.scanned_at && !isNaN(new Date(lastScan.scanned_at).getTime())
     ? new Date(lastScan.scanned_at).toLocaleString()
     : "Never";
 

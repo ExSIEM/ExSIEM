@@ -665,7 +665,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
             <p className="text-xs text-gray-400 font-medium uppercase tracking-wider">Total Storage</p>
           </div>
           <p className="text-2xl font-bold text-white tabular-nums">
-            {overview.totalLogsGb.toFixed(1)}
+            {(overview.totalLogsGb ?? 0).toFixed(1)}
           </p>
           <p className="text-xs text-gray-500 mt-1">GB logs stored</p>
         </CardContent>

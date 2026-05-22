@@ -1426,11 +1426,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
-      
+
       const tenantId = (req as any).tenantId;
+      const userCache = CacheService.getInstance();
+      const userCacheKey = `users:${tenantId}`;
+      const cachedUsers = userCache.get<any[]>('query', userCacheKey);
+      if (cachedUsers) return res.json(cachedUsers);
+
       const users = await storage.getAllUsers(tenantId);
       // Strip sensitive fields before returning user list
       const safeUsers = users.map(({ passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...u }: any) => u);
+      userCache.set('query', userCacheKey, safeUsers, 5 * 60 * 1000);
       res.json(safeUsers);
     } catch (error: any) {
       routeLog.error("Error fetching users:", { error: error?.message });
@@ -1462,6 +1468,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const user = await storage.createUser(userData);
       auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
+      CacheService.getInstance().delete('query', `users:${(req as any).tenantId ?? user.tenantId}`);
       // Strip sensitive fields from created user response
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
       res.status(201).json(safeUser);
@@ -1505,6 +1512,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const user = await storage.updateUser(id, updateData);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
+      CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
       // Strip sensitive fields from updated user response
       const { passwordHash: _ph2, mfaSecret: _ms2, backupCodes: _bc2, ...safeUpdatedUser } = user as any;
       res.json(safeUpdatedUser);
@@ -1585,6 +1593,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       await storage.deleteUser(id);
       auditLog(SecurityEvents.USER_DELETED, { userId: id, lockdownContext: isLockdownMode }, req);
+      CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
       res.status(204).send();
     } catch (error: any) {
       routeLog.error("Error deleting user:", { error: error?.message });
@@ -4018,13 +4027,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Notification Channels API
   app.get('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const channels = await storage.getNotificationChannels((req as any).tenantId ?? undefined);
+      const tenantId = (req as any).tenantId;
+      const notifCache = CacheService.getInstance();
+      const notifCacheKey = `notif-channels:${tenantId}`;
+      const cachedChannels = notifCache.get<any[]>('query', notifCacheKey);
+      if (cachedChannels) return res.json(cachedChannels);
+
+      const channels = await storage.getNotificationChannels(tenantId ?? undefined);
       // Map field names to what the frontend expects
       const enriched = channels.map((ch: any) => ({
         ...ch,
         configuration: ch.config || ch.configuration || {},
         testStatus: ch.testStatus || null,
       }));
+      notifCache.set('query', notifCacheKey, enriched, 5 * 60 * 1000);
       res.json(enriched);
     } catch (error: any) {
       routeLog.error("Error fetching notification channels:", { error: error?.message });
@@ -4045,6 +4061,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdBy: userId,
       });
       const channel = await storage.createNotificationChannel(channelData);
+      CacheService.getInstance().delete('query', `notif-channels:${(req as any).tenantId ?? user?.tenantId}`);
       res.json(channel);
     } catch (error: any) {
       routeLog.error("Error creating notification channel:", { error: error?.message });
@@ -4064,6 +4081,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const patchBody = { ...patchRest, ...(configuration !== undefined && { config: configuration }) };
       const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(patchBody);
       const channel = await storage.updateNotificationChannel(id, updateData);
+      CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       res.json(channel);
     } catch (error: any) {
       routeLog.error("Error updating notification channel:", { error: error?.message });
@@ -4079,6 +4097,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existing) return res.status(404).json({ message: "Notification channel not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       await storage.deleteNotificationChannel(id);
+      CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       res.json({ message: "Notification channel deleted successfully" });
     } catch (error: any) {
       routeLog.error("Error deleting notification channel:", { error: error?.message });
