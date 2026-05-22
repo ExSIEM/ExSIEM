@@ -33,6 +33,9 @@ const log = createChildLogger("alert-stitching");
 const STITCH_WINDOW_MS = 30 * 60 * 1000;  // 30-minute stitching window
 const STITCH_CYCLE_MS = 60 * 1000;         // Run stitching every 60 seconds
 const MAX_ALERTS_PER_OFFENSE = 500;        // Cap to prevent mega-offenses
+const MAX_CONCURRENT_CAUSALITY = 3;        // Max parallel analyzeOffense calls
+
+let causalityInFlight = 0;
 
 // MITRE tactic kill chain order for causality chain detection
 const TACTIC_ORDER: Record<string, number> = {
@@ -349,10 +352,13 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
 
         // Auto-trigger causality analysis for high/critical offenses
         // This chains related events together into the offense automatically
-        if (severity === "critical" || severity === "high") {
+        if ((severity === "critical" || severity === "high") && causalityInFlight < MAX_CONCURRENT_CAUSALITY) {
           try {
             const { analyzeOffense } = await import("./causalityEngine");
-            analyzeOffense(offense.id, alert.tenantId || "").catch((e: any) => log.warn("Causality analysis failed for offense", { offenseId: offense.id, error: e?.message }));
+            causalityInFlight++;
+            analyzeOffense(offense.id, alert.tenantId || "")
+              .catch((e: any) => log.warn("Causality analysis failed for offense", { offenseId: offense.id, error: e?.message }))
+              .finally(() => { causalityInFlight--; });
           } catch (e) { log.warn("Failed to load causalityEngine", { error: (e as any)?.message }); }
         }
       }
@@ -410,12 +416,26 @@ async function updateSmartScores(): Promise<number> {
       ))
       .limit(50);
 
+    if (recentOffenses.length === 0) return 0;
+
+    // Batch-load all alerts for all offenses in a single query (avoids N+1)
+    const offenseIds = recentOffenses.map((o: { id: string }) => o.id);
+    const allRelatedAlerts = await db.select().from(alerts)
+      .where(inArray(alerts.offenseId, offenseIds))
+      .orderBy(asc(alerts.createdAt))
+      .limit(MAX_ALERTS_PER_OFFENSE * recentOffenses.length);
+
+    // Group alerts by offenseId in memory
+    const alertsByOffense = new Map<string, typeof allRelatedAlerts>();
+    for (const alert of allRelatedAlerts) {
+      if (!alert.offenseId) continue;
+      const list = alertsByOffense.get(alert.offenseId) ?? [];
+      list.push(alert);
+      alertsByOffense.set(alert.offenseId, list);
+    }
+
     for (const offense of recentOffenses) {
-      // Get related alerts for this offense (sorted by createdAt for accurate time-compression calculation)
-      const relatedAlerts = await db.select().from(alerts)
-        .where(eq(alerts.offenseId, offense.id))
-        .orderBy(asc(alerts.createdAt))
-        .limit(MAX_ALERTS_PER_OFFENSE);
+      const relatedAlerts = (alertsByOffense.get(offense.id) ?? []).slice(0, MAX_ALERTS_PER_OFFENSE);
 
       // Gather scoring factors
       const severityWeights: Record<string, number> = {
@@ -524,6 +544,44 @@ async function updateSmartScores(): Promise<number> {
 
 let stitchTimer: NodeJS.Timeout | null = null;
 
+// Seed stitchIndex from DB on startup so existing offenses aren't duplicated after restart.
+async function seedStitchIndex(): Promise<void> {
+  try {
+    const since = new Date(Date.now() - STITCH_WINDOW_MS * 2);
+    // Load alerts that were recently linked to offenses
+    const linkedAlerts = await db.select({
+      id: alerts.id,
+      offenseId: alerts.offenseId,
+      tenantId: alerts.tenantId,
+      description: alerts.description,
+      mitreTechniqueIds: alerts.mitreTechniqueIds,
+      correlationRuleId: alerts.correlationRuleId,
+      category: alerts.category,
+      title: alerts.title,
+      createdAt: alerts.createdAt,
+    }).from(alerts)
+      .where(and(
+        sql`${alerts.offenseId} IS NOT NULL`,
+        gte(alerts.createdAt, since),
+      ))
+      .limit(2000);
+
+    const now = Date.now();
+    for (const alert of linkedAlerts) {
+      if (!alert.offenseId || !alert.tenantId) continue;
+      const keys = getStitchingKeys(alert);
+      for (const key of keys) {
+        if (!stitchIndex.has(key)) {
+          stitchIndex.set(key, { offenseId: alert.offenseId, lastSeen: now });
+        }
+      }
+    }
+    log.info("Stitch index seeded from DB", { entries: stitchIndex.size });
+  } catch (e: any) {
+    log.warn("Failed to seed stitch index", { error: e?.message });
+  }
+}
+
 export function startAlertStitching(): void {
   function cycle() {
     stitchAlerts().then(result => {
@@ -533,8 +591,13 @@ export function startAlertStitching(): void {
     }).catch(e => log.error("Alert stitching cycle error", { error: (e as any)?.message }));
   }
 
-  // First run after 15 seconds
-  setTimeout(cycle, 15_000).unref();
+  // Seed in-memory index from DB before first cycle to prevent post-restart duplicates
+  seedStitchIndex().then(() => {
+    setTimeout(cycle, 15_000).unref();
+  }).catch(() => {
+    setTimeout(cycle, 15_000).unref();
+  });
+
   stitchTimer = setInterval(cycle, STITCH_CYCLE_MS);
   stitchTimer.unref();
 
