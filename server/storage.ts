@@ -806,9 +806,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(uploadedFiles)
         .where(eq(uploadedFiles.tenantId, tenantId))
-        .orderBy(desc(uploadedFiles.uploadedAt));
+        .orderBy(desc(uploadedFiles.uploadedAt))
+        .limit(500);
     }
-    return await db.select().from(uploadedFiles).orderBy(desc(uploadedFiles.uploadedAt));
+    return await db.select().from(uploadedFiles).orderBy(desc(uploadedFiles.uploadedAt)).limit(500);
   }
 
   async updateFileStatus(id: string, status: string): Promise<UploadedFile | undefined> {
@@ -853,7 +854,8 @@ export class DatabaseStorage implements IStorage {
         eq(aiInsights.tenantId, tenantId),
         eq(aiInsights.emailSent, false)
       ))
-      .orderBy(desc(aiInsights.createdAt));
+      .orderBy(desc(aiInsights.createdAt))
+      .limit(1000);
   }
 
   // Reports operations (tenant-aware)
@@ -866,7 +868,8 @@ export class DatabaseStorage implements IStorage {
     if (!tenantId) throw new Error("tenantId required for getReports");
     return await db.select().from(reports)
       .where(eq(reports.tenantId, tenantId))
-      .orderBy(desc(reports.generatedAt));
+      .orderBy(desc(reports.generatedAt))
+      .limit(200);
   }
 
   async getRecentReports(limit: number = 10, tenantId?: string): Promise<Report[]> {
@@ -991,7 +994,8 @@ export class DatabaseStorage implements IStorage {
     if (!tenantId) throw new Error("tenantId required for getNotificationChannels");
     return await db.select().from(notificationChannels)
       .where(eq(notificationChannels.tenantId, tenantId))
-      .orderBy(desc(notificationChannels.createdAt));
+      .orderBy(desc(notificationChannels.createdAt))
+      .limit(200);
   }
 
   async getNotificationChannel(id: string): Promise<NotificationChannel | undefined> {
@@ -1025,7 +1029,8 @@ export class DatabaseStorage implements IStorage {
     if (!tenantId) throw new Error("tenantId required for getAlertRules");
     return await db.select().from(alertRules)
       .where(eq(alertRules.tenantId, tenantId))
-      .orderBy(desc(alertRules.createdAt));
+      .orderBy(desc(alertRules.createdAt))
+      .limit(500);
   }
 
   async getAlertRule(id: string): Promise<AlertRule | undefined> {
@@ -1054,9 +1059,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(roles)
         .where(eq(roles.tenantId, tenantId))
-        .orderBy(desc(roles.createdAt));
+        .orderBy(desc(roles.createdAt))
+        .limit(200);
     }
-    return await db.select().from(roles).orderBy(desc(roles.createdAt));
+    return await db.select().from(roles).orderBy(desc(roles.createdAt)).limit(200);
   }
 
   async getRole(id: string): Promise<Role | undefined> {
@@ -1372,7 +1378,8 @@ export class DatabaseStorage implements IStorage {
   async getNoteAttachments(noteId: string): Promise<NoteAttachment[]> {
     return await db.select().from(noteAttachments)
       .where(eq(noteAttachments.noteId, noteId))
-      .orderBy(desc(noteAttachments.createdAt));
+      .orderBy(desc(noteAttachments.createdAt))
+      .limit(200);
   }
 
   async getNoteAttachment(id: string): Promise<NoteAttachment | undefined> {
@@ -1411,7 +1418,8 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(offenseArtifacts)
         .where(eq(offenseArtifacts.tenantId, tenantId))
-        .orderBy(desc(offenseArtifacts.createdAt));
+        .orderBy(desc(offenseArtifacts.createdAt))
+        .limit(2000);
     }
     return await db.select().from(offenseArtifacts).orderBy(desc(offenseArtifacts.createdAt)).limit(2000);
   }
@@ -1518,9 +1526,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(networkSegments)
         .where(eq(networkSegments.tenantId, tenantId))
-        .orderBy(desc(networkSegments.createdAt));
+        .orderBy(desc(networkSegments.createdAt))
+        .limit(500);
     }
-    return await db.select().from(networkSegments).orderBy(desc(networkSegments.createdAt));
+    return await db.select().from(networkSegments).orderBy(desc(networkSegments.createdAt)).limit(500);
   }
 
   async createNetworkSegment(segment: InsertNetworkSegment): Promise<NetworkSegment> {
@@ -1550,9 +1559,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(networkAssets)
         .where(eq(networkAssets.tenantId, tenantId))
-        .orderBy(desc(networkAssets.createdAt));
+        .orderBy(desc(networkAssets.createdAt))
+        .limit(1000);
     }
-    return await db.select().from(networkAssets).orderBy(desc(networkAssets.createdAt));
+    return await db.select().from(networkAssets).orderBy(desc(networkAssets.createdAt)).limit(1000);
   }
 
   async createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset> {
@@ -1593,9 +1603,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(mispConfigurations)
         .where(eq(mispConfigurations.tenantId, tenantId))
-        .orderBy(desc(mispConfigurations.createdAt));
+        .orderBy(desc(mispConfigurations.createdAt))
+        .limit(100);
     }
-    return await db.select().from(mispConfigurations).orderBy(desc(mispConfigurations.createdAt));
+    return await db.select().from(mispConfigurations).orderBy(desc(mispConfigurations.createdAt)).limit(100);
   }
 
   async getMispConfiguration(id: string): Promise<MispConfiguration | undefined> {
@@ -1718,7 +1729,7 @@ export class DatabaseStorage implements IStorage {
       query = db.select().from(customDashboards).where(eq(customDashboards.createdBy, userId));
     }
     
-    return await query.orderBy(desc(customDashboards.updatedAt));
+    return await (query as any).orderBy(desc(customDashboards.updatedAt)).limit(200);
   }
 
   async getCustomDashboard(id: string): Promise<CustomDashboard | undefined> {
@@ -1747,7 +1758,8 @@ export class DatabaseStorage implements IStorage {
   async getDashboardWidgets(dashboardId: string): Promise<DashboardWidget[]> {
     return await db.select().from(dashboardWidgets)
       .where(eq(dashboardWidgets.dashboardId, dashboardId))
-      .orderBy(dashboardWidgets.position);
+      .orderBy(dashboardWidgets.position)
+      .limit(100);
   }
 
   async getDashboardWidget(id: string): Promise<DashboardWidget | undefined> {
@@ -1780,7 +1792,8 @@ export class DatabaseStorage implements IStorage {
   async getDashboardShares(dashboardId: string): Promise<DashboardSharedAccess[]> {
     return await db.select().from(dashboardSharedAccess)
       .where(eq(dashboardSharedAccess.dashboardId, dashboardId))
-      .orderBy(desc(dashboardSharedAccess.grantedAt));
+      .orderBy(desc(dashboardSharedAccess.grantedAt))
+      .limit(100);
   }
 
   async getUserDashboardAccess(userId: string, tenantId?: string): Promise<DashboardSharedAccess[]> {
@@ -1799,7 +1812,7 @@ export class DatabaseStorage implements IStorage {
         );
     }
     
-    return await query.orderBy(desc(dashboardSharedAccess.grantedAt));
+    return await (query as any).orderBy(desc(dashboardSharedAccess.grantedAt)).limit(200);
   }
 
   async revokeDashboardShare(id: string): Promise<void> {

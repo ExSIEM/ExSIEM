@@ -684,7 +684,7 @@ export default function IOCManagement() {
                             </div>
                             <div className="text-xs text-gray-500">
                               <Clock className="h-3 w-3 inline mr-1" />
-                              Last seen: {ioc.lastSeen.toLocaleDateString()}
+                              Last seen: {ioc.lastSeen ? ioc.lastSeen.toLocaleDateString() : "—"}
                             </div>
                           </div>
                         </div>
@@ -799,7 +799,7 @@ export default function IOCManagement() {
                             </p>
                           </div>
                         )}
-                        {config.lastSync && (
+                        {config.lastSync && !isNaN(new Date(config.lastSync).getTime()) && (
                           <div className="text-sm">
                             <span className="text-gray-500">Last Sync:</span>
                             <span className="ml-2" data-testid={`text-last-sync-${config.id}`}>
