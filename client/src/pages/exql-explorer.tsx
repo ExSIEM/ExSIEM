@@ -146,6 +146,8 @@ export default function ExQLExplorer() {
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
+  const [offset, setOffset] = useState(0);
+  const PAGE_SIZE = 200;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { toast } = useToast();
 
@@ -156,8 +158,9 @@ export default function ExQLExplorer() {
     : [];
 
   const executeMutation = useMutation({
-    mutationFn: async (q: string) => apiJson<ExQLResult>("/api/exql/execute", "POST", { query: q }),
-    onSuccess: (data, q) => {
+    mutationFn: async ({ q, off }: { q: string; off: number }) =>
+      apiJson<ExQLResult>("/api/exql/execute", "POST", { query: q, offset: off }),
+    onSuccess: (data, { q }) => {
       setResult(data);
       setExpandedRow(null);
       if (data.success && !history.includes(q)) {
@@ -172,7 +175,24 @@ export default function ExQLExplorer() {
   const handleExecute = () => {
     const q = query.trim();
     if (!q) return;
-    executeMutation.mutate(q);
+    setOffset(0);
+    executeMutation.mutate({ q, off: 0 });
+  };
+
+  const handleLoadMore = () => {
+    const q = query.trim();
+    if (!q || !result) return;
+    const newOffset = offset + PAGE_SIZE;
+    setOffset(newOffset);
+    executeMutation.mutate({ q, off: newOffset });
+  };
+
+  const handlePrevPage = () => {
+    const q = query.trim();
+    if (!q || offset === 0) return;
+    const newOffset = Math.max(0, offset - PAGE_SIZE);
+    setOffset(newOffset);
+    executeMutation.mutate({ q, off: newOffset });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -184,6 +204,7 @@ export default function ExQLExplorer() {
 
   const loadQuery = (q: string) => {
     setQuery(q);
+    setOffset(0);
     setTimeout(() => textareaRef.current?.focus(), 50);
   };
 
@@ -556,9 +577,24 @@ export default function ExQLExplorer() {
                     No results matched your query.
                   </div>
                 )}
-                {result.rows.length >= 200 && (
-                  <div className="text-center text-xs text-slate-500 py-3 border-t border-slate-700/30">
-                    Showing 200 of {result.totalCount.toLocaleString()} results — refine your query or use <code className="text-cyan-400 font-mono">head N</code> to limit output
+                {result.totalCount > PAGE_SIZE && (
+                  <div className="flex items-center justify-between text-xs text-slate-500 py-3 px-4 border-t border-slate-700/30">
+                    <span>
+                      Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.totalCount.toLocaleString()} results
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={handlePrevPage}
+                        disabled={offset === 0 || executeMutation.isPending}
+                        className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                      >← Prev</button>
+                      <span className="text-slate-600">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
+                      <button
+                        onClick={handleLoadMore}
+                        disabled={offset + result.rows.length >= result.totalCount || executeMutation.isPending}
+                        className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                      >Next →</button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -582,7 +618,7 @@ export default function ExQLExplorer() {
               {history.map((h, i) => (
                 <div key={`${i}-${h.slice(0, 30)}`} className="flex items-center gap-2 group">
                   <button
-                    onClick={() => { loadQuery(h); executeMutation.mutate(h); }}
+                    onClick={() => { setOffset(0); setQuery(h); executeMutation.mutate({ q: h, off: 0 }); }}
                     className="flex-1 text-left py-1 px-2 rounded text-xs font-mono hover:bg-slate-700/30
                                flex items-center gap-2 text-slate-400 hover:text-cyan-300 transition-colors"
                   >
