@@ -21,6 +21,32 @@ import { encryptField, decryptField, isEncrypted } from "./security";
 
 const log = createChildLogger("edr-collectors");
 
+/** Thrown when an API returns HTTP 429 — carries the retry delay from Retry-After header */
+class RateLimitError extends Error {
+  constructor(public retryAfterMs: number, source: string) {
+    super(`${source} rate limited — retry after ${Math.round(retryAfterMs / 1000)}s`);
+    this.name = "RateLimitError";
+  }
+}
+
+/** Parse Retry-After header (seconds or HTTP-date) into milliseconds, with a default */
+function parseRetryAfterMs(header: string | null, defaultMs = 60_000): number {
+  if (!header) return defaultMs;
+  const secs = parseInt(header, 10);
+  if (!isNaN(secs)) return Math.min(Math.max(secs, 1), 3600) * 1000;
+  const date = new Date(header).getTime();
+  if (!isNaN(date)) return Math.min(Math.max(date - Date.now(), 1000), 3_600_000);
+  return defaultMs;
+}
+
+/** Throw RateLimitError for 429 responses, generic error otherwise */
+function checkApiResponse(res: Response, context: string): void {
+  if (res.status === 429) {
+    throw new RateLimitError(parseRetryAfterMs(res.headers.get("Retry-After")), context);
+  }
+  if (!res.ok) throw new Error(`${context} failed: ${res.status}`);
+}
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export type EdrPlatform =
@@ -378,7 +404,7 @@ async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry
     body:    tokenForm.toString(),
     signal:  AbortSignal.timeout(10000),
   });
-  if (!tokenRes.ok) throw new Error(`CrowdStrike auth failed: ${tokenRes.status}`);
+  checkApiResponse(tokenRes, 'CrowdStrike auth');
   const tokenData = await tokenRes.json() as { access_token: string };
   const accessToken = tokenData.access_token;
 
@@ -391,7 +417,7 @@ async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry
     headers: { Authorization: `Bearer ${accessToken}` },
     signal:  AbortSignal.timeout(10000),
   });
-  if (!queryRes.ok) throw new Error(`CrowdStrike query failed: ${queryRes.status}`);
+  checkApiResponse(queryRes, 'CrowdStrike query');
   const queryData = await queryRes.json() as { resources?: string[] };
   const ids = queryData.resources ?? [];
   if (ids.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -406,7 +432,7 @@ async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry
     body:   JSON.stringify({ ids }),
     signal: AbortSignal.timeout(10000),
   });
-  if (!summaryRes.ok) throw new Error(`CrowdStrike summaries failed: ${summaryRes.status}`);
+  checkApiResponse(summaryRes, 'CrowdStrike summaries');
   const summaryData = await summaryRes.json() as { resources?: Record<string, unknown>[] };
   const detections = summaryData.resources ?? [];
 
@@ -447,7 +473,7 @@ async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchLogEntry
     headers: { Authorization: `ApiToken ${c.apiToken ?? ""}` },
     signal:  AbortSignal.timeout(10000),
   });
-  if (!res.ok) throw new Error(`SentinelOne request failed: ${res.status}`);
+  checkApiResponse(res, 'SentinelOne');
   const data = await res.json() as { data?: Record<string, unknown>[] };
   const threats = data.data ?? [];
   if (threats.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -493,7 +519,7 @@ async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLogEntry[
       signal:  AbortSignal.timeout(10000),
     }
   );
-  if (!tokenRes.ok) throw new Error(`MS Defender auth failed: ${tokenRes.status}`);
+  checkApiResponse(tokenRes, 'MS Defender auth');
   const tokenData = await tokenRes.json() as { access_token: string };
   const accessToken = tokenData.access_token;
 
@@ -505,7 +531,7 @@ async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLogEntry[
       signal:  AbortSignal.timeout(10000),
     }
   );
-  if (!alertsRes.ok) throw new Error(`MS Defender alerts failed: ${alertsRes.status}`);
+  checkApiResponse(alertsRes, 'MS Defender alerts');
   const alertsData = await alertsRes.json() as { value?: Record<string, unknown>[] };
   const alerts = alertsData.value ?? [];
   if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -564,7 +590,7 @@ async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: BatchLogEn
     body,
     signal:  AbortSignal.timeout(10000),
   });
-  if (!res.ok) throw new Error(`AWS Security Hub request failed: ${res.status}`);
+  checkApiResponse(res, 'AWS Security Hub');
   const data = await res.json() as { Findings?: Record<string, unknown>[] };
   const findings = data.Findings ?? [];
   if (findings.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -605,7 +631,7 @@ async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cur
     headers: { Authorization: `SSWS ${c.apiToken ?? ""}` },
     signal:  AbortSignal.timeout(10000),
   });
-  if (!res.ok) throw new Error(`Okta request failed: ${res.status}`);
+  checkApiResponse(res, 'Okta');
   const events = await res.json() as Record<string, unknown>[];
   if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: new Date().toISOString() };
 
@@ -645,7 +671,7 @@ async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchLogEntry
     },
     signal: AbortSignal.timeout(10000),
   });
-  if (!res.ok) throw new Error(`GitHub Audit Log request failed: ${res.status}`);
+  checkApiResponse(res, 'GitHub Audit Log');
   const events = await res.json() as Record<string, unknown>[];
   if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: new Date().toISOString() };
 
@@ -689,7 +715,7 @@ async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLogEntry[
       signal: AbortSignal.timeout(10000),
     }
   );
-  if (!res.ok) throw new Error(`Cloudflare request failed: ${res.status}`);
+  checkApiResponse(res, 'Cloudflare');
 
   // Cloudflare logs/received returns NDJSON
   const text = await res.text();
@@ -737,7 +763,7 @@ async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[]; curs
     headers: { Authorization: authHeader, Date: date },
     signal:  AbortSignal.timeout(10000),
   });
-  if (!res.ok) throw new Error(`Duo API error: ${res.status}`);
+  checkApiResponse(res, 'Duo');
   const data = await res.json() as { response?: { authlogs?: Record<string, unknown>[] } };
   const logs = data?.response?.authlogs ?? [];
   if (logs.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -775,7 +801,7 @@ async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLogEntry[
     `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`,
     { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) }
   );
-  if (!tokenRes.ok) throw new Error(`Azure Entra token error: ${tokenRes.status}`);
+  checkApiResponse(tokenRes, 'Azure Entra auth');
   const tokenData = await tokenRes.json() as { access_token: string };
 
   // Fetch sign-in logs
@@ -784,7 +810,7 @@ async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLogEntry[
     `https://graph.microsoft.com/v1.0/auditLogs/signIns?$filter=${filter}&$top=100&$orderby=createdDateTime`,
     { headers: { Authorization: `Bearer ${tokenData.access_token}` }, signal: AbortSignal.timeout(15000) }
   );
-  if (!signInRes.ok) throw new Error(`Azure Entra signIns error: ${signInRes.status}`);
+  checkApiResponse(signInRes, 'Azure Entra signIns');
   const signInData = await signInRes.json() as { value?: Record<string, unknown>[] };
   const entries = signInData.value ?? [];
   if (entries.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -825,7 +851,7 @@ async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[];
       signal:  AbortSignal.timeout(15000),
     }
   );
-  if (!res.ok) throw new Error(`GCP Logging error: ${res.status}`);
+  checkApiResponse(res, 'GCP Logging');
   const data = await res.json() as { entries?: Record<string, unknown>[] };
   const entries = data.entries ?? [];
   if (entries.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -884,7 +910,7 @@ async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogEntry[];
     }),
     signal: AbortSignal.timeout(15000),
   });
-  if (!res.ok) throw new Error(`Palo Alto XDR error: ${res.status}`);
+  checkApiResponse(res, 'Palo Alto XDR');
   const data = await res.json() as { reply?: { alerts?: Record<string, unknown>[] } };
   const alerts = data?.reply?.alerts ?? [];
   if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
@@ -1158,13 +1184,19 @@ function scheduleCollector(c: EdrCollector): void {
       log.info(`[EDR] Polled ${fresh.platform}/${fresh.name}`, { tenantId: fresh.tenantId });
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : String(err);
-      const failures = (_failureCounts.get(c.id) ?? 0) + 1;
-      _failureCounts.set(c.id, failures);
-      log.warn(`[EDR] Poll error ${c.platform}/${c.name} (attempt ${failures})`, { error: msg });
       updateLastError(c.id, msg).catch(() => {});
 
-      // Reschedule with backoff — clear current timer and set a longer one
-      const backoffMs = Math.min(baseIntervalMs * Math.pow(2, failures - 1), MAX_BACKOFF_MS);
+      // For rate-limit errors, use the API's Retry-After value; don't increment failure count
+      let backoffMs: number;
+      if (err instanceof RateLimitError) {
+        backoffMs = Math.min(err.retryAfterMs, MAX_BACKOFF_MS);
+        log.warn(`[EDR] Rate limited ${c.platform}/${c.name} — pausing ${Math.round(backoffMs / 1000)}s`, { error: msg });
+      } else {
+        const failures = (_failureCounts.get(c.id) ?? 0) + 1;
+        _failureCounts.set(c.id, failures);
+        log.warn(`[EDR] Poll error ${c.platform}/${c.name} (attempt ${failures})`, { error: msg });
+        backoffMs = Math.min(baseIntervalMs * Math.pow(2, failures - 1), MAX_BACKOFF_MS);
+      }
       unscheduleCollector(c.id);
       const retryTimer = setTimeout(() => {
         _timers.delete(c.id);
