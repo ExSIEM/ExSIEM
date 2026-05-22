@@ -257,8 +257,23 @@ function parseExQL(rawQuery: string): ParsedQuery {
       }
       case "head": pipes.push({ type: "head", args: { n: parseInt(parts[1]) || 10 } }); break;
       case "tail": pipes.push({ type: "tail", args: { n: parseInt(parts[1]) || 10 } }); break;
+      case "limit": pipes.push({ type: "head", args: { n: parseInt(parts[1]) || 10 } }); break;
       case "timeline": pipes.push({ type: "timeline", args: {} }); break;
       case "enrich": pipes.push({ type: "enrich", args: {} }); break;
+      case "rare": pipes.push({ type: "rare" as any, args: { n: parseInt(parts[1]) || 10, field: normalizeField(parts[2] || "source") } }); break;
+      case "timechart": {
+        const spanM = seg.match(/span\s*=\s*(\d+)(ms|s|m|h|d)/i);
+        let spanMs = 3600000;
+        let spanLabel = "1h";
+        if (spanM) {
+          const n = parseInt(spanM[1]);
+          const u = spanM[2].toLowerCase();
+          spanLabel = `${n}${u}`;
+          spanMs = n * (u === "ms" ? 1 : u === "s" ? 1000 : u === "m" ? 60000 : u === "h" ? 3600000 : 86400000);
+        }
+        pipes.push({ type: "timechart" as any, args: { span: spanMs, spanMs, spanLabel } });
+        break;
+      }
       case "dedup": pipes.push({ type: "dedup", args: { field: normalizeField(parts[1] || "message") } }); break;
       case "table": pipes.push({ type: "table", args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim()) } }); break;
       case "stats": {
@@ -1217,6 +1232,149 @@ test("Bool-10: | stats count by field1,field2 (multi-group)", () => {
   const q = parseExQL("logs last 24h | stats count by source, category");
   const statsPipe = q.pipes.find(p => p.type === "stats" || p.type === "count");
   assert(statsPipe !== undefined, "stats pipe exists");
+});
+
+// ── Where Operator Tests ───────────────────────────────────────────────────────
+
+console.log("\n── Where Operator Tests ─────────────────────────────────────────────────");
+
+test("Op-1: | where field contains value", () => {
+  const q = parseExQL("logs | where message contains malware");
+  const w = q.pipes.find(p => p.type === "where" && p.args.operator === "contains");
+  assert(w !== undefined, "contains operator");
+  assert(w!.args.value === "malware", `value should be malware, got: ${w!.args.value}`);
+});
+
+test("Op-2: | where field != value", () => {
+  const q = parseExQL("logs | where level != debug");
+  const w = q.pipes.find(p => p.type === "where" && p.args.operator === "!=");
+  assert(w !== undefined, "!= operator");
+});
+
+test("Op-3: | where field > number", () => {
+  const q = parseExQL("logs | where threatScore > 80");
+  const w = q.pipes.find(p => p.type === "where" && p.args.operator === ">");
+  assert(w !== undefined, "> operator");
+  assert(w!.args.value === "80", `value should be 80, got: ${w!.args.value}`);
+});
+
+test("Op-4: | where field < number", () => {
+  const q = parseExQL("logs | where port < 1024");
+  const w = q.pipes.find(p => p.type === "where" && p.args.operator === "<");
+  assert(w !== undefined, "< operator");
+});
+
+test("Op-5: | where field >= number", () => {
+  const q = parseExQL("logs | where threatScore >= 50");
+  const w = q.pipes.find(p => p.type === "where" && p.args.operator === ">=");
+  assert(w !== undefined, ">= operator");
+});
+
+test("Op-6: | where field = exact_value", () => {
+  const q = parseExQL("logs | where level = error");
+  const w = q.pipes.find(p => p.type === "where" && p.args.operator === "=");
+  assert(w !== undefined, "= operator");
+  assert(w!.args.value === "error", `value should be error, got: ${w!.args.value}`);
+});
+
+test("Op-7: | sort field desc", () => {
+  const q = parseExQL("logs last 1h | sort threatScore desc");
+  const s = q.pipes.find(p => p.type === "sort");
+  assert(s !== undefined, "sort pipe");
+  assert(s!.args.direction === "desc", `direction should be desc`);
+});
+
+test("Op-8: | sort field asc", () => {
+  const q = parseExQL("logs last 1h | sort timestamp asc");
+  const s = q.pipes.find(p => p.type === "sort");
+  assert(s !== undefined, "sort pipe");
+  assert(s!.args.direction === "asc", "direction asc");
+});
+
+test("Op-9: | top 5 field", () => {
+  const q = parseExQL("logs last 24h | top 5 sourceIp");
+  const t = q.pipes.find(p => p.type === "top");
+  assert(t !== undefined, "top pipe");
+  assert(t!.args.n === 5, `n should be 5, got: ${t!.args.n}`);
+});
+
+test("Op-10: | rare 10 field", () => {
+  const q = parseExQL("logs last 24h | rare 10 source");
+  const r = q.pipes.find(p => p.type === "rare");
+  assert(r !== undefined, "rare pipe");
+  assert(r!.args.n === 10, `n should be 10, got: ${r!.args.n}`);
+});
+
+test("Op-11: | head 50", () => {
+  const q = parseExQL("alerts | head 50");
+  const h = q.pipes.find(p => p.type === "head");
+  assert(h !== undefined, "head pipe");
+  assert(h!.args.n === 50, `n should be 50, got: ${h!.args.n}`);
+});
+
+test("Op-12: | tail 20", () => {
+  const q = parseExQL("logs | tail 20");
+  const t = q.pipes.find(p => p.type === "tail");
+  assert(t !== undefined, "tail pipe");
+  assert(t!.args.n === 20, `n should be 20, got: ${t!.args.n}`);
+});
+
+test("Op-13: | eval newField = expression", () => {
+  const q = parseExQL("logs | eval severity_label = if(level = critical, \"CRITICAL\", \"OK\")");
+  const e = q.pipes.find(p => p.type === "eval");
+  assert(e !== undefined, "eval pipe");
+  assert(e!.args.name === "severity_label", `name should be severity_label, got: ${e!.args.name}`);
+});
+
+test("Op-14: | rename oldField as newField", () => {
+  const q = parseExQL("logs | rename sourceIp as src");
+  const r = q.pipes.find(p => p.type === "eval");
+  assert(r !== undefined, "rename via eval pipe");
+});
+
+test("Op-15: | table field1,field2,field3", () => {
+  const q = parseExQL("logs last 1h | table sourceIp,message,level,timestamp");
+  const t = q.pipes.find(p => p.type === "table");
+  assert(t !== undefined, "table pipe");
+  const fields: string[] = t!.args.fields;
+  assert(fields.includes("sourceIp") || fields.includes("message"), `fields should include sourceIp/message, got: ${JSON.stringify(fields)}`);
+});
+
+test("Op-16: timechart span=1h", () => {
+  const q = parseExQL("logs last 24h | timechart span=1h count by level");
+  const tc = q.pipes.find(p => p.type === "timechart");
+  assert(tc !== undefined, "timechart pipe");
+  assert(tc!.args.span === 3600000 || tc!.args.spanMs === 3600000 || tc!.args.spanLabel === "1h", `span should be 1h, got: ${JSON.stringify(tc!.args)}`);
+});
+
+test("Op-17: | count by field", () => {
+  const q = parseExQL("logs last 1h | count by sourceIp");
+  const c = q.pipes.find(p => p.type === "count" || p.type === "stats");
+  assert(c !== undefined, "count/stats pipe exists");
+});
+
+test("Op-18: | stats avg(threatScore) by source", () => {
+  const q = parseExQL("logs | stats avg(threatScore) by source");
+  const s = q.pipes.find(p => p.type === "stats");
+  assert(s !== undefined, "stats pipe");
+  assert(s!.args.fn === "avg", `fn should be avg, got: ${s!.args.fn}`);
+});
+
+test("Op-19: | dedup sourceIp then head 10", () => {
+  const q = parseExQL("logs last 1h | dedup sourceIp | head 10");
+  const d = q.pipes.find(p => p.type === "dedup");
+  const h = q.pipes.find(p => p.type === "head");
+  assert(d !== undefined, "dedup pipe");
+  assert(h !== undefined, "head pipe after dedup");
+  assert(h!.args.n === 10, "head n = 10");
+});
+
+test("Op-20: alerts source with status filter", () => {
+  const q = parseExQL("alerts status=open last 24h | sort timestamp desc | head 50");
+  assert(q.source === "alerts", `source should be alerts, got: ${q.source}`);
+  const h = q.pipes.find(p => p.type === "head");
+  assert(h !== undefined, "head pipe");
+  assert(h!.args.n === 50, "head n = 50");
 });
 
 // ── Summary ──────────────────────────────────────────────────────────────────
