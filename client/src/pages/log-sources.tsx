@@ -66,6 +66,27 @@ const statusColors: Record<string, string> = {
   error: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
 };
 
+function HealthDot({ source }: { source: LogSource }) {
+  const staleMs = source.lastEventAt ? Date.now() - new Date(source.lastEventAt).getTime() : Infinity;
+  const staleHours = staleMs / 3_600_000;
+  if (source.status === "error" || (source.errorCount > 0 && source.status === "active")) {
+    return <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" title="Source has errors" />;
+  }
+  if (source.status === "paused") {
+    return <span className="inline-block w-2.5 h-2.5 rounded-full bg-gray-400 shrink-0" title="Source is paused" />;
+  }
+  if (source.status === "active" && staleHours > 24) {
+    return <span className="inline-block w-2.5 h-2.5 rounded-full bg-yellow-500 shrink-0" title="No events in 24+ hours — check source" />;
+  }
+  if (source.status === "active" && staleHours > 1) {
+    return <span className="inline-block w-2.5 h-2.5 rounded-full bg-yellow-400 shrink-0" title="No events in 1+ hour" />;
+  }
+  if (source.status === "active") {
+    return <span className="inline-block w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse shrink-0" title="Receiving events" />;
+  }
+  return <span className="inline-block w-2.5 h-2.5 rounded-full bg-gray-300 shrink-0" />;
+}
+
 const sourceTypeIcons: Record<string, any> = {
   syslog_udp: Server,
   syslog_tcp: Server,
@@ -497,6 +518,7 @@ export default function LogSources() {
                             </div>
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1 flex-wrap">
+                                <HealthDot source={source} />
                                 <span className="font-medium text-gray-900 dark:text-white">{source.name}</span>
                                 <Badge className={statusColors[source.status]}>{source.status}</Badge>
                                 <Badge variant="secondary">{SOURCE_TYPE_LABELS[source.sourceType] ?? source.sourceType}</Badge>
