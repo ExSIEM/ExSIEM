@@ -234,6 +234,9 @@ export default function LogSources() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to update log source status.", variant: "destructive" });
     }
   });
 
@@ -900,7 +903,7 @@ export default function LogSources() {
                       </thead>
                       <tbody className="divide-y">
                         {parsedSources.map((source, idx) => (
-                          <tr key={idx} className={source.isValid ? '' : 'bg-red-50 dark:bg-red-900/20'}>
+                          <tr key={`${source.name ?? idx}-${idx}`} className={source.isValid ? '' : 'bg-red-50 dark:bg-red-900/20'}>
                             <td className="px-3 py-2">
                               {source.isValid ? (
                                 <CheckCircle className="h-4 w-4 text-green-500" />
