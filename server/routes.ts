@@ -3464,6 +3464,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       for (const [k, v] of Object.entries(safe)) {
         if (v !== undefined) updateData[k] = v;
       }
+      // Never allow updating apiKey to the placeholder mask value (sent back by the list endpoint)
+      if (updateData.apiKey === "***hidden***") delete updateData.apiKey;
       const model = await storage.updateAiModel(id, updateData);
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       res.json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });

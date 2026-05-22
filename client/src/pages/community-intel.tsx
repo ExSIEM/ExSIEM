@@ -317,7 +317,7 @@ function EnrichmentDialog({
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Timeline</p>
             <div className="flex justify-between text-sm">
               <span className="text-muted-foreground">Community first seen</span>
-              <span>{ioc.communityFirstSeen ? new Date(ioc.communityFirstSeen).toLocaleDateString() : "Unknown"}</span>
+              <span>{ioc.communityFirstSeen && !isNaN(new Date(ioc.communityFirstSeen).getTime()) ? new Date(ioc.communityFirstSeen).toLocaleDateString() : "Unknown"}</span>
             </div>
             <div className="flex justify-between text-sm">
               <span className="text-muted-foreground">Latest activity</span>

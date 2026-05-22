@@ -68,7 +68,9 @@ const statusColors: Record<string, string> = {
 };
 
 function HealthDot({ source }: { source: LogSource }) {
-  const staleMs = source.lastEventAt ? Date.now() - new Date(source.lastEventAt).getTime() : Infinity;
+  const staleMs = source.lastEventAt && !isNaN(new Date(source.lastEventAt).getTime())
+    ? Date.now() - new Date(source.lastEventAt).getTime()
+    : Infinity;
   const staleHours = staleMs / 3_600_000;
   if (source.status === "error" || (source.errorCount > 0 && source.status === "active")) {
     return <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" title="Source has errors" />;
@@ -555,7 +557,7 @@ export default function LogSources() {
                                 {source.eventsPerSecond != null && (
                                   <span className="text-blue-500 dark:text-blue-400 font-medium">{source.eventsPerSecond} EPS</span>
                                 )}
-                                {source.lastEventAt && (
+                                {source.lastEventAt && !isNaN(new Date(source.lastEventAt).getTime()) && (
                                   <span>Last event: {new Date(source.lastEventAt).toLocaleString()}</span>
                                 )}
                                 {source.listenPort && (

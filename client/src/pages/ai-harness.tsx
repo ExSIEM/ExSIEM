@@ -210,7 +210,7 @@ export default function AiHarnessPage() {
                       <TableCell className="text-xs">{p.defaultStrategy}</TableCell>
                       <TableCell><TierBadge tier={p.minimumTier} /></TableCell>
                       <TableCell><TierBadge tier={p.maxTier} /></TableCell>
-                      <TableCell className="text-xs">{(p.confidenceThreshold * 100).toFixed(0)}%</TableCell>
+                      <TableCell className="text-xs">{((p.confidenceThreshold ?? 0) * 100).toFixed(0)}%</TableCell>
                       <TableCell className="text-xs">{p.maxRetries}</TableCell>
                       <TableCell>
                         {p.isEnabled ? (

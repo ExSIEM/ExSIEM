@@ -684,7 +684,7 @@ export default function IOCManagement() {
                             </div>
                             <div className="text-xs text-gray-500">
                               <Clock className="h-3 w-3 inline mr-1" />
-                              Last seen: {ioc.lastSeen ? ioc.lastSeen.toLocaleDateString() : "—"}
+                              Last seen: {ioc.lastSeen && !isNaN(new Date(ioc.lastSeen).getTime()) ? new Date(ioc.lastSeen).toLocaleDateString() : "—"}
                             </div>
                           </div>
                         </div>
@@ -803,7 +803,7 @@ export default function IOCManagement() {
                           <div className="text-sm">
                             <span className="text-gray-500">Last Sync:</span>
                             <span className="ml-2" data-testid={`text-last-sync-${config.id}`}>
-                              {new Date(config.lastSync).toLocaleString()}
+                              {config.lastSync && !isNaN(new Date(config.lastSync).getTime()) ? new Date(config.lastSync).toLocaleString() : "—"}
                             </span>
                           </div>
                         )}
@@ -904,8 +904,8 @@ export default function IOCManagement() {
                       </div>
                       
                       <div className="text-xs text-gray-500 pt-2 border-t">
-                        <div>Created: {refSet.createdAt.toLocaleDateString()}</div>
-                        <div>Updated: {refSet.updatedAt.toLocaleDateString()}</div>
+                        <div>Created: {refSet.createdAt && !isNaN(new Date(refSet.createdAt).getTime()) ? new Date(refSet.createdAt).toLocaleDateString() : "—"}</div>
+                        <div>Updated: {refSet.updatedAt && !isNaN(new Date(refSet.updatedAt).getTime()) ? new Date(refSet.updatedAt).toLocaleDateString() : "—"}</div>
                       </div>
                       
                       <div className="flex space-x-2 pt-2">
@@ -1122,7 +1122,7 @@ export default function IOCManagement() {
                   <div><span className="font-medium">IOC Count:</span> {viewingRefSet.iocCount}</div>
                   <div><span className="font-medium">Subscribers:</span> {viewingRefSet.subscriberCount}</div>
                   <div><span className="font-medium">Owner:</span> {viewingRefSet.owner}</div>
-                  <div><span className="font-medium">Updated:</span> {viewingRefSet.updatedAt.toLocaleDateString()}</div>
+                  <div><span className="font-medium">Updated:</span> {viewingRefSet.updatedAt && !isNaN(new Date(viewingRefSet.updatedAt).getTime()) ? new Date(viewingRefSet.updatedAt).toLocaleDateString() : "—"}</div>
                 </div>
                 {(viewingRefSet.tags ?? []).length > 0 && (
                   <div>

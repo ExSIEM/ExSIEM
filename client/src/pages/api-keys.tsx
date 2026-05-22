@@ -272,10 +272,10 @@ export default function ApiKeys() {
                             </div>
                           </TableCell>
                           <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
-                            {key.createdAt ? new Date(key.createdAt).toLocaleDateString() : "—"}
+                            {key.createdAt && !isNaN(new Date(key.createdAt).getTime()) ? new Date(key.createdAt).toLocaleDateString() : "—"}
                           </TableCell>
                           <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
-                            {key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleDateString() : "Never"}
+                            {key.lastUsedAt && !isNaN(new Date(key.lastUsedAt).getTime()) ? new Date(key.lastUsedAt).toLocaleDateString() : "Never"}
                           </TableCell>
                           <TableCell>
                             {key.status === "active" ? (

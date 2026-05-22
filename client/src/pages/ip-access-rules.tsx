@@ -340,7 +340,7 @@ export default function IpAccessRules() {
                             {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
                           </TableCell>
                           <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
-                            {rule.expiresAt ? new Date(rule.expiresAt).toLocaleDateString() : "Never"}
+                            {rule.expiresAt && !isNaN(new Date(rule.expiresAt).getTime()) ? new Date(rule.expiresAt).toLocaleDateString() : "Never"}
                           </TableCell>
                           <TableCell>
                             <div className="flex items-center gap-1">
