@@ -841,7 +841,9 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
-    res.status(500).json({ error: "ExQL execution failed" });
+    const msg = error?.message || "ExQL execution failed";
+    featureLog.error("ExQL execute error:", { error: msg });
+    res.status(500).json({ error: msg });
   }
 });
 
@@ -857,7 +859,9 @@ router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: R
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
-    res.status(500).json({ error: "ExQL execution failed" });
+    const msg = error?.message || "ExQL execution failed";
+    featureLog.error("ExQL execute error:", { error: msg });
+    res.status(500).json({ error: msg });
   }
 });
 
