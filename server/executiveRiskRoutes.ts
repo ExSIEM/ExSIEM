@@ -1,11 +1,11 @@
-// INTEGRATION: import { registerExecutiveRiskRoutes } from "./executiveRiskRoutes"; registerExecutiveRiskRoutes(app);
-// ADD ROUTE: app.get("/api/executive/risk-summary", ...) app.get("/api/executive/report", ...)
-
 import { sql, eq, gte, and, count, avg } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, securityLogs, correlationRules } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import type { Express, Request, Response } from "express";
+import { createChildLogger } from "./logger";
+
+const execLog = createChildLogger("executive-risk");
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -382,6 +382,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
 
       res.json(summary);
     } catch (err: any) {
+      execLog.error("GET /api/executive/risk-summary failed", { error: err?.message });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -450,6 +451,7 @@ This report is generated automatically from live security telemetry. For detaile
       res.setHeader("Content-Type", "text/plain");
       res.send(reportText);
     } catch (err: any) {
+      execLog.error("GET /api/executive/report failed", { error: err?.message });
       res.status(500).json({ message: "Internal server error" });
     }
   });

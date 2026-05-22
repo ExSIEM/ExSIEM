@@ -480,7 +480,8 @@ export function registerThreatHuntingRoutes(app: any) {
 
       if (!rows[0]) return res.status(404).json({ error: "Hunt not found" });
       return res.json(rows[0].queries ?? []);
-    } catch (err) {
+    } catch (err: any) {
+      log.error("GET /api/threat-hunts/:id/queries failed", { error: err?.message });
       return res.status(500).json({ error: "Failed to fetch queries" });
     }
   });
@@ -551,7 +552,8 @@ export function registerThreatHuntingRoutes(app: any) {
         .where(eq(threatHunts.id, id));
 
       return res.json({ success: true });
-    } catch (err) {
+    } catch (err: any) {
+      log.error("PUT /api/threat-hunts/:id/evidence/:evidenceId failed", { error: err?.message });
       return res.status(500).json({ error: "Failed to update evidence" });
     }
   });
@@ -580,7 +582,8 @@ export function registerThreatHuntingRoutes(app: any) {
         .where(eq(threatHunts.id, id));
 
       return res.status(204).send();
-    } catch (err) {
+    } catch (err: any) {
+      log.error("DELETE /api/threat-hunts/:id/evidence/:evidenceId failed", { error: err?.message });
       return res.status(500).json({ error: "Failed to delete evidence" });
     }
   });

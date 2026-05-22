@@ -1,15 +1,3 @@
-// INTEGRATION REQUIRED - Add to server/index.ts:
-// import { registerBreachCalculatorRoutes } from "./breachCalculator";
-// registerBreachCalculatorRoutes(app);
-//
-// Routes to add in server/routes.ts:
-// GET /api/breach-assessments → list
-// POST /api/breach-assessments → create (body: {offenseId?, manual data})
-// GET /api/breach-assessments/:id → get with full exposure calc
-// PATCH /api/breach-assessments/:id → update
-// POST /api/breach-assessments/:id/recalculate → recalculate fines
-// POST /api/breach-assessments/auto-detect/:offenseId → auto-create from offense
-
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
@@ -18,6 +6,9 @@ import { randomUUID } from "crypto";
 import { db } from "./db";
 import { tenants, offenses, securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { createChildLogger } from "./logger";
+
+const breachLog = createChildLogger("breach-calculator");
 import type { Express } from "express";
 
 // ─── Table Definitions ────────────────────────────────────────────────────────
@@ -937,6 +928,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const assessments = await getBreachAssessments(tenantId);
       res.json(assessments);
     } catch (err: any) {
+      breachLog.error("GET /api/breach-assessments failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1015,6 +1007,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json({ ...dbRowToAssessment(created), exposure });
     } catch (err: any) {
+      breachLog.error("POST /api/breach-assessments failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1032,6 +1025,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const exposure = calculateBreachExposure(assessment);
       res.json({ ...assessment, exposure });
     } catch (err: any) {
+      breachLog.error("GET /api/breach-assessments/:id failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1089,6 +1083,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json({ ...dbRowToAssessment(updated), exposure });
     } catch (err: any) {
+      breachLog.error("PATCH /api/breach-assessments/:id failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1120,6 +1115,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json(exposure);
     } catch (err: any) {
+      breachLog.error("POST /api/breach-assessments/:id/recalculate failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1133,6 +1129,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const exposure = calculateBreachExposure(assessment);
       res.json({ ...assessment, exposure });
     } catch (err: any) {
+      breachLog.error("POST /api/breach-assessments/auto-detect/:offenseId failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
