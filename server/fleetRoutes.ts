@@ -51,6 +51,7 @@ export function registerFleetRoutes(app: Express): void {
         WHERE node_id = ${nodeId}
           AND sampled_at > NOW() - (${hours} || ' hours')::interval
         ORDER BY sampled_at ASC
+        LIMIT 10000
       `);
 
       return res.json(result.rows);
@@ -113,6 +114,7 @@ export function registerFleetRoutes(app: Express): void {
         SELECT id, node_name, ip_address, port
         FROM cluster_nodes
         WHERE status = 'online'
+        LIMIT 200
       `);
 
       const onlineNodes = clusterResult.rows as Array<{
