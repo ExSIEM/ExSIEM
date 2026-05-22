@@ -80,11 +80,19 @@ export default function Integrations() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isProviderSelectOpen, setIsProviderSelectOpen] = useState(false);
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [editingIntegration, setEditingIntegration] = useState<Integration | null>(null);
   const [selectedIntegration, setSelectedIntegration] = useState<Integration | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<Provider | null>(null);
   const [formData, setFormData] = useState({
     name: "",
     provider: "",
+    connectorType: "destination",
+    config: {} as Record<string, string>,
+    isEnabled: true
+  });
+  const [editFormData, setEditFormData] = useState({
+    name: "",
     connectorType: "destination",
     config: {} as Record<string, string>,
     isEnabled: true
@@ -141,6 +149,32 @@ export default function Integrations() {
       toast({ title: "Test failed", description: err?.message || "Could not connect to the service.", variant: "destructive" });
     }
   });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      return apiJson(`/api/siem/integrations/${id}`, 'PATCH', data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
+      toast({ title: "Integration updated", description: "Changes have been saved." });
+      setIsEditOpen(false);
+      setEditingIntegration(null);
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to update integration.", variant: "destructive" });
+    }
+  });
+
+  const openEdit = (integration: Integration) => {
+    setEditingIntegration(integration);
+    setEditFormData({
+      name: integration.name,
+      connectorType: integration.connectorType,
+      config: {},
+      isEnabled: integration.isEnabled,
+    });
+    setIsEditOpen(true);
+  };
 
   const resetForm = () => {
     setFormData({
@@ -331,6 +365,15 @@ export default function Integrations() {
                             </Button>
                             <Button
                               size="sm"
+                              variant="outline"
+                              onClick={() => openEdit(integration)}
+                              data-testid={`btn-edit-${integration.id}`}
+                            >
+                              <Edit className="h-4 w-4 mr-1" />
+                              Edit
+                            </Button>
+                            <Button
+                              size="sm"
                               variant="ghost"
                               className="text-red-500 hover:text-red-700"
                               onClick={() => {
@@ -488,6 +531,96 @@ export default function Integrations() {
             >
               {createMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               Create Integration
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isEditOpen} onOpenChange={(open) => {
+        if (!open) { setIsEditOpen(false); setEditingIntegration(null); }
+      }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Edit {editingIntegration?.name || 'Integration'}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div>
+              <Label htmlFor="edit-name">Integration Name</Label>
+              <Input
+                id="edit-name"
+                value={editFormData.name}
+                onChange={(e) => setEditFormData({ ...editFormData, name: e.target.value })}
+                placeholder="Integration name"
+                data-testid="input-edit-name"
+              />
+            </div>
+            <div>
+              <Label htmlFor="edit-connector-type">Connector Type</Label>
+              <Select value={editFormData.connectorType} onValueChange={(v) => setEditFormData({ ...editFormData, connectorType: v })}>
+                <SelectTrigger data-testid="select-edit-connector-type">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="source">Source (Receive Data)</SelectItem>
+                  <SelectItem value="destination">Destination (Send Data)</SelectItem>
+                  <SelectItem value="bidirectional">Bidirectional</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="rounded-md border border-yellow-200 bg-yellow-50 dark:bg-yellow-900/20 dark:border-yellow-800 p-3">
+              <p className="text-sm text-yellow-800 dark:text-yellow-200">
+                To update credentials, enter new values below. Leave fields blank to keep existing credentials.
+              </p>
+            </div>
+            {editingIntegration && safeProviders.find((p: Provider) => p.id === editingIntegration.provider)?.requiredFields.map((field: string) => (
+              <div key={field}>
+                <Label htmlFor={`edit-${field}`}>{field.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())}</Label>
+                <Input
+                  id={`edit-${field}`}
+                  type={
+                    field.toLowerCase().includes('apikey') || field.toLowerCase().includes('secret') ||
+                    field.toLowerCase().includes('token') || field.toLowerCase().includes('password') ||
+                    (field.toLowerCase().includes('key') && !field.toLowerCase().includes('project'))
+                      ? 'password' : 'text'
+                  }
+                  value={editFormData.config[field] || ''}
+                  onChange={(e) => setEditFormData({
+                    ...editFormData,
+                    config: { ...editFormData.config, [field]: e.target.value }
+                  })}
+                  placeholder={`New ${field} (leave blank to keep current)`}
+                  data-testid={`input-edit-${field}`}
+                />
+              </div>
+            ))}
+            <div className="flex items-center gap-2">
+              <Switch
+                checked={editFormData.isEnabled}
+                onCheckedChange={(checked) => setEditFormData({ ...editFormData, isEnabled: checked })}
+                data-testid="switch-edit-enabled"
+              />
+              <Label>Enable Integration</Label>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setIsEditOpen(false); setEditingIntegration(null); }}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => editingIntegration && updateMutation.mutate({
+                id: editingIntegration.id,
+                data: {
+                  ...editFormData,
+                  config: Object.fromEntries(
+                    Object.entries(editFormData.config).filter(([, v]) => v !== '')
+                  )
+                }
+              })}
+              disabled={updateMutation.isPending || !editFormData.name}
+              data-testid="btn-save-edit"
+            >
+              {updateMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Save Changes
             </Button>
           </DialogFooter>
         </DialogContent>

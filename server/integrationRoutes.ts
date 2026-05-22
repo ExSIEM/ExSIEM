@@ -143,7 +143,6 @@ router.patch('/:id', isAuthenticated, async (req: Request, res: Response) => {
 
     return res.json(updated);
   } catch (error: any) {
-    intRouteLog.error('Error updating integration:', { error: (error as any)?.message });
     intRouteLog.error("PATCH /:id failed", { error: error?.message });
     return res.status(500).json({ error: 'Failed to update integration' });
   }
