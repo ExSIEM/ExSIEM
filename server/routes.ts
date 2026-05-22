@@ -3664,7 +3664,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         fileSize: req.file.size,
         tenantId: (req as any).tenantId,
         status: "pending",
-        userId: (req as any).user.claims.sub,
+        userId: (req as any).user?.claims?.sub || (req as any).user?.id,
       };
 
       const result = insertUploadedFileSchema.safeParse(fileData);
@@ -4609,7 +4609,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const offenseData = {
         ...req.body,
         tenantId: (req as any).tenantId,
-        createdBy: (req as any).user.claims.sub
+        createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
 
       const result = insertOffenseSchema.safeParse(offenseData);
@@ -5051,7 +5051,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { offenseId } = req.params;
       let tenantId = (req as any).tenantId;
-      const userId = (req as any).user.claims.sub;
+      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       const isDevelopment = process.env.NODE_ENV === 'development';
       
       // Verify offense exists
@@ -5121,7 +5121,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/offense-notes/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const userId = (req as any).user.claims.sub;
+      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       
       const existingNote = await storage.getOffenseNote(id);
       if (!existingNote) {
@@ -5205,7 +5205,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { noteId } = req.params;
       const tenantId = (req as any).tenantId;
-      const userId = (req as any).user.claims.sub;
+      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       
       // Verify note exists and belongs to tenant
       const note = await storage.getOffenseNote(noteId);
@@ -5999,7 +5999,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         ...bodyRest,
         isEnabled: isActive ?? bodyRest.isEnabled ?? true,
         tenantId: (req as any).tenantId,
-        createdBy: (req as any).user.claims.sub
+        createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
 
       const result = insertMispConfigurationSchema.safeParse(configData);
@@ -6096,7 +6096,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       // Sync IOCs from MISP
-      const syncResult = await syncFromMisp(config, (req as any).tenantId, (req as any).user.claims.sub);
+      const syncResult = await syncFromMisp(config, (req as any).tenantId, (req as any).user?.claims?.sub || (req as any).user?.id);
       auditLog(SecurityEvents.DATA_SYNC, { 
         mispConfigId: id, 
         syncedCount: syncResult.syncedCount,
@@ -6200,7 +6200,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       const tenantId = (req as any).tenantId;
-      const userId = (req as any).user.claims.sub;
+      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       const mispService = new MispService(config);
       
       // Validate attributeIds array size to prevent excessive processing
@@ -6336,7 +6336,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const iocData = {
         ...req.body,
         tenantId: (req as any).tenantId,
-        createdBy: (req as any).user.claims.sub
+        createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
 
       const result = insertIocEntrySchema.safeParse(iocData);
@@ -6416,7 +6416,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = (req as any).user.claims.sub;
+      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       const refSetData = {
         ...req.body,
         owner: req.body.owner || userId,

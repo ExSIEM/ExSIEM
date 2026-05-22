@@ -219,7 +219,7 @@ function TopSourcesWidget({ config }: { config: any }) {
     queryKey: ["/api/dashboard-data/security-logs", "top-sources"],
     queryFn: () =>
       fetch("/api/dashboard-data/security-logs?limit=500", { credentials: "include" }).then((r) =>
-        r.json()
+        r.ok ? r.json() : []
       ),
     select: (data) => (Array.isArray(data) ? data : []),
   });

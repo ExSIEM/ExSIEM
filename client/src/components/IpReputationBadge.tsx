@@ -54,7 +54,7 @@ interface IpReputationData {
 export function IpReputationBadge({ ip }: { ip: string }) {
   const { data, isLoading } = useQuery<IpReputationData>({
     queryKey: ["/api/reputation/ip", ip],
-    queryFn: () => fetch(`/api/reputation/ip/${encodeURIComponent(ip)}`).then(r => r.json()),
+    queryFn: () => fetch(`/api/reputation/ip/${encodeURIComponent(ip)}`, { credentials: "include" }).then(r => r.ok ? r.json() : null),
     staleTime: 5 * 60 * 1000,
     enabled: !!ip,
   });
