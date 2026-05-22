@@ -1559,6 +1559,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       mitreAttackIds: rule.mitreTechniqueIds || [],
     }));
 
+    res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
     res.json({ rules: enriched, total, limit, offset });
   } catch (error: any) {
     siemLog.error("Error fetching correlation rules:", { error: error?.message });
