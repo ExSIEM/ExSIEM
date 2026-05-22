@@ -167,6 +167,8 @@ export function registerSupplyChainRoutes(app: Express): void {
    */
   app.post("/api/supply-chain/scan", isAuthenticated, async (req: Request, res: Response) => {
     try {
+      const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
       const tenantId = getTenantId(req);
       log.info(`Manual supply chain scan triggered`, { tenantId });
 
@@ -224,6 +226,8 @@ export function registerSupplyChainRoutes(app: Express): void {
    */
   app.post("/api/supply-chain/allowlist", isAuthenticated, async (req: Request, res: Response) => {
     try {
+      const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
       const tenantId = getTenantId(req);
       const user = (req as any).user as { id?: string } | undefined;
       const { hostname, description } = req.body as { hostname?: string; description?: string };
@@ -272,6 +276,8 @@ export function registerSupplyChainRoutes(app: Express): void {
    */
   app.delete("/api/supply-chain/allowlist/:id", isAuthenticated, async (req: Request, res: Response) => {
     try {
+      const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
       const tenantId = getTenantId(req);
       const { id } = req.params;
 

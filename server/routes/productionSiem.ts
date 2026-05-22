@@ -278,18 +278,20 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
     }
 
     // Port collision guard: two listen-type sources cannot share the same listenPort
+    // Query is scoped to the caller's tenant to prevent cross-tenant source name leaks.
     const LISTEN_TYPES = ['syslog_udp', 'syslog_tcp', 'syslog_tls'];
     if (validation.data.listenPort && LISTEN_TYPES.includes(validation.data.sourceType)) {
-      const existing = await db.select({ id: logIngestionSources.id, name: logIngestionSources.name })
+      const existing = await db.select({ id: logIngestionSources.id })
         .from(logIngestionSources)
         .where(and(
+          eq(logIngestionSources.tenantId, tenantId),
           eq(logIngestionSources.listenPort, validation.data.listenPort),
           inArray(logIngestionSources.sourceType as any, LISTEN_TYPES),
           sql`${logIngestionSources.status} != 'error'`,
         )).limit(1);
       if (existing.length > 0) {
         return res.status(409).json({
-          error: `Port ${validation.data.listenPort} is already in use by log source "${existing[0].name}"`,
+          error: `Port ${validation.data.listenPort} is already in use by another log source`,
         });
       }
     }

@@ -59,6 +59,8 @@ export function registerZeroTrustRoutes(app: Express): void {
    */
   app.post("/api/zero-trust/assess", isAuthenticated, async (req: Request, res: Response) => {
     try {
+      const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
       const tenantId = getTenantId(req);
       log.info("Manual Zero Trust assessment triggered", { tenantId });
 

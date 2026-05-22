@@ -232,7 +232,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const logs = await storage.getSecurityLogsPaginated({
           tenantId: context.tenantId,
           search: searchTerm,
-          limit: config.limit || 50,
+          limit: Math.min(typeof config.limit === "number" ? config.limit : 50, 200),
         });
         output = { matchCount: logs.total, logs: logs.logs.slice(0, 10) };
         // Pass results to next steps via context
@@ -399,7 +399,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const evidenceLogs = await storage.getSecurityLogsPaginated({
           tenantId: context.tenantId,
           search: target,
-          limit: config.limit || 100,
+          limit: Math.min(typeof config.limit === "number" ? config.limit : 100, 500),
         });
         const evidence = {
           target,
@@ -711,6 +711,12 @@ export async function checkPlaybookTriggers(
         }).catch(() => { /* lock contention — another worker claimed it */ });
 
         if (!claimed) continue;
+      }
+
+      // Skip playbooks that require manual approval in auto-trigger paths
+      if (playbook.requiresApproval) {
+        slog.info("Skipping auto-trigger for approval-required playbook", { playbookId: playbook.id, name: playbook.name });
+        continue;
       }
 
       // Execute playbook asynchronously
