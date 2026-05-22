@@ -52,8 +52,10 @@ export default function InsightsPanel() {
 
   const formatTimeAgo = (date: Date) => {
     const now = new Date();
-    const diffInHours = Math.floor((now.getTime() - new Date(date).getTime()) / (1000 * 60 * 60));
-    
+    const ts = new Date(date).getTime();
+    if (isNaN(ts)) return "—";
+    const diffInHours = Math.floor((now.getTime() - ts) / (1000 * 60 * 60));
+
     if (diffInHours < 1) return "Less than 1 hour ago";
     if (diffInHours === 1) return "1 hour ago";
     return `${diffInHours} hours ago`;

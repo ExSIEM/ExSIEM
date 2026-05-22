@@ -584,7 +584,7 @@ export function ThreatTimeline({ events, title = "Recent Activity", maxItems = 6
                       {event.severity}
                     </Badge>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                      {new Date(event.timestamp).toLocaleTimeString()}
+                      {event.timestamp && !isNaN(new Date(event.timestamp).getTime()) ? new Date(event.timestamp).toLocaleTimeString() : "—"}
                     </p>
                   </div>
                 </div>

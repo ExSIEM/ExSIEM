@@ -52,7 +52,9 @@ export default function ReportGenerator() {
 
   const formatDate = (date: Date) => {
     const now = new Date();
-    const diffInDays = Math.floor((now.getTime() - new Date(date).getTime()) / (1000 * 60 * 60 * 24));
+    const ts = new Date(date).getTime();
+    if (isNaN(ts)) return "—";
+    const diffInDays = Math.floor((now.getTime() - ts) / (1000 * 60 * 60 * 24));
     
     if (diffInDays === 0) return "Today";
     if (diffInDays === 1) return "1 day ago";

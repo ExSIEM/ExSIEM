@@ -376,7 +376,7 @@ function RecentAlertsWidget({ config }: { config: any }) {
           <div className="flex-1 min-w-0">
             <div className="font-medium truncate">{alert.name || alert.description || "Security Alert"}</div>
             <div className="text-xs text-muted-foreground">
-              {new Date(alert.createdAt).toLocaleString()}
+              {alert.createdAt && !isNaN(new Date(alert.createdAt).getTime()) ? new Date(alert.createdAt).toLocaleString() : "—"}
             </div>
           </div>
           <Badge
@@ -514,7 +514,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
       if (!Array.isArray(widgetData) || widgetData.length === 0)
         return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
       const cd = widgetData.map((i: any) => ({
-        time: new Date(i.createdAt).toLocaleDateString(),
+        time: i.createdAt && !isNaN(new Date(i.createdAt).getTime()) ? new Date(i.createdAt).toLocaleDateString() : "—",
         threats: 1,
         score: parseFloat(i.threatScore || 0),
       }));
@@ -587,7 +587,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
             {widgetData.slice(0, widget.configuration.limit || 20).map((log: any, i: number) => (
               <div key={log.id || i} className="flex items-center gap-2 p-1 text-xs border-b">
                 <div className="text-muted-foreground">
-                  {new Date(log.timestamp || log.createdAt).toLocaleTimeString()}
+                  {(log.timestamp || log.createdAt) && !isNaN(new Date(log.timestamp || log.createdAt).getTime()) ? new Date(log.timestamp || log.createdAt).toLocaleTimeString() : "—"}
                 </div>
                 <div className="flex-1 truncate">{log.event || log.title}</div>
                 <Badge variant="outline" className="text-xs">{log.severity || "info"}</Badge>
