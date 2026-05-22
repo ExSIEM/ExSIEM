@@ -493,14 +493,28 @@ router.get("/notifications", isAuthenticated, enforceTenantIsolation, async (req
 // STORAGE TIERS
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/storage/tiers", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const stats = batchLogWriter.getStats();
+    const tenantId = (req as any).tenantId as string | null;
+    const tenantWhere = tenantId ? sql`tenant_id = ${tenantId}` : sql`1=1`;
+
+    const [tiers] = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '1 day')   AS hot,
+        COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '7 days'
+                          AND  timestamp <  NOW() - INTERVAL '1 day')   AS warm,
+        COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '30 days'
+                          AND  timestamp <  NOW() - INTERVAL '7 days')  AS cold,
+        COUNT(*) FILTER (WHERE timestamp <  NOW() - INTERVAL '30 days') AS frozen
+      FROM security_logs
+      WHERE ${tenantWhere}
+    `);
+    const r = (tiers as any) ?? {};
     res.json({
-      hot:    { label: "Hot (0-24h)",   logs: Math.floor(stats.totalWritten * 0.05), sizeGB: 0, retentionDays: 1   },
-      warm:   { label: "Warm (1-7d)",   logs: Math.floor(stats.totalWritten * 0.20), sizeGB: 0, retentionDays: 7   },
-      cold:   { label: "Cold (7-30d)",  logs: Math.floor(stats.totalWritten * 0.30), sizeGB: 0, retentionDays: 30  },
-      frozen: { label: "Frozen (30d+)", logs: Math.floor(stats.totalWritten * 0.45), sizeGB: 0, retentionDays: 365 },
+      hot:    { label: "Hot (0-24h)",   logs: Number(r.hot ?? 0),    sizeGB: 0, retentionDays: 1   },
+      warm:   { label: "Warm (1-7d)",   logs: Number(r.warm ?? 0),   sizeGB: 0, retentionDays: 7   },
+      cold:   { label: "Cold (7-30d)",  logs: Number(r.cold ?? 0),   sizeGB: 0, retentionDays: 30  },
+      frozen: { label: "Frozen (30d+)", logs: Number(r.frozen ?? 0), sizeGB: 0, retentionDays: 365 },
     });
   } catch {
     res.json({ hot: {}, warm: {}, cold: {}, frozen: {} });
@@ -511,17 +525,28 @@ router.get("/storage/tiers", isAuthenticated, async (req: Request, res: Response
 // STORAGE STATS
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/storage/stats", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId as string | null;
     const stats = batchLogWriter.getStats();
-    const totalBytes = stats.totalWritten * 512; // ~512 bytes per avg log entry
+
+    // Real DB count for logsStored
+    const [countRow] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(securityLogs)
+      .where(tenantId ? eq(securityLogs.tenantId, tenantId) : sql`1=1`);
+
+    const totalInDb = countRow?.c ?? 0;
+    const totalBytes = totalInDb * 512; // ~512 bytes per avg log entry
+
     res.json({
-      logsStored: stats.totalWritten,
+      logsStored: totalInDb,
       totalWritten: stats.totalWritten,
       totalDropped: stats.totalDropped,
       used: totalBytes,
       total: Math.max(totalBytes * 10, 10 * 1024 * 1024 * 1024),
       eps: stats.eventsPerSecond,
+      peakEps: stats.peakEps,
     });
   } catch {
     res.json({ logsStored: 0, used: 0, total: 0 });
