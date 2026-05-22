@@ -1344,7 +1344,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
-  registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter, requireAdmin);
   registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDataExportRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);

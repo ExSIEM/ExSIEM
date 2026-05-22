@@ -27,11 +27,13 @@ export function registerAiHarnessRoutes(
   app: Express,
   isAuthenticated: (...a: any[]) => any,
   enforceTenantIsolation: (...a: any[]) => any,
-  apiLimiter: (...a: any[]) => any
+  apiLimiter: (...a: any[]) => any,
+  requireAdmin?: (...a: any[]) => any
 ): void {
   const router = Router();
 
   const mw = [apiLimiter, isAuthenticated, enforceTenantIsolation];
+  const adminMw = requireAdmin ? [apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation] : mw;
 
   // ── GET /api/ai/harness/hardware ──────────────────────────────────────────
   router.get("/hardware", ...mw, async (req: any, res: any) => {
@@ -233,7 +235,7 @@ export function registerAiHarnessRoutes(
   });
 
   // ── POST /api/ai/harness/route  (admin/debug only) ────────────────────────
-  router.post("/route", ...mw, async (req: any, res: any) => {
+  router.post("/route", ...adminMw, async (req: any, res: any) => {
     try {
       const { taskType, input, strategy } = req.body;
       if (!taskType || !input) {

@@ -192,7 +192,7 @@ async function scanDomain(domainRecord: any): Promise<number> {
     totalBreachesFound: sql`COALESCE(total_breaches_found, 0) + ${newBreachCount}`,
     totalCredentialsExposed: sql`COALESCE(total_credentials_exposed, 0) + ${newBreachCount}`,
     updatedAt: new Date(),
-  }).where(eq(credentialMonitoringDomains.id, domainRecord.id));
+  }).where(and(eq(credentialMonitoringDomains.id, domainRecord.id), eq(credentialMonitoringDomains.tenantId, domainRecord.tenantId)));
 
   return newBreachCount;
 }

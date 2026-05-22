@@ -300,7 +300,7 @@ export default function BrandingPage() {
                           >
                             {form.companyName ? form.companyName.toUpperCase() : "EXSIEM"}
                           </span>
-                          <span className="ml-1 text-[10px] font-mono text-slate-500">v0.8</span>
+                          <span className="ml-1 text-[10px] font-mono text-slate-500">v2.0.0</span>
                         </>
                       )}
                     </div>
