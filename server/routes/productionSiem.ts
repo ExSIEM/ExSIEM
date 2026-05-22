@@ -430,7 +430,7 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, enforceTenantIsola
     const newToken = randomBytes(32).toString('hex');
     await db.update(logIngestionSources)
       .set({ webhookToken: newToken, updatedAt: new Date() })
-      .where(eq(logIngestionSources.id, sourceId));
+      .where(whereClause);
 
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
       action: 'log_source_token_rotated',
@@ -3959,21 +3959,22 @@ router.post("/data-fields", isAuthenticated, enforceTenantIsolation, async (req:
 router.patch("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const tenantId = (req as any).tenantId;
     const validatedData = dataFieldSchema.partial().parse(req.body);
-    
+
     const [updated] = await db.update(dataFields)
       .set({
         ...validatedData,
         sampleValues: validatedData.sampleValues ? JSON.stringify(validatedData.sampleValues) : undefined,
         updatedAt: new Date()
       } as any)
-      .where(eq(dataFields.id, id))
+      .where(and(eq(dataFields.id, id), eq(dataFields.tenantId, tenantId)))
       .returning();
-    
+
     if (!updated) {
       return res.status(404).json({ error: "Data field not found" });
     }
-    
+
     res.json(updated);
   } catch (error: any) {
     siemLog.error("Error updating data field:", { error: error?.message });
@@ -3988,19 +3989,22 @@ router.patch("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async 
 router.delete("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    
-    // Check if it's a built-in field
-    const [field] = await db.select().from(dataFields).where(eq(dataFields.id, id));
-    
+    const tenantId = (req as any).tenantId;
+
+    // Scope lookup to caller's tenant — built-in fields (tenantId IS NULL) return 404 here,
+    // preventing deletion of system-wide schema definitions.
+    const [field] = await db.select().from(dataFields)
+      .where(and(eq(dataFields.id, id), eq(dataFields.tenantId, tenantId)));
+
     if (!field) {
       return res.status(404).json({ error: "Data field not found" });
     }
-    
+
     if (field.isBuiltIn) {
       return res.status(403).json({ error: "Cannot delete built-in data field" });
     }
-    
-    await db.delete(dataFields).where(eq(dataFields.id, id));
+
+    await db.delete(dataFields).where(and(eq(dataFields.id, id), eq(dataFields.tenantId, tenantId)));
     
     res.json({ success: true, message: "Data field deleted" });
   } catch (error: any) {
