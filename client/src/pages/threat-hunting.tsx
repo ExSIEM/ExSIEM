@@ -1048,7 +1048,7 @@ export default function ThreatHunting() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  const { data: hunts = [], isLoading, refetch } = useQuery<ThreatHunt[]>({
+  const { data: hunts = [], isLoading, isError: huntsError, refetch } = useQuery<ThreatHunt[]>({
     queryKey: ["/api/threat-hunts"],
     queryFn: () =>
       apiJson<ThreatHunt[]>(`/api/threat-hunts${statusFilter !== "all" ? `?status=${statusFilter}` : ""}`),
@@ -1056,7 +1056,7 @@ export default function ThreatHunting() {
   });
 
   // Fetch selected hunt details
-  const { data: selectedHunt, refetch: refetchSelected } = useQuery<ThreatHunt>({
+  const { data: selectedHunt, isError: selectedHuntError, refetch: refetchSelected } = useQuery<ThreatHunt>({
     queryKey: ["/api/threat-hunts", selectedHuntId],
     queryFn: () => apiJson<ThreatHunt>(`/api/threat-hunts/${selectedHuntId}`),
     enabled: !!selectedHuntId,
@@ -1156,7 +1156,13 @@ export default function ThreatHunting() {
 
           {/* Hunt List */}
           <ScrollArea className="flex-1">
-            {isLoading ? (
+            {huntsError ? (
+              <div className="p-4">
+                <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400 text-xs">
+                  Failed to load hunts. Please refresh the page.
+                </div>
+              </div>
+            ) : isLoading ? (
               <div className="flex items-center justify-center py-10">
                 <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
               </div>
@@ -1213,7 +1219,13 @@ export default function ThreatHunting() {
         </div>
 
         {/* Main Workspace */}
-        {selectedHunt ? (
+        {selectedHuntError ? (
+          <div className="flex-1 p-6">
+            <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+              Failed to load hunt details. Please refresh the page.
+            </div>
+          </div>
+        ) : selectedHunt ? (
           <HuntWorkspace
             hunt={selectedHunt}
             onUpdate={() => {

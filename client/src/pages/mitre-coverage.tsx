@@ -434,7 +434,7 @@ export default function MitreCoverage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: gapsData } = useQuery<GapsResponse>({
+  const { data: gapsData, isError: gapsError } = useQuery<GapsResponse>({
     queryKey: ["/api/mitre-coverage/gaps"],
     staleTime: 5 * 60 * 1000,
   });
@@ -605,6 +605,13 @@ export default function MitreCoverage() {
           </TabsContent>
 
           <TabsContent value="gaps" className="mt-4">
+            {gapsError ? (
+              <div className="p-6">
+                <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+                  Failed to load gaps data. Please refresh the page.
+                </div>
+              </div>
+            ) : (
             <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
               <CardHeader className="pb-3">
                 <CardTitle className="text-base text-gray-800 dark:text-gray-200 flex items-center gap-2">
@@ -620,6 +627,7 @@ export default function MitreCoverage() {
                 <GapsTable gaps={gapsData?.gaps ?? []} />
               </CardContent>
             </Card>
+            )}
           </TabsContent>
 
           <TabsContent value="strong" className="mt-4">

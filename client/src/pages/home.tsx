@@ -138,14 +138,14 @@ export default function Home() {
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNext, setShowNext] = useState(false);
 
-  const { data: systemStatus } = useQuery<SystemStatus>({
+  const { data: systemStatus, isError: systemStatusError } = useQuery<SystemStatus>({
     queryKey: ["/api/system-status"],
     refetchInterval: 120_000,
     staleTime: 120_000,
     retry: false,
   });
 
-  const { data: offenses = [] } = useQuery<Offense[]>({
+  const { data: offenses = [], isError: offensesError } = useQuery<Offense[]>({
     queryKey: ["/api/offenses"],
     refetchInterval: 120_000,
     staleTime: 120_000,
@@ -194,6 +194,14 @@ export default function Home() {
     if (h < 17) return `Good afternoon${name}`;
     return `Good evening${name}`;
   })();
+
+  if (offensesError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load data. Please refresh the page.
+      </div>
+    </div>
+  );
 
   return (
     <div className="flex flex-col h-full bg-[#070b14]">

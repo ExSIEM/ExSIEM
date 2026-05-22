@@ -90,13 +90,21 @@ export default function SLAConfiguration() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: configs = [], isLoading } = useQuery<SLAConfig[]>({
+  const { data: configs = [], isLoading, isError: configsError } = useQuery<SLAConfig[]>({
     queryKey: ['/api/siem/sla-configs'],
   });
 
-  const { data: metrics } = useQuery<SLAMetrics>({
+  const { data: metrics, isError: metricsError } = useQuery<SLAMetrics>({
     queryKey: ['/api/siem/sla-metrics'],
   });
+
+  if (configsError || metricsError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load SLA data. Please refresh the page.
+      </div>
+    </div>
+  );
 
   const createMutation = useMutation({
     mutationFn: async (data: typeof defaultForm) => {

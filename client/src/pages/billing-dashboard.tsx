@@ -106,19 +106,19 @@ export default function BillingDashboard() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: tenants = [] } = useQuery<any[]>({
+  const { data: tenants = [], isError: tenantsError } = useQuery<any[]>({
     queryKey: ["/api/tenants"],
   });
 
-  const { data: billingInfo } = useQuery<BillingInfo>({
+  const { data: billingInfo, isError: billingInfoError } = useQuery<BillingInfo>({
     queryKey: ["/api/billing/info"],
   });
 
-  const { data: usageMetrics } = useQuery<UsageMetrics>({
+  const { data: usageMetrics, isError: usageMetricsError } = useQuery<UsageMetrics>({
     queryKey: ["/api/cost-metrics"],
   });
 
-  const { data: systemStatus } = useQuery<any>({
+  const { data: systemStatus, isError: systemStatusError } = useQuery<any>({
     queryKey: ["/api/system-status"],
   });
 
@@ -134,11 +134,11 @@ export default function BillingDashboard() {
     { name: "Users", value: usageMetrics?.activeUsers ? 10 : 0, color: "#f59e0b" },
   ].filter(c => c.value > 0);
 
-  const { data: invoices = [] } = useQuery<Invoice[]>({
+  const { data: invoices = [], isError: invoicesError } = useQuery<Invoice[]>({
     queryKey: ["/api/billing/invoices"],
   });
 
-  const { data: tenantUsage = [] } = useQuery<TenantUsage[]>({
+  const { data: tenantUsage = [], isError: tenantUsageError } = useQuery<TenantUsage[]>({
     queryKey: ["/api/billing/tenant-usage"],
   });
 
@@ -157,6 +157,14 @@ export default function BillingDashboard() {
     if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
     return n.toString();
   };
+
+  if (billingInfoError || usageMetricsError || invoicesError || tenantUsageError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load billing data. Please refresh the page.
+      </div>
+    </div>
+  );
 
   return (
     <RoleGuard minimum="admin" fallback="page">

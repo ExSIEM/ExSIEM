@@ -90,12 +90,12 @@ export default function NetworkHierarchy() {
     }
   }, [user]);
 
-  const { data: segments = [], isLoading: segmentsLoading } = useQuery<NetworkSegment[]>({
+  const { data: segments = [], isLoading: segmentsLoading, isError: segmentsError } = useQuery<NetworkSegment[]>({
     queryKey: ["/api/network-segments"],
     retry: false,
   });
 
-  const { data: assets = [], isLoading: assetsLoading } = useQuery<NetworkAsset[]>({
+  const { data: assets = [], isLoading: assetsLoading, isError: assetsError } = useQuery<NetworkAsset[]>({
     queryKey: ["/api/network-assets"],
     retry: false,
   });
@@ -447,6 +447,16 @@ export default function NetworkHierarchy() {
       </div>
     );
   };
+
+  if (segmentsError || assetsError) {
+    return (
+      <div className="p-6">
+        <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+          Failed to load network data. Please refresh the page.
+        </div>
+      </div>
+    );
+  }
 
   if (segmentsLoading || assetsLoading) {
     return (

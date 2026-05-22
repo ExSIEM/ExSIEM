@@ -32,9 +32,17 @@ export default function SupportPage() {
   const queryClient = useQueryClient();
   const [companyName, setCompanyName] = useState("");
 
-  const { data: status, isLoading } = useQuery<SupportStatus>({
+  const { data: status, isLoading, isError: statusError } = useQuery<SupportStatus>({
     queryKey: ["/api/support/status"],
   });
+
+  if (statusError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load support status. Please refresh the page.
+      </div>
+    </div>
+  );
 
   const registerMutation = useMutation({
     mutationFn: () =>

@@ -888,19 +888,27 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
 export default function Dashboard() {
   const { user } = useAuth();
   const [, navigate] = useLocation();
-  const { data: metrics } = useQuery<SystemMetrics>({
+  const { data: metrics, isError: metricsError } = useQuery<SystemMetrics>({
     queryKey: ["/api/metrics"],
   });
 
-  const { data: aiModels = [] } = useQuery<AiModelStatus[]>({
+  const { data: aiModels = [], isError: aiModelsError } = useQuery<AiModelStatus[]>({
     queryKey: ["/api/ai-models"],
   });
 
   // Fetch real dashboard statistics
-  const { data: dashboardStats } = useQuery<DashboardStats>({
+  const { data: dashboardStats, isError: dashboardStatsError } = useQuery<DashboardStats>({
     queryKey: ["/api/dashboard-stats"],
     refetchInterval: 60000, // Refresh every 60 seconds
   });
+
+  if (metricsError || dashboardStatsError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load dashboard data. Please refresh the page.
+      </div>
+    </div>
+  );
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">

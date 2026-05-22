@@ -434,7 +434,7 @@ export default function MobileDashboard() {
   }, [installPrompt]);
 
   // Fetch metrics
-  const { data: metrics, isLoading: metricsLoading, refetch: refetchMetrics } = useQuery<DashboardMetrics>({
+  const { data: metrics, isLoading: metricsLoading, isError: metricsError, refetch: refetchMetrics } = useQuery<DashboardMetrics>({
     queryKey: ["/api/dashboard/metrics"],
     queryFn: () => apiJson("/api/dashboard/metrics", "GET"),
     refetchInterval: 60000,
@@ -442,7 +442,7 @@ export default function MobileDashboard() {
   });
 
   // Fetch critical alerts (last 10)
-  const { data: alertsData = [], isLoading: alertsLoading, refetch: refetchAlerts } = useQuery<Alert[]>({
+  const { data: alertsData = [], isLoading: alertsLoading, isError: alertsError, refetch: refetchAlerts } = useQuery<Alert[]>({
     queryKey: ["/api/siem/alerts", { severity: "critical", limit: 10 }],
     queryFn: () => apiJson("/api/siem/alerts?severity=critical&limit=10", "GET"),
     refetchInterval: 60_000,
@@ -600,6 +600,13 @@ export default function MobileDashboard() {
       )}
 
       <main style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 16 }}>
+        {(metricsError || alertsError) && (
+          <div className="p-6">
+            <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+              Failed to load dashboard data. Please refresh the page.
+            </div>
+          </div>
+        )}
         {/* Stats row */}
         <section>
           <div style={{ display: "flex", gap: 8 }}>
@@ -773,7 +780,11 @@ export default function MobileDashboard() {
             </button>
           </div>
 
-          {alertsLoading ? (
+          {alertsError ? (
+            <div style={{ color: "#f87171", fontSize: 13, textAlign: "center", padding: 24, background: "rgba(220,38,38,0.1)", borderRadius: 10, border: "1px solid rgba(220,38,38,0.3)" }}>
+              Failed to load alerts. Please refresh.
+            </div>
+          ) : alertsLoading ? (
             <div style={{ color: "#64748b", fontSize: 13, textAlign: "center", padding: 24 }}>
               Loading alerts...
             </div>

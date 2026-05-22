@@ -149,7 +149,7 @@ export default function ExQLExplorer() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { toast } = useToast();
 
-  const { data: syntax } = useQuery<SyntaxHelp>({ queryKey: ["/api/exql/syntax"] });
+  const { data: syntax, isError: syntaxError } = useQuery<SyntaxHelp>({ queryKey: ["/api/exql/syntax"] });
 
   const categories = syntax
     ? Array.from(new Set(syntax.examples.map(e => e.category)))
@@ -206,6 +206,11 @@ export default function ExQLExplorer() {
       <SIEMNavigation title="ExQL Query Explorer" />
 
       <div className="max-w-screen-2xl mx-auto py-4 px-4 space-y-3">
+        {syntaxError && (
+          <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+            Failed to load query syntax data. Please refresh the page.
+          </div>
+        )}
 
         {/* ── Query Input ─────────────────────────────────────────────── */}
         <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">

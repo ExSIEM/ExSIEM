@@ -104,6 +104,14 @@ export default function AiHarnessPage() {
   const recs: any[] = recsQuery.data ?? [];
   const fbStats = fbStatsQuery.data;
 
+  if (hwQuery.isError || configQuery.isError || metricsQuery.isError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load data. Please refresh the page.
+      </div>
+    </div>
+  );
+
   return (
     <RoleGuard minimum="content_developer" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">

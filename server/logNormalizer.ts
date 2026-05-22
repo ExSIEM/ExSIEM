@@ -1,3 +1,6 @@
+import { createChildLogger } from "./logger";
+const normLog = createChildLogger("logNormalizer");
+
 export interface NormalizedPayload {
   event?: {
     id?: string;
@@ -449,7 +452,7 @@ export function normalizeLog(raw: Record<string, unknown>): NormalizedLogResult 
     return doNormalize(raw);
   } catch (err: any) {
     if (process.env.NODE_ENV !== 'test') {
-      console.warn('[logNormalizer] normalize error:', err?.message);
+      normLog.warn("normalize error", { error: err?.message });
     }
     return {
       rawPayload: raw,

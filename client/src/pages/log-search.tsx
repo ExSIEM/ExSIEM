@@ -154,7 +154,7 @@ export default function LogSearchPage() {
     loadSavedData();
   }, []);
 
-  const { data: tenants = [] } = useQuery<any[]>({
+  const { data: tenants = [], isError: tenantsError } = useQuery<any[]>({
     queryKey: ["/api/tenants"],
   });
 
@@ -319,6 +319,11 @@ export default function LogSearchPage() {
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {tenantsError && (
+          <div className="mb-4 bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+            Failed to load tenant list. Please refresh the page.
+          </div>
+        )}
         {/* Search Interface */}
         <Card className="mb-8">
           <CardHeader>

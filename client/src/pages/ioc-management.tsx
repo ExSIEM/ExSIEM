@@ -141,13 +141,13 @@ export default function IOCManagement() {
   })) : [];
 
   // Fetch MISP configurations from API
-  const { data: mispConfigs = [] as any[], isLoading: mispLoading } = useQuery<any[]>({
+  const { data: mispConfigs = [] as any[], isLoading: mispLoading, isError: mispError } = useQuery<any[]>({
     queryKey: ['/api/misp-configs'],
     queryFn: () => apiJson('/api/misp-configs')
   });
 
   // Fetch reference sets from API
-  const { data: refSetsData = [], isLoading: refSetsLoading } = useQuery({
+  const { data: refSetsData = [], isLoading: refSetsLoading, isError: refSetsError } = useQuery({
     queryKey: ['/api/reference-sets'],
     queryFn: () => apiJson('/api/reference-sets')
   });
@@ -772,7 +772,13 @@ export default function IOCManagement() {
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              {mispLoading ? (
+              {mispError ? (
+                <div className="col-span-full p-6">
+                  <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+                    Failed to load MISP configurations. Please refresh the page.
+                  </div>
+                </div>
+              ) : mispLoading ? (
                 <div className="col-span-full text-center py-8">Loading MISP configurations...</div>
               ) : mispConfigs.length === 0 ? (
                 <div className="col-span-full text-center py-8 text-gray-500">
@@ -871,6 +877,13 @@ export default function IOCManagement() {
               </Button>
             </div>
 
+            {refSetsError && (
+              <div className="p-6">
+                <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+                  Failed to load reference sets. Please refresh the page.
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {refSets.map((refSet) => (
                 <Card key={refSet.id} className="hover:shadow-md transition-shadow">

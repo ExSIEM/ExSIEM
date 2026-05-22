@@ -53,26 +53,26 @@ export default function AIAnalystPage() {
   const queryClient = useQueryClient();
 
   // Fetch available offenses for analysis
-  const { data: offenses = [] } = useQuery<any[]>({
+  const { data: offenses = [], isError: offensesError } = useQuery<any[]>({
     queryKey: ["/api/offenses"],
   });
 
   // Load AI-accessible data for enhanced analysis context
-  const { data: aiNotes = [] } = useQuery<any[]>({
+  const { data: aiNotes = [], isError: aiNotesError } = useQuery<any[]>({
     queryKey: ["/api/ai/offense-notes"],
   });
 
-  const { data: networkHierarchy } = useQuery<{ assets?: any[]; segments?: any[] }>({
+  const { data: networkHierarchy, isError: networkHierarchyError } = useQuery<{ assets?: any[]; segments?: any[] }>({
     queryKey: ["/api/ai/network-hierarchy"],
   });
 
   // Fetch recent AI insights from database as analysis history
-  const { data: fileInsights = [] } = useQuery<any[]>({
+  const { data: fileInsights = [], isError: fileInsightsError } = useQuery<any[]>({
     queryKey: ["/api/insights"],
   });
 
   // Fetch available AI analyst actions
-  const { data: aiActions = [] } = useQuery<any[]>({
+  const { data: aiActions = [], isError: aiActionsError } = useQuery<any[]>({
     queryKey: ["/api/ai-analyst/actions"],
   });
 
@@ -208,10 +208,18 @@ export default function AIAnalystPage() {
     }
   };
 
+  if (offensesError || fileInsightsError || aiActionsError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load data. Please refresh the page.
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
-      <SIEMNavigation 
-        title="AI Analyst" 
+      <SIEMNavigation
+        title="AI Analyst"
         icon={Brain}
         backTo="/"
       />
