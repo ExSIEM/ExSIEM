@@ -169,6 +169,7 @@ export default function LogSources() {
     parserType: "auto",
     listenPort: 5514,
     tenantId: "",
+    apiEndpoint: "",
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -392,6 +393,7 @@ export default function LogSources() {
       parserType: "auto",
       listenPort: 5514,
       tenantId: "",
+      apiEndpoint: "",
     });
   };
 
@@ -652,6 +654,7 @@ export default function LogSources() {
                                   parserType: (source as any).parserType || "auto",
                                   listenPort: (source as any).listenPort || 5514,
                                   tenantId: source.tenantId || "",
+                                  apiEndpoint: (source as any).apiEndpoint || "",
                                 });
                               }}
                               data-testid={`btn-edit-${source.id}`}
@@ -761,6 +764,22 @@ export default function LogSources() {
                   })}
                   data-testid="input-port"
                 />
+              </div>
+            )}
+            {formData.sourceType === 'cloud_api' && (
+              <div>
+                <Label htmlFor="apiEndpoint">API Endpoint URL <span className="text-muted-foreground text-xs">(optional — for pull-based sources)</span></Label>
+                <Input
+                  id="apiEndpoint"
+                  type="url"
+                  placeholder="https://api.example.com/v1/logs"
+                  value={formData.apiEndpoint || ""}
+                  onChange={(e) => setFormData({ ...formData, apiEndpoint: e.target.value })}
+                  data-testid="input-api-endpoint"
+                />
+                <p className="text-xs text-gray-500 mt-1">
+                  For push-based ingestion, leave blank — use the auto-generated ingest URL shown after creation.
+                </p>
               </div>
             )}
             {isSuperAdmin && tenants.length > 0 && (
