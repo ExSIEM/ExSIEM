@@ -121,7 +121,7 @@ export default function AiModelsPage() {
 
   const { data: modelStatuses = [] } = useQuery<AiModelStatus[]>({
     queryKey: ["/api/ai-model-status"],
-    refetchInterval: 10000, // Refresh every 10 seconds
+    refetchInterval: 60_000,
   });
 
   const form = useForm({

@@ -132,7 +132,10 @@ function computeAlertFingerprint(alert: any): string {
 
 function getStitchingKeys(alert: any): string[] {
   const keys: string[] = [];
-  const tenantId = alert.tenantId || "default";
+  // tenantId must be a real value — never fall back to "default" which would
+  // cause cross-tenant key collisions and merge unrelated tenants' alerts.
+  const tenantId = alert.tenantId;
+  if (!tenantId) return keys; // caller skips if keys is empty
 
   // Key 1: Same source IP (extracted from alert description — alerts don't have a sourceIp column)
   const ipMatch = (alert.description || "").match(/\b(\d+\.\d+\.\d+\.\d+)\b/);
@@ -198,6 +201,13 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
     }
 
     for (const alert of unstitchedAlerts) {
+      // Skip alerts without a tenant — stitching them with "default" would
+      // merge data across tenants and break multi-tenant isolation.
+      if (!alert.tenantId) {
+        log.warn("Skipping alert with null tenantId", { alertId: alert.id });
+        continue;
+      }
+
       const keys = getStitchingKeys(alert);
       let matchedOffenseId: string | null = null;
 
@@ -256,27 +266,50 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
 
         stitched++;
       } else {
-        // Create new offense from this alert
+        // Create new offense from this alert.
+        // Guard against race condition in multi-worker deployments: wrap in a
+        // transaction and re-check that the alert is still unlinked before inserting.
         const severityMap: Record<string, string> = {
           critical: "critical", high: "high", medium: "medium", low: "low", informational: "low",
         };
         const severity = severityMap[alert.severity] || "medium";
 
-        const [offense] = await db.insert(offenses).values({
-          title: alert.title,
-          description: buildOffenseNarrative(alert),
-          severity: severity as any,
-          status: "open",
-          source: "alert_stitching",
-          category: alert.category || "other",
-          riskScore: 0, // Will be updated by SmartScore
-          iocCount: 0,
-          logCount: 1,
-          artifactCount: 0,
-          tenantId: alert.tenantId,
-          firstSeen: alert.createdAt,
-          lastUpdated: new Date(),
-        } as any).returning();
+        let offense: any;
+        try {
+          [offense] = await db.transaction(async (tx: typeof db) => {
+            // Re-check inside transaction — another worker may have linked this alert already
+            const [fresh] = await tx.select({ offenseId: alerts.offenseId })
+              .from(alerts).where(eq(alerts.id, alert.id)).limit(1);
+            if (fresh?.offenseId) {
+              // Already claimed by another worker — add to stitch index and skip
+              stitchIndex.set(keys[0] ?? `${alert.tenantId}:alert:${alert.id}`, {
+                offenseId: fresh.offenseId, lastSeen: now,
+              });
+              return [null];
+            }
+            return tx.insert(offenses).values({
+              title: alert.title,
+              description: buildOffenseNarrative(alert),
+              severity: severity as any,
+              status: "open",
+              source: "alert_stitching",
+              category: alert.category || "other",
+              riskScore: 0,
+              iocCount: 0,
+              logCount: 1,
+              artifactCount: 0,
+              tenantId: alert.tenantId,
+              firstSeen: alert.createdAt,
+              lastUpdated: new Date(),
+            } as any).returning();
+          });
+        } catch (txErr: any) {
+          log.warn("Offense creation transaction failed", { alertId: alert.id, error: txErr?.message });
+          continue;
+        }
+
+        // Was claimed by another worker inside the transaction
+        if (!offense) continue;
 
         // Link alert to offense
         await db.update(alerts).set({
