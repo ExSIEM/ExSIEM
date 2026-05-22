@@ -5844,12 +5844,40 @@ function buildCondition(table: any, filter: Filter): any {
 }
 
 function buildAlertCondition(filter: Filter): any {
-  if (filter.field === "severity")   return eq(alerts.severity, filter.value as any);
+  // Map security_logs level values to alert severity equivalents so that
+  // "alerts level:error" or "alerts sev:high" work naturally across both tables.
+  const ALERT_LEVEL_TO_SEV: Record<string, string[]> = {
+    error: ["critical", "high"],
+    warn:  ["medium"],
+    info:  ["low", "informational"],
+    debug: ["debug"],
+    critical: ["critical"],
+    high:  ["high"],
+    medium: ["medium"],
+    low:   ["low"],
+  };
+  if (filter.field === "severity" || filter.field === "level") {
+    if (filter.operator === "in") {
+      const vals = filter.value.split(",").flatMap(v => ALERT_LEVEL_TO_SEV[v.trim().toLowerCase()] ?? [v.trim()]);
+      const unique = [...new Set(vals)];
+      return unique.length === 1 ? eq(alerts.severity, unique[0] as any) : or(...unique.map(v => eq(alerts.severity, v as any)));
+    }
+    const sevVals = ALERT_LEVEL_TO_SEV[filter.value.toLowerCase()] ?? [filter.value];
+    return sevVals.length === 1 ? eq(alerts.severity, sevVals[0] as any) : or(...sevVals.map(v => eq(alerts.severity, v as any)));
+  }
   if (filter.field === "status")     return eq(alerts.status, filter.value as any);
-  if (filter.field === "category")   return eq(alerts.category, filter.value as any);
-  if (filter.field === "message")    return ilike(alerts.description, `%${escapeLike(filter.value)}%`);
+  if (filter.field === "category")   {
+    if (filter.operator === "contains" || filter.operator === "ilike")
+      return ilike(alerts.category, `%${escapeLike(filter.value)}%`);
+    return eq(alerts.category, filter.value as any);
+  }
+  if (filter.field === "message")    return or(
+    ilike(alerts.title, `%${escapeLike(filter.value)}%`),
+    ilike(alerts.description, `%${escapeLike(filter.value)}%`),
+  );
   if (filter.field === "title")      return ilike(alerts.title, `%${escapeLike(filter.value)}%`);
   if (filter.field === "assignedTo") return ilike(alerts.assignedTo, `%${escapeLike(filter.value)}%`);
+  if (filter.field === "source")     return ilike(alerts.title, `%${escapeLike(filter.value)}%`);
   return sql`1=1`;
 }
 
