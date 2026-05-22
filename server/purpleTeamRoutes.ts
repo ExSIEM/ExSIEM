@@ -48,8 +48,7 @@ const runSimulationSchema = z.object({
 // ── Route helpers ──────────────────────────────────────────────────────────────
 
 function getTenantId(req: Request): string {
-  const user = (req as any).user as { tenantId?: string; id?: string } | undefined;
-  return user?.tenantId ?? user?.id ?? "default";
+  return (req as any).tenantId ?? "default";
 }
 
 function validateQuery(schema: z.ZodTypeAny, data: unknown): { success: true; data: any } | { success: false; error: string } {
