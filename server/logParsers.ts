@@ -47787,7 +47787,7 @@ function parseMetasploit(line: string): NormalizedLog | null {
 //   <PRI>1 ts fw_src flows src=... dst=... proto=... decision=allow|drop
 function parseCiscoMeraki(line: string): NormalizedLog | null {
   if (!/meraki|Meraki/i.test(line)) return null;
-  if (!/ flows | security_event | vpn_connectivity_change /i.test(line)) return null;
+  if (!/\bflows\b|\bsecurity_event\b|\bvpn_connectivity_change\b/i.test(line)) return null;
   const src = line.match(/\bsrc=([0-9a-fA-F.:]+)/)?.[1];
   const dst = line.match(/\bdst=([0-9a-fA-F.:]+)/)?.[1];
   const proto = line.match(/\bproto=(\S+)/)?.[1];
@@ -88042,7 +88042,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   }
 
   // 183. Cisco Meraki MX/MR/MS syslog
-  if (/meraki|Meraki/i.test(trimmed) && / flows | security_event | vpn_connectivity_change /i.test(trimmed)) {
+  if (/meraki|Meraki/i.test(trimmed) && /\bflows\b|\bsecurity_event\b|\bvpn_connectivity_change\b/i.test(trimmed)) {
     const parsed = parseCiscoMeraki(trimmed);
     if (parsed) return parsed;
   }

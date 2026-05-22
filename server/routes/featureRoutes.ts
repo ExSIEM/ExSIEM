@@ -7,7 +7,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
-import { enforceTenantIsolation, apiLimiter } from "../security";
+import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
 import {
@@ -407,7 +407,7 @@ export default router;
 // ===== AGENTIC AI INVESTIGATION =====
 
 
-router.post("/ai-analyst/investigate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/ai-analyst/investigate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;

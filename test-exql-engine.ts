@@ -440,6 +440,25 @@ function parseExQL(rawQuery: string): ParsedQuery {
         }
         break;
       }
+      case "extract": {
+        const fromSyntax = seg.match(/extract\s+["']([^"']+)["']\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        const fieldSyntax = seg.match(/extract\s+field=["']?(\w+)["']?\s+(?:pattern=)?["']([^"']+)["'](?:\s+as\s+(\w+))?/i);
+        const bareSyntax = seg.match(/^extract\s+["']([^"']+)["']\s*$/i);
+        if (fromSyntax) {
+          pipes.push({ type: "extract", args: { pattern: fromSyntax[1], field: normalizeField(fromSyntax[2]), as: fromSyntax[3] || "extracted" } });
+        } else if (fieldSyntax) {
+          pipes.push({ type: "extract", args: { pattern: fieldSyntax[2], field: normalizeField(fieldSyntax[1]), as: fieldSyntax[3] || "extracted" } });
+        } else if (bareSyntax) {
+          pipes.push({ type: "extract", args: { pattern: bareSyntax[1], field: "message", as: "extracted" } });
+        } else {
+          // fallback: bare unquoted extract
+          const unquotedFrom = seg.match(/extract\s+(\S+)\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
+          if (unquotedFrom) {
+            pipes.push({ type: "extract", args: { pattern: unquotedFrom[1], field: normalizeField(unquotedFrom[2]), as: unquotedFrom[3] || "extracted" } });
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -2006,6 +2025,77 @@ test("Vendor-25: blade: catch-all for any vendor", () => {
   const f = q.filters.find(f => f.field === "source" && f.operator === "contains");
   assert(f !== undefined, "blade:myvendor should use source contains filter");
   assertEquals(f!.value, "myvendor");
+});
+
+// ── Extract Pipe Tests ───────────────────────────────────────────────────────
+
+console.log("\n── Extract Pipe ────────────────────────────────────────────────────────");
+
+test('Extract-1: extract "regex" from field as name', () => {
+  const q = parseExQL('logs | extract "(?P<user>\\w+) failed" from message as user');
+  const p = q.pipes.find(p => p.type === "extract");
+  assert(p !== undefined, "extract pipe should exist");
+  assertEquals(p!.args.field, "message", "field should be message");
+  assert(p!.args.pattern !== undefined && p!.args.pattern.length > 0, "pattern should be set");
+});
+
+test('Extract-2: extract bare pattern applies to message', () => {
+  const q = parseExQL('logs | extract "ip=(\\d+\\.\\d+\\.\\d+\\.\\d+)"');
+  const p = q.pipes.find(p => p.type === "extract");
+  assert(p !== undefined, "extract pipe should exist");
+  assertEquals(p!.args.field, "message", "bare extract applies to message");
+});
+
+test('Extract-3: extract field=source pattern', () => {
+  const q = parseExQL('logs | extract field=source "(?P<vendor>\\w+)" as vendor');
+  const p = q.pipes.find(p => p.type === "extract");
+  assert(p !== undefined, "extract pipe should exist");
+  assertEquals(p!.args.field, "source", "field=source should be parsed");
+});
+
+test('Extract-4: extract chained with count by', () => {
+  const q = parseExQL('logs | extract "user=(\\w+)" from message as username | count by username');
+  const ep = q.pipes.find(p => p.type === "extract");
+  const cp = q.pipes.find(p => p.type === "count");
+  assert(ep !== undefined, "extract pipe should exist");
+  assert(cp !== undefined, "count pipe should exist");
+});
+
+// ── Boolean/Compound Filter Tests ────────────────────────────────────────────
+
+console.log("\n── Boolean Compound Filters ────────────────────────────────────────────");
+
+test('Compound-1: A AND B compound filter', () => {
+  const q = parseExQL('level=error AND source=firewall last 1h');
+  const levelF = q.filters.find(f => f.field === "level" && f.value === "error");
+  const srcF = q.filters.find(f => f.field === "source");
+  assert(levelF !== undefined, "level=error filter should exist");
+  assert(srcF !== undefined, "source filter should exist");
+});
+
+test('Compound-2: A OR B compound filter', () => {
+  const q = parseExQL('source=checkpoint OR source=paloalto last 1h');
+  assert(q.filters.length >= 1, "at least one filter should exist for OR compound");
+});
+
+test('Compound-3: A AND B OR C chain', () => {
+  const q = parseExQL('level=critical AND source=firewall OR source=ids last 1h');
+  assert(q.filters.length >= 1, "compound AND/OR filter parses without crashing");
+  assert(!isNaN((q.timeRange?.start ?? new Date()).getTime()), "timeRange should be set");
+});
+
+test('Compound-4: multiple where clauses chained', () => {
+  const q = parseExQL('logs last 1h | where level = "error" | where source contains "firewall" | where sourceIp != "10.0.0.1"');
+  const wherePipes = q.pipes.filter(p => p.type === "where");
+  assert(wherePipes.length === 3, `expected 3 where pipes, got ${wherePipes.length}`);
+});
+
+test('Compound-5: user:* wildcard matches any user', () => {
+  const q = parseExQL('user:* last 1h');
+  const f = q.filters.find(f => f.field === "user");
+  assert(f !== undefined, "user:* should add a user filter");
+  // operator may be "=", "isNotNull", "!=" or "ilike" depending on parser implementation
+  assert(f!.value === "*" || f!.operator === "isNotNull" || f!.operator === "!=", "user:* should be a wildcard or non-null filter");
 });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

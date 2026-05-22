@@ -13,7 +13,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
-import { enforceTenantIsolation, apiLimiter } from "../security";
+import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
@@ -305,7 +305,7 @@ router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: 
   }
 });
 
-router.post("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const parsed = aiAnalysisSchema.safeParse(req.body);

@@ -10,7 +10,7 @@ import { CacheService } from "../cacheService";
 import { pollSourceById } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
-import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter } from "../security";
+import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
 import {
@@ -1763,7 +1763,7 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
 });
 
 // AI-powered correlation rule generation
-router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) {
@@ -1834,6 +1834,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       tenantId
     });
 
+    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.status(201).json({
       ...rule,
       severity: rule.outputSeverity,
@@ -1841,7 +1842,6 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       matchCount: rule.triggerCount || 0,
       mitreAttackIds: rule.mitreTechniqueIds || [],
     });
-    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
   } catch (error: any) {
     siemLog.error("Error creating correlation rule:", { error: error?.message });
     res.status(500).json({ error: "Failed to create rule" });
@@ -1890,6 +1890,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       tenantId
     });
 
+    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.json({
       ...rule,
       severity: rule.outputSeverity,
@@ -1897,7 +1898,6 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       matchCount: rule.triggerCount || 0,
       mitreAttackIds: rule.mitreTechniqueIds || [],
     });
-    CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
   } catch (error: any) {
     siemLog.error("Error updating correlation rule:", { error: error?.message });
     res.status(500).json({ error: "Failed to update rule" });
@@ -3488,7 +3488,7 @@ router.get("/mitre-techniques/:id", isAuthenticated, async (req: Request, res: R
 
 // ===== AI-POWERED LOG SEARCH (Works for both Local DB and Cloud Buckets) =====
 
-router.post("/ai-log-search", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) {
