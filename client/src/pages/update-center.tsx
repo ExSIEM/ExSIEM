@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -524,6 +525,7 @@ export default function UpdateCenter() {
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="flex flex-col h-screen bg-gray-900 text-white">
       <SIEMNavigation title="About ExSIEM" />
 
@@ -904,5 +906,6 @@ export default function UpdateCenter() {
         </div>
       </div>
     </div>
+    </RoleGuard>
   );
 }

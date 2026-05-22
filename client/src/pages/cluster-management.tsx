@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -505,6 +506,7 @@ export default function ClusterManagement() {
   });
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="flex flex-col h-screen bg-gray-900">
       <SIEMNavigation title="Cluster Management" />
       <div className="flex-1 overflow-auto p-6">
@@ -604,5 +606,6 @@ export default function ClusterManagement() {
 
       </div>
     </div>
+    </RoleGuard>
   );
 }

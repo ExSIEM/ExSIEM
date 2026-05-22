@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -408,6 +409,7 @@ export default function AiModelsPage() {
   }
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation 
         title="AI Model Management" 
@@ -1075,5 +1077,6 @@ export default function AiModelsPage() {
         )}
       </div>
     </div>
+    </RoleGuard>
   );
 }

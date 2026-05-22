@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -460,6 +461,7 @@ export default function AiTaskAssignmentsPage() {
   const isLoading = loadingTaskTypes || loadingModels || loadingAssignments;
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="AI Task Assignments" icon={Brain} backTo="/ai-models" />
       
@@ -838,5 +840,6 @@ export default function AiTaskAssignmentsPage() {
         </DialogContent>
       </Dialog>
     </div>
+    </RoleGuard>
   );
 }

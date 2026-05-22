@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
@@ -214,6 +215,7 @@ export default function ObservabilityPage() {
   };
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="System Observability" icon={Gauge} backTo="/">
         <Button 
@@ -805,5 +807,6 @@ export default function ObservabilityPage() {
         </Card>
       </main>
     </div>
+    </RoleGuard>
   );
 }

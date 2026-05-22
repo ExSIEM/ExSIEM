@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiJson } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -130,6 +131,7 @@ export default function EdrIntegrations() {
   const configuredPlatforms = new Set(collectors.map(c => c.platform));
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="p-6 space-y-6">
       <div className="flex items-center justify-between">
         <div>
@@ -262,5 +264,6 @@ export default function EdrIntegrations() {
         </DialogContent>
       </Dialog>
     </div>
+    </RoleGuard>
   );
 }
