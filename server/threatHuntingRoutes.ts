@@ -457,7 +457,7 @@ export function registerThreatHuntingRoutes(app: any) {
       await db
         .update(threatHunts)
         .set({ queries: updatedQueries, updatedAt: new Date() })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       return res.json(newQuery);
     } catch (err) {
@@ -518,7 +518,7 @@ export function registerThreatHuntingRoutes(app: any) {
       await db
         .update(threatHunts)
         .set({ evidenceItems: updatedEvidence, updatedAt: new Date() })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       return res.status(201).json(newEvidence);
     } catch (err) {
@@ -549,7 +549,7 @@ export function registerThreatHuntingRoutes(app: any) {
       await db
         .update(threatHunts)
         .set({ evidenceItems: updatedEvidence, updatedAt: new Date() })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       return res.json({ success: true });
     } catch (err: any) {
@@ -579,7 +579,7 @@ export function registerThreatHuntingRoutes(app: any) {
       await db
         .update(threatHunts)
         .set({ evidenceItems: updatedEvidence, updatedAt: new Date() })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       return res.status(204).send();
     } catch (err: any) {
@@ -608,14 +608,14 @@ export function registerThreatHuntingRoutes(app: any) {
       await db
         .update(threatHunts)
         .set({ status: "analyzing", updatedAt: new Date() })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       const analysis = await generateAiAnalysis(hunt);
 
       await db
         .update(threatHunts)
         .set({ aiAnalysis: analysis, status: "evidence_gathering", updatedAt: new Date() })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       return res.json({ analysis });
     } catch (err) {
@@ -652,7 +652,7 @@ export function registerThreatHuntingRoutes(app: any) {
           concludedAt: new Date(),
           updatedAt: new Date(),
         })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       const updated = await db
         .select()
@@ -708,7 +708,7 @@ export function registerThreatHuntingRoutes(app: any) {
       await db
         .update(threatHunts)
         .set({ relatedOffenseId: offenseId, updatedAt: new Date() })
-        .where(eq(threatHunts.id, id));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
       return res.json({ offenseId, message: "Offense created from threat hunt" });
     } catch (err) {
