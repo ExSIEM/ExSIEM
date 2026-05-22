@@ -296,7 +296,7 @@ function IOCTable({
         </thead>
         <tbody>
           {matches.map((m, i) => (
-            <tr key={i} className="border-b border-slate-800 hover:bg-slate-800/40">
+            <tr key={m.value ?? i} className="border-b border-slate-800 hover:bg-slate-800/40">
               <td className="p-2 font-mono text-slate-300 max-w-[140px] truncate" title={m.value}>
                 {m.value}
               </td>
@@ -324,7 +324,7 @@ function MITREBadges({
     <div className="flex flex-wrap gap-2">
       {mapping.map((m, i) => (
         <div
-          key={i}
+          key={m.techniqueId ?? i}
           style={{
             background: "rgba(139,92,246,0.15)",
             border: "1px solid rgba(139,92,246,0.4)",
@@ -656,7 +656,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
               <div className="flex flex-wrap gap-1.5">
                 {r.affectedAssets.map((asset, i) => (
                   <span
-                    key={i}
+                    key={asset ?? i}
                     className="text-xs px-2 py-0.5 rounded font-mono"
                     style={{
                       background: "rgba(239,68,68,0.1)",

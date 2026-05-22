@@ -229,7 +229,7 @@ export default function AttackPathPage() {
                   <p className="text-muted-foreground text-sm mb-1">MITRE Techniques</p>
                   <div className="flex flex-wrap gap-1">
                     {selectedNode.mitreTechniques.map((tech, idx) => (
-                      <Badge key={idx} variant="outline">{tech}</Badge>
+                      <Badge key={tech ?? idx} variant="outline">{tech}</Badge>
                     ))}
                   </div>
                 </div>
@@ -441,7 +441,7 @@ export default function AttackPathPage() {
                     <CardContent>
                       <div className="flex flex-wrap gap-2">
                         {pathDetails?.nodes?.flatMap(n => n.mitreTechniques || []).filter((v, i, a) => a.indexOf(v) === i).slice(0, 8).map((technique, idx) => (
-                          <Badge key={idx} variant="outline" className="text-xs">
+                          <Badge key={technique ?? idx} variant="outline" className="text-xs">
                             {technique}
                           </Badge>
                         )) || (

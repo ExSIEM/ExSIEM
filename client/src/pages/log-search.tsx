@@ -815,7 +815,7 @@ export default function LogSearchPage() {
                             <span className="text-sm font-medium">IOCs:</span>
                             <div className="flex flex-wrap gap-1">
                               {log.iocs.map((ioc, index) => (
-                                <Badge key={index} variant="destructive" className="text-xs">
+                                <Badge key={ioc ?? index} variant="destructive" className="text-xs">
                                   {ioc}
                                 </Badge>
                               ))}

@@ -137,7 +137,7 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
               <h4 className="text-sm font-medium mb-2">Conditions ({conditions.length}) — all must match</h4>
               <div className="space-y-1">
                 {conditions.map((c, i) => (
-                  <div key={i} className="flex items-center gap-2 text-xs font-mono bg-gray-100 dark:bg-gray-800 px-3 py-1.5 rounded">
+                  <div key={`${c.field ?? "msg"}-${c.operator ?? "c"}-${i}`} className="flex items-center gap-2 text-xs font-mono bg-gray-100 dark:bg-gray-800 px-3 py-1.5 rounded">
                     <span className="text-blue-600 dark:text-blue-400 font-semibold">{c.field ?? "message"}</span>
                     <span className="text-gray-500 dark:text-gray-400">{c.operator ?? "contains"}</span>
                     <span className="text-green-700 dark:text-green-400 truncate max-w-sm">"{c.value}"</span>

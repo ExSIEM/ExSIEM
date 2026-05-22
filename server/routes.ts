@@ -4006,7 +4006,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const channelData = insertNotificationChannelSchema.parse({
         ...bodyRest,
         config: configuration ?? bodyRest.config ?? {},
-        tenantId: user?.tenantId,
+        tenantId: (req as any).tenantId ?? user?.tenantId,
         createdBy: userId,
       });
       const channel = await storage.createNotificationChannel(channelData);
@@ -4152,7 +4152,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ...rest,
         networkRange: cidr ?? rest.networkRange,
         parentSegmentId: parentId ?? rest.parentSegmentId,
-        tenantId: user?.tenantId,
+        tenantId: (req as any).tenantId ?? user?.tenantId,
       });
       const segment = await storage.createNetworkSegment(segmentData);
       res.json(segment);
@@ -4289,7 +4289,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             segmentType: normalizedType as "dmz" | "internal" | "guest" | "management" | "production" | "development" | "iot",
             vlanId: vlanIndex !== -1 && values[vlanIndex] ? parseInt(values[vlanIndex]) || undefined : undefined,
             description: descriptionIndex !== -1 ? values[descriptionIndex] : undefined,
-            tenantId: user?.tenantId ?? undefined
+            tenantId: (req as any).tenantId ?? user?.tenantId ?? undefined
           };
 
           const segment = await storage.createNetworkSegment(segmentData);
@@ -4357,7 +4357,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = await storage.getUser(userId);
       const assetData = insertNetworkAssetSchema.parse({
         ...req.body,
-        tenantId: user?.tenantId,
+        tenantId: (req as any).tenantId ?? user?.tenantId,
         lastSeen: new Date(),
         discoveredAt: new Date(),
       });
@@ -4469,7 +4469,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             operatingSystem: operatingSystem || undefined,
             status: status,
             segmentId: segmentId,
-            tenantId: user?.tenantId,
+            tenantId: (req as any).tenantId ?? user?.tenantId,
             lastSeen: new Date(),
             discoveredAt: new Date()
           });

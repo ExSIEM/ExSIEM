@@ -760,7 +760,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
                     <p><strong>Threat Level:</strong> {threat.mispEvent.threat_level}</p>
                     <div className="flex flex-wrap gap-1 mt-2">
                       {(threat.mispEvent.tags ?? []).map((tag, index) => (
-                        <Badge key={index} variant="outline" className="text-xs">
+                        <Badge key={tag ?? index} variant="outline" className="text-xs">
                           {tag}
                         </Badge>
                       ))}
@@ -788,7 +788,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
             <CardContent>
               <div className="space-y-3">
                 {threat.iocs.map((ioc, index) => (
-                  <div key={index} className="flex items-center justify-between p-3 border rounded-lg">
+                  <div key={ioc.value ?? index} className="flex items-center justify-between p-3 border rounded-lg">
                     <div className="flex items-center space-x-3">
                       {getIOCIcon(ioc.type)}
                       <div>
@@ -824,7 +824,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
             <CardContent>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {threat.attackTechniques.map((technique, index) => (
-                  <div key={index} className="flex items-center justify-between p-3 border rounded-lg">
+                  <div key={technique ?? index} className="flex items-center justify-between p-3 border rounded-lg">
                     <div>
                       <Badge variant="outline">{technique}</Badge>
                       <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">

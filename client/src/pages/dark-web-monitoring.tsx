@@ -382,7 +382,7 @@ export default function DarkWebMonitoringPage() {
                             </p>
                             <div className="flex flex-wrap gap-2">
                               {breach.dataTypesExposed?.map((type, idx) => (
-                                <Badge key={idx} variant="outline" className="text-xs">
+                                <Badge key={type ?? idx} variant="outline" className="text-xs">
                                   {type}
                                 </Badge>
                               ))}
@@ -463,7 +463,7 @@ export default function DarkWebMonitoringPage() {
                           {mention.matchedKeywords?.length > 0 && (
                             <div className="flex gap-1 mt-2">
                               {mention.matchedKeywords.map((keyword, idx) => (
-                                <Badge key={idx} variant="outline" className="text-xs">
+                                <Badge key={keyword ?? idx} variant="outline" className="text-xs">
                                   {keyword}
                                 </Badge>
                               ))}
