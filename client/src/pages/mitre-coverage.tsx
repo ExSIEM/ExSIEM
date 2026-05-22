@@ -218,7 +218,7 @@ function MitreHeatmap({ tactics }: { tactics: TacticData[] }) {
         {/* Tactic headers */}
         {tactics.map((tactic) => {
           const covered = tactic.techniques.filter((t) => t.covered).length;
-          const pct = Math.round((covered / tactic.techniques.length) * 100);
+          const pct = tactic.techniques.length > 0 ? Math.round((covered / tactic.techniques.length) * 100) : 0;
           return (
             <div key={tactic.id} className="flex flex-col gap-0.5">
               <div className="text-center">

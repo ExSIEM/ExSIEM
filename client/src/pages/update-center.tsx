@@ -57,7 +57,9 @@ type UpdateMode = "single" | "cluster";
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function relativeTime(dateStr: string): string {
-  const diff = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return "—";
+  const diff = Math.floor((Date.now() - d.getTime()) / 1000);
   if (diff < 60) return `${diff} seconds ago`;
   if (diff < 3600) return `${Math.floor(diff / 60)} minutes ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} hours ago`;

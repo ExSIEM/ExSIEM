@@ -209,7 +209,7 @@ function SlaTimer({ deadline, breached }: { deadline?: string; breached: boolean
   return (
     <div className={`flex items-center gap-1 text-sm ${breached ? "text-red-600" : "text-muted-foreground"}`}>
       <Clock className={`h-4 w-4 ${breached ? "text-red-500" : ""}`} />
-      <span>SLA: {remaining || new Date(deadline).toLocaleString()}</span>
+      <span>SLA: {remaining || (deadline && !isNaN(new Date(deadline).getTime()) ? new Date(deadline).toLocaleString() : "—")}</span>
       {breached && (
         <Badge variant="destructive" className="ml-1 text-xs py-0">BREACHED</Badge>
       )}
@@ -469,7 +469,7 @@ export default function CaseDetailPage() {
           </div>
           <div className="text-xs text-muted-foreground shrink-0 text-right space-y-0.5">
             <div>Case ID: <span className="font-mono">{caseData.id.slice(0, 12)}…</span></div>
-            <div>Created: {new Date(caseData.createdAt).toLocaleString()}</div>
+            <div>Created: {caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleString() : "—"}</div>
           </div>
         </div>
 
@@ -500,7 +500,7 @@ export default function CaseDetailPage() {
                               {a.activityType.replace(/_/g, " ")}
                             </span>
                             <span className="text-xs text-muted-foreground ml-auto shrink-0">
-                              {new Date(a.createdAt).toLocaleString()}
+                              {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleString() : "—"}
                             </span>
                           </div>
                           {a.content && (
@@ -600,14 +600,14 @@ export default function CaseDetailPage() {
                 )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Created</span>
-                  <span>{new Date(caseData.createdAt).toLocaleDateString()}</span>
+                  <span>{caseData.createdAt && !isNaN(new Date(caseData.createdAt).getTime()) ? new Date(caseData.createdAt).toLocaleDateString() : "—"}</span>
                 </div>
                 {caseData.closedAt && (
                   <>
                     <Separator />
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Closed</span>
-                      <span>{new Date(caseData.closedAt).toLocaleDateString()}</span>
+                      <span>{!isNaN(new Date(caseData.closedAt).getTime()) ? new Date(caseData.closedAt).toLocaleDateString() : "—"}</span>
                     </div>
                   </>
                 )}

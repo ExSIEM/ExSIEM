@@ -232,7 +232,7 @@ router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, asy
       .where(gte(securityLogs.timestamp, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)))
       .groupBy(securityLogs.tenantId);
 
-    const allTenants = await db.select().from(tenants);
+    const allTenants = await db.select().from(tenants).limit(500);
     const usage = allTenants.map((t: any) => {
       const found = tenantUsage.find((u: any) => u.tenantId === t.id);
       return {

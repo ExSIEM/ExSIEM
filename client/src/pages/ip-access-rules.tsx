@@ -337,7 +337,7 @@ export default function IpAccessRules() {
                             )}
                           </TableCell>
                           <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
-                            {new Date(rule.createdAt).toLocaleDateString()}
+                            {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
                           </TableCell>
                           <TableCell className="text-gray-700 dark:text-gray-300 text-sm">
                             {rule.expiresAt ? new Date(rule.expiresAt).toLocaleDateString() : "Never"}

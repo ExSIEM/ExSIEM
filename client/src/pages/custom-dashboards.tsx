@@ -194,7 +194,7 @@ function DashboardListView() {
                 <div className="flex items-center text-xs text-gray-500 dark:text-gray-400 gap-3">
                   <span className="flex items-center gap-1">
                     <Clock className="h-3 w-3" />
-                    {new Date(dashboard.updatedAt!).toLocaleDateString()}
+                    {dashboard.updatedAt && !isNaN(new Date(dashboard.updatedAt).getTime()) ? new Date(dashboard.updatedAt).toLocaleDateString() : "—"}
                   </span>
                 </div>
 

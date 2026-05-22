@@ -5,6 +5,7 @@ import { sql, eq, gte, and, inArray } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, correlationRules } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { CacheService } from "./cacheService";
 import type { Express, Request, Response } from "express";
 
 // ─── MITRE ATT&CK Framework Inline (all 14 tactics + ~200 techniques) ────────
@@ -508,6 +509,15 @@ export function registerMitreCoverageRoutes(app: Express): void {
     try {
       const user = (req as any).user;
       const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
+
+      const cache = CacheService.getInstance();
+      const cacheKey = `mitre-coverage:${tenantId}`;
+      const cached = cache.get<object>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+        return res.json(cached);
+      }
+
       const stats = await computeCoverage(tenantId);
 
       let totalTechniques = 0;
@@ -544,9 +554,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
         ? Math.round((coveredTechniques / totalTechniques) * 100)
         : 0;
 
-      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
-      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
-      res.json({
+      const payload = {
         tactics,
         summary: {
           totalTechniques,
@@ -555,7 +563,10 @@ export function registerMitreCoverageRoutes(app: Express): void {
           criticalGaps: criticalGaps.slice(0, 20),
           strongCoverage: strongCoverage.slice(0, 20),
         },
-      });
+      };
+      cache.set('query', cacheKey, payload);
+      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+      res.json(payload);
     } catch (err: any) {
       res.status(500).json({ message: "Internal server error" });
     }
@@ -566,6 +577,15 @@ export function registerMitreCoverageRoutes(app: Express): void {
     try {
       const user = (req as any).user;
       const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
+
+      const cache = CacheService.getInstance();
+      const gapsCacheKey = `mitre-gaps:${tenantId}`;
+      const cachedGaps = cache.get<object>('query', gapsCacheKey);
+      if (cachedGaps) {
+        res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+        return res.json(cachedGaps);
+      }
+
       const stats = await computeCoverage(tenantId);
 
       interface Gap {
@@ -600,7 +620,10 @@ export function registerMitreCoverageRoutes(app: Express): void {
       // Sort by KEV priority descending
       gaps.sort((a, b) => b.kevPriority - a.kevPriority);
 
-      res.json({ gaps });
+      const gapsPayload = { gaps };
+      cache.set('query', gapsCacheKey, gapsPayload);
+      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+      res.json(gapsPayload);
     } catch (err: any) {
       res.status(500).json({ message: "Internal server error" });
     }

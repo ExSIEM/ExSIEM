@@ -284,7 +284,7 @@ export default function SuppressionRules() {
                           )}
                         </TableCell>
                         <TableCell className="text-sm text-gray-500">
-                          {new Date(rule.createdAt).toLocaleDateString()}
+                          {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
                         </TableCell>
                         <TableCell className="text-right">
                           <AdminOnly fallback={null}>

@@ -321,7 +321,7 @@ export default function LiveLogs() {
                     >
                       <div className="flex items-start gap-2 min-w-0">
                         <span className="text-gray-600 shrink-0 w-20 text-right">
-                          {new Date(log.timestamp).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                          {log.timestamp && !isNaN(new Date(log.timestamp).getTime()) ? new Date(log.timestamp).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"}
                         </span>
                         <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
                           <LevelIcon level={log.level} />

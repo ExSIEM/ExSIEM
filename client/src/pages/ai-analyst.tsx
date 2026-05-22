@@ -465,7 +465,7 @@ export default function AIAnalystPage() {
                       </div>
                     </div>
                     <CardDescription>
-                      {new Date(analysis.timestamp).toLocaleString()} • Confidence: {Math.round(analysis.result.confidence * 100)}%
+                      {analysis.timestamp && !isNaN(new Date(analysis.timestamp).getTime()) ? new Date(analysis.timestamp).toLocaleString() : "—"} • Confidence: {Math.round((analysis.result.confidence ?? 0) * 100)}%
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4">

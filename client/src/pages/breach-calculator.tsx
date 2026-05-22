@@ -601,7 +601,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
                           )}
                         </div>
                         <p className="text-xs text-gray-500 mt-0.5">
-                          {new Date(reg.notificationDeadlineDate).toLocaleDateString()}
+                          {reg.notificationDeadlineDate && !isNaN(new Date(reg.notificationDeadlineDate).getTime()) ? new Date(reg.notificationDeadlineDate).toLocaleDateString() : "—"}
                         </p>
                       </TableCell>
                     </TableRow>

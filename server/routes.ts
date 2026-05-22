@@ -1679,7 +1679,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       let tenantList: { id: string }[];
       if (callerUser?.role === 'superadmin') {
-        tenantList = await db.select({ id: tenantsTable.id }).from(tenantsTable);
+        tenantList = await db.select({ id: tenantsTable.id }).from(tenantsTable).limit(500);
       } else {
         tenantList = [{ id: req.tenantId }];
       }
