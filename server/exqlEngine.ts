@@ -494,14 +494,23 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
+  // user:* matches any non-null user; user:adm* supports trailing wildcards
   const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
   if (userShortcutAll.length >= 1) {
-    // Support user:root,admin (comma-separated) or multiple user: entries
     const userVals = [...new Set(
       userShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim()).filter(Boolean))
     )];
     if (userVals.length === 1) {
-      filters.push({ field: "user", operator: "=", value: userVals[0] });
+      const uv = userVals[0];
+      if (uv === "*") {
+        // user:* → any non-null, non-empty user
+        filters.push({ field: "user", operator: "is_not_null", value: "" });
+      } else if (uv.includes("*") || uv.includes("%") || uv.includes("?")) {
+        // Wildcard: user:adm* → ilike 'adm%'
+        filters.push({ field: "user", operator: "ilike", value: uv.replace(/\*/g, "%").replace(/\?/g, "_") });
+      } else {
+        filters.push({ field: "user", operator: "=", value: uv });
+      }
     } else if (userVals.length > 1) {
       filters.push({ field: "user", operator: "in", value: userVals.join(",") });
     }
@@ -674,17 +683,34 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // sha256:HASH or sha1:HASH or md5:HASH — query process.hash JSONB
-  const sha256Shortcut = baseSegment.match(/\bsha256:([a-fA-F0-9]{64})/i);
-  if (sha256Shortcut) {
-    filters.push({ field: "np.process.hash.sha256", operator: "=", value: sha256Shortcut[1].toLowerCase() });
+  // Full-length hash → exact JSONB match; partial/truncated hash → message ILIKE fallback
+  const sha256Match = baseSegment.match(/\bsha256:([a-fA-F0-9]+)/i);
+  if (sha256Match) {
+    const hashVal = sha256Match[1].toLowerCase();
+    if (hashVal.length === 64) {
+      filters.push({ field: "np.process.hash.sha256", operator: "=", value: hashVal });
+    } else {
+      // Partial hash — fall back to message/rawData ILIKE search
+      filters.push({ field: "message", operator: "contains", value: hashVal });
+    }
   }
-  const sha1Shortcut = baseSegment.match(/\bsha1:([a-fA-F0-9]{40})/i);
-  if (sha1Shortcut) {
-    filters.push({ field: "np.process.hash.sha1", operator: "=", value: sha1Shortcut[1].toLowerCase() });
+  const sha1Match = baseSegment.match(/\bsha1:([a-fA-F0-9]+)/i);
+  if (sha1Match) {
+    const hashVal = sha1Match[1].toLowerCase();
+    if (hashVal.length === 40) {
+      filters.push({ field: "np.process.hash.sha1", operator: "=", value: hashVal });
+    } else {
+      filters.push({ field: "message", operator: "contains", value: hashVal });
+    }
   }
-  const md5Shortcut = baseSegment.match(/\bmd5:([a-fA-F0-9]{32})/i);
-  if (md5Shortcut) {
-    filters.push({ field: "np.process.hash.md5", operator: "=", value: md5Shortcut[1].toLowerCase() });
+  const md5Match = baseSegment.match(/\bmd5:([a-fA-F0-9]+)/i);
+  if (md5Match) {
+    const hashVal = md5Match[1].toLowerCase();
+    if (hashVal.length === 32) {
+      filters.push({ field: "np.process.hash.md5", operator: "=", value: hashVal });
+    } else {
+      filters.push({ field: "message", operator: "contains", value: hashVal });
+    }
   }
 
   // cmdline:value — query normalized_payload.process.command_line
@@ -1069,9 +1095,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bprocess:\S+/gi, "")
     .replace(/\bport:[\d,]+-[\d,]+/g, "").replace(/\bport:[\d,]+/g, "")
     .replace(/\bcve:CVE-[\d-]+/gi, "")
-    .replace(/\bsha256:[a-fA-F0-9]{64}/gi, "")
-    .replace(/\bsha1:[a-fA-F0-9]{40}/gi, "")
-    .replace(/\bmd5:[a-fA-F0-9]{32}/gi, "")
+    .replace(/\bsha256:[a-fA-F0-9]+/gi, "")
+    .replace(/\bsha1:[a-fA-F0-9]+/gi, "")
+    .replace(/\bmd5:[a-fA-F0-9]+/gi, "")
     .replace(/\bmitre:[A-Z0-9.]+/gi, "")
     // strip virtual source keywords (now safe since colon-shortcut prefixes already removed)
     .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?)\b/gi, "")
@@ -1120,9 +1146,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bprocess:\S+/gi, "")
     .replace(/\beventid:\d+/gi, "")
     .replace(/\beid:\d+/gi, "")
-    .replace(/\bsha256:[a-fA-F0-9]{64}/gi, "")
-    .replace(/\bsha1:[a-fA-F0-9]{40}/gi, "")
-    .replace(/\bmd5:[a-fA-F0-9]{32}/gi, "")
+    .replace(/\bsha256:[a-fA-F0-9]+/gi, "")
+    .replace(/\bsha1:[a-fA-F0-9]+/gi, "")
+    .replace(/\bmd5:[a-fA-F0-9]+/gi, "")
     .replace(/\bcmdline:\S+/gi, "")
     .replace(/\bregkey:\S+/gi, "")
     .replace(/\bfilepath:\S+/gi, "")
@@ -6101,11 +6127,11 @@ export const EXQL_SYNTAX_HELP = {
   shortcuts: [
     { shortcut: "ip:X.X.X.X",            description: "Filter sourceIp OR destinationIp (any direction)" },
     { shortcut: "net:10.0.0.0/24",       description: "CIDR filter — source or destination in subnet" },
-    { shortcut: "user:name",              description: "Filter by user/username field" },
+    { shortcut: "user:name",              description: "Filter by user/username field (user:* = any user; user:adm* = wildcard prefix)" },
     { shortcut: "hostname:name",          description: "Filter by hostname (partial match)" },
-    { shortcut: "port:N",                 description: "Filter by destination port number" },
+    { shortcut: "port:N",                 description: "Filter by destination port number; port:80-443 = port range" },
     { shortcut: "proto:tcp",             description: "Filter by protocol (tcp/udp/icmp/http/dns/etc)" },
-    { shortcut: "hash:MD5orSHA256",       description: "Search for file hash in log messages" },
+    { shortcut: "hash:MD5orSHA256",       description: "Search for file hash (also: sha256:HASH, sha1:HASH, md5:HASH)" },
     { shortcut: "cve:CVE-2024-XXXX",      description: "Search for CVE identifier in log messages" },
     { shortcut: "severity:critical",      description: "Filter by severity level" },
     { shortcut: "category:malware",       description: "Filter by event category" },

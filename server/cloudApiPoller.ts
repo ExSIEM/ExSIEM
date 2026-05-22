@@ -78,6 +78,28 @@ function getNestedValue(obj: any, path: string): any {
   return path.split(".").reduce((cur, key) => (cur && typeof cur === "object" ? cur[key] : undefined), obj);
 }
 
+export async function pollSourceById(sourceId: string): Promise<{ ingested: number; error?: string }> {
+  const [source] = await db.select().from(logIngestionSources)
+    .where(eq(logIngestionSources.id, sourceId))
+    .limit(1);
+  if (!source) return { ingested: 0, error: "Source not found" };
+  if (source.sourceType !== "cloud_api") return { ingested: 0, error: "Not a cloud API source" };
+  if (!source.apiEndpoint) return { ingested: 0, error: "No API endpoint configured" };
+
+  const before = source.eventsReceived ?? 0;
+  await pollSource(source);
+  // Re-read to get updated count
+  const [updated] = await db.select({ eventsReceived: logIngestionSources.eventsReceived, status: logIngestionSources.status, errorMessage: logIngestionSources.errorMessage })
+    .from(logIngestionSources)
+    .where(eq(logIngestionSources.id, sourceId))
+    .limit(1);
+  if (updated?.status === "error") {
+    return { ingested: 0, error: updated.errorMessage ?? "Poll failed" };
+  }
+  const ingested = Math.max(0, (updated?.eventsReceived ?? before) - before);
+  return { ingested };
+}
+
 async function pollSource(source: any): Promise<void> {
   const creds: PollCredentials = (source.pollCredentials as PollCredentials) || { authType: "none" };
   const endpoint = source.apiEndpoint;

@@ -7,6 +7,7 @@ import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
+import { pollSourceById } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter } from "../security";
@@ -479,6 +480,35 @@ router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, as
   } catch (error: any) {
     siemLog.error("Error testing log source:", { error: error?.message });
     res.status(500).json({ error: "Log source test failed" });
+  }
+});
+
+// POST /api/siem/log-sources/:id/poll-now — immediately poll a cloud_api source
+router.post("/log-sources/:id/poll-now", isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const sourceId = req.params.id;
+    const tenantId = (req as any).tenantId;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+
+    const whereClause = isSuperAdmin
+      ? eq(logIngestionSources.id, sourceId)
+      : and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, tenantId));
+
+    const [source] = await db.select({ id: logIngestionSources.id, sourceType: logIngestionSources.sourceType })
+      .from(logIngestionSources).where(whereClause).limit(1);
+    if (!source) return res.status(404).json({ error: "Log source not found" });
+    if (source.sourceType !== "cloud_api") {
+      return res.status(400).json({ error: "Poll Now is only available for cloud_api sources" });
+    }
+
+    const result = await pollSourceById(sourceId);
+    if (result.error) {
+      return res.status(502).json({ error: result.error, ingested: 0 });
+    }
+    res.json({ success: true, ingested: result.ingested, message: result.ingested > 0 ? `Ingested ${result.ingested} new events` : "No new events found" });
+  } catch (error: any) {
+    siemLog.error("Error triggering poll-now:", { error: error?.message });
+    res.status(500).json({ error: "Poll failed" });
   }
 });
 

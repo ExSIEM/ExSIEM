@@ -158,6 +158,28 @@ interface ParsedLogSource {
   errors: string[];
 }
 
+// Cloud API vendor quick-start templates
+const CLOUD_API_TEMPLATES: Array<{
+  name: string;
+  label: string;
+  endpoint: string;
+  authType: string;
+  eventsPath?: string;
+  timestampField?: string;
+  messageField?: string;
+  cursorField?: string;
+  cursorParam?: string;
+}> = [
+  { name: "CrowdStrike Falcon", label: "CrowdStrike", endpoint: "https://api.crowdstrike.com/incidents/queries/incidents/v1", authType: "bearer", eventsPath: "resources", timestampField: "created", messageField: "description", cursorField: "offset", cursorParam: "offset" },
+  { name: "Okta System Log", label: "Okta", endpoint: "https://{yourDomain}.okta.com/api/v1/logs", authType: "api_key", eventsPath: "", timestampField: "published", messageField: "displayMessage", cursorField: "id", cursorParam: "since" },
+  { name: "Microsoft Defender 365", label: "MS Defender", endpoint: "https://api.security.microsoft.com/api/incidents", authType: "bearer", eventsPath: "value", timestampField: "createdTime", messageField: "incidentName", cursorField: "id", cursorParam: "filter" },
+  { name: "AWS CloudTrail (via API GW)", label: "AWS CloudTrail", endpoint: "https://your-api-gw.execute-api.region.amazonaws.com/cloudtrail/events", authType: "api_key", eventsPath: "Events", timestampField: "EventTime", messageField: "EventName", cursorField: "NextToken", cursorParam: "NextToken" },
+  { name: "Palo Alto Cortex XDR", label: "Cortex XDR", endpoint: "https://api-{fqdn}.xdr.us.paloaltonetworks.com/public_api/v1/incidents/get_incidents", authType: "api_key", eventsPath: "reply.incidents", timestampField: "creation_time", messageField: "incident_name", cursorField: "modification_time", cursorParam: "modification_time" },
+  { name: "SentinelOne Threats", label: "SentinelOne", endpoint: "https://{your-domain}.sentinelone.net/web/api/v2.1/threats", authType: "api_key", eventsPath: "data", timestampField: "createdAt", messageField: "threatInfo.threatName", cursorField: "id", cursorParam: "cursor" },
+  { name: "Darktrace", label: "Darktrace", endpoint: "https://your-instance.darktrace.com/modelbreaches", authType: "custom", eventsPath: "", timestampField: "time", messageField: "model.name", cursorField: "pbid", cursorParam: "starttime" },
+  { name: "Generic REST API", label: "Custom API", endpoint: "", authType: "bearer", eventsPath: "data", timestampField: "timestamp", messageField: "message", cursorField: "id", cursorParam: "after" },
+];
+
 export default function LogSources() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -284,6 +306,22 @@ export default function LogSources() {
     },
     onError: (err: any) => {
       toast({ title: "Rotation failed", description: err?.message || "Unknown error", variant: "destructive" });
+    },
+  });
+
+  const pollNowMutation = useMutation({
+    mutationFn: async (id: string) =>
+      apiJson<{ success: boolean; ingested: number; message: string }>(`/api/siem/log-sources/${id}/poll-now`, 'POST'),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
+      toast({
+        title: data.success ? "Poll complete" : "Poll failed",
+        description: data.message,
+        variant: data.success ? "default" : "destructive",
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "Poll failed", description: err?.message || "Could not poll source", variant: "destructive" });
     },
   });
 
@@ -656,6 +694,23 @@ export default function LogSources() {
                                 <CheckCircle className="h-4 w-4" />
                               )}
                             </Button>
+                            {source.sourceType === 'cloud_api' && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-200"
+                                title="Poll Now — immediately fetch new events from this cloud API source"
+                                onClick={() => pollNowMutation.mutate(source.id)}
+                                disabled={pollNowMutation.isPending}
+                                data-testid={`btn-poll-${source.id}`}
+                              >
+                                {pollNowMutation.isPending ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <Download className="h-4 w-4" />
+                                )}
+                              </Button>
+                            )}
                             {['webhook', 'cloud_api', 'agent', 'beats', 'kafka'].includes(source.sourceType) && (
                               <Button
                                 size="sm"
@@ -802,6 +857,36 @@ export default function LogSources() {
             {formData.sourceType === 'cloud_api' && (
               <div className="space-y-3">
                 <div>
+                  <Label>Vendor Quick-Start</Label>
+                  <div className="flex flex-wrap gap-1.5 mt-1">
+                    {CLOUD_API_TEMPLATES.map((tpl) => (
+                      <Button
+                        key={tpl.name}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => setFormData((prev: any) => ({
+                          ...prev,
+                          name: prev.name || tpl.name,
+                          apiEndpoint: tpl.endpoint,
+                          pollCredentials: {
+                            authType: tpl.authType,
+                            eventsPath: tpl.eventsPath,
+                            timestampField: tpl.timestampField,
+                            messageField: tpl.messageField,
+                            cursorField: tpl.cursorField,
+                            cursorParam: tpl.cursorParam,
+                          },
+                        }))}
+                      >
+                        {tpl.label}
+                      </Button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">Select a template to pre-fill endpoint and parsing settings.</p>
+                </div>
+                <div>
                   <Label htmlFor="apiEndpoint">API Endpoint URL</Label>
                   <Input
                     id="apiEndpoint"
@@ -917,11 +1002,58 @@ export default function LogSources() {
                         </div>
                       </div>
                     )}
-                    <div className="rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
-                      <strong>Advanced parsing</strong> (optional): In the source&apos;s <em>parser config</em>, set
-                      <code className="mx-1 rounded bg-background px-1">eventsPath</code>,
-                      <code className="mx-1 rounded bg-background px-1">timestampField</code>, and
-                      <code className="mx-1 rounded bg-background px-1">messageField</code> to control how the JSON response is parsed.
+                    <div className="space-y-2 pt-1">
+                      <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Advanced Response Parsing</Label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <Label className="text-xs">Events Array Path</Label>
+                          <Input
+                            className="h-7 text-xs"
+                            placeholder="data.events (dot-notation)"
+                            value={(formData as any).pollCredentials?.eventsPath || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), eventsPath: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Timestamp Field</Label>
+                          <Input
+                            className="h-7 text-xs"
+                            placeholder="timestamp"
+                            value={(formData as any).pollCredentials?.timestampField || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), timestampField: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Message Field</Label>
+                          <Input
+                            className="h-7 text-xs"
+                            placeholder="message"
+                            value={(formData as any).pollCredentials?.messageField || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), messageField: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Cursor Field</Label>
+                          <Input
+                            className="h-7 text-xs"
+                            placeholder="id"
+                            value={(formData as any).pollCredentials?.cursorField || ""}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              pollCredentials: { ...((formData as any).pollCredentials || {}), cursorField: e.target.value }
+                            } as any)}
+                          />
+                        </div>
+                      </div>
                     </div>
                   </>
                 )}
