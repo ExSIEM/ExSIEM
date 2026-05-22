@@ -55,8 +55,8 @@ function DashboardListView() {
       queryClient.invalidateQueries({ queryKey: ["/api/custom-dashboards"] });
       toast({ title: "Dashboard Deleted", description: "Dashboard removed successfully." });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete dashboard.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to delete dashboard.", variant: "destructive" });
     },
   });
 
@@ -292,8 +292,8 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
       setIsEditing(false);
       setEditingName(false);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to save dashboard.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to save dashboard.", variant: "destructive" });
     },
   });
 

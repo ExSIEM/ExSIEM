@@ -222,8 +222,8 @@ export default function Users() {
       setNewPassword("");
       toast({ title: "Success", description: "Password reset successfully" });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to reset password", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to reset password", variant: "destructive" });
     },
   });
 

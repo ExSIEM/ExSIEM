@@ -209,8 +209,8 @@ export default function DetectionRules() {
     onSuccess: (result: any) => {
       setTestMatchResult(result);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to test rule match.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to test rule match.", variant: "destructive" });
     },
   });
 
@@ -260,8 +260,8 @@ export default function DetectionRules() {
       toast({ title: "Rule updated", description: "Detection rule has been updated." });
       setSelectedRule(null);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update rule.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to update rule.", variant: "destructive" });
     },
   });
 
@@ -271,8 +271,8 @@ export default function DetectionRules() {
       queryClient.invalidateQueries({ queryKey: ["/api/detection-rules"] });
       toast({ title: "Rule deleted" });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete rule.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to delete rule.", variant: "destructive" });
     },
   });
 

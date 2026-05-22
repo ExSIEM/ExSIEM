@@ -687,12 +687,12 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
           { label: "Total Analysts", value: teamSummary.totalAnalysts, icon: <Users className="w-4 h-4" />, color: "text-blue-400" },
-          { label: "Alerts Triaged", value: teamSummary.totalAlertsTriaged.toLocaleString(), icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
-          { label: "Offenses Resolved", value: teamSummary.totalOffensesResolved.toLocaleString(), icon: <CheckCircle className="w-4 h-4" />, color: "text-purple-400" },
-          { label: "Team XP", value: formatNumber(teamSummary.totalScore), icon: <Trophy className="w-4 h-4" />, color: "text-yellow-400" },
-          { label: "Avg MTTR", value: formatMttr(teamSummary.avgMttr), icon: <Clock className="w-4 h-4" />, color: "text-orange-400" },
-          { label: "Avg FP Rate", value: `${teamSummary.avgFalsePositiveRate}%`, icon: <AlertTriangle className="w-4 h-4" />, color: "text-red-400" },
-          { label: "Threat Hunts", value: teamSummary.totalThreatHunts.toLocaleString(), icon: <Crosshair className="w-4 h-4" />, color: "text-cyan-400" },
+          { label: "Alerts Triaged", value: (teamSummary.totalAlertsTriaged ?? 0).toLocaleString(), icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
+          { label: "Offenses Resolved", value: (teamSummary.totalOffensesResolved ?? 0).toLocaleString(), icon: <CheckCircle className="w-4 h-4" />, color: "text-purple-400" },
+          { label: "Team XP", value: formatNumber(teamSummary.totalScore ?? 0), icon: <Trophy className="w-4 h-4" />, color: "text-yellow-400" },
+          { label: "Avg MTTR", value: formatMttr(teamSummary.avgMttr ?? 0), icon: <Clock className="w-4 h-4" />, color: "text-orange-400" },
+          { label: "Avg FP Rate", value: `${teamSummary.avgFalsePositiveRate ?? 0}%`, icon: <AlertTriangle className="w-4 h-4" />, color: "text-red-400" },
+          { label: "Threat Hunts", value: (teamSummary.totalThreatHunts ?? 0).toLocaleString(), icon: <Crosshair className="w-4 h-4" />, color: "text-cyan-400" },
           {
             label: "Top Performer",
             value: teamSummary.topPerformer?.displayName || "N/A",

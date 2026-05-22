@@ -118,10 +118,10 @@ export default function ArtifactsPage() {
         description: "The artifact has been updated successfully.",
       });
     },
-    onError: () => {
+    onError: (err: any) => {
       toast({
         title: "Error",
-        description: "Failed to update artifact.",
+        description: err?.message || "Failed to update artifact.",
         variant: "destructive",
       });
     },
@@ -138,10 +138,10 @@ export default function ArtifactsPage() {
         description: "The artifact has been deleted successfully.",
       });
     },
-    onError: () => {
+    onError: (err: any) => {
       toast({
         title: "Error",
-        description: "Failed to delete artifact.",
+        description: err?.message || "Failed to delete artifact.",
         variant: "destructive",
       });
     },

@@ -160,8 +160,8 @@ export default function Home() {
       setShowPwDialog(false);
       setPwForm({ current: "", next: "", confirm: "" });
     },
-    onError: () => {
-      toast({ title: "Failed to update password", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Failed to update password", description: err?.message || "Failed to update password.", variant: "destructive" });
     },
   });
 

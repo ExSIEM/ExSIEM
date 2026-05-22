@@ -135,8 +135,8 @@ function BaselinePanel({ ip }: { ip: string }) {
       <div className="grid grid-cols-3 gap-3">
         <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
           <div className="text-xs text-slate-400 mb-1">Avg Daily Events</div>
-          <div className="text-xl font-bold text-cyan-300">{baseline.avgDailyEvents.toLocaleString()}</div>
-          <div className="text-xs text-slate-500">±{baseline.stdDevDailyEvents.toLocaleString()} std dev</div>
+          <div className="text-xl font-bold text-cyan-300">{(baseline.avgDailyEvents ?? 0).toLocaleString()}</div>
+          <div className="text-xs text-slate-500">±{(baseline.stdDevDailyEvents ?? 0).toLocaleString()} std dev</div>
         </div>
         <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
           <div className="text-xs text-slate-400 mb-1">Sample Days</div>

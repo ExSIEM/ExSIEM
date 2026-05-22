@@ -227,8 +227,8 @@ export default function CorrelationRules() {
       setIsCreateOpen(false);
       resetForm();
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to create rule.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to create rule.", variant: "destructive" });
     }
   });
 
@@ -247,8 +247,8 @@ export default function CorrelationRules() {
       toast({ title: "Rule updated", description: "Correlation rule has been updated." });
       setSelectedRule(null);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update rule.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to update rule.", variant: "destructive" });
     }
   });
 
@@ -260,8 +260,8 @@ export default function CorrelationRules() {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
       toast({ title: "Rule deleted", description: "Correlation rule has been deleted." });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete rule.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to delete rule.", variant: "destructive" });
     }
   });
 

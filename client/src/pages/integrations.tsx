@@ -111,8 +111,8 @@ export default function Integrations() {
       setSelectedProvider(null);
       resetForm();
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to create integration.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to create integration.", variant: "destructive" });
     }
   });
 
@@ -124,8 +124,8 @@ export default function Integrations() {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
       toast({ title: "Integration deleted", description: "Integration has been removed." });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete integration.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to delete integration.", variant: "destructive" });
     }
   });
 
@@ -137,8 +137,8 @@ export default function Integrations() {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/integrations'] });
       toast({ title: "Test successful", description: "Integration connection verified." });
     },
-    onError: () => {
-      toast({ title: "Test failed", description: "Could not connect to the service.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Test failed", description: err?.message || "Could not connect to the service.", variant: "destructive" });
     }
   });
 

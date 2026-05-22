@@ -188,8 +188,8 @@ export default function SIEMAlerts() {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
       toast({ title: "Alert acknowledged", description: "The alert has been acknowledged." });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to acknowledge alert.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to acknowledge alert.", variant: "destructive" });
     }
   });
 
@@ -203,8 +203,8 @@ export default function SIEMAlerts() {
       toast({ title: "Alert resolved", description: "The alert has been resolved." });
       setIsDetailOpen(false);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to resolve alert.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to resolve alert.", variant: "destructive" });
     }
   });
 
@@ -216,8 +216,8 @@ export default function SIEMAlerts() {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
       toast({ title: "Alert escalated", description: "The alert has been escalated." });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to escalate alert.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to escalate alert.", variant: "destructive" });
     }
   });
 

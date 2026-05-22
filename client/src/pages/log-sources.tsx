@@ -200,8 +200,8 @@ export default function LogSources() {
         toast({ title: "Source created", description: "Log source has been created." });
       }
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to create log source.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to create log source.", variant: "destructive" });
     }
   });
 
@@ -214,8 +214,8 @@ export default function LogSources() {
       toast({ title: "Source updated", description: "Log source has been updated." });
       setSelectedSource(null);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update log source.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to update log source.", variant: "destructive" });
     }
   });
 
@@ -227,8 +227,8 @@ export default function LogSources() {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
       toast({ title: "Source deleted", description: "Log source has been deleted." });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete log source.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to delete log source.", variant: "destructive" });
     }
   });
 
@@ -239,8 +239,8 @@ export default function LogSources() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update log source status.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to update log source status.", variant: "destructive" });
     }
   });
 
@@ -290,8 +290,8 @@ export default function LogSources() {
       setIsBulkUploadOpen(false);
       setParsedSources([]);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to import log sources.", variant: "destructive" });
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to import log sources.", variant: "destructive" });
     }
   });
 
