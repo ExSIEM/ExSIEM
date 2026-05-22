@@ -1274,7 +1274,8 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(offenses)
       .where(tenantFilter
         ? and(tenantFilter, sql`${offenses.relatedOffenses} @> ARRAY[${threatId}]::text[]`)
-        : sql`${offenses.relatedOffenses} @> ARRAY[${threatId}]::text[]`);
+        : sql`${offenses.relatedOffenses} @> ARRAY[${threatId}]::text[]`)
+      .limit(500);
   }
 
   async linkLogToOffense(logId: string, offenseId: string): Promise<void> {
@@ -2989,17 +2990,18 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string): Promise<UebaAnomaly[]> {
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string, limit = 500): Promise<UebaAnomaly[]> {
     if (userProfileId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt));
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId && status) {
-      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status))).orderBy(desc(uebaAnomalies.detectedAt));
+      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status as any))).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt));
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
-    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt));
+    // Superadmin cross-tenant — still requires a limit
+    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
   }
 
 
@@ -4680,17 +4682,17 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string): Promise<UebaAnomaly[]> {
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string, limit = 500): Promise<UebaAnomaly[]> {
     if (userProfileId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt));
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId && status) {
-      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status))).orderBy(desc(uebaAnomalies.detectedAt));
+      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status as any))).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt));
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
-    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt));
+    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
   }
 
   async updateUebaAnomaly(id: string, anomaly: Partial<UebaAnomaly>): Promise<UebaAnomaly> {

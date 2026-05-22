@@ -3251,3 +3251,41 @@ export const aiImprovementRecommendations = pgTable("ai_improvement_recommendati
   reviewedAt: timestamp("reviewed_at"),
   reviewedBy: varchar("reviewed_by"),
 });
+
+// ── Saved Searches ─────────────────────────────────────────────────────────────
+export const savedSearches = pgTable("saved_searches", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  query: text("query").notNull(),
+  description: text("description"),
+  schedule: text("schedule"),
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  alertOnResults: boolean("alert_on_results").default(false).notNull(),
+  alertSeverity: text("alert_severity").default("medium").notNull(),
+  alertMinResults: integer("alert_min_results").default(1).notNull(),
+  tags: text("tags").array().default(sql`ARRAY[]::text[]`),
+  createdBy: varchar("created_by"),
+  runCount: integer("run_count").default(0).notNull(),
+  lastRunAt: timestamp("last_run_at"),
+  lastRunResults: integer("last_run_results"),
+  lastRunMs: integer("last_run_ms"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_saved_searches_tenant").on(table.tenantId),
+  index("idx_saved_searches_tenant_enabled").on(table.tenantId, table.isEnabled),
+]);
+
+export const insertSavedSearchSchema = createInsertSchema(savedSearches).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  runCount: true,
+  lastRunAt: true,
+  lastRunResults: true,
+  lastRunMs: true,
+});
+
+export type InsertSavedSearch = z.infer<typeof insertSavedSearchSchema>;
+export type SavedSearchRecord = typeof savedSearches.$inferSelect;

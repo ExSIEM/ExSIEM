@@ -468,18 +468,16 @@ export function DashboardCreationModal({
                     
                     {field.value.length > 0 && (
                       <div className="flex flex-wrap gap-2" data-testid="container-dashboard-tags">
-                        {field.value.map((tag, index) => (
-                          <Badge 
-                            key={index} 
-                            variant="secondary" 
+                        {field.value.map((tag) => (
+                          <Badge
+                            key={tag}
+                            variant="secondary"
                             className="cursor-pointer"
-                            data-testid={`badge-tag-${index}`}
                           >
                             {tag}
-                            <X 
-                              className="ml-1 h-3 w-3" 
+                            <X
+                              className="ml-1 h-3 w-3"
                               onClick={() => removeTag(tag)}
-                              data-testid={`button-remove-tag-${index}`}
                             />
                           </Badge>
                         ))}

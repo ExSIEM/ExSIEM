@@ -1,25 +1,20 @@
 /**
- * ExSIEM Saved Searches v1.0
+ * ExSIEM Saved Searches v2.0 — DB-backed
  *
  * Save ExQL queries with optional schedules and alerting.
  * Equivalent to: Splunk saved searches, QRadar saved searches,
  * Sentinel analytics rules, Elastic detection rules.
  *
- * Features:
- *   - Save any ExQL query with name + description
- *   - Schedule execution via cron expression
- *   - Alert when scheduled query returns results (configurable severity)
- *   - Run history with result counts
- *   - Manual "run now" trigger
+ * Storage: PostgreSQL via Drizzle ORM (persists across restarts)
+ * Run history: in-memory ring buffer (last 50 per search)
  */
 
 import { executeExQL, type ExQLResult } from "./exqlEngine";
 import { db } from "./db";
-import { alerts, tenants } from "@shared/schema";
+import { alerts, savedSearches as savedSearchesTable } from "@shared/schema";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
-import { randomBytes } from "crypto";
 
 const log = createChildLogger("saved-searches");
 
@@ -31,11 +26,11 @@ export interface SavedSearch {
   name: string;
   query: string;
   description?: string;
-  schedule?: string;         // Cron expression (e.g. "*/30 * * * *" = every 30 min)
+  schedule?: string;
   isEnabled: boolean;
-  alertOnResults: boolean;   // Create alert if query returns results
+  alertOnResults: boolean;
   alertSeverity: "critical" | "high" | "medium" | "low";
-  alertMinResults: number;   // Minimum results to trigger alert
+  alertMinResults: number;
   createdBy?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -55,46 +50,83 @@ interface RunResult {
   runAt: Date;
 }
 
-// ── In-Memory Store (persisted via API in production) ────────────────────────
+// ── In-memory run history (ephemeral, not persisted) ─────────────────────────
+const runHistory = new Map<string, RunResult[]>();
 
-const savedSearches = new Map<string, SavedSearch>();
-const runHistory = new Map<string, RunResult[]>(); // searchId → runs
+// ── DB helpers ───────────────────────────────────────────────────────────────
+
+function rowToSearch(row: any): SavedSearch {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    name: row.name,
+    query: row.query,
+    description: row.description ?? undefined,
+    schedule: row.schedule ?? undefined,
+    isEnabled: row.isEnabled,
+    alertOnResults: row.alertOnResults,
+    alertSeverity: (row.alertSeverity ?? "medium") as SavedSearch["alertSeverity"],
+    alertMinResults: row.alertMinResults ?? 1,
+    createdBy: row.createdBy ?? undefined,
+    createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+    updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt),
+    lastRunAt: row.lastRunAt ? (row.lastRunAt instanceof Date ? row.lastRunAt : new Date(row.lastRunAt)) : undefined,
+    lastRunResults: row.lastRunResults ?? undefined,
+    lastRunMs: row.lastRunMs ?? undefined,
+    runCount: row.runCount ?? 0,
+    tags: Array.isArray(row.tags) ? row.tags : [],
+  };
+}
 
 // ── CRUD ─────────────────────────────────────────────────────────────────────
 
-export function listSavedSearches(tenantId: string): SavedSearch[] {
-  return [...savedSearches.values()].filter(s => s.tenantId === tenantId).sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+export async function listSavedSearches(tenantId: string): Promise<SavedSearch[]> {
+  const rows = await db.select().from(savedSearchesTable)
+    .where(eq(savedSearchesTable.tenantId, tenantId))
+    .orderBy(desc(savedSearchesTable.updatedAt))
+    .limit(500);
+  return rows.map(rowToSearch);
 }
 
-export function getSavedSearch(id: string): SavedSearch | undefined {
-  return savedSearches.get(id);
+export async function getSavedSearch(id: string): Promise<SavedSearch | null> {
+  const [row] = await db.select().from(savedSearchesTable).where(eq(savedSearchesTable.id, id)).limit(1);
+  return row ? rowToSearch(row) : null;
 }
 
-export function createSavedSearch(data: Omit<SavedSearch, "id" | "createdAt" | "updatedAt" | "runCount" | "lastRunAt" | "lastRunResults" | "lastRunMs">): SavedSearch {
-  const search: SavedSearch = {
-    ...data,
-    id: `ss-${Date.now()}-${randomBytes(4).toString("hex")}`,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    runCount: 0,
-    tags: data.tags || [],
-  };
-  savedSearches.set(search.id, search);
-  log.info("Saved search created", { id: search.id, name: search.name, schedule: search.schedule });
-  return search;
+export async function createSavedSearch(data: Omit<SavedSearch, "id" | "createdAt" | "updatedAt" | "runCount" | "lastRunAt" | "lastRunResults" | "lastRunMs">): Promise<SavedSearch> {
+  const [row] = await db.insert(savedSearchesTable).values({
+    tenantId: data.tenantId,
+    name: data.name,
+    query: data.query,
+    description: data.description,
+    schedule: data.schedule,
+    isEnabled: data.isEnabled,
+    alertOnResults: data.alertOnResults,
+    alertSeverity: data.alertSeverity ?? "medium",
+    alertMinResults: data.alertMinResults ?? 1,
+    tags: data.tags ?? [],
+    createdBy: data.createdBy,
+  }).returning();
+  log.info("Saved search created", { id: row.id, name: row.name, schedule: row.schedule });
+  return rowToSearch(row);
 }
 
-export function updateSavedSearch(id: string, updates: Partial<SavedSearch>): SavedSearch | null {
-  const existing = savedSearches.get(id);
-  if (!existing) return null;
-  const updated = { ...existing, ...updates, id: existing.id, updatedAt: new Date() };
-  savedSearches.set(id, updated);
-  return updated;
+export async function updateSavedSearch(id: string, updates: Partial<SavedSearch>): Promise<SavedSearch | null> {
+  const allowed: Record<string, any> = {};
+  const fields = ["name", "description", "query", "schedule", "isEnabled", "tags", "alertOnResults", "alertSeverity", "alertMinResults"] as const;
+  for (const f of fields) {
+    if (updates[f] !== undefined) allowed[f] = updates[f];
+  }
+  if (Object.keys(allowed).length === 0) return getSavedSearch(id);
+  allowed.updatedAt = new Date();
+  const [row] = await db.update(savedSearchesTable).set(allowed).where(eq(savedSearchesTable.id, id)).returning();
+  return row ? rowToSearch(row) : null;
 }
 
-export function deleteSavedSearch(id: string): boolean {
+export async function deleteSavedSearch(id: string): Promise<boolean> {
   runHistory.delete(id);
-  return savedSearches.delete(id);
+  const result = await db.delete(savedSearchesTable).where(eq(savedSearchesTable.id, id)).returning({ id: savedSearchesTable.id });
+  return result.length > 0;
 }
 
 export function getRunHistory(searchId: string): RunResult[] {
@@ -104,22 +136,24 @@ export function getRunHistory(searchId: string): RunResult[] {
 // ── Execute a Saved Search ───────────────────────────────────────────────────
 
 export async function runSavedSearch(id: string): Promise<RunResult | null> {
-  const search = savedSearches.get(id);
+  const search = await getSavedSearch(id);
   if (!search) return null;
 
   const t0 = Date.now();
   const result = await executeExQL(search.query, search.tenantId);
   const duration = Date.now() - t0;
 
-  // Update stats
-  search.lastRunAt = new Date();
-  search.lastRunResults = result.totalCount;
-  search.lastRunMs = duration;
-  search.runCount++;
+  // Persist execution stats to DB
+  await db.update(savedSearchesTable).set({
+    lastRunAt: new Date(),
+    lastRunResults: result.totalCount,
+    lastRunMs: duration,
+    runCount: sql`${savedSearchesTable.runCount} + 1`,
+    updatedAt: new Date(),
+  }).where(eq(savedSearchesTable.id, id));
 
   let alertCreated = false;
 
-  // Create alert if configured and results exceed threshold
   if (search.alertOnResults && result.success && result.totalCount >= search.alertMinResults) {
     try {
       await db.insert(alerts).values({
@@ -145,7 +179,6 @@ export async function runSavedSearch(id: string): Promise<RunResult | null> {
     }
   }
 
-  // Store run result
   const runResult: RunResult = {
     searchId: id,
     searchName: search.name,
@@ -158,7 +191,7 @@ export async function runSavedSearch(id: string): Promise<RunResult | null> {
   if (!runHistory.has(id)) runHistory.set(id, []);
   const hist = runHistory.get(id)!;
   hist.unshift(runResult);
-  if (hist.length > 50) hist.length = 50; // Keep last 50 runs
+  if (hist.length > 50) hist.length = 50;
 
   return runResult;
 }
@@ -166,14 +199,10 @@ export async function runSavedSearch(id: string): Promise<RunResult | null> {
 // ── Scheduler ────────────────────────────────────────────────────────────────
 
 function parseCronMinutes(cron: string): number | null {
-  // Simple cron parser — supports: */N * * * * (every N minutes)
   const match = cron.match(/^\*\/(\d+)\s/);
   if (match) return parseInt(match[1]);
-
-  // Also support: N * * * * (at minute N of every hour)
   const atMinute = cron.match(/^(\d+)\s\*/);
-  if (atMinute) return 60; // Run every hour at that minute
-
+  if (atMinute) return 60;
   return null;
 }
 
@@ -181,10 +210,20 @@ let schedulerTimer: NodeJS.Timeout | null = null;
 
 async function schedulerCycle(): Promise<void> {
   const now = Date.now();
+  // Load all enabled scheduled searches from DB each cycle
+  let searches: SavedSearch[] = [];
+  try {
+    const rows = await db.select().from(savedSearchesTable)
+      .where(and(eq(savedSearchesTable.isEnabled, true), sql`${savedSearchesTable.schedule} IS NOT NULL`))
+      .limit(1000);
+    searches = rows.map(rowToSearch);
+  } catch (err: any) {
+    log.error("Scheduler failed to load searches", { error: err?.message });
+    return;
+  }
 
-  for (const search of savedSearches.values()) {
-    if (!search.isEnabled || !search.schedule) continue;
-
+  for (const search of searches) {
+    if (!search.schedule) continue;
     const intervalMinutes = parseCronMinutes(search.schedule);
     if (!intervalMinutes) continue;
 
@@ -202,10 +241,7 @@ async function schedulerCycle(): Promise<void> {
 }
 
 export function startSavedSearchScheduler(): void {
-  const scheduled = [...savedSearches.values()].filter(s => s.isEnabled && s.schedule);
-  log.info("Saved search scheduler starting", { totalSaved: savedSearches.size, scheduled: scheduled.length });
-
-  // Check every minute for searches that need to run
+  log.info("Saved search scheduler starting (DB-backed)");
   schedulerTimer = setInterval(schedulerCycle, 60_000);
   schedulerTimer.unref();
 }

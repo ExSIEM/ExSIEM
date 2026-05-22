@@ -9,8 +9,8 @@ export default function CostReductionChart() {
   });
 
   const formatData = () => {
-    if (!chartData || !chartData.labels || !chartData.datasets) return [];
-    
+    if (!chartData || !chartData.labels || !chartData.datasets?.[0]?.data) return [];
+
     return chartData.labels.map((label: string, index: number) => ({
       month: label,
       threats: chartData.datasets[0].data[index],
