@@ -108,7 +108,7 @@ const handleDownload = (url: string, filename: string) => {
     a.click();
     document.body.removeChild(a);
   } catch {
-    console.error("Download failed for", filename);
+    // Download link generation failed silently — no toast available at module level
   }
 };
 

@@ -4,8 +4,12 @@ const onboardLog = createChildLogger("onboarding");
 import { storage } from "../storage";
 import { isAuthenticated } from "../auth";
 import { apiLimiter } from "../security";
+import { requireAdmin } from "../rbac";
 import type { Router } from "express";
 import { z } from "zod";
+import { db } from "../db";
+import { onboardingProgress } from "@shared/schema";
+import { eq, count, sql, isNotNull } from "drizzle-orm";
 
 const onboardingProgressUpdateSchema = z.object({
   currentStep: z.number().int().min(1).max(20).optional(),
@@ -127,18 +131,34 @@ export function registerOnboardingRoutes(router: Router) {
   });
 
   // Get onboarding statistics (for admin dashboard)
-  router.get("/api/onboarding/stats", isAuthenticated, async (req: any, res: Response) => {
+  router.get("/api/onboarding/stats", isAuthenticated, requireAdmin, async (req: any, res: Response) => {
     try {
-      // This would require additional database queries to get aggregated stats
-      // For now, return basic placeholder data
-      const stats = {
-        totalUsers: 0,
-        completedOnboarding: 0,
-        averageCompletionTime: 0,
-        dropoffByStep: {},
-      };
+      const [totals] = await db
+        .select({
+          total: count(),
+          completed: sql<number>`count(*) filter (where is_completed = true)`,
+          avgMs: sql<number>`avg(extract(epoch from (completed_at - started_at)) * 1000) filter (where completed_at is not null and started_at is not null)`,
+        })
+        .from(onboardingProgress);
 
-      res.json(stats);
+      // Build step dropoff counts from completedSteps JSONB arrays
+      const rows = await db.select({ completedSteps: onboardingProgress.completedSteps })
+        .from(onboardingProgress);
+
+      const dropoffByStep: Record<number, number> = {};
+      for (const row of rows) {
+        const steps = Array.isArray(row.completedSteps) ? (row.completedSteps as number[]) : [];
+        for (const step of steps) {
+          dropoffByStep[step] = (dropoffByStep[step] || 0) + 1;
+        }
+      }
+
+      res.json({
+        totalUsers: Number(totals?.total ?? 0),
+        completedOnboarding: Number(totals?.completed ?? 0),
+        averageCompletionTime: Math.round(Number(totals?.avgMs ?? 0)),
+        dropoffByStep,
+      });
     } catch (error) {
       onboardLog.error("Error fetching onboarding stats:", { error: (error as any)?.message });
       res.status(500).json({ message: "Failed to fetch onboarding statistics" });

@@ -643,8 +643,7 @@ export default function OffensesPage() {
         description: "Offense note has been added successfully",
       });
     },
-    onError: (error: Error) => {
-      console.error("Note creation error:", error);
+    onError: (error: any) => {
       toast({
         title: "Failed to Add Note",
         description: error?.message || 'Operation failed',

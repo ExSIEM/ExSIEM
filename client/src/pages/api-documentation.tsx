@@ -218,8 +218,8 @@ export default function APIDocumentation() {
       await navigator.clipboard.writeText(text);
       setCopiedCode(id);
       setTimeout(() => setCopiedCode(null), 2000);
-    } catch (err) {
-      console.error('Failed to copy text: ', err);
+    } catch {
+      // Clipboard API unavailable — silently ignore
     }
   };
 

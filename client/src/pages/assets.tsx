@@ -373,7 +373,6 @@ export default function AssetsPage() {
         url: data?.uploadURL || '',
       };
     } catch (error) {
-      console.error("Failed to get upload parameters:", error);
       throw error;
     }
   };
