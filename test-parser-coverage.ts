@@ -59,6 +59,7 @@ interface TC {
   expectParser: string;       // substring of parserUsed
   expectRules?: string[];     // at least one must fire (if provided)
   noRules?: boolean;          // expect no rules (clean benign log)
+  validate?: (result: any) => void; // optional custom assertion on parsed result
 }
 
 const TESTS: TC[] = [
@@ -947,6 +948,25 @@ SELECT * FROM products WHERE category='electronics';`,
     expectRules: ["Windows Event 4648 - Logon with Explicit Credentials"],
     line: `EventID=4648 Computer=PC01 TimeCreated=2025-05-03T10:00:00Z SubjectUserName=jdoe TargetUserName=administrator TargetServerName=DC01 IpAddress=192.168.1.50`,
   },
+  {
+    label: "Edge: JSON with Unix epoch seconds timestamp (Vector/Datadog format)",
+    expectParser: "json",
+    line: `{"timestamp":1716371200,"level":"warn","message":"rate limit exceeded for user admin","service":"api-gateway","host":"gw01"}`,
+    validate: (result: any) => {
+      // epoch 1716371200 = 2024-05-22T09:46:40.000Z — must NOT be in 1970
+      const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp);
+      if (ts.getFullYear() < 2020) throw new Error(`epoch timestamp parsed as ${ts.toISOString()} — expected 2024+`);
+    },
+  },
+  {
+    label: "Edge: JSON with Unix epoch milliseconds timestamp",
+    expectParser: "json",
+    line: `{"@timestamp":1716371200000,"level":"info","message":"request completed","duration_ms":42,"status":200}`,
+    validate: (result: any) => {
+      const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp);
+      if (ts.getFullYear() < 2020) throw new Error(`epoch ms timestamp parsed as ${ts.toISOString()} — expected 2024+`);
+    },
+  },
 
 ];
 
@@ -987,12 +1007,24 @@ function runTests(): void {
     const cat = tc.label.split("–")[0].trim().split(" ")[0];
     if (!categoryStats[cat]) categoryStats[cat] = { pass: 0, fail: 0 };
 
-    if (fullPass) {
+    // Run custom validator if provided
+    let validateErr: string | null = null;
+    if (tc.validate) {
+      try { tc.validate(parsed); }
+      catch (e: any) { validateErr = e.message; }
+    }
+
+    if (fullPass && !validateErr) {
       pass++;
       categoryStats[cat].pass++;
       const ruleCount = firedRules.length;
       const ruleNote = ruleCount > 0 ? ` [${ruleCount} rules fired]` : "";
       console.log(`✅ ${tc.label.padEnd(60)} → ${parsed.parserUsed}${ruleNote}`);
+    } else if (validateErr) {
+      fail++;
+      categoryStats[cat].fail++;
+      console.log(`❌ ${tc.label.padEnd(60)} → validate: ${validateErr}`);
+      failures.push(`${tc.label}: ${validateErr}`);
     } else if (isPartial) {
       partial++;
       categoryStats[cat].fail++;

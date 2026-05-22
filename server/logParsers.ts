@@ -43446,7 +43446,11 @@ function parseKubescape(obj: any): NormalizedLog | null {
 //   { "nmaprun": { "host": [{ "address": [{ "@addr": "...", "@addrtype": "ipv4" }], "ports": { "port": [...] } }] } }
 function parseNmapJson(obj: any): NormalizedLog | null {
   const nmapRun = obj?.nmaprun ?? obj;
-  if (!nmapRun?.host) return null;
+  // Require host to be a real nmap host object (object with address/ports, not a string)
+  if (!nmapRun?.host || typeof nmapRun.host !== "object" || Array.isArray(nmapRun.host)
+      ? !(Array.isArray(nmapRun.host) && nmapRun.host[0]?.address)
+        && !(nmapRun.host?.address) : !nmapRun.host?.address && !nmapRun.host?.ports
+  ) return null;
   const hosts = Array.isArray(nmapRun.host) ? nmapRun.host : [nmapRun.host];
   const host = hosts[0];
   if (!host) return null;
@@ -54009,8 +54013,13 @@ function parseJSON(line: string): NormalizedLog | null {
     if (traefik) return traefik;
 
     // Generic JSON fallback
+    const _rawTs = obj.timestamp || obj.time || obj["@timestamp"] || obj.ts || obj.created_at;
+    // Handle Unix epoch seconds (10-digit integers) — convert to ms before passing to Date
+    const _ts = typeof _rawTs === "number" && _rawTs > 1e9 && _rawTs < 1e11
+      ? new Date(_rawTs * 1000)
+      : _rawTs ? new Date(_rawTs) : new Date();
     return {
-      timestamp: obj.timestamp || obj.time || obj["@timestamp"] ? new Date(obj.timestamp || obj.time || obj["@timestamp"]) : new Date(),
+      timestamp: _ts,
       source: obj.source || obj.hostname || obj.host || obj.service || "json",
       level: normalizeLevel(obj.level || obj.severity || obj.log_level || "info"),
       category: obj.category || obj.type || obj.facility || "application",
