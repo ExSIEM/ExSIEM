@@ -494,8 +494,8 @@ export default function CorrelationRules() {
                               </span>
                             )}
                             <span>Matches: {rule.matchCount || 0}</span>
-                            {rule.lastTriggered && (
-                              <span>Last triggered: {rule.lastTriggered ? new Date(rule.lastTriggered).toLocaleString() : "Never"}</span>
+                            {rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) && (
+                              <span>Last triggered: {new Date(rule.lastTriggered).toLocaleString()}</span>
                             )}
                           </div>
                         </div>

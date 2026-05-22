@@ -831,7 +831,7 @@ export default function UebaPage() {
                           <div>
                             <p className="text-muted-foreground mb-1">Last Login</p>
                             <p className="font-medium">
-                              {selectedUser.lastLoginAt
+                              {selectedUser.lastLoginAt && !isNaN(new Date(selectedUser.lastLoginAt).getTime())
                                 ? new Date(selectedUser.lastLoginAt).toLocaleString()
                                 : "Never"}
                             </p>
@@ -839,7 +839,7 @@ export default function UebaPage() {
                           <div>
                             <p className="text-muted-foreground mb-1">Last Anomaly</p>
                             <p className="font-medium">
-                              {selectedUser.lastAnomalyAt
+                              {selectedUser.lastAnomalyAt && !isNaN(new Date(selectedUser.lastAnomalyAt).getTime())
                                 ? new Date(selectedUser.lastAnomalyAt).toLocaleString()
                                 : "None"}
                             </p>

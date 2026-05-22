@@ -619,7 +619,7 @@ function RealTimeAlerts() {
 
   const alerts = Array.isArray(offensesData) ? offensesData.slice(0, 4).map((offense: any) => ({
     id: offense.id,
-    time: offense.createdAt ? new Date(offense.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : 'Unknown',
+    time: offense.createdAt && !isNaN(new Date(offense.createdAt).getTime()) ? new Date(offense.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : 'Unknown',
     message: offense.description || offense.name || 'Security alert detected',
     severity: offense.severity || 'medium'
   })) : [];

@@ -1107,7 +1107,7 @@ export default function CommunityIntel() {
                 )}
 
                 {/* Last sync */}
-                {isOptedIn && config?.lastSyncAt && (
+                {isOptedIn && config?.lastSyncAt && !isNaN(new Date(config.lastSyncAt).getTime()) && (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground pt-2 border-t border-border">
                     <Clock className="h-4 w-4" />
                     Last synced: {new Date(config.lastSyncAt).toLocaleString()}

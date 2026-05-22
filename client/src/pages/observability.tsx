@@ -786,7 +786,7 @@ export default function ObservabilityPage() {
               <div className="text-center">
                 <div className="text-sm text-muted-foreground">Last Updated</div>
                 <div className="text-sm font-medium mt-1">
-                  {data?.timestamp ? new Date(data.timestamp).toLocaleTimeString() : '-'}
+                  {data?.timestamp && !isNaN(new Date(data.timestamp).getTime()) ? new Date(data.timestamp).toLocaleTimeString() : '-'}
                 </div>
               </div>
             </div>

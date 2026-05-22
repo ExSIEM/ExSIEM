@@ -306,7 +306,7 @@ export default function Integrations() {
                               )}
                               <div className="flex items-center gap-4 text-xs text-gray-500">
                                 <span>Type: {integration.connectorType}</span>
-                                {integration.lastSyncAt && (
+                                {integration.lastSyncAt && !isNaN(new Date(integration.lastSyncAt).getTime()) && (
                                   <span>Last sync: {new Date(integration.lastSyncAt).toLocaleString()}</span>
                                 )}
                                 {integration.errorCount > 0 && (

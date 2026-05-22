@@ -248,7 +248,7 @@ export default function Compliance() {
                       <p className="text-xs text-gray-500 mt-1">Total Controls</p>
                     </div>
                   </div>
-                  {report.generatedAt && (
+                  {report.generatedAt && !isNaN(new Date(report.generatedAt).getTime()) && (
                     <p className="text-xs text-gray-400">
                       Generated: {new Date(report.generatedAt).toLocaleString()}
                     </p>

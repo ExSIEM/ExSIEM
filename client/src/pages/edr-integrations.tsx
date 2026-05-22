@@ -181,7 +181,7 @@ export default function EdrIntegrations() {
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <Badge className="bg-gray-800 text-gray-300 border-gray-700 text-xs"><Activity className="h-3 w-3 mr-1" />{c.eventsCollected.toLocaleString()}</Badge>
-                    {c.lastPolledAt && <Badge className="bg-gray-800 text-gray-400 border-gray-700 text-xs"><Clock className="h-3 w-3 mr-1" />{new Date(c.lastPolledAt).toLocaleTimeString()}</Badge>}
+                    {c.lastPolledAt && !isNaN(new Date(c.lastPolledAt).getTime()) && <Badge className="bg-gray-800 text-gray-400 border-gray-700 text-xs"><Clock className="h-3 w-3 mr-1" />{new Date(c.lastPolledAt).toLocaleTimeString()}</Badge>}
                     {test && <Badge className={`text-xs ${test.ok ? "bg-green-900/40 text-green-400 border-green-800" : "bg-red-900/40 text-red-400 border-red-800"}`}>{test.msg.slice(0, 30)}</Badge>}
                   </div>
                   <Switch checked={c.enabled} onCheckedChange={v => toggleMut.mutate({ id: c.id, enabled: v })} />

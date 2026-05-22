@@ -219,7 +219,7 @@ function BaselinePanel({ ip }: { ip: string }) {
       )}
 
       <div className="text-xs text-slate-600">
-        Last updated: {baseline.lastUpdated ? new Date(baseline.lastUpdated).toLocaleString() : "—"}
+        Last updated: {baseline.lastUpdated && !isNaN(new Date(baseline.lastUpdated).getTime()) ? new Date(baseline.lastUpdated).toLocaleString() : "—"}
       </div>
     </div>
   );
