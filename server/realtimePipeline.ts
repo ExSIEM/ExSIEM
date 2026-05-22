@@ -646,24 +646,30 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
     // Dedup: if there's already an open/investigating offense from the same correlation
     // rule in the last 24 h, link this alert to it instead of creating a new offense.
     if (alert.correlationRuleId) {
-      const existing = await db.execute(sql`
-        SELECT o.id FROM offenses o
-        JOIN alerts a ON a.offense_id = o.id
-        WHERE o.tenant_id     = ${tenantId}
-          AND a.correlation_rule_id = ${alert.correlationRuleId}
-          AND o.status IN ('open', 'investigating')
-          AND o.last_updated  >= NOW() - INTERVAL '24 hours'
-        LIMIT 1
-      `);
-      const existingRows = (existing as any).rows ?? (existing as any) ?? [];
-      if (existingRows.length > 0) {
-        const existingId = existingRows[0].id;
-        await db.transaction(async (tx: typeof db) => {
+      // Use a single transaction with FOR UPDATE to prevent TOCTOU race:
+      // without this, two concurrent alerts from the same rule could both see no
+      // existing offense and both try to create a new one.
+      let linked = false;
+      await db.transaction(async (tx: typeof db) => {
+        const existing = await tx.execute(sql`
+          SELECT o.id FROM offenses o
+          JOIN alerts a ON a.offense_id = o.id
+          WHERE o.tenant_id     = ${tenantId}
+            AND a.correlation_rule_id = ${alert.correlationRuleId}
+            AND o.status IN ('open', 'investigating')
+            AND o.last_updated  >= NOW() - INTERVAL '24 hours'
+          LIMIT 1
+          FOR UPDATE
+        `);
+        const existingRows = (existing as any).rows ?? (existing as any) ?? [];
+        if (existingRows.length > 0) {
+          const existingId = existingRows[0].id;
           await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
           await tx.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${existingId}`);
-        });
-        return;
-      }
+          linked = true;
+        }
+      });
+      if (linked) return;
     }
 
     const [offense] = await db.insert(offenses).values({
