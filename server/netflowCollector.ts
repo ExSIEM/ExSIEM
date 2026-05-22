@@ -224,10 +224,10 @@ function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
   }
 
   // Port scan detection: one src hitting many dst ports in the current window
-  if (isRfc1918(f.srcIp) || !isRfc1918(f.srcIp)) {
+  {
     const tracker = lateralTrackers.get(f.srcIp) ?? { dstPorts: new Set(), dstHosts: new Set(), lastSeen: 0 };
-    tracker.dstPorts.add(f.dstPort);
-    tracker.dstHosts.add(f.dstIp);
+    if (tracker.dstPorts.size < 10_000) tracker.dstPorts.add(f.dstPort);
+    if (tracker.dstHosts.size < 10_000) tracker.dstHosts.add(f.dstIp);
     tracker.lastSeen = Date.now();
     lateralTrackers.set(f.srcIp, tracker);
     if (tracker.dstPorts.size >= 15) {
@@ -373,6 +373,9 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
 
   const cacheKey = `${senderIp}:${hdr.sourceId}`;
   if (!templateCache.has(cacheKey)) {
+    if (templateCache.size >= 1000) {
+      templateCache.delete(templateCache.keys().next().value!);
+    }
     templateCache.set(cacheKey, new Map());
   }
   const tplMap = templateCache.get(cacheKey)!;
@@ -393,7 +396,12 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         const fields: Array<{ type: number; length: number }> = [];
         for (let f = 0; f < fieldCount; f++) {
           if (tPos + 4 > pos + flowSetLen) break;
-          fields.push({ type: buf.readUInt16BE(tPos), length: buf.readUInt16BE(tPos + 2) });
+          const fType = buf.readUInt16BE(tPos);
+          const fLen = buf.readUInt16BE(tPos + 2);
+          // Skip zero-length or excessively large fields to prevent readUIntBE(rPos, 0) crash
+          if (fLen > 0 && fLen <= 65535) {
+            fields.push({ type: fType, length: fLen });
+          }
           tPos += 4;
         }
         tplMap.set(templateId, fields);
@@ -482,14 +490,18 @@ function parseIpfix(buf: Buffer, senderIp: string): void {
   if (version !== 10) return;
 
   // IPFIX shares the same FlowSet structure as NetFlow v9; reuse parser
-  // by synthesising a v9-compatible header into a new buffer
+  // by synthesising a v9-compatible header into a new buffer.
+  // IPFIX header layout (RFC 7011):
+  //   0-1: version(10)  2-3: length  4-7: export_time  8-11: seq#  12-15: obs_domain
+  // NetFlow v9 header layout:
+  //   0-1: version(9)  2-3: count  4-7: sysUptime  8-11: unix_secs  12-15: seq#  16-19: sourceId
   const v9Hdr = Buffer.alloc(20);
   v9Hdr.writeUInt16BE(9, 0);                            // fake v9 version
   v9Hdr.writeUInt16BE(buf.readUInt16BE(2) - 16, 2);    // message length → count (approx)
   v9Hdr.writeUInt32BE(0, 4);                            // sysUptime (unknown)
-  v9Hdr.writeUInt32BE(buf.readUInt32BE(8), 8);          // export time
-  v9Hdr.writeUInt32BE(buf.readUInt32BE(12), 12);        // sequence number
-  v9Hdr.writeUInt32BE(buf.readUInt32BE(16 - 4) || 0, 16); // observation domain
+  v9Hdr.writeUInt32BE(buf.readUInt32BE(4), 8);          // IPFIX export_time → v9 unix_secs
+  v9Hdr.writeUInt32BE(buf.readUInt32BE(8), 12);         // IPFIX sequence_number → v9 seq#
+  v9Hdr.writeUInt32BE(buf.readUInt32BE(12), 16);        // IPFIX obs_domain_id → v9 sourceId
 
   const rest = buf.slice(16);
   const combined = Buffer.concat([v9Hdr, rest]);
@@ -511,10 +523,10 @@ interface PersistArgs {
 const flushBuffer: any[] = [];
 let flushTimer: NodeJS.Timeout | null = null;
 
-function scheduledFlush(): void {
-  if (flushBuffer.length === 0) return;
+function scheduledFlush(): Promise<void> {
+  if (flushBuffer.length === 0) return Promise.resolve();
   const rows = flushBuffer.splice(0, flushBuffer.length);
-  db.insert(networkFlows)
+  return db.insert(networkFlows)
     .values(rows)
     .catch((err: any) => nfLog.error("DB insert error", { error: err?.message }));
 }
@@ -659,9 +671,9 @@ export function startNetflowCollector(): void {
   getFirstTenantId().catch(() => {});
 }
 
-export function stopNetflowCollector(): void {
+export async function stopNetflowCollector(): Promise<void> {
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-  scheduledFlush(); // flush remaining rows
+  await scheduledFlush(); // flush remaining rows
 
   if (sock2055) { try { sock2055.close(); } catch {} sock2055 = null; }
   if (sock4739) { try { sock4739.close(); } catch {} sock4739 = null; }

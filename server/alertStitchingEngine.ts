@@ -21,7 +21,7 @@ import {
   alerts, offenses, offenseArtifacts, offenseActivities,
   correlationRules, securityLogs, logOffenseMapping,
 } from "@shared/schema";
-import { eq, and, desc, sql, gte, inArray } from "drizzle-orm";
+import { eq, and, asc, desc, sql, gte, inArray } from "drizzle-orm";
 import { extractIOCs } from "./mitreAttackLibrary";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
@@ -154,9 +154,10 @@ function getStitchingKeys(alert: any): string[] {
     keys.push(`${tenantId}:rule:${alert.correlationRuleId}`);
   }
 
-  // Key 4: Same category
+  // Key 4: Same category (time-bucketed to avoid grouping all-time category events)
   if (alert.category) {
-    keys.push(`${tenantId}:cat:${alert.category}`);
+    const timeBucket = Math.floor(Date.now() / STITCH_WINDOW_MS);
+    keys.push(`${tenantId}:cat:${alert.category}:${timeBucket}`);
   }
 
   // Key 5: Same affected user (extracted from alert title/description)
@@ -287,7 +288,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               });
               return [null];
             }
-            return tx.insert(offenses).values({
+            const [newOffense] = await tx.insert(offenses).values({
               title: alert.title,
               description: buildOffenseNarrative(alert),
               severity: severity as any,
@@ -302,6 +303,11 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               firstSeen: alert.createdAt,
               lastUpdated: new Date(),
             } as any).returning();
+            // Link alert to offense atomically within the same transaction
+            await tx.update(alerts).set({
+              offenseId: newOffense.id,
+            }).where(eq(alerts.id, alert.id));
+            return [newOffense];
           });
         } catch (txErr: any) {
           log.warn("Offense creation transaction failed", { alertId: alert.id, error: txErr?.message });
@@ -310,11 +316,6 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
 
         // Was claimed by another worker inside the transaction
         if (!offense) continue;
-
-        // Link alert to offense
-        await db.update(alerts).set({
-          offenseId: offense.id,
-        }).where(eq(alerts.id, alert.id));
 
         // Link source logs to offense so the offense detail "Logs" tab is populated
         const sourceLogIds = (alert as any).sourceLogIds as string[] | null;
@@ -352,7 +353,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
           try {
             const { analyzeOffense } = await import("./causalityEngine");
             analyzeOffense(offense.id, alert.tenantId || "").catch((e: any) => log.warn("Causality analysis failed for offense", { offenseId: offense.id, error: e?.message }));
-          } catch {}
+          } catch (e) { log.warn("Failed to load causalityEngine", { error: (e as any)?.message }); }
         }
       }
     }
@@ -410,9 +411,10 @@ async function updateSmartScores(): Promise<number> {
       .limit(50);
 
     for (const offense of recentOffenses) {
-      // Get related alerts for this offense
+      // Get related alerts for this offense (sorted by createdAt for accurate time-compression calculation)
       const relatedAlerts = await db.select().from(alerts)
         .where(eq(alerts.offenseId, offense.id))
+        .orderBy(asc(alerts.createdAt))
         .limit(MAX_ALERTS_PER_OFFENSE);
 
       // Gather scoring factors
@@ -536,7 +538,7 @@ export function startAlertStitching(): void {
   stitchTimer = setInterval(cycle, STITCH_CYCLE_MS);
   stitchTimer.unref();
 
-  log.info(" Alert stitching engine started (60-second cycle)");
+  log.info("Alert stitching engine started (60-second cycle)");
 }
 
 export function stopAlertStitching(): void {

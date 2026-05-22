@@ -6,12 +6,12 @@ const fwdLog = createChildLogger("ingest-forwarder");
 // ── In-memory buffer for failed log forwarding ────────────────────────────────
 
 const MAX_BUFFER = 50_000;
-let logBuffer: any[] = [];
-let bufferedTenantId = "";
+const logBufferByTenant = new Map<string, any[]>();
 let retryInterval: NodeJS.Timeout | null = null;
 let heartbeatInterval: NodeJS.Timeout | null = null;
 let currentNodeId: string | null = null;
 let currentEpsCounter = 0;
+let epsForwardedCumulative = 0;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -81,12 +81,13 @@ export async function forwardLogsToManager(
       throw new Error(`Manager returned ${response.status}: ${text}`);
     }
 
-    // Track EPS
+    // Track EPS (per-interval counter and cumulative total)
     currentEpsCounter += logs.length;
+    epsForwardedCumulative += logs.length;
 
-    // If we had buffered logs for the same tenant, clear them on success
-    if (logBuffer.length > 0 && bufferedTenantId === tenantId) {
-      logBuffer = [];
+    // If we had buffered logs for this tenant, clear them on success
+    if (logBufferByTenant.has(tenantId)) {
+      logBufferByTenant.delete(tenantId);
       fwdLog.info("Cleared log buffer after successful forward");
     }
 
@@ -97,32 +98,45 @@ export async function forwardLogsToManager(
     const message = error?.message ?? "Unknown error";
     fwdLog.error("Failed to forward logs to manager, buffering:", { error: message });
 
-    // Buffer logs; drop oldest if over limit
+    // Buffer logs per-tenant; cap to MAX_BUFFER, dropping oldest on overflow
     const incoming = logs;
-    const totalAfter = logBuffer.length + incoming.length;
-    if (totalAfter > MAX_BUFFER) {
-      const dropCount = totalAfter - MAX_BUFFER;
-      logBuffer.splice(0, dropCount);
-      fwdLog.warn(`Buffer overflow: dropped ${dropCount} oldest logs`);
+    const buf = logBufferByTenant.get(tenantId) ?? [];
+    buf.push(...incoming);
+    logBufferByTenant.set(tenantId, buf.slice(-MAX_BUFFER));
+    if (buf.length > MAX_BUFFER) {
+      fwdLog.warn(`Buffer overflow for tenant ${tenantId}: capped at ${MAX_BUFFER}`);
     }
-    logBuffer.push(...incoming);
-    bufferedTenantId = tenantId;
 
     // Start retry cycle if not already running
     if (!retryInterval) {
       retryInterval = setInterval(() => {
-        if (logBuffer.length === 0) return;
-        fwdLog.info(`Retrying ${logBuffer.length} buffered logs`);
-        const toRetry = logBuffer.splice(0);
-        forwardLogsToManager(toRetry, bufferedTenantId).then(result => {
-          if (result.error) {
-            // Put them back if still failing
-            logBuffer.unshift(...toRetry.slice(0, MAX_BUFFER - logBuffer.length));
-          }
-        }).catch(e => {
-          fwdLog.error("Retry forwarding error", { error: (e as any)?.message });
-          logBuffer.unshift(...toRetry.slice(0, MAX_BUFFER - logBuffer.length));
-        });
+        if (logBufferByTenant.size === 0) return;
+        for (const [tid, tenantBuf] of Array.from(logBufferByTenant.entries())) {
+          if (tenantBuf.length === 0) { logBufferByTenant.delete(tid); continue; }
+          fwdLog.info(`Retrying ${tenantBuf.length} buffered logs for tenant ${tid}`);
+          const toRetry = tenantBuf.splice(0);
+          forwardLogsToManager(toRetry, tid).then(result => {
+            if (result.error) {
+              // Put them back if still failing
+              const existing = logBufferByTenant.get(tid) ?? [];
+              existing.unshift(...toRetry.slice(0, MAX_BUFFER - existing.length));
+              logBufferByTenant.set(tid, existing);
+            } else {
+              if (result.forwarded > 0 && (logBufferByTenant.get(tid)?.length ?? 0) === 0) {
+                logBufferByTenant.delete(tid);
+              }
+              if (logBufferByTenant.size === 0) {
+                clearInterval(retryInterval!);
+                retryInterval = null;
+              }
+            }
+          }).catch(e => {
+            fwdLog.error("Retry forwarding error", { error: (e as any)?.message });
+            const existing = logBufferByTenant.get(tid) ?? [];
+            existing.unshift(...toRetry.slice(0, MAX_BUFFER - existing.length));
+            logBufferByTenant.set(tid, existing);
+          });
+        }
       }, 30_000);
       retryInterval.unref();
     }
@@ -195,7 +209,7 @@ export function startHeartbeatCycle(): void {
           body: JSON.stringify({
             nodeId: currentNodeId,
             epsCurrent: currentEpsCounter,
-            epsForwardedTotal: currentEpsCounter,
+            epsForwardedTotal: epsForwardedCumulative,
           }),
           signal: controller.signal,
         });
@@ -226,4 +240,12 @@ export function startHeartbeatCycle(): void {
   heartbeatInterval = setInterval(registerOrHeartbeat, 30_000);
   heartbeatInterval.unref();
   fwdLog.info(`Heartbeat cycle started (30s interval) — node: ${nodeName} @ ${ipAddress}:${port}`);
+}
+
+/**
+ * Stop all background intervals (retry + heartbeat) for graceful shutdown.
+ */
+export function stopIngestForwarder(): void {
+  if (retryInterval) { clearInterval(retryInterval); retryInterval = null; }
+  if (heartbeatInterval) { clearInterval(heartbeatInterval); heartbeatInterval = null; }
 }

@@ -25,13 +25,19 @@ interface EnrichmentResult {
 
 // Lightweight GeoIP fetch (3s timeout, cached in memory 1h)
 const geoCache = new Map<string, { data: any; ts: number }>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of geoCache) {
+    if (now - v.ts > 3_600_000) geoCache.delete(k);
+  }
+}, 10 * 60 * 1000).unref();
 async function geoLookup(ip: string): Promise<any | null> {
   if (!ip || ip === "N/A" || isPrivateIp(ip)) return null;
   const cached = geoCache.get(ip);
   if (cached && Date.now() - cached.ts < 3_600_000) return cached.data;
   try {
     const resp = await fetch(
-      `http://ip-api.com/json/${ip}?fields=status,country,countryCode,city,isp,org,lat,lon`,
+      `https://ip-api.com/json/${ip}?fields=status,country,countryCode,city,isp,org,lat,lon`,
       { signal: AbortSignal.timeout(3000) }
     );
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -42,6 +48,9 @@ async function geoLookup(ip: string): Promise<any | null> {
       lat: d.lat, lon: d.lon,
     } : null;
     geoCache.set(ip, { data, ts: Date.now() });
+    if (geoCache.size > 5000) {
+      geoCache.delete(geoCache.keys().next().value!);
+    }
     return data;
   } catch {
     geoCache.set(ip, { data: null, ts: Date.now() });
@@ -52,8 +61,16 @@ async function geoLookup(ip: string): Promise<any | null> {
 function isPrivateIp(ip: string): boolean {
   return ip.startsWith("10.") || ip.startsWith("192.168.") ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
-    ip === "127.0.0.1" || ip === "::1" || ip.startsWith("fe80:");
+    ip === "127.0.0.1" || ip === "0.0.0.0" || ip === "255.255.255.255" ||
+    ip.startsWith("169.254.") ||
+    ip.startsWith("100.64.") ||
+    ip.startsWith("224.") ||
+    ip.startsWith("240.") ||
+    ip === "::1" || ip.startsWith("fe80:");
 }
+
+// High-risk country codes for geolocation checks
+const HIGH_RISK_COUNTRIES = new Set(["KP", "IR", "RU", "CN", "SY"]);
 
 // MITRE ATT&CK technique hints by alert category
 const CATEGORY_TO_MITRE: Record<string, string[]> = {
@@ -90,7 +107,10 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
     // Extract IPs from alert description/title
     const ipPattern = /\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g;
     const allText = `${alert.title || ""} ${alert.description || ""}`;
-    const ips = [...new Set(allText.match(ipPattern) || [])].filter(ip => !isPrivateIp(ip));
+    const ips = [...new Set(allText.match(ipPattern) || [])].filter(ip => {
+      if (ip.split(".").some(o => parseInt(o) > 255)) return false;
+      return !isPrivateIp(ip);
+    });
 
     // 2. GeoIP enrichment for extracted IPs (parallel, max 3 IPs)
     if (ips.length > 0) {
@@ -106,7 +126,6 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
       if (Object.keys(geoData).length > 0) {
         enrichedMetadata.geolocation = geoData;
         // Check for high-risk countries
-        const HIGH_RISK_COUNTRIES = new Set(["KP", "IR", "RU", "CN", "SY"]);
         const highRiskCountries = Object.values(geoData)
           .filter((g: any) => g && HIGH_RISK_COUNTRIES.has(g.countryCode))
           .map((g: any) => g.country);
@@ -198,12 +217,17 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
 }
 
 // Enqueue enrichment (called after alert creation, non-blocking)
+const MAX_ENRICHMENT_QUEUE = 1_000;
 let enrichmentQueue: Array<{ alertId: string; tenantId: string }> = [];
 let enrichmentRunning = false;
 
 export function enqueueAlertEnrichment(alertId: string, tenantId: string): void {
+  if (enrichmentQueue.length >= MAX_ENRICHMENT_QUEUE) {
+    log.warn("Enrichment queue full, dropping alert", { alertId });
+    return;
+  }
   enrichmentQueue.push({ alertId, tenantId });
-  if (!enrichmentRunning) processEnrichmentQueue();
+  if (!enrichmentRunning) processEnrichmentQueue().catch(e => log.error("Enrichment queue error", { error: (e as any)?.message }));
 }
 
 async function processEnrichmentQueue(): Promise<void> {

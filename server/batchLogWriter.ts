@@ -123,7 +123,7 @@ class BatchLogWriter {
     return Object.values(this.lanes).reduce((sum, l) => sum + l.buffer.length, 0);
   }
 
-  private static readonly GLOBAL_QUEUE_MAX = 500_000;
+  private static readonly GLOBAL_QUEUE_MAX = 900_000;
 
   enqueue(entry: BatchLogEntry): boolean {
     const priority = this.classifyPriority(entry);
@@ -312,6 +312,7 @@ class BatchLogWriter {
         );
       } catch (healthErr: any) {
         // Don't fail the flush if health tracking errors
+        writerLog.warn("Source health update failed", { error: healthErr?.message });
       }
 
       // Post-write: feed high-value logs to AI analysis pipeline (async, non-blocking)
@@ -327,7 +328,7 @@ class BatchLogWriter {
       // Re-queue failed batch (best-effort, capped to prevent memory explosion)
       const requeued = Math.min(batch.length, lane.maxSize - lane.buffer.length);
       if (requeued > 0) {
-        lane.buffer.push(...batch.slice(0, requeued));
+        lane.buffer.unshift(...batch.slice(0, requeued));
       }
       if (batch.length - requeued > 0) {
         this.stats.totalDropped += (batch.length - requeued);

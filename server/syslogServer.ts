@@ -78,7 +78,7 @@ function parseSyslogMessage(raw: string): ParsedSyslog | null {
   if (!text) return null;
 
   // RFC 5424: <PRI>VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID STRUCTURED-DATA MSG
-  const rfc5424 = /^<(\d{1,3})>(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s*(?:\[.*?\]\s*)?(.*)$/s;
+  const rfc5424 = /^<(\d{1,3})>(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s*(?:\[.*?\]\s*)?(.*)$/;
   let m = text.match(rfc5424);
   if (m) {
     const pri = parseInt(m[1], 10);
@@ -101,7 +101,11 @@ function parseSyslogMessage(raw: string): ParsedSyslog | null {
   if (m) {
     const pri = parseInt(m[1], 10);
     if (pri < 0 || pri > 191) return null; // RFC limits: 23 facilities × 8 severities
-    const tsStr = `${m[2]} ${new Date().getFullYear()}`;
+    const now = new Date();
+    let year = now.getFullYear();
+    const parsedMonth = new Date(`${m[2]} ${year}`).getMonth();
+    if (parsedMonth === 11 && now.getMonth() === 0) year -= 1;
+    const tsStr = `${m[2]} ${year}`;
     return {
       priority: pri,
       facility: Math.floor(pri / 8),
@@ -368,11 +372,6 @@ export function startSyslogServer(): void {
     let buf = "";
 
     socket.on("data", (chunk) => {
-      // Check size before appending to prevent unbounded buffer growth
-      if (buf.length + chunk.length > MAX_MSG_BYTES) {
-        socket.destroy();
-        return;
-      }
       buf += chunk.toString("utf8");
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";

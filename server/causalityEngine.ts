@@ -217,7 +217,7 @@ function buildChains(events: ChainEvent[]): CausalityChain[] {
     const confidence = Math.round((eventScore + entityScore + kcScore) * 100) / 100;
 
     chains.push({
-      id: `chain-${Date.now()}-${chains.length}`,
+      id: `chain-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       events: chainEvents,
       rootCause,
       affectedEntities: { ips, users, hosts },
@@ -364,60 +364,78 @@ async function persistChain(chain: CausalityChain, tenantId: string): Promise<st
 
     if (!path) return null;
 
-    // Create nodes for each entity
-    const nodeMap = new Map<string, string>(); // entity → nodeId
-    let posX = 0;
+    await db.transaction(async (tx: typeof db) => {
+      // Build all node objects (MED-4: use indexOf to handle colon-containing values)
+      const nodeData = chain.attackZone.map((entity, posX) => {
+        const colonIdx = entity.indexOf(":");
+        const type = entity.slice(0, colonIdx);
+        const value = entity.slice(colonIdx + 1);
+        return {
+          entity,
+          row: {
+            attackPathId: path.id,
+            nodeType: type === "ip" ? "host" : type === "user" ? "user" : "host",
+            nodeLabel: value,
+            ipAddress: type === "ip" ? value : null,
+            hostname: type === "host" ? value : null,
+            username: type === "user" ? value : null,
+            isCompromised: true,
+            riskScore: chain.severity === "critical" ? 90 : chain.severity === "high" ? 70 : 50,
+            mitreTechniques: chain.events.filter(e =>
+              (e.sourceIp === value || e.destinationIp === value || e.user === value || e.hostname === value) && e.mitreTechnique
+            ).map(e => e.mitreTechnique!),
+            positionX: posX * 200,
+            positionY: (posX % 3) * 120 + 30,  // Deterministic staggered layout
+          } as any,
+        };
+      });
 
-    for (const entity of chain.attackZone) {
-      const [type, value] = entity.split(":");
-      const [node] = await db.insert(attackPathNodes).values({
-        attackPathId: path.id,
-        nodeType: type === "ip" ? "host" : type === "user" ? "user" : "host",
-        nodeLabel: value,
-        ipAddress: type === "ip" ? value : null,
-        hostname: type === "host" ? value : null,
-        username: type === "user" ? value : null,
-        isCompromised: true,
-        riskScore: chain.severity === "critical" ? 90 : chain.severity === "high" ? 70 : 50,
-        mitreTechniques: chain.events.filter(e =>
-          (e.sourceIp === value || e.destinationIp === value || e.user === value || e.hostname === value) && e.mitreTechnique
-        ).map(e => e.mitreTechnique!),
-        positionX: posX * 200,
-        positionY: (posX % 3) * 120 + 30,  // Deterministic staggered layout
-      } as any).returning();
-
-      if (node) nodeMap.set(entity, node.id);
-      posX++;
-    }
-
-    // Create edges between events
-    for (let i = 1; i < chain.events.length; i++) {
-      const prev = chain.events[i - 1];
-      const curr = chain.events[i];
-
-      const prevEntity = prev.sourceIp ? `ip:${prev.sourceIp}` :
-                        prev.user ? `user:${prev.user}` : null;
-      const currEntity = curr.sourceIp ? `ip:${curr.sourceIp}` :
-                        curr.destinationIp ? `ip:${curr.destinationIp}` :
-                        curr.user ? `user:${curr.user}` : null;
-
-      if (prevEntity && currEntity && nodeMap.has(prevEntity) && nodeMap.has(currEntity)) {
-        await db.insert(attackPathEdges).values({
-          attackPathId: path.id,
-          sourceNodeId: nodeMap.get(prevEntity)!,
-          targetNodeId: nodeMap.get(currEntity)!,
-          edgeType: curr.mitreTactic?.includes("Lateral") ? "lateral_movement" :
-                    curr.mitreTactic?.includes("Credential") ? "credential_theft" :
-                    curr.mitreTactic?.includes("Exfiltration") ? "data_access" : "network_connection",
-          edgeLabel: `${curr.title} (${curr.mitreTactic || "unknown"})`,
-          timestamp: curr.timestamp,
-          technique: curr.mitreTechnique,
-          tactic: curr.mitreTactic,
-          confidence: chain.confidence,
-          evidenceLogIds: curr.evidenceLogIds,
-        } as any);
+      // Bulk insert nodes, get back IDs
+      const nodeMap = new Map<string, string>(); // entity → nodeId
+      if (nodeData.length > 0) {
+        const insertedNodes = await tx.insert(attackPathNodes)
+          .values(nodeData.map(n => n.row))
+          .returning();
+        insertedNodes.forEach((node: { id: string }, idx: number) => {
+          nodeMap.set(nodeData[idx].entity, node.id);
+        });
       }
-    }
+
+      // Build all edge objects
+      const edgeData: any[] = [];
+      for (let i = 1; i < chain.events.length; i++) {
+        const prev = chain.events[i - 1];
+        const curr = chain.events[i];
+
+        const prevEntity = prev.sourceIp ? `ip:${prev.sourceIp}` :
+                          prev.user ? `user:${prev.user}` : null;
+        const currEntity = curr.sourceIp ? `ip:${curr.sourceIp}` :
+                          curr.destinationIp ? `ip:${curr.destinationIp}` :
+                          curr.user ? `user:${curr.user}` : null;
+
+        if (prevEntity && currEntity && nodeMap.has(prevEntity) && nodeMap.has(currEntity)) {
+          edgeData.push({
+            attackPathId: path.id,
+            sourceNodeId: nodeMap.get(prevEntity)!,
+            targetNodeId: nodeMap.get(currEntity)!,
+            edgeType: curr.mitreTactic?.includes("Lateral") ? "lateral_movement" :
+                      curr.mitreTactic?.includes("Credential") ? "credential_theft" :
+                      curr.mitreTactic?.includes("Exfiltration") ? "data_access" : "network_connection",
+            edgeLabel: `${curr.title} (${curr.mitreTactic || "unknown"})`,
+            timestamp: curr.timestamp,
+            technique: curr.mitreTechnique,
+            tactic: curr.mitreTactic,
+            confidence: chain.confidence,
+            evidenceLogIds: curr.evidenceLogIds,
+          });
+        }
+      }
+
+      // Bulk insert edges
+      if (edgeData.length > 0) {
+        await tx.insert(attackPathEdges).values(edgeData);
+      }
+    });
 
     log.info("Chain persisted", {
       chainId: path.id, events: chain.events.length,
@@ -462,6 +480,18 @@ export async function runCausalityAnalysis(tenantId?: string): Promise<{
 
       // Persist chains to DB
       for (const chain of chains) {
+        // CRIT-1: Skip duplicate chains created within the last hour
+        const chainName = `Chain: ${chain.rootCause.title}`;
+        const existing = await db.select({ id: attackPaths.id })
+          .from(attackPaths)
+          .where(and(
+            eq(attackPaths.tenantId, tenant.id),
+            eq(attackPaths.name, chainName),
+            sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
+          ))
+          .limit(1);
+        if (existing.length > 0) continue; // skip duplicate
+
         const chainId = await persistChain(chain, tenant.id);
 
         if (chainId) {
@@ -514,7 +544,7 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
     (offense.source && (e.sourceIp === offense.source || e.hostname === offense.source))
   );
 
-  if (relevantEvents.length < 2) {
+  if (relevantEvents.length < CONFIG.MIN_EVENTS_FOR_CHAIN) {
     return { chain: null, chainId: null, rootCause: null, timeline: relevantEvents, attackZone: offenseIps };
   }
 
@@ -528,7 +558,7 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
 
   // Link chain to offense
   if (chainId) {
-    await db.update(attackPaths).set({ offenseId }).where(eq(attackPaths.id, chainId)).catch(() => {});
+    await db.update(attackPaths).set({ offenseId }).where(eq(attackPaths.id, chainId)).catch((e: unknown) => log.warn("Failed to link attack path to offense", { error: (e as any)?.message }));
   }
 
   return {
