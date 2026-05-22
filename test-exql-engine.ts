@@ -2699,6 +2699,135 @@ test("TimeEdge-6: time range combined with multiple filters", () => {
   assert(q.filters.some(f => f.field === "user"), "user filter");
 });
 
+// ── Error Handling Tests ─────────────────────────────────────────────────────
+
+test("Err-1: empty query returns logs source with empty filters", () => {
+  const q = parseExQL("");
+  assert(q.source === "logs", "empty → logs source");
+  assert(q.filters.length === 0, "no filters");
+});
+
+test("Err-2: query with only whitespace returns logs source", () => {
+  const q = parseExQL("   ");
+  assert(q.source === "logs", "whitespace → logs source");
+});
+
+test("Err-3: invalid time range value throws", () => {
+  try {
+    parseTimeRange("last 0 days");
+    fail("should throw on n=0");
+  } catch (e: any) {
+    assert(e.message.includes("Invalid time range"), `expected error, got: ${e.message}`);
+  }
+});
+
+test("Err-4: invalid time range over 10000 throws", () => {
+  try {
+    parseTimeRange("last 99999 days");
+    fail("should throw on n>10000");
+  } catch (e: any) {
+    assert(e.message.includes("Invalid time range"), `expected error, got: ${e.message}`);
+  }
+});
+
+// ── Compound Filter Tests ────────────────────────────────────────────────────
+
+test("Compound-1: multiple category filters with source", () => {
+  const q = parseExQL("firewall level=error category=threat");
+  assert(q.filters.some(f => f.field === "level" && f.value === "error"), "level filter");
+  assert(q.filters.some(f => f.field === "category"), "category filter");
+});
+
+test("Compound-2: nested pipe chain with where + sort + head", () => {
+  const q = parseExQL("logs level=critical | where source=firewall | sort timestamp desc | head 20");
+  assert(q.filters.some(f => f.field === "level"), "level filter");
+  const whereP = q.pipes.find(p => p.type === "where");
+  assert(whereP !== undefined, "where pipe");
+  const sortP = q.pipes.find(p => p.type === "sort");
+  assert(sortP !== undefined, "sort pipe");
+  const headP = q.pipes.find(p => p.type === "head");
+  assert(headP !== undefined, "head pipe");
+  assert(headP!.args.n === 20, "head 20 (args.n)");
+});
+
+test("Compound-3: eval pipe creates computed field", () => {
+  const q = parseExQL("logs | eval risk_score = severity * 10");
+  const evalP = q.pipes.find(p => p.type === "eval");
+  assert(evalP !== undefined, "eval pipe");
+});
+
+test("Compound-4: rename produces eval pipe with rename flag", () => {
+  const q = parseExQL("logs | rename source AS vendor");
+  // rename is parsed as eval with rename:true
+  const evalP = q.pipes.find(p => p.type === "eval" && p.args.rename === true);
+  assert(evalP !== undefined, "rename creates eval pipe with rename flag");
+});
+
+test("Compound-5: search keyword-only query (no source prefix)", () => {
+  const q = parseExQL("failed authentication");
+  assert(q.source === "logs", "no source → logs");
+});
+
+test("Compound-6: limit override via head", () => {
+  const q = parseExQL("logs | head 5");
+  assert(q.pipes.find(p => p.type === "head")?.args.n === 5, "head 5 (args.n)");
+});
+
+test("Compound-7: tail pipe", () => {
+  const q = parseExQL("logs | tail 10");
+  assert(q.pipes.find(p => p.type === "tail")?.args.n === 10, "tail 10 (args.n)");
+});
+
+test("Compound-8: table pipe specifies fields", () => {
+  const q = parseExQL("logs | table timestamp, source, message");
+  const tblP = q.pipes.find(p => p.type === "table");
+  assert(tblP !== undefined, "table pipe");
+  assert(Array.isArray(tblP!.args.fields), "fields array");
+  assert(tblP!.args.fields.includes("timestamp"), "timestamp in fields");
+});
+
+test("Compound-9: count by two fields", () => {
+  const q = parseExQL("logs | count by source, level");
+  const countP = q.pipes.find(p => p.type === "count");
+  assert(countP !== undefined, "count pipe");
+});
+
+test("Compound-10: offense source query", () => {
+  const q = parseExQL("offenses severity=critical last 24h");
+  assert(q.source === "offenses", "offenses source");
+  assert(q.timeRange !== undefined, "time range set");
+});
+
+test("Compound-11: blade:anomalies source query", () => {
+  const q = parseExQL("blade:anomalies | top source 10");
+  assert(q.source === "anomalies", "blade:anomalies source");
+  const topP = q.pipes.find(p => p.type === "top");
+  assert(topP !== undefined, "top pipe");
+});
+
+test("Compound-12: iocs source query", () => {
+  const q = parseExQL("iocs type=ip last 7d");
+  assert(q.source === "iocs", "iocs source");
+});
+
+test("Compound-13: blade:profiles source query", () => {
+  const q = parseExQL("blade:profiles | sort riskScore desc");
+  assert(q.source === "profiles", "blade:profiles source");
+});
+
+test("Compound-14: != operator", () => {
+  const q = parseExQL("logs level != debug");
+  const f = q.filters.find(x => x.field === "level");
+  assert(f !== undefined, "level filter");
+  assert(f!.operator === "!=" || f!.operator === "not_contains", "not equal operator");
+});
+
+test("Compound-15: contains shorthand (message contains X)", () => {
+  const q = parseExQL('logs message contains "injection"');
+  const f = q.filters.find(x => x.field === "message");
+  assert(f !== undefined, "message filter");
+});
+
 // ── Summary ──────────────────────────────────────────────────────────────────
 
 console.log("\n════════════════════════════════════════════════════════════════════════");
