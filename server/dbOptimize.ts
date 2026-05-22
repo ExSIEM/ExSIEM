@@ -78,6 +78,13 @@ const CRITICAL_INDEXES = [
   `ALTER TABLE security_logs SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_analyze_scale_factor = 0.005)`,
   `ALTER TABLE login_events SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02)`,
   `ALTER TABLE alerts SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02)`,
+
+  // Cloud API polling columns (added in v0.9 — safe to run on existing DBs)
+  `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS poll_interval_minutes integer DEFAULT 5`,
+  `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS last_polled_at timestamp`,
+  `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS poll_cursor text`,
+  `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS poll_credentials jsonb`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_active = true`,
 ];
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {

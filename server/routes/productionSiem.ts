@@ -319,7 +319,9 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
       tenantId
     });
     
-    res.status(201).json(source);
+    // Return webhookToken for push-type sources (user must copy it now), strip pollCredentials
+    const { pollCredentials: _pc, ...safeCreatedSource } = source as any;
+    res.status(201).json(safeCreatedSource);
   } catch (error: any) {
     siemLog.error("Error creating log source:", { error: error?.message });
     res.status(500).json({ error: "Failed to create log source" });
@@ -365,7 +367,8 @@ router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async 
       tenantId
     });
 
-    res.json(source);
+    const { pollCredentials: _pc2, webhookToken: _wt2, ...safeUpdatedSource } = source as any;
+    res.json(safeUpdatedSource);
   } catch (error: any) {
     siemLog.error("Error updating log source:", { error: error?.message });
     res.status(500).json({ error: "Failed to update log source" });

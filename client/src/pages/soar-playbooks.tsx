@@ -395,7 +395,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initNodes);
-  const [edges, , onEdgesChange] = useEdgesState(initEdges);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initEdges);
 
   // Rebuild graph when steps change
   useEffect(() => {
@@ -405,11 +405,8 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
       handleDeleteNode,
     );
     setNodes(freshNodes);
-    // We cast to fix the React state setter typing
-    (onEdgesChange as unknown as (changes: Edge[]) => void);
-    // Use internal reset
-    void freshEdges; // used below
-  }, [steps, playbook.triggerType, handleDeleteNode, setNodes]);
+    setEdges(freshEdges);
+  }, [steps, playbook.triggerType, handleDeleteNode, setNodes, setEdges]);
 
   // Sync node position changes back to steps
   const handleNodesChange = useCallback(

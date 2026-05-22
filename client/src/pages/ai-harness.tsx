@@ -81,6 +81,9 @@ export default function AiHarnessPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/ai/harness/hardware"] });
       toast({ title: "Hardware profile refreshed" });
     },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error?.message || "Failed to refresh hardware profile", variant: "destructive" });
+    },
   });
 
   const recActionMutation = useMutation({
@@ -89,6 +92,9 @@ export default function AiHarnessPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/ai/harness/recommendations"] });
       toast({ title: "Recommendation updated" });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error?.message || "Failed to update recommendation", variant: "destructive" });
     },
   });
 

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiJson } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import {
   ShieldAlert,
@@ -347,6 +348,7 @@ export default function MobileDashboard() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { isConnected } = useWebSocket();
 
   // Push notification state
@@ -452,6 +454,9 @@ export default function MobileDashboard() {
       apiJson(`/api/siem/alerts/${alertId}/acknowledge`, "POST"),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/alerts"] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error?.message || "Failed to acknowledge alert", variant: "destructive" });
     },
   });
 

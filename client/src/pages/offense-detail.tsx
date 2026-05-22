@@ -16,6 +16,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiJson } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   AreaChart,
@@ -665,6 +666,7 @@ function ThreatBreakdownPie({ artifacts }: { artifacts: OffenseArtifact[] }) {
 
 function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   const { data: narrativeNote, isLoading: narrativeLoading } = useQuery<NarrativeNote | null>({
     queryKey: [`/api/offenses/${offenseId}/narrative`],
@@ -679,6 +681,9 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
       setTimeout(() => {
         queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/narrative`] });
       }, 3000);
+    },
+    onError: (error: any) => {
+      toast({ title: "Generation Failed", description: error?.message || "Failed to generate narrative", variant: "destructive" });
     },
   });
 
@@ -873,12 +878,16 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
 function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
   const [report, setReport] = useState<AIReport | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const { toast } = useToast();
 
   const investigate = useMutation({
     mutationFn: () => apiJson<AIReport>(`/api/investigate/offense/${offenseId}`, "POST"),
     onSuccess: (data) => {
       setReport(data);
       setExpanded(true);
+    },
+    onError: (error: any) => {
+      toast({ title: "Investigation Failed", description: error?.message || "Failed to run AI investigation", variant: "destructive" });
     },
   });
 
@@ -1194,6 +1203,7 @@ const noteTypeColor: Record<string, string> = {
 function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: NoteEntry[] }) {
   const [showInput, setShowInput] = useState(false);
   const [noteText, setNoteText] = useState("");
+  const { toast } = useToast();
 
   const addNote = useMutation({
     mutationFn: () =>
@@ -1201,6 +1211,9 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
     onSuccess: () => {
       setNoteText("");
       setShowInput(false);
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error?.message || "Failed to add note", variant: "destructive" });
     },
   });
 
@@ -1556,6 +1569,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
 export default function OffenseDetail() {
   const { id } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const { toast } = useToast();
 
   const {
     data: offense,
@@ -1594,6 +1608,9 @@ export default function OffenseDetail() {
       if (data?.url) {
         window.open(data.url, "_blank");
       }
+    },
+    onError: (error: any) => {
+      toast({ title: "Export Failed", description: error?.message || "Failed to export forensic report", variant: "destructive" });
     },
   });
 
