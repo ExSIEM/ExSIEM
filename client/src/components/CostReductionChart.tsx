@@ -40,6 +40,9 @@ export default function CostReductionChart() {
       </CardHeader>
       <CardContent>
         <div className="h-64">
+          {formatData().length === 0 ? (
+            <div className="h-full flex items-center justify-center text-muted-foreground text-sm">No trend data available</div>
+          ) : (
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={formatData()}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
@@ -72,6 +75,7 @@ export default function CostReductionChart() {
               />
             </LineChart>
           </ResponsiveContainer>
+          )}
         </div>
       </CardContent>
     </Card>

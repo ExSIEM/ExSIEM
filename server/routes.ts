@@ -25,6 +25,7 @@ import { randomUUID, randomBytes, createHash } from "crypto";
 import { ObjectPermission } from "./objectAcl";
 import { OriService } from "./oriService";
 import { AiCacheService } from "./aiCacheService";
+import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { claudeService } from './claudeService';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
@@ -6279,9 +6280,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = req.tenantId;
       const { search } = req.query;
-      const iocs = search
-        ? await storage.searchIocEntries(search as string, tenantId)
-        : await storage.getIocEntries(tenantId);
+      const cache = CacheService.getInstance();
+      if (!search) {
+        const cacheKey = `ioc:list:${tenantId}`;
+        const cached = cache.get<any[]>('ioc', cacheKey);
+        if (cached) return res.json(cached);
+        const iocs = await storage.getIocEntries(tenantId);
+        cache.set('ioc', cacheKey, iocs);
+        return res.json(iocs);
+      }
+      const iocs = await storage.searchIocEntries(search as string, tenantId);
       res.json(iocs);
     } catch (error: any) {
       routeLog.error("Error fetching IOCs:", { error: error?.message });
@@ -6307,6 +6315,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       const ioc = await storage.createIocEntry(result.data);
+      CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
       res.status(201).json(ioc);
     } catch (error: any) {
@@ -6335,6 +6344,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (expiresAt   !== undefined) updateData.expiresAt   = expiresAt ? new Date(expiresAt) : null;
 
       const ioc = await storage.updateIocEntry(id, updateData);
+      CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
       res.json(ioc);
     } catch (error: any) {
@@ -6353,6 +6363,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
       
       await storage.deleteIocEntry(id);
+      CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
       res.json({ message: "IOC deleted successfully" });
     } catch (error: any) {
@@ -8366,7 +8377,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      const cache = CacheService.getInstance();
+      const cacheKey = `rules:${tenantId}`;
+      const cached = cache.get<any[]>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
+        return res.json(cached);
+      }
       const rules = await storage.getDetectionRules(tenantId);
+      cache.set('query', cacheKey, rules);
       res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
       res.json(rules);
     } catch (error: any) {
@@ -8393,6 +8412,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const userId = req.user.claims.sub;
       const ruleData = insertDetectionRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
       const rule = await storage.createDetectionRule(ruleData);
+      CacheService.getInstance().delete('query', `rules:${tenantId}`);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'create_detection_rule', ruleId: rule.id }, req);
       res.status(201).json(rule);
     } catch (error: any) {
@@ -8409,12 +8429,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const rule = await storage.getDetectionRule(req.params.id);
-      
+
       if (!rule) return res.status(404).json({ message: "Detection rule not found" });
       if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
-      
+
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await storage.updateDetectionRule(req.params.id, updateData);
+      CacheService.getInstance().delete('query', `rules:${tenantId}`);
       res.json(updated);
     } catch (error: any) {
       routeLog.error("Error updating detection rule:", { error: error?.message });
@@ -8426,11 +8447,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const rule = await storage.getDetectionRule(req.params.id);
-      
+
       if (!rule) return res.status(404).json({ message: "Detection rule not found" });
       if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
-      
+
       await storage.deleteDetectionRule(req.params.id);
+      CacheService.getInstance().delete('query', `rules:${tenantId}`);
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error("Error deleting detection rule:", { error: error?.message });
