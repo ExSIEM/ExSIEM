@@ -1520,7 +1520,7 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const days = parseInt(req.query.days as string) || 30;
+    const days = Math.min(Math.max(parseInt(req.query.days as string) || 30, 1), 365);
     const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     
     // Get resolved alerts within period
@@ -1860,7 +1860,7 @@ router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIso
   try {
     const tenantId = (req as any).tenantId;
     const ruleId = req.params.id;
-    const days = Math.min(Math.max(parseInt((req.body?.days ?? "7") as string, 10), 1), 90);
+    const days = Math.min(Math.max(parseInt(String(req.body?.days ?? 7), 10) || 7, 1), 90);
 
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
@@ -3112,7 +3112,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     
-    const days = parseInt(req.query.days as string) || 30;
+    const days = Math.min(Math.max(parseInt(req.query.days as string) || 30, 1), 365);
     const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     
     const resolvedAlerts = await db.select().from(alerts)
@@ -3298,7 +3298,7 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const days = parseInt(req.query.days as string) || 7;
+    const days = Math.min(Math.max(parseInt(req.query.days as string) || 7, 1), 365);
     const now = new Date();
     
     const allAlerts = await db.select().from(alerts)

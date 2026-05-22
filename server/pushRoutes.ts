@@ -43,7 +43,7 @@ export function registerPushRoutes(app: Express): void {
         return res.status(400).json({ message: "Invalid subscription object" });
       }
 
-      const tenantId = req.tenantId || req.user?.claims?.tenantId || req.user?.claims?.sub;
+      const tenantId = (req as any).tenantId || req.user?.claims?.tenantId || req.user?.tenantId || "";
       const userId = req.user?.claims?.sub;
 
       await db.execute(sql`
