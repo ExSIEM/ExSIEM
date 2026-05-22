@@ -6181,3 +6181,9 @@ export const EXQL_SYNTAX_HELP = {
     { name: "backup",      description: "Backup and restore events — Veeam, Commvault, snapshots" },
   ],
 };
+
+// Exported for unit-testing parser logic without a live DB.
+// Not part of the public API — do not use in production request paths.
+export function parseExQLQuery(query: string) {
+  return _parseExQLRaw(query);
+}

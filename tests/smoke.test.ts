@@ -531,26 +531,265 @@ async function testOutOfBoxRules() {
 // ── Test 7: ExQL Query Language ─────────────────────────────────────────────
 
 async function testExQL() {
-  section("ExQL Query Language — Parser");
+  section("ExQL Query Language — Parser (syntax help)");
 
-  const { EXQL_SYNTAX_HELP } = await import("../server/exqlEngine");
+  const { EXQL_SYNTAX_HELP, parseExQLQuery } = await import("../server/exqlEngine");
 
   // Verify syntax help exists
   assertGt(EXQL_SYNTAX_HELP.examples.length, 5, "8+ example queries");
   assertGt(EXQL_SYNTAX_HELP.pipes.length, 5, "8+ pipe commands documented");
   assertGt(EXQL_SYNTAX_HELP.shortcuts.length, 5, "6+ shortcuts documented");
 
-  // Verify example queries have required fields
   for (const ex of EXQL_SYNTAX_HELP.examples) {
     assert(!!ex.query, "Example has query");
     assert(!!ex.description, "Example has description");
   }
-
-  // Verify pipes have required fields
   for (const p of EXQL_SYNTAX_HELP.pipes) {
     assert(!!p.name, "Pipe has name");
     assert(!!p.syntax, "Pipe has syntax");
     assert(!!p.description, "Pipe has description");
+  }
+
+  // ── Parser correctness tests (no DB needed) ──────────────────────────────
+  section("ExQL Parser — Source Resolution");
+
+  function parse(q: string) { return parseExQLQuery(q); }
+  function hasFilter(q: string, field: string, op: string, val: string) {
+    const p = parse(q);
+    return p.filters.some(f => f.field === field && f.operator === op && f.value === val);
+  }
+  function hasPipe(q: string, type: string) {
+    const p = parse(q);
+    return p.pipes.some((pipe: any) => pipe.type === type);
+  }
+
+  // Source keywords
+  assertEq(parse("logs last 1h").source, "logs", "source=logs");
+  assertEq(parse("alerts last 1h").source, "alerts", "source=alerts");
+  assertEq(parse("offenses last 1h").source, "offenses", "source=offenses");
+  assertEq(parse("iocs last 1h").source, "iocs", "source=iocs");
+  assertEq(parse("assets last 1h").source, "assets", "source=assets");
+  assertEq(parse("rules last 1h").source, "rules", "source=rules");
+  assertEq(parse("users last 1h").source, "users", "source=users");
+  assertEq(parse("playbooks last 1h").source, "playbooks", "source=playbooks");
+  assertEq(parse("blade:anomalies last 1h").source, "anomalies", "source=anomalies (blade:anomalies)");
+  assertEq(parse("blade:profiles last 1h").source, "profiles", "source=profiles (blade:profiles)");
+
+  // Virtual sources → logs with filter
+  assertEq(parse("firewall last 1h").source, "logs", "firewall → logs source");
+  assert(hasFilter("firewall last 1h", "_virtual_firewall", "=", "firewall"), "firewall virtual filter");
+  assertEq(parse("auth last 1h").source, "logs", "auth → logs source");
+  assert(hasFilter("auth last 1h", "_virtual_auth", "=", "auth"), "auth virtual filter");
+  assertEq(parse("dns last 1h").source, "logs", "dns → logs source");
+  assertEq(parse("endpoint last 1h").source, "logs", "endpoint → logs source");
+  assertEq(parse("cloud last 1h").source, "logs", "cloud → logs source");
+  assertEq(parse("winlog last 1h").source, "logs", "winlog → logs source");
+  assertEq(parse("linux last 1h").source, "logs", "linux → logs source");
+  assertEq(parse("syslog last 1h").source, "logs", "syslog → logs source");
+  assertEq(parse("powershell last 1h").source, "logs", "powershell → logs source");
+  assertEq(parse("kerberos last 1h").source, "logs", "kerberos → logs source");
+  assertEq(parse("aws last 1h").source, "logs", "aws → logs source");
+  assertEq(parse("azure last 1h").source, "logs", "azure → logs source");
+  assertEq(parse("gcp last 1h").source, "logs", "gcp → logs source");
+  assertEq(parse("vpn last 1h").source, "logs", "vpn → logs source");
+  assertEq(parse("malware last 1h").source, "logs", "malware → logs source");
+  assertEq(parse("ransomware last 1h").source, "logs", "ransomware → logs source");
+  assertEq(parse("phishing last 1h").source, "logs", "phishing → logs source");
+  assertEq(parse("waf last 1h").source, "logs", "waf → logs source");
+  assertEq(parse("dlp last 1h").source, "logs", "dlp → logs source");
+  assertEq(parse("bruteforce last 1h").source, "logs", "bruteforce → logs source");
+  assertEq(parse("c2 last 1h").source, "logs", "c2 → logs source");
+  assertEq(parse("lateral last 1h").source, "logs", "lateral movement → logs source");
+  assertEq(parse("exfil last 1h").source, "logs", "exfil → logs source");
+
+  section("ExQL Parser — Shortcut Filters");
+
+  // IP shortcut
+  assert(hasFilter("ip:192.168.1.1 last 1h", "sourceIp", "=", "192.168.1.1"), "ip: shortcut → sourceIp");
+  // CIDR
+  assert(hasFilter("cidr:10.0.0.0/8 last 1h", "_cidr", "=", "10.0.0.0/8"), "cidr: shortcut");
+  // Hostname
+  assert(hasFilter("hostname:server01 last 1h", "_hostname", "contains", "server01"), "hostname: shortcut");
+  // Domain
+  assert(hasFilter("domain:evil.com last 1h", "_domain", "=", "evil.com"), "domain: shortcut");
+  // Port
+  assert(hasFilter("port:443 last 1h", "port", "=", "443"), "port: shortcut");
+  // Proto
+  assert(hasFilter("proto:tcp last 1h", "protocol", "=", "tcp"), "proto:tcp shortcut");
+  assert(hasFilter("proto:udp last 1h", "protocol", "=", "udp"), "proto:udp shortcut");
+  assert(hasFilter("proto:icmp last 1h", "protocol", "=", "icmp"), "proto:icmp shortcut");
+  assert(hasFilter("protocol:http last 1h", "protocol", "=", "http"), "protocol:http shortcut");
+  // Severity
+  assert(hasFilter("sev:high last 1h", "severity", "=", "high"), "sev:high shortcut");
+  assert(hasFilter("sev:critical last 1h", "severity", "=", "critical"), "sev:critical shortcut");
+  assert(hasFilter("sev:low last 1h", "severity", "=", "low"), "sev:low shortcut");
+  assert(hasFilter("sev:medium last 1h", "severity", "=", "medium"), "sev:medium shortcut");
+  assert(hasFilter("severity:critical last 1h", "severity", "=", "critical"), "severity:critical shortcut");
+  // CVE
+  assert(hasFilter("cve:CVE-2024-1234 last 1h", "message", "contains", "CVE-2024-1234"), "cve: shortcut uppercased");
+  assert(hasFilter("cve:log4j last 1h", "message", "contains", "LOG4J"), "cve: shortcut non-CVE");
+  // Hash shortcuts
+  assert(hasFilter("sha256:aabbccdd" + "ee".repeat(28) + " last 1h", "np.process.hash.sha256", "=", "aabbccdd" + "ee".repeat(28)), "sha256: shortcut");
+  assert(hasFilter("sha1:aabbccddee" + "ff".repeat(15) + " last 1h", "np.process.hash.sha1", "=", "aabbccddee" + "ff".repeat(15)), "sha1: shortcut");
+  assert(hasFilter("md5:aabbccddeeff00112233445566778899 last 1h", "np.process.hash.md5", "=", "aabbccddeeff00112233445566778899"), "md5: shortcut");
+  // Process, file, url
+  assert(hasFilter("process:cmd.exe last 1h", "np.process.name", "contains", "cmd.exe"), "process: shortcut");
+  assert(hasFilter("file:malware.exe last 1h", "message", "contains", "malware.exe"), "file: shortcut");
+  // User
+  assert(hasFilter("user:root last 1h", "user", "=", "root"), "user: shortcut");
+  assert(hasFilter("user:admin last 1h", "user", "=", "admin"), "user: shortcut (admin)");
+  // MITRE
+  assert(hasFilter("mitre:T1059 last 1h", "message", "contains", "T1059"), "mitre:T shortcut");
+  // Category
+  assert(hasFilter("cat:auth last 1h", "category", "contains", "auth"), "cat: shortcut");
+  assert(hasFilter("category:malware last 1h", "category", "contains", "malware"), "category: shortcut");
+  // Level
+  assert(hasFilter("level:error last 1h", "level", "=", "error"), "level:error shortcut");
+  assert(hasFilter("level:critical last 1h", "level", "=", "critical"), "level:critical shortcut");
+  // Action
+  assert(hasFilter("action:block last 1h", "action", "=", "block"), "action:block shortcut");
+  assert(hasFilter("action:allow last 1h", "action", "=", "allow"), "action:allow shortcut");
+  assert(hasFilter("action:denied last 1h", "action", "=", "deny"), "action:denied normalized → deny");
+  assert(hasFilter("action:blocked last 1h", "action", "=", "block"), "action:blocked normalized → block");
+
+  section("ExQL Parser — Pipe Detection");
+
+  assert(hasPipe("logs last 1h | count by sourceIp", "count"), "| count by pipe");
+  assert(hasPipe("logs last 1h | sort level desc", "sort"), "| sort pipe");
+  assert(hasPipe("logs last 1h | head 10", "head"), "| head pipe");
+  assert(hasPipe("logs last 1h | tail 5", "tail"), "| tail pipe");
+  assert(hasPipe("logs last 1h | dedup sourceIp", "dedup"), "| dedup pipe");
+  assert(hasPipe("logs last 1h | table sourceIp level category", "table"), "| table pipe");
+  assert(hasPipe("logs last 1h | where level = error", "where"), "| where pipe");
+  assert(hasPipe("logs last 1h | stats count by category", "stats"), "| stats pipe");
+  assert(hasPipe("logs last 1h | timechart span=1h count", "timechart"), "| timechart pipe");
+  assert(hasPipe("logs last 1h | eval risk=severity", "eval"), "| eval pipe");
+  assert(hasPipe("logs last 1h | timeline", "timeline"), "| timeline pipe");
+  assert(hasPipe("logs last 1h | enrich", "enrich"), "| enrich pipe");
+  assert(hasPipe("logs last 1h | ioclookup sourceIp", "ioclookup"), "| ioclookup pipe");
+  assert(hasPipe("logs last 1h | streamstats count by sourceIp", "streamstats"), "| streamstats pipe");
+  assert(hasPipe("logs last 1h | eventstats avg(port) as avg_port", "eventstats"), "| eventstats pipe");
+  assert(hasPipe("logs last 1h | delta port", "delta"), "| delta pipe");
+  assert(hasPipe("logs last 1h | accum port", "accum"), "| accum pipe");
+  assert(hasPipe("logs last 1h | risk", "risk"), "| risk pipe");
+  assert(hasPipe("logs last 1h | makeresults count=5", "makeresults"), "| makeresults pipe");
+  assert(hasPipe("logs last 1h | transaction sourceIp", "transaction"), "| transaction pipe");
+  assert(hasPipe("logs last 1h | rex \"(?P<ip>\\d+\\.\\d+\\.\\d+\\.\\d+)\" from message", "rex"), "| rex pipe");
+  assert(hasPipe("logs last 1h | extract \"(?P<user>\\w+)\" from message as user", "extract"), "| extract pipe");
+  assert(hasPipe("logs last 1h | multistats count by sourceIp, category", "multistats"), "| multistats pipe");
+
+  section("ExQL Parser — Bare Pipe Commands (implicit base)");
+
+  // Bare pipe commands prepend "last 24h | ..." automatically
+  assert(hasPipe("count by sourceIp", "count"), "bare count by — implicit base added");
+  assert(hasPipe("top 10 category", "top"), "bare top N — implicit base added");
+  assert(hasPipe("stats count by level", "stats"), "bare stats — implicit base added");
+  assert(hasPipe("timechart span=1h count", "timechart"), "bare timechart — implicit base added");
+  assert(hasPipe("where level = error", "where"), "bare where — implicit base added");
+  assert(hasPipe("sort level desc", "sort"), "bare sort — implicit base added");
+  assert(hasPipe("head 10", "head"), "bare head — implicit base added");
+  assert(hasPipe("dedup sourceIp", "dedup"), "bare dedup — implicit base added");
+  assertEq(parse("makeresults count=5").source, "logs", "makeresults implicit base → logs");
+
+  section("ExQL Parser — Time Range");
+
+  const t1h = parse("logs last 1h");
+  assert(!!t1h.timeRange?.start, "last 1h → timeRange.start set");
+  const t24h = parse("logs last 24h");
+  assert(!!t24h.timeRange?.start, "last 24h → timeRange.start set");
+  const t7d = parse("logs last 7d");
+  assert(!!t7d.timeRange?.start, "last 7d → timeRange.start set");
+  const t30d = parse("logs last 30d");
+  assert(!!t30d.timeRange?.start, "last 30d → timeRange.start set");
+  // Time range → start should be further back for 30d vs 1h
+  if (t30d.timeRange?.start && t1h.timeRange?.start) {
+    assert(t30d.timeRange.start < t1h.timeRange.start, "30d start is earlier than 1h start");
+  }
+
+  section("ExQL Parser — Multi-pipe Chains");
+
+  // 3-pipe chain
+  const chain3 = parse("firewall last 1h | where action = block | count by sourceIp | sort count desc");
+  assert(chain3.pipes.length >= 3, "3-pipe chain parsed correctly");
+  assert(chain3.source === "logs", "3-pipe chain source=logs");
+  assert(hasFilter("firewall last 1h | where action = block | count by sourceIp", "_virtual_firewall", "=", "firewall"), "3-pipe chain virtual filter preserved");
+
+  // Complex chain with eval
+  const chainEval = parse("sev:high last 24h | where sourceIp != 127.0.0.1 | eval risk=10 | sort risk desc | head 20");
+  assert(chainEval.pipes.length >= 4, "5-segment complex chain parsed");
+  assert(hasFilter("sev:high last 24h | where sourceIp != 127.0.0.1", "severity", "=", "high"), "severity filter in chain");
+
+  section("ExQL Parser — Port Range");
+
+  // port:80-443 → between filter
+  const portRange = parse("logs last 1h port:80-443");
+  const portBetween = portRange.filters.find((f: any) => f.field === "port" && f.operator === "between");
+  assert(!!portBetween, "port:80-443 → between filter");
+  if (portBetween) {
+    assertEq((portBetween as any).value, "80", "port range lower bound = 80");
+    assertEq((portBetween as any).value2, "443", "port range upper bound = 443");
+  }
+
+  section("ExQL Parser — Level Normalization");
+
+  // level:warning → warn
+  assert(hasFilter("level:warning last 1h", "level", "=", "warn"), "level:warning → warn normalized");
+  // level:informational → info
+  assert(hasFilter("level:informational last 1h", "level", "=", "info"), "level:informational → info normalized");
+  // level:warn → warn (already normalized)
+  assert(hasFilter("level:warn last 1h", "level", "=", "warn"), "level:warn stays warn");
+  // level:debug
+  assert(hasFilter("level:debug last 1h", "level", "=", "debug"), "level:debug shortcut");
+  // level:info
+  assert(hasFilter("level:info last 1h", "level", "=", "info"), "level:info shortcut");
+
+  section("ExQL Parser — Boolean Operators & Compound Filters");
+
+  // AND / OR keywords in base segment
+  const andQ = parse("level:error AND cat:auth last 1h");
+  assert(andQ.filters.some((f: any) => f.field === "level"), "AND keyword: level filter present");
+  assert(andQ.filters.some((f: any) => f.field === "category"), "AND keyword: category filter present");
+
+  const orQ = parse("level:error OR level:critical last 1h");
+  // OR same field → combined into one in filter or two separate filters
+  assert(orQ.filters.length >= 1, "OR keyword: at least one filter");
+
+  section("ExQL Parser — Timechart & Stats");
+
+  const tc = parse("logs last 24h | timechart span=1h count");
+  const tcPipe = tc.pipes.find((p: any) => p.type === "timechart");
+  assert(!!tcPipe, "timechart pipe parsed");
+  if (tcPipe) {
+    assertEq((tcPipe as any).args.spanMinutes, 60, "timechart span=1h → spanMinutes=60");
+  }
+
+  // Multi-group stats
+  const statsMulti = parse("logs last 24h | stats count by sourceIp, category");
+  const statsPipe = statsMulti.pipes.find((p: any) => p.type === "stats");
+  assert(!!statsPipe, "multi-group stats pipe parsed");
+
+  section("ExQL Parser — Blade Vendor Shortcuts");
+
+  // blade:crowdstrike → logs + source contains filter
+  assert(hasFilter("blade:crowdstrike last 1h", "source", "contains", "crowdstrike"), "blade:crowdstrike → source filter");
+  assert(hasFilter("blade:sentinelone last 1h", "source", "contains", "sentinelone"), "blade:sentinelone → source filter");
+  assert(hasFilter("blade:paloalto last 1h", "source", "contains", "paloalto"), "blade:paloalto → source filter");
+  assert(hasFilter("blade:cisco last 1h", "source", "contains", "cisco"), "blade:cisco → source filter");
+  assert(hasFilter("blade:fortinet last 1h", "source", "contains", "fortinet"), "blade:fortinet → source filter");
+  assert(hasFilter("blade:checkpoint last 1h", "source", "contains", "checkpoint"), "blade:checkpoint → source filter");
+
+  section("ExQL Parser — Multi-value Shortcuts");
+
+  // Multiple user: entries → OR'd in filter
+  const multiUser = parse("user:root OR user:admin last 1h");
+  assert(multiUser.filters.some((f: any) => f.field === "user"), "multi user: → user filter");
+
+  // Multiple proto: entries
+  const multiProto = parse("proto:tcp,udp last 1h");
+  const protoFilter = multiProto.filters.find((f: any) => f.field === "protocol");
+  assert(!!protoFilter, "proto:tcp,udp → protocol filter");
+  if (protoFilter) {
+    assert(protoFilter.operator === "in", "proto:tcp,udp → in operator");
   }
 }
 
