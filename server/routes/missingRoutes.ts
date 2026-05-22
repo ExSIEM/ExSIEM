@@ -22,6 +22,7 @@ import {
   offenseNotes, networkAssets, networkSegments,
   securityAuditEvents, slaConfigurations,
   entityProfiles, entitySightings, entityProfilingConfigs,
+  insertEntityProfilingConfigSchema,
   sessionAudit,
 } from "@shared/schema";
 import { eq, and, desc, sql, count, gte, isNull } from "drizzle-orm";
@@ -219,18 +220,20 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
 
 router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
     const userRole = (req as any).user?.role;
-    if (userRole !== 'admin') {
+    if (!isSuperAdmin && userRole !== 'admin') {
       return res.status(403).json({ message: "Admin access required" });
     }
 
-    // Get per-tenant usage breakdown
+    // Get per-tenant usage breakdown (last 30 days)
     const tenantUsage = await db.select({
       tenantId: securityLogs.tenantId,
       logCount: sql<number>`count(*)::int`,
     }).from(securityLogs)
       .where(gte(securityLogs.timestamp, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)))
-      .groupBy(securityLogs.tenantId);
+      .groupBy(securityLogs.tenantId)
+      .limit(1000);
 
     const allTenants = await db.select().from(tenants).limit(500);
     const usage = allTenants.map((t: any) => {
@@ -911,8 +914,12 @@ router.get("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation,
 router.post("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    const validation = insertEntityProfilingConfigSchema.omit({ tenantId: true } as any).safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+    }
     const [config] = await db.insert(entityProfilingConfigs).values({
-      ...req.body,
+      ...validation.data,
       tenantId,
     }).returning();
     res.status(201).json(config);

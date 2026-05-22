@@ -83,6 +83,7 @@ export default function IOCManagement() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState("iocs");
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [threatLevelFilter, setThreatLevelFilter] = useState("all");
   const [showAddIOC, setShowAddIOC] = useState(false);
@@ -108,12 +109,18 @@ export default function IOCManagement() {
     }
   }, [user]);
 
+  // Debounce search query to avoid firing API calls on every keystroke
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery), 350);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
   // Fetch IOCs from API
   const { data: iocsData = [], isLoading: iocsLoading, error: iocsError } = useQuery({
-    queryKey: ['/api/iocs', searchQuery, typeFilter, threatLevelFilter],
+    queryKey: ['/api/iocs', debouncedSearch, typeFilter, threatLevelFilter],
     queryFn: async () => {
       const params = new URLSearchParams();
-      if (searchQuery) params.append('search', searchQuery);
+      if (debouncedSearch) params.append('search', debouncedSearch);
       if (typeFilter !== 'all') params.append('type', typeFilter);
       if (threatLevelFilter !== 'all') params.append('threatLevel', threatLevelFilter);
       

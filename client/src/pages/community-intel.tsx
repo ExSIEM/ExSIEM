@@ -356,6 +356,7 @@ export default function CommunityIntel() {
 
   // Feed filters
   const [feedSearch, setFeedSearch]           = useState("");
+  const [debouncedFeedSearch, setDebouncedFeedSearch] = useState("");
   const [feedTypeFilter, setFeedTypeFilter]   = useState("");
   const [feedLevelFilter, setFeedLevelFilter] = useState("");
   const [feedPage, setFeedPage]               = useState(1);
@@ -366,6 +367,12 @@ export default function CommunityIntel() {
 
   // Contributions page
   const [contribPage, setContribPage] = useState(1);
+
+  // ── Debounce feed search ──────────────────────────────────────────────────
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedFeedSearch(feedSearch), 350);
+    return () => clearTimeout(t);
+  }, [feedSearch]);
 
   // ── Data fetching ─────────────────────────────────────────────────────────
 
@@ -382,14 +389,14 @@ export default function CommunityIntel() {
   });
 
   const { data: feedData, isLoading: feedLoading } = useQuery<FeedResponse>({
-    queryKey: ["/api/community/feed", feedPage, feedTypeFilter, feedLevelFilter, feedSearch],
+    queryKey: ["/api/community/feed", feedPage, feedTypeFilter, feedLevelFilter, debouncedFeedSearch],
     queryFn: () => {
       const params = new URLSearchParams({
         page: String(feedPage),
         limit: "50",
-        ...(feedTypeFilter  ? { type: feedTypeFilter }              : {}),
-        ...(feedLevelFilter ? { threatLevel: feedLevelFilter }       : {}),
-        ...(feedSearch      ? { search: feedSearch }                 : {}),
+        ...(feedTypeFilter        ? { type: feedTypeFilter }              : {}),
+        ...(feedLevelFilter       ? { threatLevel: feedLevelFilter }       : {}),
+        ...(debouncedFeedSearch   ? { search: debouncedFeedSearch }        : {}),
       });
       return apiJson(`/api/community/feed?${params}`);
     },

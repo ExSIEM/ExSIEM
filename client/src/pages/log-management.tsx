@@ -125,6 +125,7 @@ export default function LogManagementPage() {
     limit: 50,
     offset: 0
   });
+  const [debouncedQuery, setDebouncedQuery] = useState(query);
   const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isStreamingActive, setIsStreamingActive] = useState(false);
@@ -135,17 +136,23 @@ export default function LogManagementPage() {
   });
   const { toast } = useToast();
 
+  // Debounce text-field changes (search/component/userId) by 350ms
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query), 350);
+    return () => clearTimeout(t);
+  }, [query]);
+
   // Fetch logs based on current query
   const { data: logs = [], isLoading, refetch } = useQuery<LogEntry[]>({
-    queryKey: ['/api/logs/management', query],
+    queryKey: ['/api/logs/management', debouncedQuery],
     queryFn: async () => {
       const params = new URLSearchParams();
-      Object.entries(query).forEach(([key, value]) => {
+      Object.entries(debouncedQuery).forEach(([key, value]) => {
         if (value && value !== 'all') {
           params.append(key, value.toString());
         }
       });
-      
+
       const response = await apiRequest(`/api/logs/management?${params}`, 'GET');
       const data = await response.json();
       return Array.isArray(data) ? data : (data.logs ?? []);
