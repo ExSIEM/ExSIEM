@@ -213,7 +213,6 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
             const ioc = iocs.find(i => i.value === ip);
             await db.insert(alerts).values({
               tenantId,
-              alertNumber: Math.floor(Math.random() * 999_999_999) + 1, // randomized to avoid collisions
               title: `Threat Intel Match: ${ip}`,
               description: `IP ${ip} matched threat intelligence feed "${ioc?.feedName || "unknown"}". ${ioc?.description || ""} Tags: ${ioc?.tags?.join(", ") || "none"}. Seen in log from ${logMatch.source} at ${logMatch.timestamp}.`,
               severity: ioc?.threatLevel === "critical" ? "critical" : ioc?.threatLevel === "high" ? "high" : "medium",

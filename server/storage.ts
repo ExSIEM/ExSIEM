@@ -2194,11 +2194,14 @@ export class DatabaseStorage implements IStorage {
   async revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number> {
     const conditions: any[] = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
     if (excludeSessionId) conditions.push(ne(sessionAudit.sessionId, excludeSessionId));
-    const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
-    for (const s of activeSessions) {
-      await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
-    }
-    return activeSessions.length;
+    const countRows = await db.select({ id: sessionAudit.id }).from(sessionAudit).where(and(...conditions));
+    if (countRows.length === 0) return 0;
+    await db.update(sessionAudit).set({
+      revokedAt: new Date(),
+      revokedBy,
+      revokeReason: 'Bulk session revocation',
+    }).where(and(...conditions));
+    return countRows.length;
   }
 
   // API Key Management
@@ -4931,11 +4934,14 @@ export class MemStorage implements IStorage {
   async revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number> {
     const conditions: any[] = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
     if (excludeSessionId) conditions.push(ne(sessionAudit.sessionId, excludeSessionId));
-    const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
-    for (const s of activeSessions) {
-      await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
-    }
-    return activeSessions.length;
+    const countRows = await db.select({ id: sessionAudit.id }).from(sessionAudit).where(and(...conditions));
+    if (countRows.length === 0) return 0;
+    await db.update(sessionAudit).set({
+      revokedAt: new Date(),
+      revokedBy,
+      revokeReason: 'Bulk session revocation',
+    }).where(and(...conditions));
+    return countRows.length;
   }
 
   // API Key Management stubs

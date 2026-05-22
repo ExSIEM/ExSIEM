@@ -1,4 +1,5 @@
 import { useState, useCallback } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -494,6 +495,7 @@ export default function LogSources() {
   const totalEvents = safeSources.reduce((sum: number, s: LogSource) => sum + (s?.eventsReceived || 0), 0);
 
   return (
+    <RoleGuard minimum="analyst" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="Log Sources" />
       
@@ -1474,6 +1476,7 @@ headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
 
       </div>
     </div>
+    </RoleGuard>
   );
 }
 
