@@ -237,11 +237,12 @@ export async function updateCollector(id: string, data: Partial<Omit<EdrCollecto
   return updated;
 }
 
-export async function deleteCollector(id: string): Promise<boolean> {
+export async function deleteCollector(id: string, tenantId?: string): Promise<boolean> {
   unscheduleCollector(id);
-  const rows = await db.execute(
-    sql`DELETE FROM edr_collectors WHERE id = ${id} RETURNING id`
-  ) as unknown as Record<string, unknown>[];
+  const query = tenantId
+    ? sql`DELETE FROM edr_collectors WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id`
+    : sql`DELETE FROM edr_collectors WHERE id = ${id} RETURNING id`;
+  const rows = await db.execute(query) as unknown as Record<string, unknown>[];
   const list = Array.isArray(rows) ? rows : (rows as any).rows ?? [];
   return list.length > 0;
 }

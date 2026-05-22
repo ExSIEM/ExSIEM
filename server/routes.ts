@@ -11198,7 +11198,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         if (!existing || existing.tenantId !== tenantId) {
           return res.status(404).json({ message: "Collector not found" });
         }
-        await deleteCollector(req.params.id);
+        await deleteCollector(req.params.id, tenantId);
         res.json({ message: "Deleted" });
       } catch (err: any) {
         routeLog.error("DELETE /api/edr-collectors/:id failed", { error: err?.message });

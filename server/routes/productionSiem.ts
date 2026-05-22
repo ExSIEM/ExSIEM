@@ -7,7 +7,7 @@ import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
-import { pollSourceById, validateCloudApiEndpoint } from "../cloudApiPoller";
+import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
@@ -2198,8 +2198,9 @@ router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenan
       .where(and(
         eq(correlationRules.tenantId, tenantId),
         sql`${req.params.techniqueId} = ANY(${correlationRules.mitreTechniqueIds})`
-      ));
-    
+      ))
+      .limit(500);
+
     res.json(rules);
   } catch (error: any) {
     siemLog.error("Error fetching rules by MITRE technique:", { error: error?.message });
@@ -3030,6 +3031,9 @@ router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, a
     let reachError = "";
 
     if (testUrl) {
+      if (!isAllowedCloudApiUrl(testUrl)) {
+        return res.status(400).json({ error: "Endpoint URL is not allowed (private/loopback/metadata addresses are blocked)" });
+      }
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 5000);

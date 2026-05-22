@@ -345,7 +345,7 @@ router.patch("/ueba/anomalies/:id", isAuthenticated, enforceTenantIsolation, asy
     }
     const [updated] = await db.update(uebaAnomalies)
       .set(parsed.data)
-      .where(eq(uebaAnomalies.id, req.params.id)).returning();
+      .where(and(eq(uebaAnomalies.id, req.params.id), eq(uebaAnomalies.tenantId, tenantId))).returning();
     res.json(updated);
   } catch (error: any) {
     featureLog.error("Error updating anomaly:", { error: error?.message });
@@ -713,7 +713,7 @@ router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, as
     if (!existing || (existing as any).tenantId !== tenantId) {
       return res.status(404).json({ error: "Parser not found" });
     }
-    await db.delete(customParsers).where(eq(customParsers.id, req.params.id));
+    await db.delete(customParsers).where(and(eq(customParsers.id, req.params.id), eq(customParsers.tenantId, tenantId)));
     await refreshCustomParsers();
     res.json({ deleted: true });
   } catch (error: any) {

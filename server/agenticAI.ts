@@ -272,7 +272,7 @@ reg({
   parameters: "none",
   execute: async (params, ctx) => {
     const t0 = Date.now();
-    const rules = await db.select().from(correlationRules).where(eq(correlationRules.tenantId, ctx.tenantId));
+    const rules = await db.select().from(correlationRules).where(eq(correlationRules.tenantId, ctx.tenantId)).limit(1000);
     const { DETECTORS } = await import("./uebaEngine");
     return { actionName: "get_mitre_coverage", success: true, duration: Date.now() - t0,
       summary: `${rules.length} rules + ${DETECTORS.length} BLADE detectors covering ${[...new Set(DETECTORS.map(d => d.tactic))].length} tactics`,

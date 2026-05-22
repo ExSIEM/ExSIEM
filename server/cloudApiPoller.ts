@@ -82,7 +82,7 @@ function getNestedValue(obj: any, path: string): any {
   }, obj);
 }
 
-function isAllowedCloudApiUrl(urlStr: string): boolean {
+export function isAllowedCloudApiUrl(urlStr: string): boolean {
   let hostname: string;
   try {
     hostname = new URL(urlStr).hostname;
