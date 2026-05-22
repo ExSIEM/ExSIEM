@@ -25,7 +25,7 @@
  */
 
 import { db } from './db';
-import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHash } from "crypto";
+import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "crypto";
 import { createChildLogger } from "./logger";
 const secureLog = createChildLogger("secure-backup");
 import {
@@ -33,6 +33,7 @@ import {
   iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
   apiKeys, ipAccessRules, integrationConnectors, roles,
 } from '@shared/schema';
+import { eq } from 'drizzle-orm';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -74,6 +75,7 @@ export interface SecureBackupMetadata {
 }
 
 const secureBackupHistory: SecureBackupMetadata[] = [];
+const MAX_SECURE_BACKUP_HISTORY = 50;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // KEY DERIVATION
@@ -183,10 +185,25 @@ export async function createSecureBackup(
     verificationHash,
   };
 
+  if (!tenantId) throw new Error("tenantId is required for secure backup");
+
+  if (secureBackupHistory.some(b => b.status === "running" && b.tenantId === tenantId)) {
+    throw new Error("A backup is already in progress for this tenant");
+  }
+
   secureBackupHistory.push(metadata);
+  // Cap history to prevent unbounded growth
+  while (secureBackupHistory.length > MAX_SECURE_BACKUP_HISTORY) {
+    const idx = secureBackupHistory.findIndex(b => b.status !== "running");
+    if (idx === -1) break;
+    secureBackupHistory.splice(idx, 1);
+  }
 
   try {
     const tableExports: Record<string, any[]> = {};
+
+    // Tables whose rows are NOT scoped to a tenant
+    const globalTables = new Set(["users", "tenants", "roles", "apiKeys"]);
 
     const tablesToExport = [
       // Auth & tenancy (CONTAINS SENSITIVE DATA — encrypted)
@@ -209,7 +226,10 @@ export async function createSecureBackup(
 
     for (const { name, table } of tablesToExport) {
       try {
-        const records = await db.select().from(table).limit(10000);
+        const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
+        const records = isTenanted
+          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(10000)
+          : await db.select().from(table).limit(10000);
         const processed: any[] = [];
 
         for (const record of records) {
@@ -311,7 +331,8 @@ export async function verifyBackupPassphrase(
     const hash = verificationHashOf(key);
     key.fill(0);
 
-    if (hash !== parsed.metadata.encryption.verificationHash) {
+    const stored = parsed.metadata.encryption.verificationHash as string;
+    if (!timingSafeEqual(Buffer.from(hash), Buffer.from(stored))) {
       return { valid: false, error: "Incorrect passphrase" };
     }
 
@@ -352,8 +373,10 @@ export async function decryptBackup(
     const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
     const key = deriveKey(passphrase, salt);
 
-    // Verify passphrase before doing work
-    if (verificationHashOf(key) !== parsed.metadata.encryption.verificationHash) {
+    // Verify passphrase before doing work (timing-safe comparison)
+    const computedHash = verificationHashOf(key);
+    const storedHash = parsed.metadata.encryption.verificationHash as string;
+    if (!timingSafeEqual(Buffer.from(computedHash), Buffer.from(storedHash))) {
       key.fill(0);
       throw new Error("Incorrect passphrase");
     }
