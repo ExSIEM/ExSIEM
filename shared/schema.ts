@@ -673,6 +673,15 @@ export const securityLogs = pgTable("security_logs", {
   index("idx_security_logs_tenant_level_ts").on(table.tenantId, table.level, table.timestamp),
   index("idx_security_logs_tenant_category_ts").on(table.tenantId, table.category, table.timestamp),
   index("idx_security_logs_tenant_source_ts").on(table.tenantId, table.source, table.timestamp),
+  // Additional indexes for common ExQL filter fields
+  index("idx_security_logs_destination_ip").on(table.destinationIp),
+  index("idx_security_logs_protocol").on(table.protocol),
+  index("idx_security_logs_action").on(table.action),
+  index("idx_security_logs_user").on(table.user),
+  index("idx_security_logs_tenant_src_ip_ts").on(table.tenantId, table.sourceIp, table.timestamp),
+  index("idx_security_logs_tenant_dst_ip_ts").on(table.tenantId, table.destinationIp, table.timestamp),
+  index("idx_security_logs_tenant_user_ts").on(table.tenantId, table.user, table.timestamp),
+  index("idx_security_logs_ingest_batch").on(table.ingestBatchId),
 ]);
 
 export const insertSecurityLogSchema = createInsertSchema(securityLogs).omit({
