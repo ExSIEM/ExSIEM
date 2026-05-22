@@ -3035,8 +3035,8 @@ function parseDB2(line: string): NormalizedLog | null {
 //    date time [LEVEL] request_thread ip user action /repo:artifact status bytes
 // ══════════════════════════════════════════════════════════════════════════════
 function parseArtifactory(line: string): NormalizedLog | null {
-  if (!/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|REQUEST\s+DENIED|artifactory/i.test(line)) return null;
-  const m = line.match(/(ACCEPTED\s+\w+|REQUEST\s+DENIED|DEPLOY|DOWNLOAD|UPLOAD)\]\s+(.+?)\s+for\s+(\S+)\s*\/\s*(\S+)/i);
+  if (!/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|\bDEPLOY\b.*libs-|REQUEST\s+DENIED|artifactory/i.test(line)) return null;
+  const m = line.match(/(ACCEPTED\s+\w+|REQUEST\s+DENIED|DEPLOY|DOWNLOAD|UPLOAD)/i);
   const action = m ? m[1].toLowerCase().trim() : "access";
   const artifact = m ? m[2] : "";
   const user = m ? m[3] : "";
@@ -87384,7 +87384,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   }
 
   // 75. JFrog Artifactory
-  if (/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|REQUEST\s+DENIED|artifactory/i.test(trimmed)) {
+  if (/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|\bDEPLOY\b.*libs-|REQUEST\s+DENIED|artifactory/i.test(trimmed)) {
     const parsed = parseArtifactory(trimmed);
     if (parsed) return parsed;
   }
