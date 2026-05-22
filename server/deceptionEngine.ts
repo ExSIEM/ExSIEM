@@ -545,11 +545,14 @@ export async function createHoneypot(data: {
   return hp;
 }
 
-export async function deactivateHoneypot(id: string): Promise<void> {
+export async function deactivateHoneypot(id: string, tenantId?: string): Promise<void> {
+  const whereClause = tenantId
+    ? and(eq(honeypots.id, id), eq(honeypots.tenantId, tenantId))
+    : eq(honeypots.id, id);
   const [hp] = await db
     .update(honeypots)
     .set({ isActive: false, updatedAt: new Date() })
-    .where(eq(honeypots.id, id))
+    .where(whereClause)
     .returning();
 
   if (hp?.path) {

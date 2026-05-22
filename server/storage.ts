@@ -2682,7 +2682,8 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(logObjectReferences)
       .where(eq(logObjectReferences.tenantId, tenantId))
-      .orderBy(desc(logObjectReferences.createdAt));
+      .orderBy(desc(logObjectReferences.createdAt))
+      .limit(5000);
   }
 
   // AI Log Triage Config operations
@@ -4425,7 +4426,8 @@ export class MemStorage implements IStorage {
       .select()
       .from(logObjectReferences)
       .where(eq(logObjectReferences.tenantId, tenantId))
-      .orderBy(desc(logObjectReferences.createdAt));
+      .orderBy(desc(logObjectReferences.createdAt))
+      .limit(5000);
   }
 
   // AI Log Triage Config operations

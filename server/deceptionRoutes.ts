@@ -174,7 +174,7 @@ export function registerDeceptionRoutes(app: Express): void {
 
       // If deactivated, remove from active routes
       if (body.isActive === false) {
-        await deactivateHoneypot(id);
+        await deactivateHoneypot(id, tenantId);
       }
 
       res.json(updated);
@@ -194,7 +194,7 @@ export function registerDeceptionRoutes(app: Express): void {
       const { id } = req.params;
 
       // Deactivate first (removes from route registry)
-      await deactivateHoneypot(id);
+      await deactivateHoneypot(id, tenantId);
 
       const [deleted] = await db
         .delete(honeypots)

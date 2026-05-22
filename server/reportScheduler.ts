@@ -106,7 +106,7 @@ export function scheduleReport(sched: any): void {
         };
 
         await db.execute(
-          sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id}`
+          sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${sched.tenant_id}`
         );
 
         log.info("Scheduled report completed", { id, name: sched.name, reportData });
