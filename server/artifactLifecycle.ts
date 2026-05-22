@@ -32,7 +32,7 @@ import { db } from "./db";
 import {
   offenseArtifacts, offenses, offenseActivities,
 } from "@shared/schema";
-import { eq, and, desc, sql, lt, isNull, ne } from "drizzle-orm";
+import { eq, and, desc, sql, lt, isNull, ne, inArray } from "drizzle-orm";
 
 // ── Relevance Decay Curve ────────────────────────────────────────────────────
 
@@ -318,17 +318,25 @@ export async function getRelatedOffensesForArtifact(value: string, tenantId: str
     .orderBy(desc(offenseArtifacts.lastSeen))
     .limit(100);
 
-  // Enrich with offense details
+  const offenseIds = artifacts
+    .map((a: { offenseId: string | null }) => a.offenseId)
+    .filter((id: string | null): id is string => !!id);
+  if (offenseIds.length === 0) return [];
+
+  const offenseRows = await db.select({
+    id: offenses.id,
+    title: offenses.title,
+    severity: offenses.severity,
+    status: offenses.status,
+    riskScore: offenses.riskScore,
+  }).from(offenses).where(inArray(offenses.id, offenseIds));
+
+  const offenseMap = new Map(offenseRows.map((o: { id: string; title: string | null; severity: string | null; status: string | null; riskScore: number | null }) => [o.id, o]));
   const results = [];
   for (const a of artifacts) {
     if (!a.offenseId) continue;
-    const [offense] = await db.select().from(offenses).where(eq(offenses.id, a.offenseId));
-    if (offense) {
-      results.push({
-        offense: { id: offense.id, title: offense.title, severity: offense.severity, status: offense.status, riskScore: offense.riskScore },
-        artifact: a,
-      });
-    }
+    const offense = offenseMap.get(a.offenseId);
+    if (offense) results.push({ offense, artifact: a });
   }
 
   return results;

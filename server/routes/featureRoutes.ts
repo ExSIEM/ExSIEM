@@ -394,7 +394,7 @@ router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceT
     if (!domains.some(d => d.id === req.params.id)) {
       return res.status(404).json({ error: "Domain not found" });
     }
-    const result = await scanDomainNow(req.params.id);
+    const result = await scanDomainNow(req.params.id, tenantId);
     res.json(result);
   } catch (error: any) {
     featureLog.error("Route error", { error: error?.message });

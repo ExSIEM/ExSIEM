@@ -250,9 +250,12 @@ export function stopDarkWebMonitor(): void {
 }
 
 // Manual trigger for immediate scan
-export async function scanDomainNow(domainId: string): Promise<{ newBreaches: number }> {
+export async function scanDomainNow(domainId: string, callerTenantId: string): Promise<{ newBreaches: number }> {
   const [domain] = await db.select().from(credentialMonitoringDomains)
-    .where(eq(credentialMonitoringDomains.id, domainId));
+    .where(and(
+      eq(credentialMonitoringDomains.id, domainId),
+      eq(credentialMonitoringDomains.tenantId, callerTenantId),
+    ));
 
   if (!domain) throw new Error("Domain not found");
   const newBreaches = await scanDomain(domain);
