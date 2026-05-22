@@ -279,6 +279,8 @@ export default function CorrelationRules() {
 
   const aiGenerateMutation = useMutation({
     mutationFn: async (description: string) => {
+      setAiGeneratedRule(null);
+      setAiExplanation("");
       return apiJson('/api/siem/correlation-rules/ai-generate', 'POST', { description });
     },
     onSuccess: (data: any) => {
