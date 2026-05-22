@@ -501,7 +501,7 @@ router.post("/log-sources/:id/poll-now", isAuthenticated, enforceTenantIsolation
       return res.status(400).json({ error: "Poll Now is only available for cloud_api sources" });
     }
 
-    const result = await pollSourceById(sourceId);
+    const result = await pollSourceById(sourceId, isSuperAdmin ? undefined : tenantId);
     if (result.error) {
       return res.status(502).json({ error: result.error, ingested: 0 });
     }

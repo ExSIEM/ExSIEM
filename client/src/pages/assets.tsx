@@ -310,7 +310,7 @@ export default function AssetsPage() {
 
   const filteredAssets = selectedSegment === "all"
     ? assets 
-    : assets.filter(asset => asset.parentAssetId === selectedSegment);
+    : assets.filter(asset => asset.segmentId === selectedSegment);
 
   const getAssetIcon = (assetType: string) => {
     const Icon = ASSET_TYPE_ICONS[assetType as keyof typeof ASSET_TYPE_ICONS] || HardDrive;

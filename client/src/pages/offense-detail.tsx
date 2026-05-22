@@ -832,14 +832,15 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
               }
               if (line.startsWith("- **")) {
                 // Timeline entry: - **HH:MM** — event
+                const parts = line.replace(/^- /, "").split(/\*\*([^*]+)\*\*/);
                 return (
-                  <p key={idx} className="text-xs text-gray-300 ml-2 mb-1"
-                    dangerouslySetInnerHTML={{
-                      __html: line.replace(/^- /, "")
-                        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-                        .replace(/\*\*([^*]+)\*\*/g, "<strong class='text-gray-200'>$1</strong>"),
-                    }}
-                  />
+                  <p key={idx} className="text-xs text-gray-300 ml-2 mb-1">
+                    {parts.map((part, partIdx) =>
+                      partIdx % 2 === 1
+                        ? <strong key={partIdx} className="text-gray-200">{part}</strong>
+                        : part
+                    )}
+                  </p>
                 );
               }
               if (line.startsWith("- ")) {

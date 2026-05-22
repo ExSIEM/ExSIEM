@@ -52,14 +52,11 @@ router.use(apiLimiter);
 router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const playbooks = tenantId
-      ? await db.select().from(soarPlaybooks)
-          .where(eq(soarPlaybooks.tenantId, tenantId))
-          .orderBy(desc(soarPlaybooks.updatedAt))
-          .limit(500)
-      : await db.select().from(soarPlaybooks)
-          .orderBy(desc(soarPlaybooks.updatedAt))
-          .limit(500);
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const playbooks = await db.select().from(soarPlaybooks)
+        .where(eq(soarPlaybooks.tenantId, tenantId))
+        .orderBy(desc(soarPlaybooks.updatedAt))
+        .limit(500);
 
     // Include step count for each playbook using a single aggregation query
     // instead of N individual queries (one per playbook).
@@ -128,15 +125,15 @@ router.post("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (r
       createdBy: userId,
     }).returning();
 
-    // Create steps if provided
-    if (steps && Array.isArray(steps)) {
-      for (let i = 0; i < steps.length; i++) {
-        await db.insert(soarPlaybookSteps).values({
+    // Create steps if provided — batch insert to avoid N+1 round-trips
+    if (steps && Array.isArray(steps) && steps.length > 0) {
+      await db.insert(soarPlaybookSteps).values(
+        steps.map((step, i) => ({
           playbookId: playbook.id,
           stepOrder: i + 1,
-          ...steps[i],
-        });
-      }
+          ...step,
+        }))
+      );
     }
 
     res.status(201).json(playbook);
@@ -194,7 +191,7 @@ router.patch("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, asy
     }
     const [updated] = await db.update(soarPlaybooks)
       .set({ ...parsed.data, updatedAt: new Date() })
-      .where(eq(soarPlaybooks.id, req.params.id)).returning();
+      .where(and(eq(soarPlaybooks.id, req.params.id), eq(soarPlaybooks.tenantId, tenantId))).returning();
     res.json(updated);
   } catch (error: any) {
     featureLog.error("Error updating playbook:", { error: error?.message });
@@ -210,7 +207,7 @@ router.delete("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, as
       return res.status(404).json({ error: "Playbook not found" });
     }
     await db.delete(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, req.params.id));
-    await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
+    await db.delete(soarPlaybooks).where(and(eq(soarPlaybooks.id, req.params.id), eq(soarPlaybooks.tenantId, tenantId)));
     res.json({ message: "Playbook deleted" });
   } catch (error: any) {
     featureLog.error("Error deleting playbook:", { error: error?.message });

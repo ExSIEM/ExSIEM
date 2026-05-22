@@ -127,8 +127,18 @@ export function registerFleetRoutes(app: Express): void {
       const clusterKey = process.env.CLUSTER_KEY ?? "";
       const authHeaders = { "x-cluster-key": clusterKey };
 
+      // Validate each node address before connecting (SSRF guard)
+      const safeNodes = onlineNodes.filter(node => {
+        const port = Number(node.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+        if (node.ip_address === "169.254.169.254" || node.ip_address === "metadata.google.internal") return false;
+        const isIPv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(node.ip_address);
+        const isIPv6 = /^[\da-fA-F:]+$/.test(node.ip_address) || /^\[[\da-fA-F:]+\]$/.test(node.ip_address);
+        return isIPv4 || isIPv6;
+      });
+
       const fetchResults = await Promise.allSettled(
-        onlineNodes.map(async (node) => {
+        safeNodes.map(async (node) => {
           const url = `http://${node.ip_address}:${node.port}/api/alerts?severity=critical,high&limit=20`;
           const response = await fetchWithTimeout(url, { headers: authHeaders }, 5_000);
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -147,7 +157,7 @@ export function registerFleetRoutes(app: Express): void {
         if (result.status === "fulfilled") {
           allAlerts.push(...result.value);
         }
-        // unreachable nodes are silently skipped
+        // unreachable / unsafe nodes are silently skipped
       }
 
       // Sort by timestamp DESC, return top 100
@@ -196,6 +206,10 @@ export function registerFleetRoutes(app: Express): void {
   // POST /api/fleet/nodes/:nodeId/ping
   app.post("/api/fleet/nodes/:nodeId/ping", isAuthenticated, async (req: any, res) => {
     try {
+      const userRole = req.user?.role || req.user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) {
+        return res.status(403).json({ error: "Admin access required" });
+      }
       const { nodeId } = req.params as { nodeId: string };
 
       // Look up the node in cluster_nodes

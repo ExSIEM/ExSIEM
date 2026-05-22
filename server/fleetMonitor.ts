@@ -100,7 +100,28 @@ interface NodeDescriptor {
   port: number;
 }
 
+// Validates that a node IP/port is safe to connect to.
+// The manager node polls itself (localhost) and is exempted.
+// All other nodes must use a numeric IP in a valid port range and must not
+// target the cloud metadata endpoint.
+function isValidNodeAddress(ip: string, port: number): boolean {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  if (ip === "169.254.169.254" || ip === "metadata.google.internal") return false;
+  // Require numeric IPv4 or IPv6 — block arbitrary hostnames
+  const isIPv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip);
+  const isIPv6 = /^[\da-fA-F:]+$/.test(ip) || /^\[[\da-fA-F:]+\]$/.test(ip);
+  return isIPv4 || isIPv6;
+}
+
 export async function pollNode(node: NodeDescriptor): Promise<void> {
+  // Allow localhost only for the built-in manager self-poll; DB-sourced nodes
+  // must pass the address validator to prevent SSRF via cluster_nodes table.
+  if (node.id !== "manager" && !isValidNodeAddress(node.ip, node.port)) {
+    log.warn("Skipping poll for node with invalid/dangerous address", {
+      nodeId: node.id, ip: node.ip, port: node.port,
+    });
+    return;
+  }
   const base = `http://${node.ip}:${node.port}`;
   const clusterKey = process.env.CLUSTER_KEY ?? "";
   // In standalone mode (no CLUSTER_KEY), only poll /api/health — the protected
@@ -229,11 +250,12 @@ export async function startFleetMonitor(): Promise<void> {
 
   async function cycle() {
     try {
-      // Fetch all non-offline cluster nodes
+      // Fetch all non-offline cluster nodes (cap at 200 to prevent runaway polls)
       const result = await db.execute(sql`
         SELECT id, node_name, node_type, ip_address, port
         FROM cluster_nodes
         WHERE status != 'offline'
+        LIMIT 200
       `);
 
       const nodes: NodeDescriptor[] = (
@@ -344,6 +366,7 @@ export async function getFleetOverview(): Promise<FleetOverview> {
   const clusterResult = await db.execute(sql`
     SELECT id, node_name, node_type, ip_address, port, status
     FROM cluster_nodes
+    LIMIT 200
   `);
 
   const clusterRows = clusterResult.rows as Array<{

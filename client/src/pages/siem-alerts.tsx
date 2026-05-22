@@ -170,7 +170,10 @@ export default function SIEMAlerts() {
 
   const { data: alerts = [], isLoading, isError: alertsError } = useQuery<Alert[]>({
     queryKey: ['/api/siem/alerts', severityFilter, statusFilter],
-    queryFn: () => fetch(`/api/siem/alerts?${alertQueryParams}`, { credentials: "include" }).then(r => r.json()),
+    queryFn: () => fetch(`/api/siem/alerts?${alertQueryParams}`, { credentials: "include" }).then(r => {
+      if (!r.ok) throw new Error(`Failed to fetch alerts: ${r.status}`);
+      return r.json();
+    }),
     refetchInterval: 30_000,
   });
 

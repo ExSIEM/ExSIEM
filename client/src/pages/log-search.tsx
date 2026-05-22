@@ -745,7 +745,18 @@ export default function LogSearchPage() {
               <CardHeader>
                 <div className="flex items-center justify-between">
                   <CardTitle>Log Entries ({searchResults.logs.length})</CardTitle>
-                  <Button variant="outline" size="sm">
+                  <Button variant="outline" size="sm" onClick={() => {
+                    const rows = searchResults!.logs.map(log =>
+                      [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message)].join("\t")
+                    );
+                    const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage", ...rows].join("\n");
+                    const blob = new Blob([tsv], { type: "text/tab-separated-values" });
+                    const a = document.createElement("a");
+                    a.href = URL.createObjectURL(blob);
+                    a.download = `exsiem-logs-${Date.now()}.tsv`;
+                    a.click();
+                    URL.revokeObjectURL(a.href);
+                  }}>
                     <Download className="h-4 w-4 mr-2" />
                     Export Results
                   </Button>

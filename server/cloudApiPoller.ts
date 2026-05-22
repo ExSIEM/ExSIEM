@@ -73,14 +73,46 @@ function buildAuthHeaders(creds: PollCredentials): Record<string, string> {
   return headers;
 }
 
+const _BLOCKED_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function getNestedValue(obj: any, path: string): any {
   if (!path) return obj;
-  return path.split(".").reduce((cur, key) => (cur && typeof cur === "object" ? cur[key] : undefined), obj);
+  return path.split(".").reduce((cur, key) => {
+    if (_BLOCKED_PROTO_KEYS.has(key)) return undefined;
+    return (cur && typeof cur === "object") ? cur[key] : undefined;
+  }, obj);
 }
 
-export async function pollSourceById(sourceId: string): Promise<{ ingested: number; error?: string }> {
+function isAllowedCloudApiUrl(urlStr: string): boolean {
+  let hostname: string;
+  try {
+    hostname = new URL(urlStr).hostname;
+  } catch {
+    return false;
+  }
+  const h = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname.toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return false;
+  if (h === "169.254.169.254" || h === "metadata.google.internal") return false;
+  const privateRanges = [
+    /^10\.\d+\.\d+\.\d+$/,
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,
+    /^127\.\d+\.\d+\.\d+$/,
+    /^0\.0\.0\.0$/,
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/,
+    /^::ffff:/i,
+    /^fc[0-9a-f]{2}:/i,
+    /^fe[89ab][0-9a-f]:/i,
+  ];
+  return !privateRanges.some(p => p.test(h));
+}
+
+export async function pollSourceById(sourceId: string, callerTenantId?: string): Promise<{ ingested: number; error?: string }> {
+  const whereClause = callerTenantId
+    ? and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, callerTenantId))
+    : eq(logIngestionSources.id, sourceId);
   const [source] = await db.select().from(logIngestionSources)
-    .where(eq(logIngestionSources.id, sourceId))
+    .where(whereClause)
     .limit(1);
   if (!source) return { ingested: 0, error: "Source not found" };
   if (source.sourceType !== "cloud_api") return { ingested: 0, error: "Not a cloud API source" };
@@ -106,6 +138,14 @@ async function pollSource(source: any): Promise<void> {
 
   if (!endpoint) {
     log.debug("No apiEndpoint configured, skipping", { sourceId: source.id, name: source.name });
+    return;
+  }
+
+  if (!isAllowedCloudApiUrl(endpoint)) {
+    log.warn("SSRF blocked: cloud API endpoint points to private/loopback address", { sourceId: source.id, name: source.name });
+    await db.update(logIngestionSources)
+      .set({ status: "error", errorMessage: "Endpoint URL not allowed (private/loopback addresses blocked)", updatedAt: new Date() })
+      .where(eq(logIngestionSources.id, source.id));
     return;
   }
 

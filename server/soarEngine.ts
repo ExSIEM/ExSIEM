@@ -149,6 +149,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
 
       case "send_notification": {
         const channel = config.channelType || "webhook";
+        // SSRF guard applies to ALL channel types — Slack/Discord/Teams also accept user-supplied URLs
+        if (config.webhookUrl && !isAllowedSoarUrl(config.webhookUrl)) {
+          output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
+          break;
+        }
         const payload = {
           title: config.title || `SOAR Alert: ${context.playbookName}`,
           description: config.message || `Playbook "${context.playbookName}" triggered.`,
@@ -164,9 +169,6 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         } else if (channel === "teams" && config.webhookUrl) {
           output = await sendTeamsNotification(config.webhookUrl, payload);
         } else if (config.webhookUrl) {
-          if (!isAllowedSoarUrl(config.webhookUrl)) {
-            output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
-          } else {
           const resp = await fetch(config.webhookUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -174,7 +176,6 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             signal: AbortSignal.timeout(10000),
           });
           output = { sent: resp.ok, status: resp.status };
-          }
         } else {
           output = { sent: false, message: "No webhook URL configured" };
         }
@@ -333,6 +334,8 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       case "set_variable": {
         const varName = config.name || config.variable;
         if (!varName || typeof varName !== "string") throw new Error("set_variable requires a 'name' field");
+        const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData"]);
+        if (PROTECTED_CONTEXT_KEYS.has(varName)) throw new Error(`Cannot overwrite reserved context key: ${varName}`);
         const varValue = config.value;
         context[varName] = varValue;
         output = { variable: varName, value: varValue };
