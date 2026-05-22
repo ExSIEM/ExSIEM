@@ -309,9 +309,9 @@ export default function SigmaRulesPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                {previewRules.map((preview, i) => (
+                {previewRules.map((preview) => (
                   <div
-                    key={i}
+                    key={preview.sigma?.id ?? preview.sigma?.title}
                     className="border border-white/10 rounded-lg p-4 space-y-3 bg-[#060e1a]"
                   >
                     <div className="flex items-start justify-between gap-4">
@@ -366,7 +366,7 @@ export default function SigmaRulesPage() {
                         <div className="text-xs text-gray-500 uppercase tracking-wider">Conditions</div>
                         <div className="space-y-1">
                           {preview.converted.conditions.slice(0, 5).map((c: any, ci: number) => (
-                            <div key={ci} className="text-xs font-mono bg-[#0d1829] rounded px-2 py-1 text-gray-300">
+                            <div key={`${c.field}-${c.operator}-${ci}`} className="text-xs font-mono bg-[#0d1829] rounded px-2 py-1 text-gray-300">
                               <span className="text-cyan-400">{c.field}</span>
                               {" "}<span className="text-yellow-400">{c.operator}</span>
                               {" "}<span className="text-green-400">"{c.value}"</span>

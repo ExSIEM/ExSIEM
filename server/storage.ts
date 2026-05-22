@@ -638,7 +638,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getTenants(): Promise<Tenant[]> {
-    return await db.select().from(tenants).orderBy(desc(tenants.createdAt));
+    return await db.select().from(tenants).orderBy(desc(tenants.createdAt)).limit(2000);
   }
 
   async getTenantById(id: string): Promise<Tenant | undefined> {
@@ -770,9 +770,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(users)
         .where(eq(users.tenantId, tenantId))
-        .orderBy(desc(users.createdAt));
+        .orderBy(desc(users.createdAt))
+        .limit(5000);
     }
-    return await db.select().from(users).orderBy(desc(users.createdAt));
+    return await db.select().from(users).orderBy(desc(users.createdAt)).limit(5000);
   }
 
   async createUser(userData: InsertUser): Promise<User> {
@@ -1627,13 +1628,15 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getIocEntries(tenantId?: string): Promise<IocEntry[]> {
+  async getIocEntries(tenantId?: string, limit = 5000): Promise<IocEntry[]> {
+    const cap = Math.min(limit, 10000);
     if (tenantId) {
       return await db.select().from(iocEntries)
         .where(eq(iocEntries.tenantId, tenantId))
-        .orderBy(desc(iocEntries.lastSeen));
+        .orderBy(desc(iocEntries.lastSeen))
+        .limit(cap);
     }
-    return await db.select().from(iocEntries).orderBy(desc(iocEntries.lastSeen));
+    return await db.select().from(iocEntries).orderBy(desc(iocEntries.lastSeen)).limit(cap);
   }
 
   async getIocEntry(id: string): Promise<IocEntry | undefined> {

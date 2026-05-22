@@ -468,7 +468,7 @@ function EntityTimelineTab() {
               <CardContent>
                 <div className="space-y-1 max-h-64 overflow-y-auto">
                   {data.recentLogs.map((log: any, idx: number) => (
-                    <div key={idx} className="flex items-start gap-2 p-2 rounded border text-xs">
+                    <div key={log.id ?? `${log.timestamp}-${idx}`} className="flex items-start gap-2 p-2 rounded border text-xs">
                       <span className={`shrink-0 font-mono px-1.5 py-0.5 rounded text-[10px] ${
                         log.level === "error" ? "bg-red-100 text-red-700" :
                         log.level === "warn" ? "bg-yellow-100 text-yellow-700" :
@@ -1208,7 +1208,7 @@ function BladeNaturalLanguageSearch() {
             {Array.isArray(results.rows) && results.rows.length > 0 ? (
               <div className="max-h-64 overflow-y-auto space-y-1">
                 {results.rows.slice(0, 25).map((row: any, i: number) => (
-                  <div key={i} className="text-xs p-2 bg-background rounded border">
+                  <div key={row.id ?? i} className="text-xs p-2 bg-background rounded border">
                     <pre className="font-mono whitespace-pre-wrap">{JSON.stringify(row, null, 2).substring(0, 300)}</pre>
                   </div>
                 ))}
