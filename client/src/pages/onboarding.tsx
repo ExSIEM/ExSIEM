@@ -121,7 +121,7 @@ export default function OnboardingWizard() {
   const [stepData, setStepData] = useState<Record<string, any>>({});
 
   // Fetch onboarding progress
-  const { data: progress, isLoading } = useQuery<OnboardingProgress>({
+  const { data: progress, isLoading, isError: progressError } = useQuery<OnboardingProgress>({
     queryKey: ["/api/onboarding/progress"],
     enabled: !!user,
   });
@@ -201,6 +201,14 @@ export default function OnboardingWizard() {
 
   const progressPercentage = progress ? 
     (progress.completedSteps?.length || 0) / ONBOARDING_STEPS.length * 100 : 0;
+
+  if (progressError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <p className="text-red-500 text-lg">Failed to load onboarding progress. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
