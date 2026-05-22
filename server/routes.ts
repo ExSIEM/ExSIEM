@@ -1573,9 +1573,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const callerUser = await storage.getUser((req as any).user?.claims?.sub);
       // Only superadmin sees all tenants; tenant admins see only their own
       if (callerUser?.role === 'superadmin') {
+        res.set("Cache-Control", "private, max-age=120, stale-while-revalidate=600");
         res.json(await storage.getTenants());
       } else {
         const own = await storage.getTenantById(callerTenantId);
+        res.set("Cache-Control", "private, max-age=120, stale-while-revalidate=600");
         res.json(own ? [own] : []);
       }
     } catch (error: any) {
@@ -3337,6 +3339,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const tenantId = (req as any).tenantId;
       const models = await storage.getAiModels(tenantId);
+      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(models);
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch AI models" });
@@ -8364,6 +8367,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const rules = await storage.getDetectionRules(tenantId);
+      res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
       res.json(rules);
     } catch (error: any) {
       routeLog.error("Error fetching detection rules:", { error: error?.message });

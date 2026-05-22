@@ -544,6 +544,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
         ? Math.round((coveredTechniques / totalTechniques) * 100)
         : 0;
 
+      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json({
         tactics,
         summary: {
