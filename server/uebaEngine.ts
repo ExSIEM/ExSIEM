@@ -151,7 +151,7 @@ function profileCacheSet(key: string, profile: EntityProfile): void {
   } else if (profileCache.size >= PROFILE_CACHE_MAX) {
     profileCache.delete(profileCache.keys().next().value!);
   }
-  profileCacheSet(key, profile);
+  profileCache.set(key, profile);
 }
 
 // ── PROFILING: Build baselines from historical data ──────────────────────────

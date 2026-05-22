@@ -110,15 +110,19 @@ export async function forwardLogsToManager(
 
     // Start retry cycle if not already running
     if (!retryInterval) {
-      retryInterval = setInterval(async () => {
+      retryInterval = setInterval(() => {
         if (logBuffer.length === 0) return;
         fwdLog.info(`Retrying ${logBuffer.length} buffered logs`);
         const toRetry = logBuffer.splice(0);
-        const result = await forwardLogsToManager(toRetry, bufferedTenantId);
-        if (result.error) {
-          // Put them back if still failing
+        forwardLogsToManager(toRetry, bufferedTenantId).then(result => {
+          if (result.error) {
+            // Put them back if still failing
+            logBuffer.unshift(...toRetry.slice(0, MAX_BUFFER - logBuffer.length));
+          }
+        }).catch(e => {
+          fwdLog.error("Retry forwarding error", { error: (e as any)?.message });
           logBuffer.unshift(...toRetry.slice(0, MAX_BUFFER - logBuffer.length));
-        }
+        });
       }, 30_000);
       retryInterval.unref();
     }

@@ -313,7 +313,7 @@ export function registerCaseRoutes(app: any) {
         category: category ?? null,
         assignedTo: assignedTo ?? null,
         offenseId: offenseId ?? null,
-        tags: tags ?? [],
+        tags: Array.isArray(tags) ? tags.filter((t: any) => typeof t === "string") : [],
         slaDeadline: slaDeadline ? new Date(slaDeadline) : null,
         slaBreached: false,
         evidenceCount: 0,
@@ -328,7 +328,7 @@ export function registerCaseRoutes(app: any) {
       const created = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       res.status(201).json(created[0]);
     } catch (error: any) {
-      caseAutoLog.error("Failed to create case", { error: error?.message, code: error?.code });
+      caseLog.error("POST /api/cases failed", { error: error?.message, code: error?.code });
       res.status(500).json({ error: "Failed to create case" });
     }
   });
