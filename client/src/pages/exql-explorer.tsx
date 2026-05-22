@@ -218,6 +218,7 @@ export default function ExQLExplorer() {
                 onChange={e => setQuery(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="source=firewall action=block last 1h | count by sourceIp | head 20"
+                maxLength={8000}
                 className="font-mono text-sm min-h-[72px] resize-none bg-[#080d1c] border-slate-600/50
                            focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-slate-100
                            placeholder:text-slate-600"
@@ -239,6 +240,11 @@ export default function ExQLExplorer() {
                         <X className="h-3 w-3" /> Clear
                       </button>
                     </>
+                  )}
+                  {query.length > 7000 && (
+                    <span className={query.length >= 8000 ? "text-red-400 font-medium" : "text-amber-400"}>
+                      {query.length}/8000 chars
+                    </span>
                   )}
                 </div>
                 <div className="flex items-center gap-2">

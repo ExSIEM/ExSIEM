@@ -387,6 +387,7 @@ export default function LogSearchPage() {
                     handleSearch();
                   }
                 }}
+                maxLength={8000}
                 className="min-h-[80px]"
               />
               

@@ -143,7 +143,7 @@ export default function LogManagementPage() {
   }, [query]);
 
   // Fetch logs based on current query
-  const { data: logs = [], isLoading, refetch } = useQuery<LogEntry[]>({
+  const { data: logs = [], isLoading, isError: logsError, refetch } = useQuery<LogEntry[]>({
     queryKey: ['/api/logs/management', debouncedQuery],
     queryFn: async () => {
       const params = new URLSearchParams();
@@ -519,6 +519,10 @@ export default function LogManagementPage() {
               <CardContent>
                 {isLoading ? (
                   <div className="text-center py-8">Loading logs...</div>
+                ) : logsError ? (
+                  <div className="text-center py-8 text-red-500">
+                    Failed to load logs. Please try refreshing.
+                  </div>
                 ) : logs.length === 0 ? (
                   <div className="text-center py-8 text-gray-500">
                     No logs found matching your criteria

@@ -492,7 +492,7 @@ export default function OffensesPage() {
     impactAssessment: "",
   });
 
-  const { data: offenses = [], isLoading } = useQuery({
+  const { data: offenses = [], isLoading, isError: offensesError } = useQuery({
     queryKey: ["/api/offenses"],
     refetchInterval: 30000,  // Auto-refresh every 30s
   });
@@ -1093,10 +1093,20 @@ export default function OffensesPage() {
     );
   }
 
+  if (offensesError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <div className="text-center">
+          <p className="text-red-500 text-lg">Failed to load offenses. Please refresh the page.</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       {/* Header */}
-      <SIEMNavigation 
+      <SIEMNavigation
         title="Security Offenses" 
         icon={AlertTriangle}
         backTo="/"

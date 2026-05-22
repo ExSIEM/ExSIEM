@@ -626,7 +626,14 @@ export default function IOCManagement() {
 
             {/* IOCs List */}
             <div className="space-y-4">
-              {filteredIOCs.map((ioc) => (
+              {iocsError ? (
+                <div className="text-center py-8 text-red-500">
+                  Failed to load indicators. Please try refreshing.
+                </div>
+              ) : iocsLoading ? (
+                <div className="text-center py-8 text-gray-500">Loading indicators...</div>
+              ) : null}
+              {!iocsLoading && !iocsError && filteredIOCs.map((ioc) => (
                 <Card key={ioc.id} className="hover:shadow-md transition-shadow">
                   <CardContent className="p-6">
                     <div className="flex items-start justify-between">
@@ -724,7 +731,7 @@ export default function IOCManagement() {
                 </Card>
               ))}
               
-              {filteredIOCs.length === 0 && (
+              {!iocsLoading && !iocsError && filteredIOCs.length === 0 && (
                 <Card className="text-center py-12">
                   <CardContent>
                     <Target className="h-12 w-12 text-gray-500 dark:text-gray-400 mx-auto mb-4" />
@@ -732,7 +739,7 @@ export default function IOCManagement() {
                       No IOCs Found
                     </h3>
                     <p className="text-gray-600 dark:text-gray-400 mb-4">
-                      {searchQuery || typeFilter !== "all" || threatLevelFilter !== "all" 
+                      {searchQuery || typeFilter !== "all" || threatLevelFilter !== "all"
                         ? "No IOCs match your current filters."
                         : "No indicators of compromise have been added yet."}
                     </p>
