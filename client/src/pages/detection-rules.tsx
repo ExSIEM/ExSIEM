@@ -217,7 +217,7 @@ export default function DetectionRules() {
     },
   });
 
-  const { data: rules = [], isLoading } = useQuery<DetectionRule[]>({
+  const { data: rules = [], isLoading, isError: rulesError } = useQuery<DetectionRule[]>({
     queryKey: ["/api/detection-rules"],
     select: (data: any) => (Array.isArray(data) ? data : []),
   });
@@ -590,6 +590,10 @@ export default function DetectionRules() {
               {isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
+                </div>
+              ) : rulesError ? (
+                <div className="text-center py-12 text-red-500">
+                  <p>Failed to load detection rules. Please refresh the page.</p>
                 </div>
               ) : filteredRules.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">

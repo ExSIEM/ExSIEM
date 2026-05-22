@@ -145,11 +145,11 @@ export default function AssetsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: assets = [], isLoading: assetsLoading } = useQuery<NetworkAsset[]>({
+  const { data: assets = [], isLoading: assetsLoading, isError: assetsError } = useQuery<NetworkAsset[]>({
     queryKey: ["/api/network-assets"],
   });
 
-  const { data: segments = [], isLoading: segmentsLoading } = useQuery<NetworkSegment[]>({
+  const { data: segments = [], isLoading: segmentsLoading, isError: segmentsError } = useQuery<NetworkSegment[]>({
     queryKey: ["/api/network-segments"],
   });
 
@@ -408,6 +408,14 @@ export default function AssetsPage() {
       }
     }
   };
+
+  if (assetsError || segmentsError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <p className="text-red-500 text-lg">Failed to load assets. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (assetsLoading || segmentsLoading) {
     return (
