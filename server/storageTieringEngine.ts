@@ -335,7 +335,10 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
 
   if (backend === "local") {
     const basePath = bucket.basePath || COLD_EXPORT_DIR;
-    const fullPath = path.join(basePath, objectKey);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(path.resolve(basePath) + path.sep)) {
+      throw new Error("Path traversal detected in objectKey");
+    }
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, data);
     return;

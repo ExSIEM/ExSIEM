@@ -3376,7 +3376,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tenantId,
       });
       const model = await storage.createAiModel(modelData);
-      res.status(201).json(model);
+      res.status(201).json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
       routeLog.error("AI model creation error:", { error: error?.message });
       res.status(400).json({ message: "Invalid model data" });
@@ -3417,7 +3417,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (v !== undefined) updateData[k] = v;
       }
       const model = await storage.updateAiModel(id, updateData);
-      res.json(model);
+      res.json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
       routeLog.error("Error updating AI model:", { error: error?.message });
       res.status(400).json({ message: "Failed to update model" });
