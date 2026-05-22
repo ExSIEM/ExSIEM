@@ -1078,7 +1078,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const [updated] = await db
         .update(breachAssessments)
         .set(updateData)
-        .where(eq(breachAssessments.id, req.params.id))
+        .where(and(eq(breachAssessments.id, req.params.id), eq(breachAssessments.tenantId, tenantId)))
         .returning();
 
       res.json({ ...dbRowToAssessment(updated), exposure });

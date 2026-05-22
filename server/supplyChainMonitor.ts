@@ -597,7 +597,7 @@ export async function scanForSupplyChainRisks(tenantId: string): Promise<{
 
   // Load tenant's custom allowlist
   const allowlistRows = await db.execute(sql`
-    SELECT hostname FROM supply_chain_allowlist WHERE tenant_id = ${tenantId}
+    SELECT hostname FROM supply_chain_allowlist WHERE tenant_id = ${tenantId} LIMIT 5000
   `);
   const customAllowlist = new Set<string>(
     (allowlistRows.rows ?? []).map((r: any) => r.hostname as string)
@@ -695,7 +695,7 @@ export function startSupplyChainMonitor(): void {
   ensureTablesExist().then(() => {
     async function cycle() {
       try {
-        const allTenants = await db.select({ id: tenants.id }).from(tenants);
+        const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(1000);
         for (const tenant of allTenants) {
           try {
             const result = await scanForSupplyChainRisks(tenant.id);

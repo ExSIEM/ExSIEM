@@ -770,7 +770,7 @@ export function startZeroTrustScheduler(): void {
   ensureTableExists().then(() => {
     async function cycle() {
       try {
-        const allTenants = await db.select({ id: tenants.id }).from(tenants);
+        const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(1000);
         for (const tenant of allTenants) {
           try {
             const assessment = await assessZeroTrust(tenant.id);
