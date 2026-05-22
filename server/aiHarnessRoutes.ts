@@ -251,7 +251,7 @@ export function registerAiHarnessRoutes(
       res.json(result);
     } catch (err) {
       log.error("route endpoint error", { error: (err as Error).message });
-      res.status(500).json({ error: "Routing failed", detail: (err as Error).message });
+      res.status(500).json({ error: "Routing failed" });
     }
   });
 

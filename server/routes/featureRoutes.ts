@@ -331,7 +331,8 @@ router.get("/ueba/risk-rules", isAuthenticated, enforceTenantIsolation, async (r
     const tenantId = (req as any).tenantId;
     const q = db.select().from(uebaRiskRules);
     const rules = await (tenantId ? q.where(eq(uebaRiskRules.tenantId, tenantId)) : q)
-      .orderBy(desc(uebaRiskRules.createdAt));
+      .orderBy(desc(uebaRiskRules.createdAt))
+      .limit(1000);
     res.json(rules);
   } catch (error: any) {
     res.status(500).json({ error: "Failed to fetch risk rules" });
@@ -542,7 +543,8 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
     const tenantId = (req as any).tenantId;
     const q = db.select().from(customParsers);
     const parsers = await (tenantId ? q.where(eq(customParsers.tenantId, tenantId)) : q)
-      .orderBy(customParsers.priority);
+      .orderBy(customParsers.priority)
+      .limit(1000);
     res.json(parsers);
   } catch (error: any) {
     res.status(500).json({ error: "Failed to list custom parsers" });
@@ -1002,7 +1004,7 @@ router.get("/ai/harness/hardware", isAuthenticated, async (req: Request, res: Re
 // GET /api/ai/harness/config — task routing policies
 router.get("/ai/harness/config", isAuthenticated, async (_req: Request, res: Response) => {
   try {
-    const policies = await db.select().from(aiTaskPolicies).orderBy(aiTaskPolicies.taskType);
+    const policies = await db.select().from(aiTaskPolicies).orderBy(aiTaskPolicies.taskType).limit(200);
     res.json({ policies });
   } catch (err: any) {
     res.status(500).json({ error: "Config load failed" });

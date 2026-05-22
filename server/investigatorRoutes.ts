@@ -29,7 +29,7 @@ export function registerInvestigatorRoutes(
   // POST /api/investigate/alert/:alertId
   app.post("/api/investigate/alert/:alertId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     const { alertId } = req.params;
-    const tenantId = req.user?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (_running.has(`alert:${alertId}`)) {
       return res.status(409).json({ error: "Investigation already in progress for this alert" });
     }
@@ -40,7 +40,7 @@ export function registerInvestigatorRoutes(
       res.json(report);
     } catch (err: any) {
       log.error("Alert investigation failed", { alertId, error: err.message });
-      res.status(500).json({ error: "Investigation failed", detail: err.message });
+      res.status(500).json({ error: "Investigation failed" });
     } finally {
       _running.delete(`alert:${alertId}`);
     }
@@ -49,7 +49,7 @@ export function registerInvestigatorRoutes(
   // POST /api/investigate/offense/:offenseId
   app.post("/api/investigate/offense/:offenseId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     const { offenseId } = req.params;
-    const tenantId = req.user?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (_running.has(`offense:${offenseId}`)) {
       return res.status(409).json({ error: "Investigation already in progress for this offense" });
     }
@@ -60,7 +60,7 @@ export function registerInvestigatorRoutes(
       res.json(report);
     } catch (err: any) {
       log.error("Offense investigation failed", { offenseId, error: err.message });
-      res.status(500).json({ error: "Investigation failed", detail: err.message });
+      res.status(500).json({ error: "Investigation failed" });
     } finally {
       _running.delete(`offense:${offenseId}`);
     }
