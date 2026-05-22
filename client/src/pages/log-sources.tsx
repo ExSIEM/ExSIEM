@@ -127,8 +127,8 @@ const VALID_SOURCE_TYPES = Object.keys(SOURCE_TYPE_LABELS);
 const VALID_PARSER_TYPES = Object.keys(PARSER_TYPE_LABELS);
 
 const CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort
-Main Firewall,Primary perimeter firewall,syslog_udp,syslog_rfc5424,514
-Web Server 1,Production web server,syslog_tcp,syslog_rfc3164,514
+Main Firewall,Primary perimeter firewall,syslog_udp,syslog_rfc5424,5514
+Web Server 1,Production web server,syslog_tcp,syslog_rfc3164,5514
 API Gateway,Cloud API gateway logs,webhook,auto,
 Network Switch,Core network switch,syslog_udp,cef,1514`;
 
@@ -139,7 +139,7 @@ Your CSV file should have these columns:
 2. description (optional) - Brief description of the log source
 3. sourceType (required) - One of: ${VALID_SOURCE_TYPES.join(', ')}
 4. parserType (optional) - One of: ${VALID_PARSER_TYPES.join(', ')} (default: auto)
-5. listenPort (optional) - TCP/UDP port for syslog receivers (default: 514)
+5. listenPort (optional) - TCP/UDP port for syslog receivers (default: 5514; use 5514 unless running as root)
 `;
 
 interface ParsedLogSource {
@@ -166,7 +166,7 @@ export default function LogSources() {
     description: "",
     sourceType: "syslog_udp",
     parserType: "auto",
-    listenPort: 514,
+    listenPort: 5514,
     tenantId: "",
   });
   const { toast } = useToast();
@@ -376,7 +376,7 @@ export default function LogSources() {
       description: "",
       sourceType: "syslog_udp",
       parserType: "auto",
-      listenPort: 514,
+      listenPort: 5514,
       tenantId: "",
     });
   };
@@ -616,7 +616,7 @@ export default function LogSources() {
                                   description: source.description || "",
                                   sourceType: source.sourceType,
                                   parserType: (source as any).parserType || "auto",
-                                  listenPort: (source as any).listenPort || 514,
+                                  listenPort: (source as any).listenPort || 5514,
                                   tenantId: source.tenantId || "",
                                 });
                               }}
@@ -720,10 +720,10 @@ export default function LogSources() {
                 <Input
                   id="listenPort"
                   type="number"
-                  value={formData.listenPort || 514}
+                  value={formData.listenPort || 5514}
                   onChange={(e) => setFormData({
                     ...formData,
-                    listenPort: parseInt(e.target.value) || 514,
+                    listenPort: parseInt(e.target.value) || 5514,
                   })}
                   data-testid="input-port"
                 />
@@ -814,7 +814,7 @@ export default function LogSources() {
                       <div><span className="font-semibold text-gray-500">description</span> (optional) - Brief description</div>
                       <div><span className="font-semibold text-blue-600">sourceType</span> (required) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{VALID_SOURCE_TYPES.join(', ')}</code></div>
                       <div><span className="font-semibold text-gray-500">parserType</span> (optional) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{VALID_PARSER_TYPES.join(', ')}</code> (default: auto)</div>
-                      <div><span className="font-semibold text-gray-500">listenPort</span> (optional) - TCP/UDP port for syslog receivers (default: 514)</div>
+                      <div><span className="font-semibold text-gray-500">listenPort</span> (optional) - TCP/UDP port for syslog receivers (default: 5514)</div>
                     </div>
                   </div>
                 </AlertDescription>
