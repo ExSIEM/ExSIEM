@@ -44,6 +44,9 @@ import { gte, lt, avg, count, lte } from "drizzle-orm";
 
 const router = Router();
 
+// Apply rate limiting to all feature routes
+router.use(apiLimiter);
+
 // ===== SOAR PLAYBOOKS =====
 
 router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {

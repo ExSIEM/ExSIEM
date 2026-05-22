@@ -31,6 +31,9 @@ import { createChildLogger } from "../logger";
 const router = Router();
 const log = createChildLogger("soc-api");
 
+// Apply rate limiting to all SOC operation routes
+router.use(apiLimiter);
+
 // ══════════════════════════════════════════════════════════════════════════════
 // BULK ALERT OPERATIONS
 // ══════════════════════════════════════════════════════════════════════════════

@@ -32,6 +32,9 @@ import { batchLogWriter } from "../batchLogWriter";
 
 const router = Router();
 
+// Apply rate limiting to all routes in this module
+router.use(apiLimiter);
+
 // ═══════════════════════════════════════════════════════════════════════════
 // ROLES CRUD
 // ═══════════════════════════════════════════════════════════════════════════

@@ -3,6 +3,7 @@ import { createChildLogger } from "../logger";
 const onboardLog = createChildLogger("onboarding");
 import { storage } from "../storage";
 import { isAuthenticated } from "../auth";
+import { apiLimiter } from "../security";
 import type { Router } from "express";
 import { z } from "zod";
 
@@ -15,7 +16,7 @@ const onboardingProgressUpdateSchema = z.object({
 
 export function registerOnboardingRoutes(router: Router) {
   // Get onboarding progress for current user
-  router.get("/api/onboarding/progress", isAuthenticated, async (req: any, res: Response) => {
+  router.get("/api/onboarding/progress", isAuthenticated, apiLimiter, async (req: any, res: Response) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -45,7 +46,7 @@ export function registerOnboardingRoutes(router: Router) {
   });
 
   // Complete a specific onboarding step
-  router.post("/api/onboarding/complete-step", isAuthenticated, async (req: any, res: Response) => {
+  router.post("/api/onboarding/complete-step", isAuthenticated, apiLimiter, async (req: any, res: Response) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -71,7 +72,7 @@ export function registerOnboardingRoutes(router: Router) {
   });
 
   // Update onboarding progress
-  router.patch("/api/onboarding/progress", isAuthenticated, async (req: any, res: Response) => {
+  router.patch("/api/onboarding/progress", isAuthenticated, apiLimiter, async (req: any, res: Response) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -88,7 +89,7 @@ export function registerOnboardingRoutes(router: Router) {
   });
 
   // Reset onboarding progress
-  router.post("/api/onboarding/reset", isAuthenticated, async (req: any, res: Response) => {
+  router.post("/api/onboarding/reset", isAuthenticated, apiLimiter, async (req: any, res: Response) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {

@@ -122,9 +122,13 @@ const huntTypeLabels: Record<string, string> = {
   scheduled:     "Scheduled",
 };
 
-function timeAgo(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime();
+function timeAgo(dateStr: string | null | undefined): string {
+  if (!dateStr) return "—";
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return "—";
+  const diff = Date.now() - d.getTime();
   const hours = Math.floor(diff / 3600000);
+  if (hours < 1) return "just now";
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
 }
