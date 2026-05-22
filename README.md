@@ -4,7 +4,7 @@
 > Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
 > Remove this notice before public release.
 
-**Version 1.1.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 1.2.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 ExSIEM is a fully open-source Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
@@ -27,6 +27,8 @@ sudo bash install.sh
 The installer automatically sets up everything: **Node.js 22**, **PostgreSQL 16** (+ optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
 
 The installer is **safe to re-run** — it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only updates the application code.
+
+> **Ubuntu 24.04 LTS supported.** The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
 ---
 
@@ -407,6 +409,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Asset Risk Scoring** — Criticality × alert-weight × exposure formula (0–100); public IPs 2× multiplier; scores updated every 15 min; top-risk API endpoint
 - **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
+- **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
 
 ---
 
@@ -2283,6 +2286,51 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v1.2.0 (2026-05-22)
+
+**Installer hardening — Ubuntu 24.04 production-ready**
+- **INST-001 (Critical)**: `log()` helper now defined before first use — raw installer no longer exits 127 on Ubuntu 24.04
+- **INST-002**: TimescaleDB package version is auto-detected from the running PostgreSQL major version (`timescaledb-2-postgresql-{N}`) instead of being hardcoded to `-16`
+- **INST-003**: Database credential smoke test after `setup_database()` — auto-repairs missing `GRANT` privileges and retries before writing `.env`
+- **Hostname resolution**: `_ensure_hostname_resolves()` adds the server hostname to `/etc/hosts` early in startup, eliminating `sudo: unable to resolve host` noise
+- **Nginx verification**: Post-config curl retry loop (5 attempts, 2s sleep) confirms port 80 is responding; prints a clear warning with diagnostic command if not
+- **Better install summary**: Final banner prints both loopback (`127.0.0.1:5000`) and network IP; live backend curl health-check confirms the app is up before the installer exits
+
+**Server reliability fixes**
+- **DDL race condition (High)**: `scheduled_reports`, `data_export_webhooks`, and `threat_hunts` tables were being created by all 6 cluster workers simultaneously on startup, causing PostgreSQL DDL lock conflicts. All three `CREATE TABLE IF NOT EXISTS` calls are now gated behind `workerId() <= 1` (runs on first worker or single-process mode only)
+- **Duplicate scheduler init**: `initReportScheduler()` was called both from `routes.ts` (all workers) and `index.ts` (worker 1 only). Removed the unguarded duplicate; worker-1-only call remains
+- **Health endpoint liveness vs. readiness (High)**: `/api/health` previously returned `status: healthy` even when feature modules failed to initialize. The response now includes a `modules` object — `reportScheduler`, `dataExport`, and `threatHunting` each show `"ready"` or `"degraded"` based on whether their backing tables are present
+
+**UI fix**
+- **UI-001**: Authenticated users navigating to `/login` now redirect immediately to `/` instead of rendering a 404 "Page Not Found" screen
+
+### v1.1.0 (2026-05-21)
+
+**SOAR Visual Canvas (Tier 1)**
+- Drag-and-drop playbook builder powered by @xyflow/react — four custom node types: Trigger (cyan), Action (blue), Condition (diamond/amber), End (emerald)
+- Auto-layout with `buildPlaybookGraph()` converter; properties panel on node click; List ↔ Visual mode toggle
+
+**Auto Case Management (Tier 2)**
+- `autoCreateCaseForOffense()` — idempotent auto-case creation on high/critical offense creation or severity escalation
+- SLA wired automatically: critical → P1 due in 4h, high → P2 due in 24h; duplicate check prevents double-creation
+
+**MSSP White-Label Branding (Tier 2)**
+- Per-tenant logo, primary/accent CSS variables, and custom CSS injected at runtime via `/api/branding`
+- `/branding` settings page with live preview panel; Paintbrush nav entry for admins
+
+**Asset Risk Scoring Engine (Tier 2)**
+- Formula: `criticalityWeight × alertScore × exposureMultiplier`, normalized 0–100
+- Public IPs get 2× exposure multiplier; scores refresh every 15 minutes; `GET /api/assets/risk-summary` returns top-10 highest-risk assets
+
+**ExQL True LRU Cache (Tier 3)**
+- Parse cache upgraded from FIFO to true LRU using Map delete-and-reinsert on hit; 26× speedup confirmed on cache hits
+
+**Bug fixes**
+- `incidentNarrativeEngine`: Drizzle ORM column reference in raw SQL template fixed (`offense_notes.tags` not `${offenseNotes.tags}`)
+- `edrCollectors`: All 7 pollers returned stale cursor on empty result → infinite re-poll; fixed to advance cursor to `NOW()`
+- `timescaledbSetup`: `INTERVAL ${days}` → `INTERVAL '${days} days'` (PostgreSQL syntax error)
+- `routes.ts`: Added missing `GET /api/edr-collectors/:id` route (SPA catch-all was returning HTML instead of JSON)
 
 ### v0.9.0 (2026-05-14)
 
