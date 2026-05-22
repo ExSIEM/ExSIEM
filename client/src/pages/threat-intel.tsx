@@ -34,7 +34,7 @@ export default function ThreatIntelHub() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: feeds = [], isLoading } = useQuery<ThreatFeed[]>({
+  const { data: feeds = [], isLoading, isError: feedsError } = useQuery<ThreatFeed[]>({
     queryKey: ["/api/threat-intel/feeds"],
   });
 
@@ -175,6 +175,12 @@ export default function ThreatIntelHub() {
         <div className="space-y-3">
           {isLoading ? (
             <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>
+          ) : feedsError ? (
+            <Card>
+              <CardContent className="py-12 text-center text-red-500">
+                <p>Failed to load threat feeds. Please refresh the page.</p>
+              </CardContent>
+            </Card>
           ) : feeds.length === 0 ? (
             <Card>
               <CardContent className="py-12 text-center text-muted-foreground">

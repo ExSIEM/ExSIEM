@@ -129,7 +129,7 @@ function EntityProfilesTab() {
     queryKey: ["/api/entity-profiling/stats"],
   });
 
-  const { data: profilesData = [], isLoading } = useQuery<EntityProfile[]>({
+  const { data: profilesData = [], isLoading, isError: profilesError } = useQuery<EntityProfile[]>({
     queryKey: ["/api/entity-profiles", entityTypeFilter, riskLevelFilter, statusFilter],
     queryFn: async () => {
       const url = qs ? `/api/entity-profiles?${qs}` : "/api/entity-profiles";
@@ -292,6 +292,10 @@ function EntityProfilesTab() {
           {isLoading ? (
             <div className="flex items-center justify-center py-16">
               <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
+            </div>
+          ) : profilesError ? (
+            <div className="text-center py-16 text-red-500">
+              <p>Failed to load entity profiles. Please refresh the page.</p>
             </div>
           ) : profiles.length === 0 ? (
             <div className="text-center py-16 text-gray-400">
