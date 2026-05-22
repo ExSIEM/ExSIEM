@@ -1591,12 +1591,24 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           // | count with no field → total count (no grouping)
           pipes.push({ type: "count", args: { field: null, totalOnly: true } });
         } else {
-          // Support: | count by field as alias
           const byIdx = parts.indexOf("by");
           const asIdx = parts.indexOf("as");
-          const field = byIdx >= 0 ? parts[byIdx + 1] : rawCountField;
           const alias = asIdx >= 0 ? parts[asIdx + 1] : undefined;
-          pipes.push({ type: "count", args: { field: normalizeField(field), fnAlias: alias } });
+          // Support multi-field: | count by field1, field2 (same as stats count by field1, field2)
+          if (byIdx >= 0) {
+            const asLimitIdx = asIdx > byIdx ? asIdx : parts.length;
+            const rawByFields = parts.slice(byIdx + 1, asLimitIdx).join("").split(",").map(f => f.trim()).filter(Boolean);
+            const byFields = rawByFields.map(normalizeField);
+            const field = byFields[0] || normalizeField(rawCountField);
+            if (byFields.length > 1) {
+              // Multi-field count by → delegate to stats pipe so GROUP BY works correctly
+              pipes.push({ type: "stats", args: { fn: "count", field, byFields, rawByFields, fnAlias: alias } });
+            } else {
+              pipes.push({ type: "count", args: { field, fnAlias: alias } });
+            }
+          } else {
+            pipes.push({ type: "count", args: { field: normalizeField(rawCountField), fnAlias: alias } });
+          }
         }
         break;
       }
