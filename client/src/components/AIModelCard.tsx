@@ -61,7 +61,7 @@ export default function AIModelCard({ model }: AIModelCardProps) {
             <span className="font-medium text-gray-900 dark:text-white">{accuracy}%</span>
           </div>
           <div className="text-xs text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-700 p-2 rounded">
-            Latest: {model.lastHealthCheck ? new Date(model.lastHealthCheck).toLocaleDateString() : 'Never'}
+            Latest: {model.lastHealthCheck && !isNaN(new Date(model.lastHealthCheck).getTime()) ? new Date(model.lastHealthCheck).toLocaleDateString() : 'Never'}
           </div>
         </div>
       </CardContent>

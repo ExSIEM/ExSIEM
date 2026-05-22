@@ -323,15 +323,15 @@ export default function AiHarnessPage() {
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Accuracy</span>
-                  <span className="font-medium text-green-600">{(fbStats.accuracyRate * 100).toFixed(1)}%</span>
+                  <span className="font-medium text-green-600">{((fbStats.accuracyRate ?? 0) * 100).toFixed(1)}%</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">False Positive Rate</span>
-                  <span className="font-medium text-amber-600">{(fbStats.falsePositiveRate * 100).toFixed(1)}%</span>
+                  <span className="font-medium text-amber-600">{((fbStats.falsePositiveRate ?? 0) * 100).toFixed(1)}%</span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">False Negative Rate</span>
-                  <span className="font-medium text-red-600">{(fbStats.falseNegativeRate * 100).toFixed(1)}%</span>
+                  <span className="font-medium text-red-600">{((fbStats.falseNegativeRate ?? 0) * 100).toFixed(1)}%</span>
                 </div>
               </>
             ) : (
