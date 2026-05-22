@@ -900,7 +900,8 @@ router.get("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation,
   try {
     const tenantId = (req as any).tenantId;
     const configs = await db.select().from(entityProfilingConfigs)
-      .where(eq(entityProfilingConfigs.tenantId, tenantId));
+      .where(eq(entityProfilingConfigs.tenantId, tenantId))
+      .limit(200);
     res.json(configs);
   } catch {
     res.json([]);

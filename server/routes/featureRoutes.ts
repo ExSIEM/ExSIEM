@@ -53,8 +53,10 @@ router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (re
       ? await db.select().from(soarPlaybooks)
           .where(eq(soarPlaybooks.tenantId, tenantId))
           .orderBy(desc(soarPlaybooks.updatedAt))
+          .limit(500)
       : await db.select().from(soarPlaybooks)
-          .orderBy(desc(soarPlaybooks.updatedAt));
+          .orderBy(desc(soarPlaybooks.updatedAt))
+          .limit(500);
 
     // Include step count for each playbook using a single aggregation query
     // instead of N individual queries (one per playbook).

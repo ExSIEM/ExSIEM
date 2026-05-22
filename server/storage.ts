@@ -1090,7 +1090,8 @@ export class DatabaseStorage implements IStorage {
   async getMobileDevices(userId: string): Promise<MobileDevice[]> {
     return await db.select().from(mobileDevices)
       .where(eq(mobileDevices.userId, userId))
-      .orderBy(desc(mobileDevices.createdAt));
+      .orderBy(desc(mobileDevices.createdAt))
+      .limit(100);
   }
 
   async updateMobileDevice(id: string, device: Partial<MobileDevice>): Promise<MobileDevice> {

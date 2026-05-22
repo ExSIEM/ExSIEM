@@ -279,7 +279,7 @@ export default function ZeroTrustPage() {
   const historicalChartData = [...history]
     .reverse()
     .map((a) => ({
-      date: new Date(a.assessedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      date: a.assessedAt && !isNaN(new Date(a.assessedAt).getTime()) ? new Date(a.assessedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—",
       score: Math.round(a.overallScore),
       identity: Math.round((a.pillarScores.identity / 25) * 100),
       device: Math.round((a.pillarScores.device / 20) * 100),
@@ -339,7 +339,7 @@ export default function ZeroTrustPage() {
               <span>
                 Last assessed:{" "}
                 <span className="font-medium text-gray-700 dark:text-gray-300">
-                  {new Date(assessment.assessedAt).toLocaleString()}
+                  {assessment.assessedAt && !isNaN(new Date(assessment.assessedAt).getTime()) ? new Date(assessment.assessedAt).toLocaleString() : "—"}
                 </span>
               </span>
               <Button
@@ -680,7 +680,7 @@ export default function ZeroTrustPage() {
                             return (
                               <TableRow key={a.id}>
                                 <TableCell className="text-xs">
-                                  {new Date(a.assessedAt).toLocaleString()}
+                                  {a.assessedAt && !isNaN(new Date(a.assessedAt).getTime()) ? new Date(a.assessedAt).toLocaleString() : "—"}
                                 </TableCell>
                                 <TableCell>
                                   <span

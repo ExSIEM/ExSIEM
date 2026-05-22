@@ -1061,7 +1061,8 @@ router.post("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Requ
         eq(alerts.category, validation.data.category),
         sql`${alerts.createdAt} >= ${oneHourAgo}`,
         sql`${alerts.status} NOT IN ('resolved', 'closed', 'false_positive')`
-      ));
+      ))
+      .limit(1);
     
     if (existingAlerts.length > 0) {
       // Increment duplicate count on existing alert

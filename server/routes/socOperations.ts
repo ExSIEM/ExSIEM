@@ -477,7 +477,8 @@ router.get("/iocs/export", isAuthenticated, enforceTenantIsolation, async (req: 
 
     const iocs = await db.select().from(iocEntries)
       .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.isActive, true)))
-      .orderBy(desc(iocEntries.createdAt));
+      .orderBy(desc(iocEntries.createdAt))
+      .limit(100_000);
 
     if (format === "csv") {
       const header = "type,value,threatLevel,source,description\n";
