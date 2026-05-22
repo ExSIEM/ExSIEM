@@ -1186,7 +1186,9 @@ function scheduleCollector(c: EdrCollector): void {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const msg = rawMsg.replace(/([Bb]earer|[Tt]oken|[Aa]uth(?:orization)?)\s+\S+/g, '$1 [REDACTED]')
         .replace(/([Aa]pi[_-]?[Kk]ey|[Ss]ecret|[Pp]assword|[Cc]lient[_-]?[Ss]ecret)\s*[:=]\s*\S+/g, '$1=[REDACTED]');
-      updateLastError(c.id, msg).catch(() => {});
+      updateLastError(c.id, msg).catch((dbErr: any) => {
+        log.warn(`[EDR] Failed to persist last_error for ${c.id}`, { error: dbErr?.message });
+      });
 
       // For rate-limit errors, use the API's Retry-After value; don't increment failure count
       let backoffMs: number;
@@ -1202,7 +1204,7 @@ function scheduleCollector(c: EdrCollector): void {
       unscheduleCollector(c.id);
       const retryTimer = setTimeout(() => {
         _timers.delete(c.id);
-        scheduleCollector(c); // Reconnect at normal interval after backoff
+        if (_running) scheduleCollector(c); // Only reconnect if service still running
       }, backoffMs);
       if (retryTimer.unref) retryTimer.unref();
       _timers.set(c.id, retryTimer as any);

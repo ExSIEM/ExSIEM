@@ -134,7 +134,7 @@ function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
   // allow loopback/private addresses for these types so local setups work.
   const isLocalModelType = modelType && LOCAL_AI_MODEL_TYPES.has(modelType);
   // Reject loopback / localhost (unless this is an explicitly local model type)
-  if (!isLocalModelType && (h === 'localhost' || h === '127.0.0.1' || h === '::1')) return false;
+  if (!isLocalModelType && (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '::ffff:127.0.0.1')) return false;
   // Reject private / link-local / metadata ranges
   const privatePatterns = [
     /^10\.\d+\.\d+\.\d+$/,
@@ -145,8 +145,8 @@ function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
     /^0\.0\.0\.0$/,
   ];
   if (privatePatterns.some(p => p.test(h))) return false;
-  // Reject numeric IPv6 private / loopback
-  if (h.startsWith('[') && (h.includes('::1') || h.startsWith('[fc') || h.startsWith('[fd'))) return false;
+  // Reject numeric IPv6 private / loopback (including IPv4-mapped loopback ::ffff:127.x.x.x)
+  if (h.startsWith('[') && (h.includes('::1') || h.startsWith('[fc') || h.startsWith('[fd') || h.includes('::ffff:127.') || h.includes('::ffff:7f'))) return false;
   return true;
 }
 

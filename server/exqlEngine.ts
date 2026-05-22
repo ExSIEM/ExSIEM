@@ -5484,12 +5484,14 @@ function buildAlertCondition(filter: Filter): any {
 // Build a raw SQL fragment for a field that may be a JSONB path (np.* / rp.*)
 function fieldSqlExpr(field: string): string {
   if (field.startsWith("np.")) {
-    const jsonPath = `{${field.slice(3).replace(/\./g, ",")}}`;
-    return `normalized_payload #>> '${jsonPath}'`;
+    const rawPath = field.slice(3).replace(/\./g, ",");
+    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return `"source"`;
+    return `normalized_payload #>> '{${rawPath}}'`;
   }
   if (field.startsWith("rp.")) {
-    const jsonPath = `{${field.slice(3).replace(/\./g, ",")}}`;
-    return `raw_payload #>> '${jsonPath}'`;
+    const rawPath = field.slice(3).replace(/\./g, ",");
+    if (!/^[a-zA-Z0-9_,]+$/.test(rawPath)) return `"source"`;
+    return `raw_payload #>> '{${rawPath}}'`;
   }
   return `"${dbColName(field)}"`;
 }

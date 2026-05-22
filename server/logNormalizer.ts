@@ -317,9 +317,13 @@ const LOGON_TYPE_NAMES: Record<number, string> = {
   11: "CachedInteractive",
 };
 
+const IOC_SCAN_MAX = 500;
+const IOC_TEXT_MAX = 65_536; // 64KB — cap JSON scan size to prevent memory exhaustion
+
 function scanIocs(raw: Record<string, unknown>): string[] {
   const collected = new Set<string>();
-  const text = JSON.stringify(raw);
+  const rawText = JSON.stringify(raw);
+  const text = rawText.length > IOC_TEXT_MAX ? rawText.slice(0, IOC_TEXT_MAX) : rawText;
 
   for (const m of text.matchAll(IPV4_RE)) collected.add(m[0]);
   for (const m of text.matchAll(SHA256_RE)) collected.add(m[0].toLowerCase());
@@ -339,8 +343,12 @@ function scanIocs(raw: Record<string, unknown>): string[] {
     }
     if (!skip) collected.add(candidate);
   }
-  for (const m of text.matchAll(URL_RE)) collected.add(m[0]);
+  for (const m of text.matchAll(URL_RE)) {
+    collected.add(m[0]);
+    if (collected.size >= IOC_SCAN_MAX) break;
+  }
   for (const m of text.matchAll(DOMAIN_RE)) {
+    if (collected.size >= IOC_SCAN_MAX) break;
     const d = m[0].toLowerCase();
     let dominated = false;
     for (const existing of collected) {
@@ -349,7 +357,7 @@ function scanIocs(raw: Record<string, unknown>): string[] {
     if (!dominated) collected.add(d);
   }
 
-  return [...collected];
+  return [...collected].slice(0, IOC_SCAN_MAX);
 }
 
 function clampThreatScore(v: unknown): number | undefined {
@@ -372,6 +380,7 @@ function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: 
 function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
   const original = str(pick(raw, ["url", "cs-uri-stem", "request_uri", "uri", "path", "http.request.referrer"]));
   if (!original) return undefined;
+  if (original.length > 8000) return { original: original.slice(0, 8000) };
   try {
     const base = original.startsWith("http") ? original : `http://placeholder${original}`;
     const parsed = new URL(base);
@@ -438,7 +447,10 @@ function inferFromEventId(eventId: number, channel?: string): EventInference {
 export function normalizeLog(raw: Record<string, unknown>): NormalizedLogResult {
   try {
     return doNormalize(raw);
-  } catch {
+  } catch (err: any) {
+    if (process.env.NODE_ENV !== 'test') {
+      console.warn('[logNormalizer] normalize error:', err?.message);
+    }
     return {
       rawPayload: raw,
       normalizedPayload: {},
