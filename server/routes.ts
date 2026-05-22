@@ -33,6 +33,8 @@ import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
+import { executeExQL } from './exqlEngine';
+import { clickhouse } from './clickhouseClient';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
 import integrationRoutes from './integrationRoutes';
@@ -478,7 +480,6 @@ async function performAiLogSearch(query: string, filters: {
   tenantId?: string | null;
 }) {
   const startTime = Date.now();
-  const { executeExQL } = await import("./exqlEngine");
   // null = superadmin (no tenant filter); empty string falls back to null too
   const tenantId = filters.tenantId || null;
 
@@ -1273,7 +1274,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // GET /api/clickhouse/status
   app.get("/api/clickhouse/status", apiLimiter, isAuthenticated, async (_req, res) => {
     try {
-      const { clickhouse } = await import("./clickhouseClient");
       if (!clickhouse.isEnabled) return res.json({ enabled: false, message: "CLICKHOUSE_URL not configured" });
       const alive = await clickhouse.ping();
       res.json({ enabled: true, connected: alive });

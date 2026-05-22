@@ -817,8 +817,10 @@ function enrichExQLQuery(query: string, timeRange?: string, limit?: number): str
 
 router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    // tenantId is null for superadmins (cross-tenant) and a string for regular users
+    const tenantId: string | null = (req as any).tenantId ?? null;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
     const { query, offset, timeRange, limit } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
     const enriched = enrichExQLQuery(query, timeRange, limit ? Number(limit) : undefined);
@@ -832,8 +834,9 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
 // /api/logs/exql — UI alias for /api/exql/execute
 router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const tenantId: string | null = (req as any).tenantId ?? null;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
     const { query, offset, timeRange, limit } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
     const enriched = enrichExQLQuery(query, timeRange, limit ? Number(limit) : undefined);
