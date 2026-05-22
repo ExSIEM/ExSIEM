@@ -216,6 +216,21 @@ export default function LogSources() {
     }
   });
 
+  const testMutation = useMutation({
+    mutationFn: async (id: string) =>
+      apiJson<{ success: boolean; accepted: number; message: string }>(`/api/siem/log-sources/${id}/test`, 'POST'),
+    onSuccess: (data) => {
+      toast({
+        title: data.success ? "Test event sent" : "Test event dropped",
+        description: data.message,
+        variant: data.success ? "default" : "destructive",
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "Test failed", description: err?.message || "Unknown error", variant: "destructive" });
+    },
+  });
+
   const bulkCreateMutation = useMutation({
     mutationFn: async (sources: any[]) => {
       const results = await Promise.allSettled(
@@ -551,6 +566,21 @@ export default function LogSources() {
                                 <Play className="h-4 w-4" />
                               </Button>
                             ) : null}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-cyan-600 hover:text-cyan-800 dark:text-cyan-400 dark:hover:text-cyan-200"
+                              title="Send test event to verify ingestion pipeline"
+                              onClick={() => testMutation.mutate(source.id)}
+                              disabled={testMutation.isPending}
+                              data-testid={`btn-test-${source.id}`}
+                            >
+                              {testMutation.isPending ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <CheckCircle className="h-4 w-4" />
+                              )}
+                            </Button>
                             <Button
                               size="sm"
                               variant="ghost"

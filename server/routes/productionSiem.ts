@@ -346,6 +346,46 @@ router.delete("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
+// POST /api/siem/log-sources/:id/test — send a synthetic test event (session auth)
+router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const sourceId = req.params.id;
+    const tenantId = (req as any).tenantId;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+
+    const whereClause = isSuperAdmin
+      ? eq(logIngestionSources.id, sourceId)
+      : and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, tenantId));
+
+    const [source] = await db.select().from(logIngestionSources).where(whereClause).limit(1);
+    if (!source) return res.status(404).json({ error: "Log source not found" });
+
+    const testEntry = {
+      tenantId: source.tenantId,
+      timestamp: new Date(),
+      level: "info" as const,
+      category: "Test",
+      source: source.name ?? "test_source",
+      message: `[TEST EVENT] Connection verified for source: ${source.name}`,
+      sourceIp: "127.0.0.1",
+      rawData: JSON.stringify({ event_type: "test", source_id: sourceId }),
+    };
+
+    const { accepted, dropped } = batchLogWriter.enqueueMany([testEntry]);
+    res.json({
+      success: accepted > 0,
+      accepted,
+      dropped,
+      message: accepted > 0
+        ? `Test event queued successfully for ${source.name}`
+        : `Test event dropped — writer queue full or source disabled`,
+    });
+  } catch (error: any) {
+    siemLog.error("Error testing log source:", { error: error?.message });
+    res.status(500).json({ error: "Test failed: " + (error?.message ?? "unknown error") });
+  }
+});
+
 // Secured webhook endpoint for receiving logs
 router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Response) => {
   try {
