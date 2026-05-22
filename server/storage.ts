@@ -219,8 +219,8 @@ export interface IStorage {
   createRole(role: InsertRole): Promise<Role>;
   getRoles(tenantId?: string): Promise<Role[]>;
   getRole(id: string): Promise<Role | undefined>;
-  updateRole(id: string, role: Partial<Role>): Promise<Role>;
-  deleteRole(id: string): Promise<void>;
+  updateRole(id: string, role: Partial<Role>, tenantId?: string): Promise<Role>;
+  deleteRole(id: string, tenantId?: string): Promise<void>;
 
   // Notification channel operations
   createNotificationChannel(channel: InsertNotificationChannel): Promise<NotificationChannel>;
@@ -1071,16 +1071,22 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async updateRole(id: string, role: Partial<Role>): Promise<Role> {
+  async updateRole(id: string, role: Partial<Role>, tenantId?: string): Promise<Role> {
+    const whereClause = tenantId
+      ? and(eq(roles.id, id), eq(roles.tenantId, tenantId))
+      : eq(roles.id, id);
     const [result] = await db.update(roles)
       .set({ ...role, updatedAt: new Date() })
-      .where(eq(roles.id, id))
+      .where(whereClause)
       .returning();
     return result;
   }
 
-  async deleteRole(id: string): Promise<void> {
-    await db.delete(roles).where(eq(roles.id, id));
+  async deleteRole(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(roles.id, id), eq(roles.tenantId, tenantId))
+      : eq(roles.id, id);
+    await db.delete(roles).where(whereClause);
   }
 
   async registerMobileDevice(device: InsertMobileDevice): Promise<MobileDevice> {

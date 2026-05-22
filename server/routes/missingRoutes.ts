@@ -116,7 +116,7 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
     if (!parsed.success) {
       return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
     }
-    const role = await storage.updateRole(req.params.id, parsed.data);
+    const role = await storage.updateRole(req.params.id, parsed.data, tenantId);
     res.json(role);
   } catch (error: any) {
     missingLog.error("Route error", { error: error?.message });
@@ -134,7 +134,7 @@ router.delete("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolatio
     if (existing.isSystemRole) {
       return res.status(403).json({ message: "System roles cannot be deleted" });
     }
-    await storage.deleteRole(req.params.id);
+    await storage.deleteRole(req.params.id, tenantId);
     res.json({ message: "Role deleted" });
   } catch (error: any) {
     missingLog.error("Route error", { error: error?.message });
