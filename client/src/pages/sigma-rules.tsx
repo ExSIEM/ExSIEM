@@ -271,30 +271,16 @@ export default function SigmaRulesPage() {
                     Import
                   </Button>
                 </RoleGuard>
-                {yamlInput && (
-                  <Button
-                    variant="ghost"
-                    className="text-gray-400 hover:text-white"
-                    onClick={() => {
-                      setYamlInput(EXAMPLE_SIGMA);
-                      setPreviewRules(null);
-                    }}
-                  >
-                    Load Example
-                  </Button>
-                )}
-                {!yamlInput && (
-                  <Button
-                    variant="ghost"
-                    className="text-gray-400 hover:text-white"
-                    onClick={() => {
-                      setYamlInput(EXAMPLE_SIGMA);
-                      setPreviewRules(null);
-                    }}
-                  >
-                    Load Example
-                  </Button>
-                )}
+                <Button
+                  variant="ghost"
+                  className="text-gray-400 hover:text-white"
+                  onClick={() => {
+                    setYamlInput(EXAMPLE_SIGMA);
+                    setPreviewRules(null);
+                  }}
+                >
+                  Load Example
+                </Button>
               </div>
             </CardContent>
           </Card>

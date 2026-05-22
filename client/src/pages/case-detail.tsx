@@ -1,10 +1,3 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx imports:
-// import Cases from "@/pages/cases";
-// import CaseDetail from "@/pages/case-detail";
-// Add routes:
-// <Route path="/cases" component={Cases} />
-// <Route path="/cases/:id" component={CaseDetail} />
-
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, useLocation } from "wouter";

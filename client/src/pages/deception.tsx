@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx:
-// import Deception from "@/pages/deception";
-// <Route path="/deception" component={Deception} />
-
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

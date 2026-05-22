@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx:
-// import CommunityIntel from "@/pages/community-intel";
-// <Route path="/community-intel" component={CommunityIntel} />
-
 import { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";

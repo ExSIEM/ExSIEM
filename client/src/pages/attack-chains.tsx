@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx:
-// import AttackChains from "@/pages/attack-chains";
-// <Route path="/attack-chains" component={AttackChains} />
-
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

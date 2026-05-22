@@ -114,6 +114,80 @@ function parseExQL(rawQuery: string): ParsedQuery {
     const m = baseSegment.match(/mitre:(T\d{4}(?:\.\d{3})?)/i)!;
     filters.push({ field: "mitreTechnique", operator: "contains", value: m[1] });
   }
+  // Virtual source mappings (mirrors server/exqlEngine.ts)
+  else if (/^(?:auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing|waf|dlp)\b/i.test(baseSegment)) {
+    source = "logs"; /* virtual source filter added separately */
+  }
+  else if (/^(?:aws|cloudtrail|azure|azuread|entra|gcp|googlecloud|o365|office365)\b/i.test(baseSegment)) {
+    source = "logs";
+  }
+  // Vendor-specific aliases
+  else if (/^(?:crowdstrike|falcon_edr|cs_falcon|falcon)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" });
+  }
+  else if (/^(?:sentinelone|sentinel_one|s1_edr)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" });
+  }
+  else if (/^(?:carbonblack|carbon_black|cbr)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" });
+  }
+  else if (/^(?:defender_atp|mde|ms_defender|microsoft_defender)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" });
+  }
+  else if (/^(?:okta)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" });
+  }
+  else if (/^(?:duo|duo_security|duosec)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_auth", operator: "=", value: "auth" });
+  }
+  else if (/^(?:cyberark|cyberark_pam|beyondtrust)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_privileged", operator: "=", value: "privileged" });
+  }
+  else if (/^(?:proofpoint|mimecast)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" });
+  }
+  else if (/^(?:palo_alto|paloalto|panos|panorama)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" });
+  }
+  else if (/^(?:fortinet|fortigate|fortios)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" });
+  }
+  else if (/^(?:cisco_asa|cisco_fw|asa|firepower|ftd)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" });
+  }
+  else if (/^(?:checkpoint|cp_fw|check_point)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" });
+  }
+  else if (/^(?:snort|suricata|zeek|bro)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" });
+  }
+  else if (/^(?:darktrace|vectra|extrahop)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" });
+  }
+  else if (/^(?:zscaler|zpa|zia)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" });
+  }
+  else if (/^(?:cloudflare|cf_logs)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_cdn", operator: "=", value: "cdn" });
+  }
+  else if (/^(?:tenable|nessus|qualys|rapid7|nexpose)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_vuln", operator: "=", value: "vuln" });
+  }
+  else if (/^(?:eks|gke|aks|openshift)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_container", operator: "=", value: "container" });
+  }
+  else if (/^(?:istio|envoy|linkerd|cilium)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_container", operator: "=", value: "container" });
+  }
+  else if (/^(?:datadog|new_relic|dynatrace)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_application", operator: "=", value: "application" });
+  }
+  else if (/^(?:misp|opencti|threatconnect|anomali)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" });
+  }
+  else if (/^(?:recorded_future|virustotal|vt|shodan|greynoise)\b/i.test(baseSegment)) {
+    source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" });
+  }
 
   const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d+)?)/);
   if (ipShortcut) {
@@ -1375,6 +1449,186 @@ test("Op-20: alerts source with status filter", () => {
   const h = q.pipes.find(p => p.type === "head");
   assert(h !== undefined, "head pipe");
   assert(h!.args.n === 50, "head n = 50");
+});
+
+// ── Vendor Alias Tests ───────────────────────────────────────────────────────
+
+console.log("\n── Vendor Alias Source Routing ─────────────────────────────────────────");
+
+test("Vend-1: crowdstrike → endpoint virtual filter", () => {
+  const q = parseExQL("crowdstrike last 1h | head 50");
+  assert(q.source === "logs", `source should be logs, got: ${q.source}`);
+  const f = q.filters.find(f => f.field === "_virtual_endpoint");
+  assert(f !== undefined, "should have _virtual_endpoint filter");
+  assertEquals(f!.value, "endpoint");
+});
+
+test("Vend-2: sentinelone → endpoint virtual filter", () => {
+  const q = parseExQL("sentinelone level=critical last 24h");
+  assert(q.source === "logs", `source should be logs, got: ${q.source}`);
+  const f = q.filters.find(f => f.field === "_virtual_endpoint");
+  assert(f !== undefined, "should have _virtual_endpoint filter");
+});
+
+test("Vend-3: falcon_edr shorthand", () => {
+  const q = parseExQL("falcon_edr | head 100");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_endpoint");
+  assert(f !== undefined, "should have _virtual_endpoint filter");
+});
+
+test("Vend-4: okta → IAM virtual filter", () => {
+  const q = parseExQL("okta last 7d | count by user");
+  assert(q.source === "logs", `source should be logs, got: ${q.source}`);
+  const f = q.filters.find(f => f.field === "_virtual_iam");
+  assert(f !== undefined, "should have _virtual_iam filter");
+});
+
+test("Vend-5: duo → auth virtual filter", () => {
+  const q = parseExQL("duo last 4h");
+  assert(q.source === "logs", `source should be logs, got: ${q.source}`);
+  const f = q.filters.find(f => f.field === "_virtual_auth");
+  assert(f !== undefined, "should have _virtual_auth filter");
+});
+
+test("Vend-6: cyberark → privileged virtual filter", () => {
+  const q = parseExQL("cyberark last 24h | sort timestamp desc");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_privileged");
+  assert(f !== undefined, "should have _virtual_privileged filter");
+});
+
+test("Vend-7: proofpoint → email virtual filter", () => {
+  const q = parseExQL("proofpoint last 12h | head 200");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_email");
+  assert(f !== undefined, "should have _virtual_email filter");
+});
+
+test("Vend-8: mimecast → email virtual filter", () => {
+  const q = parseExQL("mimecast category=phishing last 3h");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_email");
+  assert(f !== undefined, "should have _virtual_email filter");
+});
+
+test("Vend-9: palo_alto → firewall virtual filter", () => {
+  const q = parseExQL("palo_alto action=deny last 1h");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "should have _virtual_firewall filter");
+});
+
+test("Vend-10: panos shorthand → firewall", () => {
+  const q = parseExQL("panos last 2h | top 10 sourceIp");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "should have _virtual_firewall filter");
+});
+
+test("Vend-11: fortigate → firewall virtual filter", () => {
+  const q = parseExQL("fortigate last 6h | count by action");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "should have _virtual_firewall filter");
+});
+
+test("Vend-12: cisco_asa → firewall virtual filter", () => {
+  const q = parseExQL("cisco_asa last 1h | sort timestamp desc");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "should have _virtual_firewall filter");
+});
+
+test("Vend-13: checkpoint → firewall virtual filter", () => {
+  const q = parseExQL("checkpoint action=drop last 30m");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_firewall");
+  assert(f !== undefined, "should have _virtual_firewall filter");
+});
+
+test("Vend-14: snort → intrusion virtual filter", () => {
+  const q = parseExQL("snort last 2h | head 100");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_intrusion");
+  assert(f !== undefined, "should have _virtual_intrusion filter");
+});
+
+test("Vend-15: suricata → intrusion virtual filter", () => {
+  const q = parseExQL("suricata level=critical last 4h");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_intrusion");
+  assert(f !== undefined, "should have _virtual_intrusion filter");
+});
+
+test("Vend-16: zeek → intrusion virtual filter", () => {
+  const q = parseExQL("zeek last 1h | top 20 sourceIp");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_intrusion");
+  assert(f !== undefined, "should have _virtual_intrusion filter");
+});
+
+test("Vend-17: darktrace → intrusion virtual filter", () => {
+  const q = parseExQL("darktrace last 24h | count by sourceIp");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_intrusion");
+  assert(f !== undefined, "should have _virtual_intrusion filter");
+});
+
+test("Vend-18: zscaler → web proxy virtual filter", () => {
+  const q = parseExQL("zscaler last 6h | head 500");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_web");
+  assert(f !== undefined, "should have _virtual_web filter");
+});
+
+test("Vend-19: cloudflare → cdn virtual filter", () => {
+  const q = parseExQL("cloudflare last 1h | top 10 destinationIp");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_cdn");
+  assert(f !== undefined, "should have _virtual_cdn filter");
+});
+
+test("Vend-20: tenable → vuln virtual filter", () => {
+  const q = parseExQL("tenable last 7d | count by severity");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_vuln");
+  assert(f !== undefined, "should have _virtual_vuln filter");
+});
+
+test("Vend-21: qualys → vuln virtual filter", () => {
+  const q = parseExQL("qualys level=critical last 30d");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_vuln");
+  assert(f !== undefined, "should have _virtual_vuln filter");
+});
+
+test("Vend-22: eks → container virtual filter", () => {
+  const q = parseExQL("eks last 2h | sort timestamp desc");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_container");
+  assert(f !== undefined, "should have _virtual_container filter");
+});
+
+test("Vend-23: datadog → application virtual filter", () => {
+  const q = parseExQL("datadog last 4h | head 100");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_application");
+  assert(f !== undefined, "should have _virtual_application filter");
+});
+
+test("Vend-24: misp → threats virtual filter", () => {
+  const q = parseExQL("misp last 7d | count by category");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_threats");
+  assert(f !== undefined, "should have _virtual_threats filter");
+});
+
+test("Vend-25: carbonblack → endpoint virtual filter", () => {
+  const q = parseExQL("carbonblack last 1h | head 50");
+  assert(q.source === "logs", `source should be logs`);
+  const f = q.filters.find(f => f.field === "_virtual_endpoint");
+  assert(f !== undefined, "should have _virtual_endpoint filter");
 });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

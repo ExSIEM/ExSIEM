@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx:
-// import NetworkFlow from "@/pages/network-flow";
-// <Route path="/network-flow" component={NetworkFlow} />
-
 import { useState, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

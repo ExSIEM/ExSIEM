@@ -50,6 +50,7 @@ export function registerAttackChainRoutes(
       const chains = await getActiveChains((req as any).tenantId);
       res.json({ chains, total: chains.length });
     } catch (err: any) {
+      log.error("GET /api/attack-chains/active failed", { error: err?.message });
       res.status(500).json({ error: "Failed to retrieve active attack chains" });
     }
   });
@@ -62,6 +63,7 @@ export function registerAttackChainRoutes(
       const predictions = predictNextMoves(chain);
       res.json({ chain, predictions });
     } catch (err: any) {
+      log.error("GET /api/attack-chains/:id failed", { error: err?.message });
       res.status(500).json({ error: "Failed to retrieve attack chain" });
     }
   });
@@ -95,6 +97,7 @@ export function registerAttackChainRoutes(
       if (!updated) return res.status(404).json({ error: "Chain not found" });
       res.json(updated);
     } catch (err: any) {
+      log.error("PATCH /api/attack-chains/:id/status failed", { error: err?.message });
       res.status(500).json({ error: "Failed to update chain status" });
     }
   });

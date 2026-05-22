@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx:
-// import ThreatHunting from "@/pages/threat-hunting";
-// <Route path="/threat-hunting" component={ThreatHunting} />
-
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

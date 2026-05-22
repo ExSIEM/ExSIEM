@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx:
-// import FleetDashboard from "@/pages/fleet-dashboard";
-// <Route path="/fleet-dashboard" component={FleetDashboard} />
-
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {

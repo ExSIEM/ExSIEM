@@ -457,6 +457,51 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   else if (/^(?:git|github|gitlab|bitbucket|cicd|jenkins|devops)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devops", operator: "=", value: "devops" }); }
   else if (/^(?:chat|slack|teams|discord|collab)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_chat", operator: "=", value: "chat" }); }
   else if (/^(?:backup|restore|snapshot|dr)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_backup", operator: "=", value: "backup" }); }
+  // Vendor-specific aliases — EDR/endpoint products
+  else if (/^(?:crowdstrike|falcon_edr|cs_falcon|falcon)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  else if (/^(?:sentinelone|sentinel_one|s1_edr)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  else if (/^(?:carbonblack|carbon_black|cb_defense|cbr)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  else if (/^(?:cylance|cybereason|harfanglab|trellix|edr)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  else if (/^(?:defender_atp|mde|ms_defender|microsoft_defender)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  // Vendor-specific aliases — IAM/auth products
+  else if (/^(?:okta)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  else if (/^(?:duo|duo_security|duosec)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_auth", operator: "=", value: "auth" }); }
+  else if (/^(?:cyberark|cyberark_pam|beyondtrust|privilegedaccess)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_privileged", operator: "=", value: "privileged" }); }
+  else if (/^(?:sailpoint|saviynt|oneidentity|idm)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_iam", operator: "=", value: "iam" }); }
+  // Vendor-specific aliases — email security products
+  else if (/^(?:proofpoint|pps|tapproofpoint)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" }); }
+  else if (/^(?:mimecast|abnormal|defender_email|mdo)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" }); }
+  else if (/^(?:barracuda_email|ironport|symantec_email|mes)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" }); }
+  // Vendor-specific aliases — network/firewall products
+  else if (/^(?:palo_alto|paloalto|panos|panorama|ngfw)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" }); }
+  else if (/^(?:fortinet|fortigate|fortios|fortianalyzer)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" }); }
+  else if (/^(?:cisco_asa|cisco_fw|asa|firepower|ftd|ciscofw)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" }); }
+  else if (/^(?:checkpoint|cp_fw|harmony|check_point)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" }); }
+  else if (/^(?:juniper|junos|srx|mx_series)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" }); }
+  else if (/^(?:sophos_fw|sophos_xg|utm|xg_firewall)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_firewall", operator: "=", value: "firewall" }); }
+  // Vendor-specific aliases — IDS/IPS products
+  else if (/^(?:snort|suricata|zeek|bro)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" }); }
+  else if (/^(?:cisco_ids|sourcefire|stealthwatch|securex)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" }); }
+  else if (/^(?:darktrace|vectra|extrahop|corelight)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" }); }
+  // Vendor-specific aliases — web/proxy/cdn products
+  else if (/^(?:zscaler|zpa|zia|zscaler_proxy)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  else if (/^(?:bluecoat|symantec_proxy|broadcom_proxy|sg_proxy)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_web", operator: "=", value: "web" }); }
+  else if (/^(?:cloudflare|cf_logs|cf_waf)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cdn", operator: "=", value: "cdn" }); }
+  else if (/^(?:akamai|fastly|cloudfront)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_cdn", operator: "=", value: "cdn" }); }
+  // Vendor-specific aliases — vulnerability management
+  else if (/^(?:tenable|nessus|tenableio)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_vuln", operator: "=", value: "vuln" }); }
+  else if (/^(?:qualys|rapid7|nexpose|insightvm)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_vuln", operator: "=", value: "vuln" }); }
+  else if (/^(?:openvas|nmap_vuln|nikto|nuclei)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_vuln", operator: "=", value: "vuln" }); }
+  // Vendor-specific aliases — SIEM/aggregator products (fall through to general logs)
+  else if (/^(?:splunk|qradar|ibm_qradar|arcsight|exabeam|logrhythm)\b/i.test(baseSegment)) { source = "logs"; /* forwarded SIEM logs stay in general pool */ }
+  else if (/^(?:elastic_siem|elastic|elasticsearch|opensearch|sumo_logic)\b/i.test(baseSegment)) { source = "logs"; }
+  // Vendor-specific aliases — container/cloud-native platforms
+  else if (/^(?:eks|gke|aks|openshift|rancher)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_container", operator: "=", value: "container" }); }
+  else if (/^(?:istio|envoy|linkerd|cilium)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_container", operator: "=", value: "container" }); }
+  else if (/^(?:datadog|new_relic|dynatrace|appdynamics)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_application", operator: "=", value: "application" }); }
+  // Vendor-specific aliases — threat intelligence platforms
+  else if (/^(?:misp|opencti|taxii|stix|threatconnect|anomali)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" }); }
+  else if (/^(?:recorded_future|virustotal|vt|shodan|greynoise)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" }); }
 
   // ── Shortcuts ──
 
@@ -2217,6 +2262,10 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%edr%"), ilike(securityLogs.source, "%crowdstrike%"),
                 ilike(securityLogs.source, "%defender%"), ilike(securityLogs.source, "%carbon%"),
                 ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.category, "%host%"),
+                ilike(securityLogs.source, "%sentinelone%"), ilike(securityLogs.source, "%sentinel_one%"),
+                ilike(securityLogs.source, "%s1_edr%"), ilike(securityLogs.source, "%falcon%"),
+                ilike(securityLogs.source, "%cylance%"), ilike(securityLogs.source, "%cybereason%"),
+                ilike(securityLogs.source, "%trellix%"), ilike(securityLogs.source, "%cbr%"),
               )); break;
             case "_virtual_cloud":
               conditions.push(or(
@@ -2231,6 +2280,9 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%smtp%"), ilike(securityLogs.source, "%exchange%"),
                 ilike(securityLogs.source, "%postfix%"), ilike(securityLogs.source, "%sendmail%"),
                 ilike(securityLogs.category, "%mail%"), ilike(securityLogs.protocol, "smtp"),
+                ilike(securityLogs.source, "%proofpoint%"), ilike(securityLogs.source, "%mimecast%"),
+                ilike(securityLogs.source, "%abnormal%"), ilike(securityLogs.source, "%barracuda%"),
+                ilike(securityLogs.source, "%ironport%"), ilike(securityLogs.source, "%mdo%"),
               )); break;
             case "_virtual_vpn":
               conditions.push(or(
@@ -2258,6 +2310,9 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.category, "%intrusion%"), ilike(securityLogs.source, "%snort%"),
                 ilike(securityLogs.source, "%suricata%"), ilike(securityLogs.source, "%zeek%"),
                 ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.category, "%attack%"),
+                ilike(securityLogs.source, "%darktrace%"), ilike(securityLogs.source, "%vectra%"),
+                ilike(securityLogs.source, "%extrahop%"), ilike(securityLogs.source, "%corelight%"),
+                ilike(securityLogs.source, "%sourcefire%"), ilike(securityLogs.source, "%stealthwatch%"),
               )); break;
             case "_virtual_phishing":
               conditions.push(or(
@@ -2291,6 +2346,10 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%k8s%"), ilike(securityLogs.source, "%container%"),
                 ilike(securityLogs.category, "%container%"), ilike(securityLogs.source, "%kubelet%"),
                 ilike(securityLogs.source, "%podman%"), ilike(securityLogs.source, "%containerd%"),
+                ilike(securityLogs.source, "%eks%"), ilike(securityLogs.source, "%gke%"),
+                ilike(securityLogs.source, "%aks%"), ilike(securityLogs.source, "%openshift%"),
+                ilike(securityLogs.source, "%rancher%"), ilike(securityLogs.source, "%istio%"),
+                ilike(securityLogs.source, "%envoy%"), ilike(securityLogs.source, "%cilium%"),
               )); break;
             case "_virtual_winlog":
               conditions.push(or(
@@ -2496,6 +2555,10 @@ export async function executeExQL(query: string, tenantId: string | null, offset
               conditions.push(or(
                 ilike(securityLogs.category, "%threat%"), ilike(securityLogs.level, "critical"),
                 ilike(securityLogs.level, "high"),
+                ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
+                ilike(securityLogs.source, "%threatconnect%"), ilike(securityLogs.source, "%anomali%"),
+                ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%virustotal%"),
+                ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%shodan%"),
               )); break;
             case "_virtual_anomalies":
               conditions.push(or(
@@ -2520,6 +2583,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.message, "%sudo%"), ilike(securityLogs.message, "%privilege%"),
                 ilike(securityLogs.message, "%elevated%"), ilike(securityLogs.message, "%runas%"),
                 ilike(securityLogs.category, "%privilege%"), ilike(securityLogs.message, "%UAC%"),
+                ilike(securityLogs.source, "%cyberark%"), ilike(securityLogs.source, "%beyondtrust%"),
+                ilike(securityLogs.source, "%privileged%"), ilike(securityLogs.source, "%pam%"),
               )); break;
             case "_virtual_admin":
               conditions.push(or(
