@@ -160,7 +160,7 @@ export default function RetentionSettings() {
   const [editingPolicy, setEditingPolicy] = useState<RetentionPolicy | null>(null);
   const [formData, setFormData] = useState<PolicyFormData>(defaultPolicyForm);
 
-  const { data: policies = [], isLoading } = useQuery<RetentionPolicy[]>({
+  const { data: policies = [], isLoading, isError: policiesError } = useQuery<RetentionPolicy[]>({
     queryKey: ['/api/retention-policies'],
   });
 
@@ -362,6 +362,10 @@ export default function RetentionSettings() {
             {isLoading ? (
               <div className="flex items-center justify-center py-8">
                 <Clock className="h-6 w-6 text-gray-500 dark:text-gray-400 animate-spin" />
+              </div>
+            ) : policiesError ? (
+              <div className="text-center py-8 text-red-500">
+                <p>Failed to load retention policies. Please refresh the page.</p>
               </div>
             ) : policies.length === 0 ? (
               <div className="text-center py-8">

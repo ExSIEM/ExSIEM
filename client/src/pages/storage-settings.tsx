@@ -211,7 +211,7 @@ export default function StorageSettingsPage() {
     maxFileSize: 134217728,
   });
 
-  const { data: config, isLoading: configLoading } = useQuery<LogStorageConfig>({
+  const { data: config, isLoading: configLoading, isError: configError } = useQuery<LogStorageConfig>({
     queryKey: ["/api/storage/config"],
   });
 
@@ -410,6 +410,14 @@ export default function StorageSettingsPage() {
   };
 
   const isLoading = configLoading || bucketsLoading;
+
+  if (configError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
+        <p className="text-red-500 text-lg">Failed to load storage settings. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
