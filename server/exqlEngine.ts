@@ -968,12 +968,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     }
   }
 
-  // src:IP / src_ip:IP / srcip:IP — source IP (alias for ip:)
-  const srcShortcut = baseSegment.match(/\b(?:src|src_ip|srcip):([\d.\/]+)/);
+  // src:IP / src_ip:IP / srcip:IP / sourceIp:IP / source_ip:IP — source IP (alias for ip:)
+  const srcShortcut = baseSegment.match(/\b(?:src|src_ip|srcip|sourceIp|source_ip):([\d.\/]+)/i);
   if (srcShortcut) filters.push({ field: "sourceIp", operator: "=", value: srcShortcut[1] });
 
-  // dst:IP / dest:IP / dst_ip:IP — destination IP filter
-  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):([\d.\/]+)/);
+  // dst:IP / dest:IP / dst_ip:IP / destIp:IP / destinationIp:IP — destination IP filter
+  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?|dst_ip|dstip|destIp|destinationIp|destination_ip):([\d.\/]+)/i);
   if (dstShortcut) filters.push({ field: "destinationIp", operator: "=", value: dstShortcut[1] });
 
   // file:name.exe — filename in message
@@ -1238,8 +1238,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\b(?:net|cidr):\S+/g, "")
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
-    .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
-    .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):\S+/gi, "")
+    .replace(/\b(?:src|src_ip|srcip|sourceIp|source_ip|sourceip):\S+/gi, "")
+    .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip|destIp|destinationIp|destination_ip|destip):\S+/gi, "")
     .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\b(?:message|msg|log(?:text)?):(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
@@ -1333,7 +1333,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\buser:\S+/g, "")
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
-    .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
+    .replace(/\b(?:src|src_ip|srcip|sourceIp|source_ip|sourceip):\S+/gi, "")
+    .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip|destIp|destinationIp|destination_ip|destip):\S+/gi, "")
     .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\b(?:message|msg|log(?:text)?):(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
