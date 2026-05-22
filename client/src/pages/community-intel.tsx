@@ -384,7 +384,7 @@ export default function CommunityIntel() {
     refetchInterval: 60_000,
   });
 
-  const { data: feedData, isLoading: feedLoading } = useQuery<FeedResponse>({
+  const { data: feedData, isLoading: feedLoading, isError: feedError } = useQuery<FeedResponse>({
     queryKey: ["/api/community/feed", feedPage, feedTypeFilter, feedLevelFilter, debouncedFeedSearch],
     queryFn: () => {
       const params = new URLSearchParams({
@@ -619,7 +619,11 @@ export default function CommunityIntel() {
                 </div>
               </CardHeader>
               <CardContent className="p-0">
-                {feedLoading ? (
+                {feedError ? (
+                  <div className="text-center py-8 text-red-500">
+                    <p>Failed to load community data. Please refresh the page.</p>
+                  </div>
+                ) : feedLoading ? (
                   <div className="flex items-center justify-center py-16">
                     <RefreshCw className="h-6 w-6 animate-spin text-muted-foreground" />
                   </div>

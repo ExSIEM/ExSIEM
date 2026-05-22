@@ -51,7 +51,7 @@ export default function SocDashboard() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   // Fetch real data from APIs - use consistent query keys for cache sharing
-  const { data: logSources = [], isLoading: sourcesLoading, refetch: refetchSources } = useQuery({
+  const { data: logSources = [], isLoading: sourcesLoading, isError: dashboardError, refetch: refetchSources } = useQuery({
     queryKey: ['/api/siem/log-sources'],
   });
 
@@ -155,6 +155,14 @@ export default function SocDashboard() {
       default: return <Server className="h-4 w-4" />;
     }
   };
+
+  if (dashboardError) {
+    return (
+      <div className="text-center py-8 text-red-500">
+        <p>Failed to load dashboard data. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

@@ -438,7 +438,7 @@ export default function Cases() {
   if (search.trim()) params.set("search", search.trim());
   const queryStr = params.toString();
 
-  const { data: casesData = [] as Case[], isLoading } = useQuery<Case[]>({
+  const { data: casesData = [] as Case[], isLoading, isError: casesError } = useQuery<Case[]>({
     queryKey: ["/api/cases", queryStr],
     queryFn: () => apiJson<Case[]>(`/api/cases${queryStr ? `?${queryStr}` : ""}`),
     refetchInterval: 30000,
@@ -602,7 +602,11 @@ export default function Cases() {
           </CardHeader>
 
           <CardContent className="p-0">
-            {isLoading ? (
+            {casesError ? (
+              <div className="text-center py-8 text-red-500">
+                <p>Failed to load cases. Please refresh the page.</p>
+              </div>
+            ) : isLoading ? (
               <div className="flex justify-center py-12">
                 <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
               </div>

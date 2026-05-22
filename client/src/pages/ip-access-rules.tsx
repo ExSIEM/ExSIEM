@@ -44,7 +44,7 @@ export default function IpAccessRules() {
     }
   }, [user]);
 
-  const { data: rules, isLoading } = useQuery<IpAccessRule[]>({
+  const { data: rules, isLoading, isError: rulesError } = useQuery<IpAccessRule[]>({
     queryKey: ["/api/ip-access-rules"],
   });
 
@@ -277,7 +277,11 @@ export default function IpAccessRules() {
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            {isLoading ? (
+            {rulesError ? (
+              <div className="text-center py-8 text-red-500">
+                <p>Failed to load IP rules. Please refresh the page.</p>
+              </div>
+            ) : isLoading ? (
               <div className="flex items-center justify-center py-12">
                 <RefreshCw className="h-6 w-6 animate-spin text-cyan-500" />
               </div>

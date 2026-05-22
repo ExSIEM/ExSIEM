@@ -115,7 +115,7 @@ export default function AiModelsPage() {
   const currentProvider = AI_PROVIDERS.find(p => p.id === selectedProvider);
   const editCurrentProvider = AI_PROVIDERS.find(p => p.id === editProvider);
 
-  const { data: models, isLoading } = useQuery<AiModel[]>({
+  const { data: models, isLoading, isError: modelsError } = useQuery<AiModel[]>({
     queryKey: ["/api/ai-models"],
   });
 
@@ -391,6 +391,14 @@ export default function AiModelsPage() {
     setTestingModel(modelId);
     testModelMutation.mutate(modelId);
   };
+
+  if (modelsError) {
+    return (
+      <div className="text-center py-8 text-red-500">
+        <p>Failed to load AI models. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return <div className="flex items-center justify-center h-screen">Loading...</div>;

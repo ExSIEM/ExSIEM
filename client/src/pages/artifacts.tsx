@@ -98,7 +98,7 @@ export default function ArtifactsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: artifacts = [], isLoading } = useQuery<OffenseArtifact[]>({
+  const { data: artifacts = [], isLoading, isError: artifactsError } = useQuery<OffenseArtifact[]>({
     queryKey: ["/api/offense-artifacts"],
   });
 
@@ -248,6 +248,14 @@ export default function ArtifactsPage() {
     const days = Math.ceil((expires.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
     return days;
   };
+
+  if (artifactsError) {
+    return (
+      <div className="text-center py-8 text-red-500">
+        <p>Failed to load artifacts. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

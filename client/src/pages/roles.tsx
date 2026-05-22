@@ -109,7 +109,7 @@ export default function RolesPage() {
   };
 
   // Roles data
-  const { data: roles = [], isLoading: rolesLoading } = useQuery<Role[]>({
+  const { data: roles = [], isLoading: rolesLoading, isError: rolesError } = useQuery<Role[]>({
     queryKey: ["/api/roles"],
   });
 
@@ -475,7 +475,11 @@ export default function RolesPage() {
               </Dialog>
             </div>
 
-            {rolesLoading ? (
+            {rolesError ? (
+              <div className="text-center py-8 text-red-500">
+                <p>Failed to load roles. Please refresh the page.</p>
+              </div>
+            ) : rolesLoading ? (
               <div className="grid gap-4">
                 {[...Array(3)].map((_, i) => (
                   <Card key={i} className="animate-pulse">

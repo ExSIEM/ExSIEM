@@ -103,7 +103,7 @@ export default function SigmaRulesPage() {
 
   // ── Queries ──────────────────────────────────────────────────────────────────
 
-  const { data: sigmaRulesData, isLoading: isLoadingRules, refetch: refetchRules } = useQuery<{ rules: CorrelationRule[] }>({
+  const { data: sigmaRulesData, isLoading: isLoadingRules, isError: sigmaRulesError, refetch: refetchRules } = useQuery<{ rules: CorrelationRule[] }>({
     queryKey: ["/api/siem/sigma/rules"],
     queryFn: () => apiJson("/api/siem/sigma/rules"),
   });
@@ -403,7 +403,11 @@ export default function SigmaRulesPage() {
               </div>
             </CardHeader>
             <CardContent>
-              {isLoadingRules ? (
+              {sigmaRulesError ? (
+                <div className="text-center py-8 text-red-500">
+                  <p>Failed to load sigma rules. Please refresh the page.</p>
+                </div>
+              ) : isLoadingRules ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
                 </div>

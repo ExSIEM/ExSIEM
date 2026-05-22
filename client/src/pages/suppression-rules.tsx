@@ -67,7 +67,7 @@ export default function SuppressionRules() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data, isLoading } = useQuery<{ rules: SuppressionRule[] }>({
+  const { data, isLoading, isError: suppressionError } = useQuery<{ rules: SuppressionRule[] }>({
     queryKey: ["/api/siem/suppression-rules"],
   });
 
@@ -232,7 +232,11 @@ export default function SuppressionRules() {
               <CardTitle>Rules ({rules.length})</CardTitle>
             </CardHeader>
             <CardContent>
-              {isLoading ? (
+              {suppressionError ? (
+                <div className="text-center py-8 text-red-500">
+                  <p>Failed to load suppression rules. Please refresh the page.</p>
+                </div>
+              ) : isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
                 </div>

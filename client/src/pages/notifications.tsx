@@ -66,7 +66,7 @@ export default function Notifications() {
     }
   }, [user]);
 
-  const { data: channels = [] as NotificationChannel[], isLoading } = useQuery<NotificationChannel[]>({
+  const { data: channels = [] as NotificationChannel[], isLoading, isError: channelsError } = useQuery<NotificationChannel[]>({
     queryKey: ["/api/notification-channels"],
     retry: false,
   });
@@ -209,6 +209,14 @@ export default function Notifications() {
       default: return type;
     }
   };
+
+  if (channelsError) {
+    return (
+      <div className="text-center py-8 text-red-500">
+        <p>Failed to load notifications. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

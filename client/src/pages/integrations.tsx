@@ -100,7 +100,7 @@ export default function Integrations() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: integrations = [], isLoading } = useQuery<Integration[]>({
+  const { data: integrations = [], isLoading, isError: integrationsError } = useQuery<Integration[]>({
     queryKey: ['/api/siem/integrations'],
   });
 
@@ -300,7 +300,11 @@ export default function Integrations() {
               <CardDescription>External services connected to your SIEM</CardDescription>
             </CardHeader>
             <CardContent>
-              {isLoading ? (
+              {integrationsError ? (
+                <div className="text-center py-8 text-red-500">
+                  <p>Failed to load integrations. Please refresh the page.</p>
+                </div>
+              ) : isLoading ? (
                 <div className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
                 </div>

@@ -24,7 +24,7 @@ export default function AgentsPage() {
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
   const [showApiKey, setShowApiKey] = useState<string | null>(null);
 
-  const { data: agents = [] as Agent[], isLoading } = useQuery<Agent[]>({
+  const { data: agents = [] as Agent[], isLoading, isError: agentsError } = useQuery<Agent[]>({
     queryKey: ["/api/agents"],
   });
 
@@ -117,6 +117,14 @@ export default function AgentsPage() {
       default: return '📊';
     }
   };
+
+  if (agentsError) {
+    return (
+      <div className="text-center py-8 text-red-500">
+        <p>Failed to load agents. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return <div className="p-6">Loading agents...</div>;

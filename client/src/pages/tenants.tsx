@@ -203,7 +203,7 @@ export default function TenantsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: tenants, isLoading } = useQuery<Tenant[]>({
+  const { data: tenants, isLoading, isError: tenantsError } = useQuery<Tenant[]>({
     queryKey: ["/api/tenants"],
   });
 
@@ -304,6 +304,14 @@ export default function TenantsPage() {
       default: return "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200";
     }
   };
+
+  if (tenantsError) {
+    return (
+      <div className="text-center py-8 text-red-500">
+        <p>Failed to load tenants. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

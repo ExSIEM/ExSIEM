@@ -24,7 +24,7 @@ export default function BrandingPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: branding, isLoading } = useQuery<BrandingConfig>({
+  const { data: branding, isLoading, isError: brandingError } = useQuery<BrandingConfig>({
     queryKey: ["/api/branding"],
     staleTime: 10 * 60 * 1000,
     retry: false,
@@ -77,6 +77,14 @@ export default function BrandingPage() {
     e.preventDefault();
     saveMutation.mutate(form);
   };
+
+  if (brandingError) {
+    return (
+      <div className="text-center py-8 text-red-500">
+        <p>Failed to load branding config. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
