@@ -374,7 +374,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
 
       res.json(summary);
     } catch (err: any) {
-      res.status(500).json({ message: err?.message ?? "Internal server error" });
+      res.status(500).json({ message: "Internal server error" });
     }
   });
 
@@ -442,7 +442,7 @@ This report is generated automatically from live security telemetry. For detaile
       res.setHeader("Content-Type", "text/plain");
       res.send(reportText);
     } catch (err: any) {
-      res.status(500).json({ message: err?.message ?? "Internal server error" });
+      res.status(500).json({ message: "Internal server error" });
     }
   });
 }
