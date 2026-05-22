@@ -436,10 +436,10 @@ export default function ExecutiveDashboard() {
     meanTimeToDetect,
     meanTimeToRespond,
     securityPostureGrade,
-    topRisks,
+    topRisks = [],
     weeklyTrend,
-    complianceStatus,
-    recommendations,
+    complianceStatus = [],
+    recommendations = [],
   } = data;
 
   const trendDirection: "up" | "down" | "neutral" =

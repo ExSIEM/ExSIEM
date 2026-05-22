@@ -520,12 +520,12 @@ export default function NetworkFlowPage() {
                               </Badge>
                             </TableCell>
                             <TableCell className="text-right text-xs">{formatBytes(flow.bytes)}</TableCell>
-                            <TableCell className="text-right text-xs">{flow.packets.toLocaleString()}</TableCell>
+                            <TableCell className="text-right text-xs">{(flow.packets ?? 0).toLocaleString()}</TableCell>
                             <TableCell className="text-right text-xs">{formatDuration(flow.durationMs)}</TableCell>
                             <TableCell className="text-right">
                               {flow.threatScore > 0 ? (
                                 <Badge className={`text-xs ${threatColor(flow.threatScore)}`}>
-                                  {flow.threatScore.toFixed(1)}
+                                  {(flow.threatScore ?? 0).toFixed(1)}
                                 </Badge>
                               ) : (
                                 <span className="text-xs text-muted-foreground">0</span>
@@ -591,7 +591,7 @@ export default function NetworkFlowPage() {
                             <TableCell className="text-muted-foreground text-xs w-8">{i + 1}</TableCell>
                             <TableCell className="font-mono text-xs">{src.ip}</TableCell>
                             <TableCell className="text-right text-xs">{formatBytes(src.bytes)}</TableCell>
-                            <TableCell className="text-right text-xs">{src.flows.toLocaleString()}</TableCell>
+                            <TableCell className="text-right text-xs">{(src.flows ?? 0).toLocaleString()}</TableCell>
                           </TableRow>
                         ))}
                         {(stats?.topSources ?? []).length === 0 && (
@@ -636,7 +636,7 @@ export default function NetworkFlowPage() {
                             <TableCell className="text-muted-foreground text-xs w-8">{i + 1}</TableCell>
                             <TableCell className="font-mono text-xs">{dst.ip}</TableCell>
                             <TableCell className="text-right text-xs">{formatBytes(dst.bytes)}</TableCell>
-                            <TableCell className="text-right text-xs">{dst.flows.toLocaleString()}</TableCell>
+                            <TableCell className="text-right text-xs">{(dst.flows ?? 0).toLocaleString()}</TableCell>
                           </TableRow>
                         ))}
                         {(stats?.topDestinations ?? []).length === 0 && (
@@ -729,7 +729,7 @@ export default function NetworkFlowPage() {
                               {p.protocol}
                             </Badge>
                           </TableCell>
-                          <TableCell className="text-right text-xs">{p.count.toLocaleString()}</TableCell>
+                          <TableCell className="text-right text-xs">{(p.count ?? 0).toLocaleString()}</TableCell>
                           <TableCell className="text-right text-xs">{formatBytes(p.bytes)}</TableCell>
                         </TableRow>
                       ))}
@@ -762,7 +762,7 @@ export default function NetworkFlowPage() {
                       {(stats?.portBreakdown ?? []).map(p => (
                         <TableRow key={p.port}>
                           <TableCell className="font-mono text-xs">{p.port}</TableCell>
-                          <TableCell className="text-right text-xs">{p.count.toLocaleString()}</TableCell>
+                          <TableCell className="text-right text-xs">{(p.count ?? 0).toLocaleString()}</TableCell>
                           <TableCell className="text-right text-xs">{formatBytes(p.bytes)}</TableCell>
                         </TableRow>
                       ))}
@@ -889,12 +889,12 @@ export default function NetworkFlowPage() {
                           </TableCell>
                           <TableCell className="font-mono text-xs">{c.dstIp}</TableCell>
                           <TableCell className="text-right text-xs">{formatBytes(c.bytes)}</TableCell>
-                          <TableCell className="text-right text-xs">{c.packets.toLocaleString()}</TableCell>
-                          <TableCell className="text-right text-xs">{c.flows.toLocaleString()}</TableCell>
+                          <TableCell className="text-right text-xs">{(c.packets ?? 0).toLocaleString()}</TableCell>
+                          <TableCell className="text-right text-xs">{(c.flows ?? 0).toLocaleString()}</TableCell>
                           <TableCell className="text-right">
                             {c.maxThreat > 0 ? (
                               <Badge className={`text-xs ${threatColor(c.maxThreat)}`}>
-                                {c.maxThreat.toFixed(1)}
+                                {(c.maxThreat ?? 0).toFixed(1)}
                               </Badge>
                             ) : (
                               <span className="text-xs text-muted-foreground">0</span>
@@ -967,7 +967,7 @@ export default function NetworkFlowPage() {
                       {collectors.map(c => (
                         <TableRow key={c.collectorIp}>
                           <TableCell className="font-mono text-xs">{c.collectorIp}</TableCell>
-                          <TableCell className="text-right text-xs">{c.totalFlows.toLocaleString()}</TableCell>
+                          <TableCell className="text-right text-xs">{(c.totalFlows ?? 0).toLocaleString()}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {c.lastSeen ? new Date(c.lastSeen).toLocaleString() : "—"}
                           </TableCell>
@@ -1006,7 +1006,7 @@ export default function NetworkFlowPage() {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2 mb-2">
                               <Badge className={`text-xs ${threatColor(flow.threatScore)}`}>
-                                Threat: {flow.threatScore.toFixed(1)}
+                                Threat: {(flow.threatScore ?? 0).toFixed(1)}
                               </Badge>
                               <Badge variant="outline" className={`text-xs ${protocolColor(flow.protocolName)}`}>
                                 {flow.protocolName}
@@ -1024,7 +1024,7 @@ export default function NetworkFlowPage() {
 
                             <div className="flex items-center gap-4 mt-1 text-xs text-muted-foreground">
                               <span>{formatBytes(flow.bytes)}</span>
-                              <span>{flow.packets.toLocaleString()} pkts</span>
+                              <span>{(flow.packets ?? 0).toLocaleString()} pkts</span>
                               <span>{formatDuration(flow.durationMs)}</span>
                               <span>v{flow.flowVersion}</span>
                               <span>{formatTime(flow.createdAt)}</span>

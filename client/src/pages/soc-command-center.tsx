@@ -694,13 +694,13 @@ export default function SocCommandCenter() {
                                 {f.name}
                               </span>
                               <span className="text-gray-500 dark:text-gray-400 font-mono">
-                                w:{(f.weight * 100).toFixed(0)}%
+                                w:{((f.weight ?? 0) * 100).toFixed(0)}%
                               </span>
                             </div>
                             <div className="h-1 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                               <div
                                 className="h-full rounded-full bg-gradient-to-r from-orange-500 to-red-500"
-                                style={{ width: `${Math.min(f.value * 100, 100)}%` }}
+                                style={{ width: `${Math.min((f.value ?? 0) * 100, 100)}%` }}
                               />
                             </div>
                             {f.description && (
