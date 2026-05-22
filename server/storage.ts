@@ -907,7 +907,7 @@ export class DatabaseStorage implements IStorage {
 
   // AI Model status operations
   async getAiModelStatuses(): Promise<AiModelStatus[]> {
-    return await db.select().from(aiModelStatus).orderBy(desc(aiModelStatus.updatedAt));
+    return await db.select().from(aiModelStatus).orderBy(desc(aiModelStatus.updatedAt)).limit(200);
   }
 
   async updateAiModelStatus(modelId: string, status: InsertAiModelStatus): Promise<AiModelStatus> {
@@ -1458,9 +1458,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(retentionPolicies)
         .where(sql`${retentionPolicies.tenantId} = ${tenantId} OR ${retentionPolicies.tenantId} IS NULL`)
-        .orderBy(desc(retentionPolicies.createdAt));
+        .orderBy(desc(retentionPolicies.createdAt))
+        .limit(200);
     }
-    return await db.select().from(retentionPolicies).orderBy(desc(retentionPolicies.createdAt));
+    return await db.select().from(retentionPolicies).orderBy(desc(retentionPolicies.createdAt)).limit(200);
   }
 
   async getRetentionPolicyForTenant(tenantId: string): Promise<RetentionPolicy | undefined> {
@@ -1685,9 +1686,10 @@ export class DatabaseStorage implements IStorage {
     if (tenantId) {
       return await db.select().from(referencesets)
         .where(eq(referencesets.tenantId, tenantId))
-        .orderBy(desc(referencesets.createdAt));
+        .orderBy(desc(referencesets.createdAt))
+        .limit(500);
     }
-    return await db.select().from(referencesets).orderBy(desc(referencesets.createdAt));
+    return await db.select().from(referencesets).orderBy(desc(referencesets.createdAt)).limit(500);
   }
 
   async getReferenceSet(id: string): Promise<ReferenceSet | undefined> {
@@ -1938,9 +1940,9 @@ export class DatabaseStorage implements IStorage {
   }
   async getAiModels(tenantId?: string): Promise<AiModel[]> {
     if (tenantId) {
-      return await db.select().from(aiModels).where(eq(aiModels.tenantId, tenantId));
+      return await db.select().from(aiModels).where(eq(aiModels.tenantId, tenantId)).limit(200);
     }
-    return await db.select().from(aiModels);
+    return await db.select().from(aiModels).limit(200);
   }
 
   async createAiModel(model: InsertAiModel): Promise<AiModel> {

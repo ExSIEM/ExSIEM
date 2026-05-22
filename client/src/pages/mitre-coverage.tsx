@@ -430,12 +430,12 @@ export default function MitreCoverage() {
     refetch,
   } = useQuery<CoverageResponse>({
     queryKey: ["/api/mitre-coverage"],
-    staleTime: 2 * 60 * 1000,
+    staleTime: 5 * 60 * 1000,
   });
 
   const { data: gapsData } = useQuery<GapsResponse>({
     queryKey: ["/api/mitre-coverage/gaps"],
-    staleTime: 2 * 60 * 1000,
+    staleTime: 5 * 60 * 1000,
   });
 
   const handleExport = () => {

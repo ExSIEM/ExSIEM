@@ -1597,14 +1597,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const callerTenantId = (req as any).tenantId;
       const callerUser = await storage.getUser((req as any).user?.claims?.sub);
+      const cache = CacheService.getInstance();
+      res.set("Cache-Control", "private, max-age=120, stale-while-revalidate=600");
       // Only superadmin sees all tenants; tenant admins see only their own
       if (callerUser?.role === 'superadmin') {
-        res.set("Cache-Control", "private, max-age=120, stale-while-revalidate=600");
-        res.json(await storage.getTenants());
+        const cacheKey = `tenants:all`;
+        const cached = cache.get<any[]>('query', cacheKey);
+        if (cached) return res.json(cached);
+        const result = await storage.getTenants();
+        cache.set('query', cacheKey, result);
+        res.json(result);
       } else {
+        const cacheKey = `tenant:${callerTenantId}`;
+        const cached = cache.get<any[]>('query', cacheKey);
+        if (cached) return res.json(cached);
         const own = await storage.getTenantById(callerTenantId);
-        res.set("Cache-Control", "private, max-age=120, stale-while-revalidate=600");
-        res.json(own ? [own] : []);
+        const result = own ? [own] : [];
+        cache.set('query', cacheKey, result);
+        res.json(result);
       }
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch tenants" });
@@ -1627,6 +1637,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       seedCloudDetectionRules(tenant.id).catch((e: any) =>
         routeLog.warn("Cloud detection rule seeding skipped for new tenant", { tenantId: tenant.id, error: e?.message })
       );
+      CacheService.getInstance().delete('query', 'tenants:all');
       res.status(201).json(tenant);
     } catch (error: any) {
       res.status(400).json({ message: "Invalid tenant data" });
@@ -1661,6 +1672,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         updateData.autoOffenseThreshold = thresh;
       }
       const tenant = await storage.updateTenant(id, updateData);
+      const tenantCache = CacheService.getInstance();
+      tenantCache.delete('query', 'tenants:all');
+      tenantCache.delete('query', `tenant:${id}`);
       res.json(tenant);
     } catch (error: any) {
       routeLog.error("Error updating tenant:", { error: error?.message });
@@ -3365,13 +3379,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      const cache = CacheService.getInstance();
+      const cacheKey = `ai-models:${tenantId}`;
+      const cached = cache.get<any[]>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+        return res.json(cached);
+      }
       const models = await storage.getAiModels(tenantId);
-      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       // Mask stored API keys — never expose them to the browser
-      res.json((models as any[]).map((m) => ({
+      const masked = (models as any[]).map((m) => ({
         ...m,
         apiKey: m.apiKey ? "***hidden***" : null,
-      })));
+      }));
+      cache.set('query', cacheKey, masked);
+      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+      res.json(masked);
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch AI models" });
     }
@@ -3391,6 +3414,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tenantId,
       });
       const model = await storage.createAiModel(modelData);
+      CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       res.status(201).json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
       routeLog.error("AI model creation error:", { error: error?.message });
@@ -3432,6 +3456,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (v !== undefined) updateData[k] = v;
       }
       const model = await storage.updateAiModel(id, updateData);
+      CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       res.json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
       routeLog.error("Error updating AI model:", { error: error?.message });
