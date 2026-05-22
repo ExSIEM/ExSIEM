@@ -9,7 +9,7 @@ import { requestContext, auditMiddleware, performanceMiddleware } from "./middle
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
-import { getSessionStore, getSession } from "./auth";
+import { getSessionStore, getSession, isAuthenticated } from "./auth";
 import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
 import { batchLogWriter } from "./batchLogWriter";
@@ -77,6 +77,7 @@ import { initReportScheduler } from "./reportScheduler";
 import { setupTimescaleDB } from "./timescaledbSetup";
 import { clickhouse } from "./clickhouseClient";
 import { startEdrCollectors, stopEdrCollectors } from "./edrCollectors";
+import { apiLimiter, enforceTenantIsolation } from "./security";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -164,7 +165,7 @@ async function startServer(): Promise<void> {
 
   // Register new feature route modules
   registerCaseRoutes(app);
-  registerNetflowRoutes(app);
+  registerNetflowRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerDeceptionRoutes(app);
   registerFederatedRoutes(app);
   registerThreatHuntingRoutes(app);

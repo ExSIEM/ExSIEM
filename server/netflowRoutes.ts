@@ -1,11 +1,7 @@
-// INTEGRATION REQUIRED - Add to server/index.ts:
-// import { registerNetflowRoutes } from "./netflowRoutes";
-// registerNetflowRoutes(app);
-
 /**
  * ExSIEM NetFlow REST API
  *
- * All routes require authentication via isAuthenticated middleware.
+ * All routes require authentication and tenant isolation middleware.
  * Endpoints provide paginated flow queries, aggregated stats, timeline data,
  * top conversations, collector listings, and bulk cleanup.
  */
@@ -19,7 +15,6 @@ import { createChildLogger } from "./logger";
 const nfRouteLog = createChildLogger("netflow-routes");
 
 const router = Router();
-router.use(isAuthenticated);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -53,6 +48,7 @@ router.get("/flows", async (req: Request, res: Response) => {
     const pageSize = Math.min(parseIntOrUndef(req.query.pageSize) ?? 50, 500);
     const offset   = (page - 1) * pageSize;
 
+    const tenantId = (req as any).tenantId as string;
     const srcIp       = req.query.srcIp       ? String(req.query.srcIp)       : undefined;
     const dstIp       = req.query.dstIp       ? String(req.query.dstIp)       : undefined;
     const protocol    = parseIntOrUndef(req.query.protocol);
@@ -63,6 +59,7 @@ router.get("/flows", async (req: Request, res: Response) => {
     const since = new Date(Date.now() - timeRangeToMs(timeRange));
 
     const conditions: any[] = [gte(networkFlows.createdAt, since)];
+    if (tenantId)                     conditions.push(eq(networkFlows.tenantId, tenantId));
     if (srcIp)                        conditions.push(eq(networkFlows.srcIp, srcIp));
     if (dstIp)                        conditions.push(eq(networkFlows.dstIp, dstIp));
     if (protocol !== undefined)       conditions.push(eq(networkFlows.protocol, protocol));
@@ -98,8 +95,13 @@ router.get("/flows", async (req: Request, res: Response) => {
 
 router.get("/stats", async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId as string;
     const timeRange = req.query.timeRange ? String(req.query.timeRange) : "1h";
     const since = new Date(Date.now() - timeRangeToMs(timeRange));
+    const tenantFilter = tenantId ? eq(networkFlows.tenantId, tenantId) : undefined;
+    const baseWhere = (extra?: any) => tenantFilter
+      ? (extra ? and(tenantFilter, extra) : tenantFilter)
+      : extra;
 
     const [
       totals,
@@ -115,12 +117,12 @@ router.get("/stats", async (req: Request, res: Response) => {
         totalFlows:   sql<number>`count(*)::int`,
         totalBytes:   sql<string>`sum(bytes)::bigint`,
         totalPackets: sql<string>`sum(packets)::bigint`,
-      }).from(networkFlows).where(gte(networkFlows.createdAt, since)),
+      }).from(networkFlows).where(baseWhere(gte(networkFlows.createdAt, since))),
 
       // Anomalous count
       db.select({ count: sql<number>`count(*)::int` })
         .from(networkFlows)
-        .where(and(gte(networkFlows.createdAt, since), eq(networkFlows.isAnomalous, true))),
+        .where(baseWhere(and(gte(networkFlows.createdAt, since), eq(networkFlows.isAnomalous, true)))),
 
       // Top 10 source IPs by bytes
       db.select({
@@ -128,7 +130,7 @@ router.get("/stats", async (req: Request, res: Response) => {
         bytes: sql<string>`sum(bytes)::bigint`,
         flows: sql<number>`count(*)::int`,
       }).from(networkFlows)
-        .where(gte(networkFlows.createdAt, since))
+        .where(baseWhere(gte(networkFlows.createdAt, since)))
         .groupBy(networkFlows.srcIp)
         .orderBy(desc(sql`sum(bytes)`))
         .limit(10),
@@ -139,7 +141,7 @@ router.get("/stats", async (req: Request, res: Response) => {
         bytes: sql<string>`sum(bytes)::bigint`,
         flows: sql<number>`count(*)::int`,
       }).from(networkFlows)
-        .where(gte(networkFlows.createdAt, since))
+        .where(baseWhere(gte(networkFlows.createdAt, since)))
         .groupBy(networkFlows.dstIp)
         .orderBy(desc(sql`sum(bytes)`))
         .limit(10),
@@ -150,7 +152,7 @@ router.get("/stats", async (req: Request, res: Response) => {
         count:        sql<number>`count(*)::int`,
         bytes:        sql<string>`sum(bytes)::bigint`,
       }).from(networkFlows)
-        .where(gte(networkFlows.createdAt, since))
+        .where(baseWhere(gte(networkFlows.createdAt, since)))
         .groupBy(networkFlows.protocolName),
 
       // Top 10 destination ports
@@ -159,7 +161,7 @@ router.get("/stats", async (req: Request, res: Response) => {
         count: sql<number>`count(*)::int`,
         bytes: sql<string>`sum(bytes)::bigint`,
       }).from(networkFlows)
-        .where(gte(networkFlows.createdAt, since))
+        .where(baseWhere(gte(networkFlows.createdAt, since)))
         .groupBy(networkFlows.dstPort)
         .orderBy(desc(sql`count(*)`))
         .limit(10),
@@ -167,7 +169,7 @@ router.get("/stats", async (req: Request, res: Response) => {
       // Unique collectors
       db.select({ collectorIp: networkFlows.collectorIp })
         .from(networkFlows)
-        .where(gte(networkFlows.createdAt, since))
+        .where(baseWhere(gte(networkFlows.createdAt, since)))
         .groupBy(networkFlows.collectorIp),
     ]);
 
@@ -192,8 +194,12 @@ router.get("/stats", async (req: Request, res: Response) => {
 
 router.get("/timeline", async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId as string;
     // Last hour in 5-minute buckets = 12 buckets
     const since = new Date(Date.now() - 3_600_000);
+    const timeWhere = tenantId
+      ? and(gte(networkFlows.createdAt, since), eq(networkFlows.tenantId, tenantId))
+      : gte(networkFlows.createdAt, since);
 
     const rows = await db.select({
       bucket: sql<string>`date_trunc('minute', created_at) -
@@ -202,7 +208,7 @@ router.get("/timeline", async (req: Request, res: Response) => {
       bytes:  sql<string>`sum(bytes)::bigint`,
       anomalous: sql<number>`sum(case when is_anomalous then 1 else 0 end)::int`,
     }).from(networkFlows)
-      .where(gte(networkFlows.createdAt, since))
+      .where(timeWhere)
       .groupBy(sql`date_trunc('minute', created_at) -
                    (EXTRACT(minute FROM created_at)::int % 5) * interval '1 minute'`)
       .orderBy(asc(sql`1`));
@@ -241,8 +247,12 @@ router.get("/timeline", async (req: Request, res: Response) => {
 
 router.get("/top-conversations", async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId as string;
     const timeRange = req.query.timeRange ? String(req.query.timeRange) : "1h";
     const since = new Date(Date.now() - timeRangeToMs(timeRange));
+    const convWhere = tenantId
+      ? and(gte(networkFlows.createdAt, since), eq(networkFlows.tenantId, tenantId))
+      : gte(networkFlows.createdAt, since);
 
     const rows = await db.select({
       srcIp:     networkFlows.srcIp,
@@ -252,7 +262,7 @@ router.get("/top-conversations", async (req: Request, res: Response) => {
       flows:     sql<number>`count(*)::int`,
       maxThreat: sql<number>`max(threat_score)`,
     }).from(networkFlows)
-      .where(gte(networkFlows.createdAt, since))
+      .where(convWhere)
       .groupBy(networkFlows.srcIp, networkFlows.dstIp)
       .orderBy(desc(sql`sum(bytes)`))
       .limit(20);
@@ -275,11 +285,14 @@ router.get("/top-conversations", async (req: Request, res: Response) => {
 
 router.get("/collectors", async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId as string;
+    const where = tenantId ? eq(networkFlows.tenantId, tenantId) : undefined;
     const rows = await db.select({
       collectorIp:  networkFlows.collectorIp,
       totalFlows:   sql<number>`count(*)::int`,
       lastSeen:     sql<string>`max(created_at)`,
     }).from(networkFlows)
+      .where(where)
       .groupBy(networkFlows.collectorIp)
       .orderBy(desc(sql`max(created_at)`))
       .limit(1000);
@@ -295,13 +308,16 @@ router.get("/collectors", async (req: Request, res: Response) => {
 
 router.delete("/flows", async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId as string;
     const days = parseIntOrUndef(req.body?.days) ?? 30;
-    if (days < 1) return res.status(400).json({ error: "days must be >= 1" });
+    if (days < 1 || days > 3650) return res.status(400).json({ error: "days must be 1–3650" });
 
     const cutoff = new Date(Date.now() - days * 24 * 3_600_000);
+    const deleteWhere = tenantId
+      ? and(lte(networkFlows.createdAt, cutoff), eq(networkFlows.tenantId, tenantId))
+      : lte(networkFlows.createdAt, cutoff);
 
-    const result = await db.delete(networkFlows)
-      .where(lte(networkFlows.createdAt, cutoff));
+    await db.delete(networkFlows).where(deleteWhere);
 
     res.json({ deleted: true, cutoff, days });
   } catch (err: any) {
@@ -312,7 +328,13 @@ router.delete("/flows", async (req: Request, res: Response) => {
 
 // ── Registration helper ───────────────────────────────────────────────────────
 
-export function registerNetflowRoutes(app: Express): void {
+export function registerNetflowRoutes(
+  app: Express,
+  isAuthFn: (...a: any[]) => any,
+  enforceTenantFn: (...a: any[]) => any,
+  limiterFn: (...a: any[]) => any,
+): void {
+  router.use(limiterFn, isAuthFn, enforceTenantFn);
   app.use("/api/netflow", router);
   nfRouteLog.info("NetFlow API routes registered at /api/netflow");
 }
