@@ -84,7 +84,7 @@ const COLORS = ['#ef4444', '#f97316', '#eab308', '#3b82f6', '#6b7280'];
 export default function OperationsDashboard() {
   const [refreshInterval, setRefreshInterval] = useState(30000);
 
-  const { data: summary, isLoading: summaryLoading, refetch: refetchSummary } = useQuery<DashboardSummary>({
+  const { data: summary, isLoading: summaryLoading, isError: summaryError, refetch: refetchSummary } = useQuery<DashboardSummary>({
     queryKey: ['/api/siem/dashboard/summary'],
     refetchInterval: refreshInterval,
   });
@@ -154,6 +154,14 @@ export default function OperationsDashboard() {
     { name: 'Low', value: realtimeMetrics.alerts.bySeverity.low, color: '#3b82f6' },
     { name: 'Info', value: realtimeMetrics.alerts.bySeverity.informational, color: '#6b7280' }
   ].filter(d => d.value > 0) : [];
+
+  if (summaryError) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <p className="text-red-500 text-lg">Failed to load operations dashboard. Please refresh the page.</p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

@@ -478,6 +478,10 @@ export default function NetworkFlowPage() {
                   <div className="flex items-center justify-center py-12">
                     <Loader2 className="h-6 w-6 animate-spin" />
                   </div>
+                ) : flowsQuery.isError ? (
+                  <div className="py-12 text-center text-red-500">
+                    <p>Failed to load network flows. Please refresh the page.</p>
+                  </div>
                 ) : flows.length === 0 ? (
                   <div className="py-12 text-center">
                     <Wifi className="h-8 w-8 mx-auto text-muted-foreground mb-3" />

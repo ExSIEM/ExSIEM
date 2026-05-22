@@ -39,7 +39,7 @@ function DashboardListView() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: dashboards = [], isLoading } = useQuery<CustomDashboard[]>({
+  const { data: dashboards = [], isLoading, isError: dashboardsError } = useQuery<CustomDashboard[]>({
     queryKey: ["/api/custom-dashboards"],
   });
 
@@ -107,7 +107,11 @@ function DashboardListView() {
       </div>
 
       {/* Dashboard Grid */}
-      {isLoading ? (
+      {dashboardsError ? (
+        <div className="text-center py-16 text-red-500">
+          <p>Failed to load dashboards. Please refresh the page.</p>
+        </div>
+      ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
             <Card key={i} className="animate-pulse">
