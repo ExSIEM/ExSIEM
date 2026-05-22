@@ -8,7 +8,7 @@ import {
   iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
   apiKeys, ipAccessRules, integrationConnectors
 } from '@shared/schema';
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, and } from 'drizzle-orm';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 // Object storage client — uses local filesystem when no cloud storage configured
@@ -42,15 +42,22 @@ export interface BackupMetadata {
 }
 
 const backupHistory: BackupMetadata[] = [];
+const MAX_BACKUP_HISTORY = 50;
 
 export async function getBackupHistory(): Promise<BackupMetadata[]> {
   return backupHistory.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 }
 
 export async function createDatabaseBackup(createdBy?: string, tenantId?: string): Promise<BackupMetadata> {
+  if (!tenantId) throw new Error("tenantId is required for backup");
+
+  if (backupHistory.some(b => b.status === 'running' && b.tenantId === tenantId)) {
+    throw new Error("A backup is already in progress for this tenant");
+  }
+
   const backupId = `backup-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const timestamp = new Date().toISOString();
-  
+
   const metadata: BackupMetadata = {
     id: backupId,
     timestamp,
@@ -61,8 +68,14 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     createdBy,
     tenantId,
   };
-  
+
   backupHistory.push(metadata);
+  // Cap history to prevent unbounded growth
+  while (backupHistory.length > MAX_BACKUP_HISTORY) {
+    const idx = backupHistory.findIndex(b => b.status !== 'running');
+    if (idx === -1) break;
+    backupHistory.splice(idx, 1);
+  }
   
   try {
     const tableExports: Record<string, any[]> = {};
@@ -80,9 +93,15 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
       { name: 'integration_connectors', table: integrationConnectors },
     ];
     
+    // Tables whose rows are NOT scoped to a tenant (global/shared tables)
+    const globalTables = new Set(["users", "tenants"]);
+
     for (const { name, table } of tablesToExport) {
       try {
-        const records = await db.select().from(table).limit(10000);
+        const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
+        const records = isTenanted
+          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(10000)
+          : await db.select().from(table).limit(10000);
 
         // SECURITY: Redact sensitive authentication fields from the legacy
         // unencrypted backup. For full fidelity (including hashes for restore),

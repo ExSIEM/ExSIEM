@@ -180,11 +180,11 @@ async function collectEvidence(
         .where(eq(offenseActivities.offenseId, offenseId))
     : [];
 
-  // 4. Notes
+  // 4. Notes — scoped to both offenseId and tenantId
   const notes = await db
     .select()
     .from(offenseNotes)
-    .where(and(eq(offenseNotes.offenseId, offenseId)));
+    .where(and(eq(offenseNotes.offenseId, offenseId), eq(offenseNotes.tenantId, tenantId)));
 
   // 5. Alerts linked to this offense (or whose IOCs overlap with artifact values)
   let relatedAlerts: Record<string, unknown>[] = [];
@@ -200,13 +200,14 @@ async function collectEvidence(
       ) as Record<string, unknown>[];
   }
 
-  // 6. AI insights linked to this tenant (scoped — offense-specific linkage not in schema)
+  // 6. AI insights — scoped to tenant, capped to avoid over-broad bundles
   let insights: Record<string, unknown>[] = [];
   if (opts.includeAiInsights) {
     insights = await db
       .select()
       .from(aiInsights)
-      .where(eq(aiInsights.tenantId, tenantId)) as Record<string, unknown>[];
+      .where(eq(aiInsights.tenantId, tenantId))
+      .limit(50) as Record<string, unknown>[];
   }
 
   // 7. IOC entries whose values match any artifact value collected above
@@ -705,10 +706,7 @@ export async function handleForensicExportRequest(
   } catch (err: any) {
     log.error("Forensic export failed", { offenseId, tenantId, userId, error: err?.message });
     if (!res.headersSent) {
-      res.status(500).json({
-        error: "Forensic export failed",
-        message: err?.message ?? "Unknown error",
-      });
+      res.status(500).json({ error: "Forensic export failed" });
     }
   }
 }

@@ -79,7 +79,7 @@ import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
-import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow } from './reportScheduler';
+import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { aiDashboardService } from './aiDashboardService';
@@ -3948,8 +3948,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get reports with tenant isolation
   app.get("/api/reports", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
+      const tenantId = (req as any).tenantId;
       const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 500));
-      const reports = await storage.getRecentReports(limit);
+      const reports = await storage.getRecentReports(limit, tenantId);
       res.json(reports);
     } catch (error: any) {
       routeLog.error("GET /api/reports failed", { error: error?.message });
@@ -10924,7 +10925,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const result = await db.execute(
-        sql`SELECT * FROM scheduled_reports WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`
+        sql`SELECT * FROM scheduled_reports WHERE tenant_id = ${tenantId} ORDER BY created_at DESC LIMIT 500`
       );
       const rows = ((result as any).rows ?? result) as any[];
       res.json(rows);
@@ -10941,6 +10942,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { name, report_type, framework, schedule, recipients, format } = req.body;
       if (!name || !report_type || !schedule) {
         return res.status(400).json({ error: "name, report_type, and schedule are required" });
+      }
+      if (!validateCronExpression(schedule)) {
+        return res.status(400).json({ error: "Invalid cron expression" });
       }
       const result = await db.execute(
         sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
@@ -10964,6 +10968,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
       const { name, report_type, framework, schedule, recipients, format, is_active } = req.body;
+      if (schedule !== undefined && !validateCronExpression(schedule)) {
+        return res.status(400).json({ error: "Invalid cron expression" });
+      }
       const result = await db.execute(
         sql`UPDATE scheduled_reports
             SET name        = COALESCE(${name ?? null}, name),
@@ -10996,10 +11003,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (!['admin', 'superadmin'].includes(callerUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
-      cancelScheduledReport(id);
-      await db.execute(
-        sql`DELETE FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId}`
+      const delResult = await db.execute(
+        sql`DELETE FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id`
       );
+      const delRows = ((delResult as any).rows ?? delResult) as any[];
+      if (!delRows.length) return res.status(404).json({ error: "Scheduled report not found" });
+      cancelScheduledReport(id);
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error("DELETE /api/scheduled-reports/:id failed", { error: error?.message });
@@ -11012,12 +11021,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
-      const check = await db.execute(
-        sql`SELECT id FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`
-      );
-      const checkRows = ((check as any).rows ?? check) as any[];
-      if (!checkRows.length) return res.status(404).json({ error: "Scheduled report not found" });
-      const result = await runReportNow(id);
+      const result = await runReportNow(id, tenantId);
+      if (!result.success) return res.status(404).json(result);
       res.json(result);
     } catch (error: any) {
       routeLog.error("POST /api/scheduled-reports/:id/run-now failed", { error: error?.message });

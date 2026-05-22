@@ -23,6 +23,10 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
   app.post('/api/backups', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId = req.user?.claims?.sub;
+      const userRole = req.user?.role ?? req.user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) {
+        return res.status(403).json({ error: "Admin access required to create backups" });
+      }
       const tenantId = req.tenantId;
       const backup = await createDatabaseBackup(userId, tenantId);
       res.json(backup);
@@ -84,8 +88,25 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
 
   app.get('/api/storage-info', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
+      const userRole = req.user?.role ?? req.user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) {
+        return res.status(403).json({ error: "Admin access required" });
+      }
       const info = await getStorageInfo();
-      res.json(info);
+      // Strip server filesystem paths from the response
+      const safeInfo = {
+        storageBackend: info.storageBackend,
+        backupCount: info.backupCount,
+        totalBackupSize: info.totalBackupSize,
+        lastBackup: info.lastBackup ? {
+          id: info.lastBackup.id,
+          timestamp: info.lastBackup.timestamp,
+          status: info.lastBackup.status,
+          totalRecords: info.lastBackup.totalRecords,
+          sizeBytes: info.lastBackup.sizeBytes,
+        } : null,
+      };
+      res.json(safeInfo);
     } catch (error: any) {
       backupLog.error("Error fetching storage info:", { error: error?.message });
       res.status(500).json({ error: 'Failed to fetch storage info' });

@@ -52,7 +52,10 @@ export async function initReportScheduler(): Promise<void> {
 
 async function rescheduleAll(): Promise<void> {
   try {
-    const result = await db.execute(sql`SELECT * FROM scheduled_reports WHERE is_active = true`);
+    const result = await db.execute(sql`
+      SELECT id, tenant_id, name, schedule, report_type, framework, recipients, format, is_active
+      FROM scheduled_reports WHERE is_active = true LIMIT 10000
+    `);
     const schedules = ((result as any).rows ?? result) as any[];
     let count = 0;
     for (const sched of schedules) {
@@ -117,6 +120,10 @@ export function scheduleReport(sched: any): void {
   activeTasks.set(id, task);
 }
 
+export function validateCronExpression(expr: string): boolean {
+  return cron.validate(expr);
+}
+
 // ── Stop a scheduled report ───────────────────────────────────────────────────
 
 export function cancelScheduledReport(id: string): void {
@@ -130,10 +137,11 @@ export function cancelScheduledReport(id: string): void {
 
 // ── Trigger a report immediately ─────────────────────────────────────────────
 
-export async function runReportNow(id: string): Promise<{ success: boolean; message: string }> {
+export async function runReportNow(id: string, tenantId: string): Promise<{ success: boolean; message: string }> {
   try {
     const result = await db.execute(
-      sql`SELECT * FROM scheduled_reports WHERE id = ${id} LIMIT 1`
+      sql`SELECT id, name, report_type, framework, tenant_id FROM scheduled_reports
+          WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`
     );
     const rows = ((result as any).rows ?? result) as any[];
     if (!rows.length) {
@@ -150,13 +158,13 @@ export async function runReportNow(id: string): Promise<{ success: boolean; mess
     };
 
     await db.execute(
-      sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id}`
+      sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${tenantId}`
     );
 
     log.info("On-demand report completed", { id, name: sched.name, reportData });
     return { success: true, message: "Report executed successfully" };
   } catch (err: any) {
     log.error("On-demand report failed", { id, error: err.message });
-    return { success: false, message: err.message };
+    return { success: false, message: "Report execution failed. See server logs for details." };
   }
 }

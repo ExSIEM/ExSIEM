@@ -19,11 +19,20 @@ function isAllowedExportUrl(raw: string): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  const h = url.hostname.toLowerCase();
+  // Strip IPv6 brackets so "[::1]" → "::1" before comparison
+  const rawH = url.hostname.toLowerCase();
+  const h = rawH.startsWith("[") ? rawH.slice(1, -1) : rawH;
   if (h === "localhost" || h === "::1" || h === "0.0.0.0") return false;
   if (h.endsWith(".local") || h.endsWith(".internal")) return false;
+  // IPv4 private ranges
   if (/^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h)) return false;
   if (h === "169.254.169.254" || h === "metadata.google.internal") return false;
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
+  if (/^::ffff:/i.test(h)) return false;
+  // Link-local IPv6 (fe80::/10)
+  if (/^fe[89ab][0-9a-f]:/i.test(h)) return false;
+  // Unique Local Address IPv6 (fc00::/7)
+  if (/^f[cd][0-9a-f]{2}:/i.test(h)) return false;
   return true;
 }
 
