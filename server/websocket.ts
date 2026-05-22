@@ -292,7 +292,12 @@ class WebSocketManager {
 
   private unsubscribeFromChannel(ws: WebSocketClient, tenantScopedChannel: string) {
     const key = `channel:${tenantScopedChannel}`;
+    const had = this.clients.get(key)?.has(ws) ?? false;
     this.clients.get(key)?.delete(ws);
+    if (had) {
+      const subs = this.clientSubCount.get(ws) ?? 0;
+      if (subs > 0) this.clientSubCount.set(ws, subs - 1);
+    }
   }
 
   private removeClient(ws: WebSocketClient) {

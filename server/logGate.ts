@@ -141,13 +141,18 @@ const SCORE_NEGATIVE: [RegExp, number][] = [
   [/kernel:\s+\[[\d. ]+\]\s+(?:EXT4|XFS|BTRFS)-fs/i,      -2],
 ];
 
+// Pre-truncate text to prevent ReDoS on patterns with `.*` or `[\w\s]*`
+// even in pathological input. 4 KB is ample for any real security pattern.
+const SCORE_MAX_LEN = 4096;
+
 function scoreSecurityRelevance(text: string, level: string, category: string): number {
+  const t = text.length > SCORE_MAX_LEN ? text.slice(0, SCORE_MAX_LEN) : text;
   let score = 0;
   if (level === 'error') score += 2;
   else if (level === 'warn') score += 1;
   if (/\b(?:auth|security|firewall|ids|ips|edr|threat|intrusion)\b/i.test(category)) score += 2;
-  for (const [re, w] of SCORE_POSITIVE) if (re.test(text)) score += w;
-  for (const [re, w] of SCORE_NEGATIVE) if (re.test(text)) score += w;
+  for (const [re, w] of SCORE_POSITIVE) if (re.test(t)) score += w;
+  for (const [re, w] of SCORE_NEGATIVE) if (re.test(t)) score += w;
   return score;
 }
 
@@ -205,6 +210,14 @@ async function getTenantRules(tenantId: string): Promise<CompiledGateRule[]> {
 export function invalidateTenantRuleCache(tenantId: string): void {
   tenantRuleCache.delete(tenantId);
 }
+
+/** Periodically evict stale entries to prevent unbounded map growth */
+setInterval(() => {
+  const cutoff = Date.now() - RULE_CACHE_TTL * 2;
+  for (const [k, v] of tenantRuleCache) {
+    if (v.ts < cutoff) tenantRuleCache.delete(k);
+  }
+}, 60_000).unref();
 
 // ── Dedup LRU ─────────────────────────────────────────────────────────────────
 
@@ -480,7 +493,12 @@ export async function gateLog(
   }
 
   // ── Layer 3: Format parsing + security scoring ────────────────────────────
-  const parsed = parseLogLine(text);
+  let parsed: ReturnType<typeof parseLogLine> | null;
+  try {
+    parsed = parseLogLine(text);
+  } catch {
+    parsed = null;
+  }
 
   if (parsed) {
     // If parser assigned a generic category/level, prefer caller-supplied values
@@ -534,6 +552,12 @@ export async function gateLog(
   }
 
   // ── Layer 5: AI batch for unknown formats ─────────────────────────────────
+  const AI_QUEUE_MAX = 2000;
+  if (pendingUnknowns.length >= AI_QUEUE_MAX) {
+    // AI queue full — fail-open to avoid dropping logs during AI overload
+    gateStats.stored++;
+    return { action: 'store', reason: 'ai-queue-full:fail-open', level, category, message: text, parsedFields: {}, isDuplicate: false };
+  }
   return new Promise<GateResult>(resolve => {
     pendingUnknowns.push({ raw: text, source, tenantId, level, resolve });
     scheduleAIBatch();

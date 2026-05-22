@@ -48,8 +48,32 @@ export class AIModelProvider {
   }
 
   private getBaseUrl(modelType: string, endpoint?: string | null): string {
-    if (endpoint) return endpoint;
-    
+    if (endpoint) {
+      // SSRF guard: only allow HTTPS endpoints to external hosts
+      let parsed: URL;
+      try { parsed = new URL(endpoint); } catch { return 'https://api.openai.com/v1'; }
+      if (parsed.protocol !== 'https:') return 'https://api.openai.com/v1';
+      // Block private/loopback ranges
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host.startsWith('127.') ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host === '0.0.0.0' ||
+        host.endsWith('.internal') ||
+        host.endsWith('.local') ||
+        host === '169.254.169.254' ||  // AWS metadata
+        host === 'metadata.google.internal'
+      ) {
+        return 'https://api.openai.com/v1';
+      }
+      // Block 172.16.0.0/12 private range
+      const m = host.match(/^172\.(\d+)\./);
+      if (m && parseInt(m[1]) >= 16 && parseInt(m[1]) <= 31) return 'https://api.openai.com/v1';
+      return endpoint;
+    }
+
     switch (modelType) {
       case 'anthropic':
         return 'https://api.anthropic.com/v1/';
@@ -58,7 +82,7 @@ export class AIModelProvider {
       case 'google':
         return 'https://generativelanguage.googleapis.com/v1beta/openai/';
       default:
-        return endpoint || 'https://api.openai.com/v1';
+        return 'https://api.openai.com/v1';
     }
   }
 

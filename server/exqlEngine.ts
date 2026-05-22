@@ -1463,12 +1463,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const byIdx = parts.indexOf("by");
         const fn = parts.find(p => ["count", "avg", "sum", "min", "max"].includes(p.toLowerCase())) || "count";
         const byField = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : undefined;
-        const spanMinutes = spanMatch
+        let spanMinutesRaw = spanMatch
           ? (spanMatch[2].toLowerCase() === "w" ? parseInt(spanMatch[1]) * 10080
            : spanMatch[2].toLowerCase() === "d" ? parseInt(spanMatch[1]) * 1440
            : spanMatch[2].toLowerCase() === "h" ? parseInt(spanMatch[1]) * 60
            : parseInt(spanMatch[1]))
           : 60;
+        // Cap: 1 min minimum, 52 weeks (525,600 min) maximum
+        const spanMinutes = Math.min(Math.max(1, spanMinutesRaw), 525_600);
         pipes.push({ type: "timechart", args: { spanMinutes, fn, byField } });
         break;
       }
@@ -5629,7 +5631,7 @@ async function executeAggregation(
 async function executeTimechart(
   query: string, table: any, where: any, pipe: Pipe, t0: number, allPipes?: Pipe[],
 ): Promise<ExQLResult> {
-  const spanMinutes = Math.max(1, pipe.args.spanMinutes || 60);
+  const spanMinutes = Math.min(Math.max(1, pipe.args.spanMinutes || 60), 525_600);
   const spanSeconds = spanMinutes * 60;
   const byField = pipe.args.byField ? safeField(pipe.args.byField) : undefined;
   const byFieldSql = byField ? fieldSqlExpr(byField) : undefined;
