@@ -48,7 +48,7 @@ const runSimulationSchema = z.object({
 // ── Route helpers ──────────────────────────────────────────────────────────────
 
 function getTenantId(req: Request): string {
-  return (req as any).tenantId ?? "default";
+  return (req as any).tenantId ?? "";
 }
 
 function validateQuery(schema: z.ZodTypeAny, data: unknown): { success: true; data: any } | { success: false; error: string } {

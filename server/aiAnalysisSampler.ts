@@ -194,7 +194,7 @@ export class AIAnalysisSampler {
    * Returns true if this log entry should be sent to AI analysis.
    */
   shouldAnalyze(entry: BatchLogEntry): boolean {
-    const tenantId = entry.tenantId ?? "default";
+    const tenantId = entry.tenantId ?? "";
     const config = this.tenantConfigs.get(tenantId) ?? {};
 
     // Tier-aware sampling: GPU tiers sample more; rule_based disables AI entirely

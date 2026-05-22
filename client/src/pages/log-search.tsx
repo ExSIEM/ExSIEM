@@ -645,27 +645,27 @@ export default function LogSearchPage() {
                       <h4 className="font-medium mb-2">Risk Level</h4>
                       <Badge 
                         variant="outline" 
-                        className={getThreatLevelColor(searchResults.threatAnalysis.riskLevel)}
+                        className={getThreatLevelColor(searchResults.threatAnalysis?.riskLevel ?? "")}
                       >
-                        {searchResults.threatAnalysis.riskLevel}
+                        {searchResults.threatAnalysis?.riskLevel ?? "unknown"}
                       </Badge>
                     </div>
-                    
+
                     <div>
                       <h4 className="font-medium mb-2">Suspicious Activities</h4>
                       <div className="space-y-1">
-                        {searchResults.threatAnalysis.suspiciousActivities.map((activity, index) => (
+                        {(searchResults.threatAnalysis?.suspiciousActivities ?? []).map((activity, index) => (
                           <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
                             • {activity}
                           </div>
                         ))}
                       </div>
                     </div>
-                    
+
                     <div>
                       <h4 className="font-medium mb-2">Recommendations</h4>
                       <div className="space-y-1">
-                        {searchResults.threatAnalysis.recommendations.map((rec, index) => (
+                        {(searchResults.threatAnalysis?.recommendations ?? []).map((rec, index) => (
                           <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
                             • {rec}
                           </div>

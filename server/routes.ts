@@ -62,7 +62,7 @@ import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { startAssetDiscovery } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
-import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
+import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
 import { seedDemoData } from './demoSeeder';
@@ -79,6 +79,11 @@ import { detectionRules, correlationRules } from '@shared/schema';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow } from './reportScheduler';
+import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
+import { logManager, emergencyLogCleanup } from './lib/log-management';
+import { aiDashboardService } from './aiDashboardService';
+import { enrichAlert } from './alertEnrichmentPipeline';
+import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } from './integrationService';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -1241,7 +1246,6 @@ const DEFAULT_DETECTION_RULES = [
 ] as const;
 
 async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
-  const { detectionRules } = await import("@shared/schema");
   const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
     .where(eq(detectionRules.tenantId, tenantId)).limit(1);
   if (existing.length > 0) return; // Already seeded
@@ -1252,7 +1256,6 @@ async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
 
 async function seedAllTenantsDetectionRules(): Promise<void> {
   try {
-    const { tenants: tenantsTable } = await import("@shared/schema");
     const allTenants = await db.select({ id: tenantsTable.id }).from(tenantsTable);
     await Promise.all(allTenants.map((t: { id: string }) => seedDefaultDetectionRules(t.id)));
     // Also seed cloud detection rules for all tenants
@@ -2295,7 +2298,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const tenantId = req.tenantId as string;
       const alertId = req.params.id;
-      const { enrichAlert } = await import('./alertEnrichmentPipeline');
       const result = await enrichAlert(alertId, tenantId);
       res.json(result);
     } catch (err: any) {
@@ -4068,7 +4070,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Try to send based on channel type using integrationService
       const config = (channel.config || {}) as any;
-      const { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } = await import("./integrationService");
 
       let result: any = { success: false, message: "Unknown channel type" };
       const channelType = (channel.type || (channel as any).channelType || "").toLowerCase();
@@ -4689,7 +4690,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const tenantId: string = (req as any).tenantId;
-      const { offenseNotes: offenseNotesTable } = await import("@shared/schema");
       const [note] = await db
         .select()
         .from(offenseNotesTable)
@@ -4715,7 +4715,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // GET /api/threat-actors — list all known threat actors
   app.get("/api/threat-actors", apiLimiter, isAuthenticated, async (_req, res) => {
     try {
-      const { getAllThreatActors } = await import("./threatActorAttribution");
       res.json(getAllThreatActors());
     } catch (err: any) {
       routeLog.error("Error listing threat actors:", { error: err?.message });
@@ -4726,7 +4725,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // GET /api/threat-actors/:id — get a specific threat actor
   app.get("/api/threat-actors/:id", apiLimiter, isAuthenticated, async (req, res) => {
     try {
-      const { getThreatActorById } = await import("./threatActorAttribution");
       const actor = getThreatActorById(req.params.id);
       if (!actor) return res.status(404).json({ message: "Threat actor not found" });
       res.json(actor);
@@ -4743,7 +4741,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!Array.isArray(mitreTechniqueIds)) {
         return res.status(400).json({ message: "mitreTechniqueIds must be an array" });
       }
-      const { attributeThreatActors } = await import("./threatActorAttribution");
       const matches = attributeThreatActors(mitreTechniqueIds);
       res.json(matches);
     } catch (err: any) {
@@ -4772,12 +4769,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // From correlated alerts (join via source_log_ids or offense id)
       try {
-        const { alerts: alertsTable } = await import("@shared/schema");
-        const { eq: eqOp } = await import("drizzle-orm");
         const alertRows = await db
           .select({ mitreTechniqueIds: alertsTable.mitreTechniqueIds })
           .from(alertsTable)
-          .where(eqOp(alertsTable.offenseId, id))
+          .where(eq(alertsTable.offenseId, id))
           .limit(200);
         for (const row of alertRows) {
           if (Array.isArray(row.mitreTechniqueIds)) {
@@ -4789,7 +4784,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const uniqueTechniques = [...new Set(techniques)];
-      const { attributeThreatActors } = await import("./threatActorAttribution");
       const matches = attributeThreatActors(uniqueTechniques);
       res.json({ offenseId: id, techniques: uniqueTechniques, matches });
     } catch (err: any) {
@@ -7718,7 +7712,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       // Import the AI dashboard service
-      const { aiDashboardService } = await import('./aiDashboardService');
+      
       
       // Generate dashboard preview (no persistence)
       const result = await aiDashboardService.generatePreview(
@@ -7818,7 +7812,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       // Import the AI dashboard service
-      const { aiDashboardService } = await import('./aiDashboardService');
+      
       
       // Regenerate the dashboard using AI
       const result = await aiDashboardService.generateDashboard(
@@ -7887,7 +7881,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       // Import the AI dashboard service
-      const { aiDashboardService } = await import('./aiDashboardService');
+      
       
       // Parse intent and build preview without saving
       const { intent } = await aiDashboardService.parseIntent(prompt.trim());
@@ -8126,7 +8120,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // Log Management API endpoints
   app.get("/api/logs/statistics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const { logManager } = await import('./lib/log-management');
+      
       const statistics = await logManager.getLogStatistics();
       
       auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
@@ -8143,7 +8137,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.get("/api/logs/health", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const { logManager } = await import('./lib/log-management');
+      
       const healthCheck = await logManager.healthCheck();
       
       auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
@@ -8166,7 +8160,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      const { logManager } = await import('./lib/log-management');
+      
       const { logType } = req.body;
       const cleanup = await logManager.cleanupOldLogs(logType);
       
@@ -8196,7 +8190,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      const { logManager } = await import('./lib/log-management');
+      
       const { archivePath, olderThanDays } = req.body;
 
       if (!archivePath) {
@@ -8239,7 +8233,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      const { logManager } = await import('./lib/log-management');
+      
       const { logType } = req.body;
       const integrity = await logManager.verifyLogIntegrity(logType);
       
@@ -8265,7 +8259,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const { logManager } = await import('./lib/log-management');
+      
       const diskUsage = await logManager.getDiskUsage();
       
       auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
@@ -8287,7 +8281,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      const { emergencyLogCleanup } = await import('./lib/log-management');
+      
       await emergencyLogCleanup();
       
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {
@@ -10083,7 +10077,6 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       if (authHeader?.startsWith("Bearer ")) {
         const token = authHeader.substring(7);
-        const { createHash } = await import("crypto");
         const hash = createHash("sha256").update(token).digest("hex");
         try {
           const agents = await (storage as any).getLogAgentConfigsByTokenHash?.(hash);
@@ -10094,7 +10087,6 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       if (!tenantId && apiKeyHeader) {
-        const { createHash } = await import("crypto");
         const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
         try {
           const key = await (storage as any).getApiKeyByHash?.(hash);

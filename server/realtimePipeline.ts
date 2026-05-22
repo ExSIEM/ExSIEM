@@ -34,6 +34,7 @@ import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
+import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } from "./integrationService";
 
 const plog = createChildLogger("pipeline");
 
@@ -915,8 +916,6 @@ export function startRealtimePipeline(): void {
 
 async function dispatchAlertNotifications(alert: any, tenantId: string): Promise<void> {
   try {
-    const { sendNotificationToAllIntegrations } = await import("./integrationService");
-
     const payload = {
       title: `ExSIEM Alert: ${alert.title}`,
       message: alert.description || alert.title || "Security alert triggered",
@@ -942,23 +941,19 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
       try {
         switch (channelType) {
           case "slack": {
-            const { sendSlackNotification } = await import("./integrationService");
             await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
             break;
           }
           case "discord": {
-            const { sendDiscordNotification } = await import("./integrationService");
             await sendDiscordNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
             break;
           }
           case "teams":
           case "microsoft_teams": {
-            const { sendTeamsNotification } = await import("./integrationService");
             await sendTeamsNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
             break;
           }
           case "telegram": {
-            const { sendTelegramNotification } = await import("./integrationService");
             await sendTelegramNotification(config.botToken, config.chatId, payload as any);
             break;
           }

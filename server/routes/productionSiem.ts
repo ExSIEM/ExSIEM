@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { db } from "../db";
+import { db, pool } from "../db";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
@@ -3163,7 +3163,6 @@ router.get("/system-health", isAuthenticated, async (req: Request, res: Response
   try {
     // Gather real metrics
     const mem = process.memoryUsage();
-    const os = await import("os");
     const cpus = os.cpus();
     const cpuUsage = cpus.length > 0 ? cpus.reduce((sum, cpu) => {
       const total = Object.values(cpu.times).reduce((a, b) => a + b, 0);
@@ -3174,10 +3173,9 @@ router.get("/system-health", isAuthenticated, async (req: Request, res: Response
     let poolStats: any = null;
     try {
       await db.execute(sql`SELECT 1`);
-      poolStats = (await import("../db")).pool;
+      poolStats = pool;
     } catch { dbHealthy = false; }
-    
-    const { batchLogWriter } = await import("../batchLogWriter");
+
     const batchStats = batchLogWriter.getStats();
     
     const [ruleRows, aiModelRows] = await Promise.all([
@@ -3269,8 +3267,6 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       db.select({ n: sql<number>`count(*)::int` }).from(integrationConnectors)
         .where(and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.status, 'active'))),
     ]);
-
-    const { batchLogWriter } = await import("../batchLogWriter");
 
     res.json({
       timestamp: now.toISOString(),

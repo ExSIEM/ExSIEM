@@ -131,8 +131,8 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
   }
 
   // Extract tenant context from user claims or user object (multiple auth strategies)
-  // Priority: claims.tenant_id > user.tenantId > user.id (for single-tenant/dev setups)
-  const userTenantId = user.claims?.tenant_id || user.tenantId || user.id || user.claims?.sub;
+  // Priority: claims.tenant_id > user.tenantId. Never fall back to user.id/sub (those are user UUIDs).
+  const userTenantId = user.claims?.tenant_id || user.tenantId;
   const requestedTenantId = req.query.tenantId || req.body?.tenantId;
 
   // Reject explicit cross-tenant requests

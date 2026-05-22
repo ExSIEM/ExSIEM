@@ -251,7 +251,7 @@ class WebSocketManager {
   private readonly MAX_CONNECTIONS_PER_TENANT = 50;
 
   private addClient(ws: WebSocketClient) {
-    const tenantId = ws.tenantId || "default";
+    const tenantId = ws.tenantId || "";
 
     if (!this.clients.has(tenantId)) {
       this.clients.set(tenantId, new Set());

@@ -45,7 +45,7 @@ async function recordLoginEvent(claims: any, success: boolean, req?: Request, fa
 
     await storage.createLoginEvent({
       userId,
-      tenantId: claims?.tenant_id || userId,
+      tenantId: claims?.tenant_id || "",
       email,
       ipAddress: ip,
       userAgent,
@@ -67,7 +67,7 @@ async function recordLoginEvent(claims: any, success: boolean, req?: Request, fa
       description: success ? `User ${email} logged in successfully` : `Failed login attempt for ${email}: ${failureReason}`,
       details: { userId, email, ip, suspicious, suspiciousReasons },
       userId,
-      tenantId: claims?.tenant_id || userId,
+      tenantId: claims?.tenant_id || "",
       ipAddress: ip,
       userAgent,
       outcome: success ? 'success' : 'failure',
@@ -331,7 +331,7 @@ export async function setupAuth(app: Express) {
 
         const claims = user.claims;
         const userId = claims?.sub;
-        const tenantId = claims?.tenant_id || userId;
+        const tenantId = claims?.tenant_id || "";
 
         await recordLoginEvent(claims, true, req);
         await recordSessionCreation(req.sessionID, userId, tenantId, req);
@@ -376,7 +376,7 @@ export async function setupAuth(app: Express) {
         description: `User ${userEmail} logged out`,
         details: { userId, email: userEmail },
         userId,
-        tenantId: user?.claims?.tenant_id || userId,
+        tenantId: user?.claims?.tenant_id || "",
         ipAddress: req.ip || 'unknown',
         userAgent: req.get?.('User-Agent') || 'unknown',
         outcome: 'success',
