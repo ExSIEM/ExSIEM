@@ -1325,7 +1325,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
-  registerDataExportRoutes(app);
+  registerDataExportRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
@@ -10955,11 +10955,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/network/top-ips", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId as string;
-      const limit = parseInt(req.query.limit as string) || 20;
-      
+      const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 20, 500));
       const ips = await getTopActiveIps(tenantId, limit);
       res.json({ ips });
     } catch (err: any) {
+      routeLog.error("GET /api/network/top-ips failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });

@@ -45,7 +45,7 @@ export function registerSupplyChainRoutes(app: Express): void {
         status: status || undefined,
         severity: severity || undefined,
         riskType: riskType || undefined,
-        limit: limit ? parseInt(limit, 10) : 100,
+        limit: limit ? Math.max(1, Math.min(parseInt(limit, 10) || 100, 1000)) : 100,
       });
 
       res.json(risks);
