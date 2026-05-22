@@ -238,7 +238,24 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+
+    // Port collision guard: two listen-type sources cannot share the same listenPort
+    const LISTEN_TYPES = ['syslog_udp', 'syslog_tcp', 'syslog_tls'];
+    if (validation.data.listenPort && LISTEN_TYPES.includes(validation.data.sourceType)) {
+      const existing = await db.select({ id: logIngestionSources.id, name: logIngestionSources.name })
+        .from(logIngestionSources)
+        .where(and(
+          eq(logIngestionSources.listenPort, validation.data.listenPort),
+          inArray(logIngestionSources.sourceType as any, LISTEN_TYPES),
+          sql`${logIngestionSources.status} != 'error'`,
+        )).limit(1);
+      if (existing.length > 0) {
+        return res.status(409).json({
+          error: `Port ${validation.data.listenPort} is already in use by log source "${existing[0].name}"`,
+        });
+      }
+    }
+
     // Generate a token for any push-type source (webhook, cloud_api, agent, beats, kafka)
     const PUSH_TYPES = ['webhook', 'cloud_api', 'agent', 'beats', 'kafka'];
     const webhookToken = PUSH_TYPES.includes(validation.data.sourceType)
