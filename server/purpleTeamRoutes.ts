@@ -331,7 +331,7 @@ export function registerPurpleTeamRoutes(
         }
       } catch (err: any) {
         log.error("POST /api/purple-team/run failed", { error: err.message });
-        res.status(500).json({ error: "Failed to start simulation", detail: err.message });
+        res.status(500).json({ error: "Failed to start simulation" });
       }
     }
   );

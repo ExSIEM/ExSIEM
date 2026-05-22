@@ -560,7 +560,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
 
       res.json(leaderboard);
     } catch (err: any) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -596,7 +596,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         achievements,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -636,7 +636,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
 
       res.json({ metrics, rankInfo, achievements, history });
     } catch (err: any) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -645,7 +645,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
     try {
       res.json(ALL_ACHIEVEMENTS);
     } catch (err: any) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -662,7 +662,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
 
       res.json(earned);
     } catch (err: any) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -776,7 +776,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         rankInfo,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -883,7 +883,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         weaknesses,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 }
