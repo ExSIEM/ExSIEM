@@ -69,15 +69,31 @@ const KNOWN_BAD_RANGES = [
 const GEO_HIGH_RISK_COUNTRIES = new Set(['KP', 'IR', 'RU', 'CN', 'SY', 'CU']); // Simplified — for scoring only
 
 // Cache: avoid re-fetching GeoIP for same IP within 1 hour
+// Size-capped at 10k entries to prevent unbounded memory growth
+const GEO_CACHE_MAX = 10_000;
 const geoCache = new Map<string, { data: GeoData | null; ts: number }>();
 const GEO_CACHE_TTL_MS = 3_600_000;
 
+// Validate IPv4/IPv6 format before embedding in a URL path
+const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
+const IPV6_RE = /^[0-9a-fA-F:]+$/;
+function isValidIpForGeo(ip: string): boolean {
+  if (!ip || ip.length > 45) return false;
+  return IPV4_RE.test(ip) || IPV6_RE.test(ip);
+}
+
 async function fetchGeoIp(ip: string): Promise<GeoData | null> {
+  if (!isValidIpForGeo(ip)) return null;
   const cached = geoCache.get(ip);
   if (cached && Date.now() - cached.ts < GEO_CACHE_TTL_MS) return cached.data;
 
+  // Evict oldest entry if at capacity
+  if (geoCache.size >= GEO_CACHE_MAX) {
+    geoCache.delete(geoCache.keys().next().value!);
+  }
+
   try {
-    const resp = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,countryCode,regionName,city,isp,org,lat,lon,timezone`, {
+    const resp = await fetch(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,regionName,city,isp,org,lat,lon,timezone`, {
       signal: AbortSignal.timeout(3000),
     });
     if (!resp.ok) { geoCache.set(ip, { data: null, ts: Date.now() }); return null; }

@@ -15,6 +15,22 @@ import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash }
 
 const fedLog = createChildLogger("federated");
 
+// SSRF guard for federated instance base URLs — must be HTTPS to a public host
+function isAllowedFederatedUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  const h = url.hostname.toLowerCase();
+  if (h === 'localhost' || h === '::1') return false;
+  if (h.endsWith('.local') || h.endsWith('.internal')) return false;
+  const blocked = [
+    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^127\.\d+\.\d+\.\d+$/,
+    /^0\.0\.0\.0$/,
+  ];
+  return !blocked.some(p => p.test(h));
+}
+
 async function ensureFederatedTables(): Promise<void> {
   try {
     await db.execute(sql`
@@ -553,6 +569,10 @@ export function registerFederatedRoutes(app: import("express").Express): void {
         return res.status(400).json({ error: "name, baseUrl, and apiKey are required" });
       }
 
+      if (!isAllowedFederatedUrl(baseUrl)) {
+        return res.status(400).json({ error: "baseUrl must be an HTTPS URL pointing to a public host" });
+      }
+
       // Test connection first
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5_000);
@@ -600,6 +620,10 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const { id } = req.params;
       const { name, description, baseUrl, apiKey, isActive, instanceTenantId, tags } =
         req.body || {};
+
+      if (baseUrl !== undefined && !isAllowedFederatedUrl(baseUrl)) {
+        return res.status(400).json({ error: "baseUrl must be an HTTPS URL pointing to a public host" });
+      }
 
       const updates: Partial<InsertFederatedInstance> = { updatedAt: new Date() };
       if (name !== undefined) updates.name = name;
