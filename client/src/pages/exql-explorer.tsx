@@ -447,9 +447,11 @@ export default function ExQLExplorer() {
                   {" · "}{Object.keys(result.aggregation.values).length} groups
                 </p>
                 <div className="space-y-1.5 max-h-96 overflow-y-auto">
-                  {Object.entries(result.aggregation.values).map(([key, count], i) => {
-                    const maxCount = Math.max(...Object.values(result.aggregation!.values));
-                    const pct = (count / maxCount) * 100;
+                  {(() => {
+                    const aggVals = Object.values(result.aggregation!.values);
+                    const maxCount = aggVals.length > 0 ? Math.max(...aggVals) : 1;
+                    return Object.entries(result.aggregation!.values).map(([key, count], i) => {
+                    const pct = maxCount > 0 ? (count / maxCount) * 100 : 0;
                     const COLORS = [
                       "bg-cyan-500", "bg-blue-500", "bg-violet-500", "bg-amber-500",
                       "bg-emerald-500", "bg-rose-500", "bg-orange-500", "bg-teal-500",
@@ -465,7 +467,8 @@ export default function ExQLExplorer() {
                         <span className="w-10 text-right text-slate-600 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
                       </div>
                     );
-                  })}
+                  });
+                  })()}
                 </div>
               </div>
             ) : (
