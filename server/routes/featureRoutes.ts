@@ -20,6 +20,7 @@ import { executePlaybook } from "../soarEngine";
 import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
 import { storage } from "../storage";
+import os from "os";
 
 const router = Router();
 
@@ -494,7 +495,6 @@ router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, asy
         eq(soarPlaybookExecutions.tenantId, tenantId)
       );
 
-    const os = await import("os");
     const mem = process.memoryUsage();
 
     res.json({
@@ -965,7 +965,6 @@ router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolatio
 });
 
 // ===== AI HARNESS =====
-import os from "os";
 import {
   aiTaskPolicies, aiInferenceEvents, aiFeedbackEvents,
   aiImprovementRecommendations,

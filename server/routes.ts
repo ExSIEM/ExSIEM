@@ -83,7 +83,16 @@ import { getAllThreatActors, getThreatActorById, attributeThreatActors } from '.
 import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
-import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } from './integrationService';
+import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
+import { detectHardware } from './hardwareDetector';
+import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
+import { getIpReputation, batchIpReputation } from './ipReputationEngine';
+import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
+import { inferenceJobs, aiQueryCache } from '@shared/schema';
+import { gte } from 'drizzle-orm';
+import { resolve as pathResolve } from 'path';
+import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
+import { applySecurityMiddleware } from './securityHardening';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -1295,7 +1304,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   setupLocalAuth(app);
 
   // Apply security hardening middleware (runs on EVERY request)
-  const { applySecurityMiddleware } = await import("./securityHardening");
+  
   applySecurityMiddleware(app);
 
   // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
@@ -5784,14 +5793,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const cacheStats = await aiCacheService.getCacheStats(tenantId, days);
 
       // ── 5. Inference jobs from DB ─────────────────────────────────────────
-      const { db: dbConn } = await import('./db');
-      const { inferenceJobs, aiQueryCache } = await import('@shared/schema');
-      const { sql: sqlExpr, and: andOp, eq: eqOp, gte: gteOp } = await import('drizzle-orm');
+      
 
       const since = new Date(Date.now() - days * 86400_000);
 
       // Per-model token aggregates
-      const jobAggRows = await dbConn.execute(sqlExpr`
+      const jobAggRows = await db.execute(sql`
         SELECT
           model_id,
           COUNT(*)                             AS request_count,
@@ -5806,7 +5813,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       `);
 
       // Daily timeline (token + request aggregates)
-      const timelineRows = await dbConn.execute(sqlExpr`
+      const timelineRows = await db.execute(sql`
         SELECT
           DATE_TRUNC('day', created_at)        AS day,
           COUNT(*)                             AS requests,
@@ -5823,7 +5830,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       `);
 
       // Top operation types
-      const operationRows = await dbConn.execute(sqlExpr`
+      const operationRows = await db.execute(sql`
         SELECT
           job_type                             AS operation,
           COUNT(*)                             AS request_count,
@@ -5838,7 +5845,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       `);
 
       // Cache cost savings from DB
-      const cacheSavingsRow = await dbConn.execute(sqlExpr`
+      const cacheSavingsRow = await db.execute(sql`
         SELECT
           COUNT(*)                             AS total_entries,
           SUM(hit_count)                       AS total_hits,
@@ -8198,8 +8205,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       // Sanitize path: resolve to absolute, reject traversal outside /var/log and /tmp
-      const { resolve } = await import('path');
-      const resolvedPath = resolve(String(archivePath));
+      
+      const resolvedPath = pathResolve(String(archivePath));
       const ALLOWED_PREFIXES = ['/var/log', '/tmp', '/app/logs', '/var/backups'];
       if (!ALLOWED_PREFIXES.some(p => resolvedPath.startsWith(p + '/') || resolvedPath === p)) {
         return res.status(400).json({ message: "Archive path must be under /var/log, /tmp, /app/logs, or /var/backups" });
@@ -10241,7 +10248,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       return res.status(403).json({ error: "Admin access required" });
     }
     try {
-      const { detectHardware } = await import('./hardwareDetector');
+      
       res.json(detectHardware());
     } catch (error: any) {
       routeLog.error("Error detecting hardware:", { error: error?.message });
@@ -10338,8 +10345,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // Jan, GPT4All, LocalAI, Koboldcpp, TabbyAPI, llamafile, text-gen-webui, ...).
   app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, async (_req, res) => {
     try {
-      const { autoDiscoverLocalAi } = await import('./localAiDiscovery');
-      const { detectHardware } = await import('./hardwareDetector');
+      
+      
 
       const [discovery, hw] = await Promise.all([
         autoDiscoverLocalAi(),
@@ -10409,7 +10416,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       // SSRF protection — reuse the same validation applied to webhook URLs
-      const { isAllowedWebhookUrl } = await import('./integrationService');
+      
       if (!isAllowedWebhookUrl(url)) {
         return res.status(400).json({ error: 'URL targets a private or disallowed network address' });
       }
@@ -10423,7 +10430,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(400).json({ error: 'Invalid URL — must start with http:// or https://' });
       }
 
-      const { probeAnyEndpoint, registerDiscoveredModels } = await import('./localAiDiscovery');
+      
       const t0 = Date.now();
       const result = await probeAnyEndpoint(url);
       const latencyMs = Date.now() - t0;
@@ -10655,7 +10662,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (!ip || !/^[\d.:a-fA-F]+$/.test(ip)) {
         return res.status(400).json({ error: "Invalid IP address" });
       }
-      const { getIpReputation } = await import("./ipReputationEngine");
+      
       const reputation = await getIpReputation(ip, tenantId);
       res.json(reputation);
     } catch (err: any) {
@@ -10669,7 +10676,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = req.tenantId as string;
       const { ips } = req.body;
       if (!Array.isArray(ips)) return res.status(400).json({ error: "ips must be an array" });
-      const { batchIpReputation } = await import("./ipReputationEngine");
+      
       const results = await batchIpReputation(ips, tenantId);
       res.json(Object.fromEntries(results));
     } catch (err: any) {
@@ -10858,7 +10865,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = req.tenantId as string;
       const ip = req.params.ip;
-      const { computeIpBaseline, detectNetworkAnomalies } = await import("./networkBaseline");
+      
       const baseline = await computeIpBaseline(ip, tenantId);
       if (!baseline) return res.status(404).json({ error: "No baseline data available for this IP" });
       const anomalies = await detectNetworkAnomalies(ip, tenantId, baseline);
@@ -10873,7 +10880,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = req.tenantId as string;
       const limit = parseInt(req.query.limit as string) || 20;
-      const { getTopActiveIps } = await import("./networkBaseline");
+      
       const ips = await getTopActiveIps(tenantId, limit);
       res.json({ ips });
     } catch (err: any) {
@@ -10913,16 +10920,6 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ── EDR / Cloud Pull Integrations ──────────────────────────────────────────
-  {
-    const {
-      loadAllCollectors,
-      loadCollectorById,
-      createCollector,
-      updateCollector,
-      deleteCollector,
-      testCollectorConnectivity,
-      runCollectorPoll,
-    } = await import("./edrCollectors");
 
     // GET /api/edr-collectors — list all collectors for tenant
     app.get("/api/edr-collectors", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
@@ -11078,7 +11075,6 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         res.status(500).json({ message: "Failed to get stats" });
       }
     });
-  }
 
   const httpServer = createServer(app);
   return httpServer;
