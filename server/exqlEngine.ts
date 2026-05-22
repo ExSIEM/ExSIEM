@@ -4629,7 +4629,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       for (const [key, grp] of groups) {
         flushedRows.push(buildTransactionRow(grp, byField, key));
       }
-      result = flushedRows;
+      result = flushedRows.filter(r => r !== null);
     }
   }
 
@@ -4816,6 +4816,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
 }
 
 function buildTransactionRow(grp: { rows: any[]; start: number; end: number }, byField: string | undefined, key: string): any {
+  if (!grp.rows.length) return null;
   const first = grp.rows[0];
   const durationMs = grp.end - grp.start;
   return {

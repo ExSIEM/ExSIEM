@@ -2137,6 +2137,39 @@ function parseNginxError(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// macOS Unified Log (os_log / log show output)
+//   2024-01-01 10:00:00.123456+0000  hostname  process[pid]  <level>  message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+(\S+)\s+(\S+)\s+<(\w+)>\s+(.*)/);
+  if (!m) {
+    // Fallback: simpler format without level tag
+    const m2 = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+(\S+)\s+(.+)/);
+    if (!m2) return null;
+    return {
+      timestamp: new Date(m2[1].replace(" ", "T")),
+      source: "macos",
+      level: "info",
+      category: "endpoint",
+      message: m2[3].substring(0, 400),
+      hostname: m2[2],
+      rawLine: line,
+      parserUsed: "macos-unified-log",
+    };
+  }
+  return {
+    timestamp: new Date(m[1].replace(" ", "T")),
+    source: "macos",
+    level: normalizeLevel(m[4]),
+    category: "endpoint",
+    message: m[5].substring(0, 400),
+    hostname: m[2],
+    rawLine: line,
+    parserUsed: "macos-unified-log",
+  };
+}
+
 
 
 
@@ -87030,6 +87063,8 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
 
   // 14. macOS Unified Log
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4}/.test(trimmed)) {
+    const parsed = parseMacOsUnifiedLog(trimmed);
+    if (parsed) return parsed;
   }
 
   // 15. Web access log (Apache/Nginx Combined)
@@ -87186,6 +87221,8 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
 
   // 40. Redis log
   if (/^\d+:\w\s+\d+\s+\w+\s+\d+\s+\d+:\d+:\d+/.test(trimmed)) {
+    const parsed = parseRedis(trimmed);
+    if (parsed) return parsed;
   }
 
   // 41. Symantec Endpoint Protection

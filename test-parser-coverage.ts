@@ -968,6 +968,55 @@ SELECT * FROM products WHERE category='electronics';`,
     },
   },
 
+  // ══════════════════════════════════════════════════════════════
+  // macOS UNIFIED LOG
+  // ══════════════════════════════════════════════════════════════
+
+  {
+    label: "macOS Unified Log – full format with level tag",
+    expectParser: "macos-unified-log",
+    line: `2025-05-03 10:00:00.123456+0000  mac-host  com.apple.security[1234]  <Error>  Authorization failed for user john.doe requesting sudo access`,
+    validate: (result: any) => {
+      if (result.source !== "macos") throw new Error(`source should be macos, got ${result.source}`);
+      if (result.level !== "error") throw new Error(`level should be error, got ${result.level}`);
+      if (!result.message.includes("Authorization failed")) throw new Error("message should contain Authorization failed");
+    },
+  },
+  {
+    label: "macOS Unified Log – fallback format without level tag",
+    expectParser: "macos-unified-log",
+    line: `2025-05-03 10:00:00.000000+0000  macbook01  kernel authentication failure pam_unix`,
+    validate: (result: any) => {
+      if (result.source !== "macos") throw new Error(`source should be macos, got ${result.source}`);
+      const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp);
+      if (ts.getFullYear() !== 2025) throw new Error(`timestamp year should be 2025, got ${ts.getFullYear()}`);
+    },
+  },
+
+  // ══════════════════════════════════════════════════════════════
+  // REDIS LOG (native format)
+  // ══════════════════════════════════════════════════════════════
+
+  {
+    label: "Redis – server startup (info level)",
+    expectParser: "redis",
+    line: `19834:M 03 May 2025 10:00:00.000 * Server started, Redis version=7.0.0, mode=standalone, os=Linux 5.15.0 x86_64, arch-bits=64`,
+    validate: (result: any) => {
+      if (result.source !== "redis") throw new Error(`source should be redis, got ${result.source}`);
+      if (result.category !== "database") throw new Error(`category should be database, got ${result.category}`);
+      if (result.level !== "info") throw new Error(`level should be info (star=info), got ${result.level}`);
+    },
+  },
+  {
+    label: "Redis – warning level (hash sign)",
+    expectParser: "redis",
+    line: `19834:M 03 May 2025 10:00:00.000 # WARNING overcommit_memory is set to 0! Background save may fail under low memory condition.`,
+    validate: (result: any) => {
+      if (result.source !== "redis") throw new Error(`source should be redis, got ${result.source}`);
+      if (result.level !== "warn") throw new Error(`level should be warn (hash=warn), got ${result.level}`);
+    },
+  },
+
 ];
 
 // ── Runner ────────────────────────────────────────────────────────────────────
