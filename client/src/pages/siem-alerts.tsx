@@ -101,7 +101,7 @@ export default function SIEMAlerts() {
     onSuccess: (data: any) => {
       toast({ title: `Acknowledged ${data.updated || selectedAlertIds.size} alerts` });
       setSelectedAlertIds(new Set());
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
     onError: (e: any) => toast({ title: "Bulk acknowledge failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
@@ -120,7 +120,7 @@ export default function SIEMAlerts() {
     onSuccess: (data: any) => {
       toast({ title: `Closed ${data.updated || selectedAlertIds.size} alerts` });
       setSelectedAlertIds(new Set());
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
     onError: (e: any) => toast({ title: "Bulk close failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
@@ -139,7 +139,7 @@ export default function SIEMAlerts() {
     onSuccess: (data: any) => {
       toast({ title: `Escalated ${data.updated || selectedAlertIds.size} alerts` });
       setSelectedAlertIds(new Set());
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
     onError: (e: any) => toast({ title: "Bulk escalate failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
@@ -154,18 +154,23 @@ export default function SIEMAlerts() {
   // Subscribe to real-time alert events via WebSocket
   useEffect(() => {
     const unsubAlert = subscribe("alert_created", (data: any) => {
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
       toast({ title: `New Alert: ${data.title || "Alert"}`, description: data.severity ? `Severity: ${data.severity}` : undefined });
     });
     const unsubOffense = subscribe("offense_created", () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     });
     return () => { unsubAlert(); unsubOffense(); };
   }, [subscribe, queryClient, toast]);
 
+  const alertQueryParams = new URLSearchParams({ limit: "200" });
+  if (severityFilter !== "all") alertQueryParams.set("severity", severityFilter);
+  if (statusFilter !== "all") alertQueryParams.set("status", statusFilter);
+
   const { data: alerts = [], isLoading } = useQuery<Alert[]>({
-    queryKey: ['/api/siem/alerts'],
+    queryKey: ['/api/siem/alerts', severityFilter, statusFilter],
+    queryFn: () => fetch(`/api/siem/alerts?${alertQueryParams}`, { credentials: "include" }).then(r => r.json()),
     refetchInterval: 30_000,
   });
 
@@ -179,7 +184,7 @@ export default function SIEMAlerts() {
       return apiJson(`/api/siem/alerts/${alertId}/acknowledge`, 'POST');
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
       toast({ title: "Alert acknowledged", description: "The alert has been acknowledged." });
     },
@@ -193,7 +198,7 @@ export default function SIEMAlerts() {
       return apiJson(`/api/siem/alerts/${alertId}/resolve`, 'POST', { isFalsePositive, resolution: isFalsePositive ? 'Marked as false positive' : 'Resolved' });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
       queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
       toast({ title: "Alert resolved", description: "The alert has been resolved." });
       setIsDetailOpen(false);
@@ -208,7 +213,7 @@ export default function SIEMAlerts() {
       return apiJson(`/api/siem/alerts/${alertId}/escalate`, 'POST', { escalatedTo: escalateTo, reason });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
       toast({ title: "Alert escalated", description: "The alert has been escalated." });
     },
     onError: () => {

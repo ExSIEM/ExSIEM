@@ -920,12 +920,25 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
     const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
-    
+    const severity = req.query.severity as string | undefined;
+    const status = req.query.status as string | undefined;
+    const search = req.query.search as string | undefined;
+
+    const conditions: any[] = [eq(alerts.tenantId, tenantId)];
+    if (severity && severity !== 'all') conditions.push(eq(alerts.severity, severity as any));
+    if (status && status !== 'all') conditions.push(eq(alerts.status, status as any));
+    if (search) conditions.push(
+      or(
+        ilike(alerts.title, `%${search}%`),
+        ilike(alerts.description, `%${search}%`)
+      )
+    );
+
     const result = await db.select().from(alerts)
-      .where(eq(alerts.tenantId, tenantId))
+      .where(and(...conditions))
       .orderBy(desc(alerts.createdAt))
       .limit(limit)
       .offset(offset);
