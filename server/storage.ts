@@ -1145,13 +1145,15 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getSecurityLogs(tenantId?: string, limit: number = 500): Promise<SecurityLog[]> {
+    // Exclude sentinel/test timestamps far in the future (year > 9000 covers 9999-12-31 test values)
+    const noSentinel = sql`EXTRACT(YEAR FROM ${securityLogs.timestamp}) < 9000`;
     if (tenantId) {
       return await db.select().from(securityLogs)
-        .where(eq(securityLogs.tenantId, tenantId))
+        .where(and(eq(securityLogs.tenantId, tenantId), noSentinel))
         .orderBy(desc(securityLogs.timestamp))
         .limit(limit);
     }
-    return await db.select().from(securityLogs).orderBy(desc(securityLogs.timestamp)).limit(limit);
+    return await db.select().from(securityLogs).where(noSentinel).orderBy(desc(securityLogs.timestamp)).limit(limit);
   }
 
   async getSecurityLog(id: string): Promise<SecurityLog | undefined> {

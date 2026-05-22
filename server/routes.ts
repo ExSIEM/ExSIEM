@@ -639,7 +639,9 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
       if (filters.startDate) parts.push(`after ${filters.startDate}`);
       if (filters.endDate)   parts.push(`before ${filters.endDate}`);
     } else if (filters.timeRange && filters.timeRange !== "custom") {
-      parts.push(`last ${filters.timeRange}`);
+      // Handle timeRange that already includes "last " prefix (e.g. "last 1h") or bare (e.g. "1h")
+      const tr = filters.timeRange.startsWith("last ") ? filters.timeRange : `last ${filters.timeRange}`;
+      parts.push(tr);
     } else {
       parts.push("last 24h"); // Default
     }

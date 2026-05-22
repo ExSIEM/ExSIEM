@@ -216,6 +216,7 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       const unit = lastMatch[2].charAt(0).toLowerCase();
       const ms = unit === "h" ? n * 3600000 : unit === "d" ? n * 86400000 : unit === "w" ? n * 604800000 : n * 60000;
       start = new Date(Date.now() - ms);
+      end = new Date();   // implicit upper bound: exclude future-dated records
       cleaned = cleaned.replace(lastMatch[0], "").trim();
     }
   }
@@ -2286,6 +2287,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
       // ── LOGS ──────────────────────────────────────────────────────────────
       case "logs": {
         const conditions: any[] = tenantId ? [eq(securityLogs.tenantId, tenantId)] : [];
+        // Exclude sentinel test timestamps (year >= 9000 means 9999-12-31 chaos-test values)
+        conditions.push(sql`EXTRACT(YEAR FROM ${securityLogs.timestamp}) < 9000`);
         if (parsed.timeRange?.start) conditions.push(gte(securityLogs.timestamp, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(securityLogs.timestamp, parsed.timeRange.end));
 
