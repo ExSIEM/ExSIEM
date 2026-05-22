@@ -409,7 +409,7 @@ export default function ExQLExplorer() {
                   <>
                     <Zap className="h-4 w-4 text-cyan-400" />
                     <span className="text-sm font-medium text-slate-200">
-                      {result.totalCount.toLocaleString()} results
+                      {(result.totalCount ?? 0).toLocaleString()} results
                     </span>
                     {result.rows.length < result.totalCount && (
                       <span className="text-xs text-slate-500">
