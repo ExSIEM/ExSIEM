@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plug, RefreshCw, Play, Trash2, Settings, CheckCircle2, XCircle, Clock, Shield, Activity } from "lucide-react";
 
-type Platform = "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub" | "okta" | "github_audit" | "cloudflare";
+type Platform = "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub" | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra" | "gcp_audit" | "palo_alto";
 
 interface EdrCollector {
   id: string;
@@ -31,13 +31,17 @@ const PLATFORM_META: Record<Platform, {
   label: string; color: string;
   fields: { key: string; label: string; type?: string; placeholder?: string; extra?: boolean }[];
 }> = {
-  crowdstrike:     { label: "CrowdStrike Falcon",   color: "text-red-400",    fields: [{ key: "baseUrl", label: "Base URL", placeholder: "https://api.crowdstrike.com" }, { key: "clientId", label: "Client ID", placeholder: "OAuth2 Client ID" }, { key: "clientSecret", label: "Client Secret", type: "password", placeholder: "OAuth2 Client Secret" }] },
-  sentinelone:     { label: "SentinelOne",           color: "text-purple-400", fields: [{ key: "baseUrl", label: "Management URL", placeholder: "https://yoursite.sentinelone.net" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "API Token" }] },
-  ms_defender:     { label: "Microsoft Defender",    color: "text-blue-400",   fields: [{ key: "clientId", label: "App Client ID", placeholder: "Azure App (client) ID" }, { key: "clientSecret", label: "App Client Secret", type: "password" }, { key: "azureTenantId", label: "Azure Tenant ID", placeholder: "Azure tenant ID", extra: true }] },
-  aws_securityhub: { label: "AWS Security Hub",      color: "text-orange-400", fields: [{ key: "awsAccessKeyId", label: "Access Key ID", placeholder: "AKIA...", extra: true }, { key: "awsSecretAccessKey", label: "Secret Access Key", type: "password", extra: true }, { key: "awsRegion", label: "Region", placeholder: "us-east-1", extra: true }] },
-  okta:            { label: "Okta System Log",        color: "text-sky-400",    fields: [{ key: "baseUrl", label: "Okta Domain", placeholder: "https://yourorg.okta.com" }, { key: "apiToken", label: "API Token", type: "password" }] },
-  github_audit:    { label: "GitHub Audit Log",       color: "text-gray-300",   fields: [{ key: "apiToken", label: "Personal Access Token", type: "password", placeholder: "github_pat_..." }, { key: "githubOrg", label: "Organization", placeholder: "your-org", extra: true }] },
-  cloudflare:      { label: "Cloudflare",             color: "text-yellow-400", fields: [{ key: "apiToken", label: "API Token", type: "password" }, { key: "zoneId", label: "Zone ID", extra: true }] },
+  crowdstrike:     { label: "CrowdStrike Falcon",    color: "text-red-400",     fields: [{ key: "baseUrl", label: "Base URL", placeholder: "https://api.crowdstrike.com" }, { key: "clientId", label: "Client ID", placeholder: "OAuth2 Client ID" }, { key: "clientSecret", label: "Client Secret", type: "password", placeholder: "OAuth2 Client Secret" }] },
+  sentinelone:     { label: "SentinelOne",            color: "text-purple-400",  fields: [{ key: "baseUrl", label: "Management URL", placeholder: "https://yoursite.sentinelone.net" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "API Token" }] },
+  ms_defender:     { label: "Microsoft Defender",     color: "text-blue-400",    fields: [{ key: "clientId", label: "App Client ID", placeholder: "Azure App (client) ID" }, { key: "clientSecret", label: "App Client Secret", type: "password" }, { key: "azureTenantId", label: "Azure Tenant ID", placeholder: "Azure tenant ID", extra: true }] },
+  aws_securityhub: { label: "AWS Security Hub",       color: "text-orange-400",  fields: [{ key: "awsAccessKeyId", label: "Access Key ID", placeholder: "AKIA...", extra: true }, { key: "awsSecretAccessKey", label: "Secret Access Key", type: "password", extra: true }, { key: "awsRegion", label: "Region", placeholder: "us-east-1", extra: true }] },
+  okta:            { label: "Okta System Log",         color: "text-sky-400",     fields: [{ key: "baseUrl", label: "Okta Domain", placeholder: "https://yourorg.okta.com" }, { key: "apiToken", label: "API Token", type: "password" }] },
+  github_audit:    { label: "GitHub Audit Log",        color: "text-gray-300",    fields: [{ key: "apiToken", label: "Personal Access Token", type: "password", placeholder: "github_pat_..." }, { key: "githubOrg", label: "Organization", placeholder: "your-org", extra: true }] },
+  cloudflare:      { label: "Cloudflare",              color: "text-yellow-400",  fields: [{ key: "apiToken", label: "API Token", type: "password" }, { key: "zoneId", label: "Zone ID", extra: true }] },
+  duo:             { label: "Duo Security",            color: "text-green-400",   fields: [{ key: "baseUrl", label: "API Hostname", placeholder: "https://api-XXXXXXXX.duosecurity.com" }, { key: "clientId", label: "Integration Key (ikey)", placeholder: "DIxxxxxxxxxx" }, { key: "clientSecret", label: "Secret Key (skey)", type: "password", placeholder: "Secret key" }] },
+  azure_entra:     { label: "Azure Entra ID",          color: "text-blue-300",    fields: [{ key: "clientId", label: "App Client ID", placeholder: "Azure App (client) ID" }, { key: "clientSecret", label: "App Client Secret", type: "password" }, { key: "azureTenantId", label: "Azure Tenant ID", placeholder: "Azure tenant ID", extra: true }] },
+  gcp_audit:       { label: "GCP Cloud Audit Logs",    color: "text-cyan-400",    fields: [{ key: "apiToken", label: "Bearer Access Token", type: "password", placeholder: "ya29...." }, { key: "gcpProjectId", label: "Project ID", placeholder: "my-project-id", extra: true }] },
+  palo_alto:       { label: "Palo Alto Cortex XDR",   color: "text-orange-300",  fields: [{ key: "baseUrl", label: "API URL", placeholder: "https://api.xdr.us.paloaltonetworks.com" }, { key: "clientId", label: "API Key ID", placeholder: "Numeric key ID" }, { key: "apiToken", label: "API Key", type: "password", placeholder: "Cortex XDR API key" }] },
 };
 
 const ALL_PLATFORMS = Object.keys(PLATFORM_META) as Platform[];
@@ -130,7 +134,7 @@ export default function EdrIntegrations() {
           <h1 className="text-2xl font-bold text-white flex items-center gap-2">
             <Plug className="h-6 w-6 text-cyan-400" /> EDR &amp; Cloud Integrations
           </h1>
-          <p className="text-sm text-gray-400 mt-1">Pull events directly from CrowdStrike, SentinelOne, Defender, AWS, Okta, GitHub, and Cloudflare</p>
+          <p className="text-sm text-gray-400 mt-1">Pull events directly from CrowdStrike, SentinelOne, Defender, AWS, Okta, GitHub, Cloudflare, Duo, Azure Entra ID, GCP, and Palo Alto Cortex XDR</p>
         </div>
         <Button onClick={() => openCreate()} className="bg-cyan-700 hover:bg-cyan-600 text-white">
           <Plug className="h-4 w-4 mr-2" /> Add Integration

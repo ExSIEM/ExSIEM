@@ -1,7 +1,3 @@
-// INTEGRATION REQUIRED - Add to server/index.ts:
-// import { registerCaseRoutes } from "./caseRoutes";
-// registerCaseRoutes(app);  // add after other route registrations
-
 import { sql, and, eq, or, ilike, desc, count } from "drizzle-orm";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
@@ -12,6 +8,7 @@ import { enforceTenantIsolation, assertTenantAccess, getEffectiveTenantId } from
 import { db } from "./db";
 import { tenants, users, offenses } from "@shared/schema";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 
 // ─── Table definitions ────────────────────────────────────────────────────────
 
@@ -206,7 +203,7 @@ export function registerCaseRoutes(app: any) {
     }
   }
 
-  ensureTables().catch(() => {});
+  if (workerId() <= 1) ensureTables().catch(() => {});
 
   // ── Per-case access check helper ──────────────────────────────────────────
   // Fetches a case by ID without a tenant filter, then verifies tenant access.

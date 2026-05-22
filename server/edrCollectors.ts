@@ -8,8 +8,8 @@
  *  - Events are normalized to NormalizedLog format and fed to batchLogWriter.enqueueMany()
  *  - DB updated after each successful poll (last_polled_at, last_event_cursor, events_collected)
  *  - Errors update last_error in DB and continue — never crash the process
- *
- * TODO: Encrypt credentials (client_secret, api_token) at rest in a future iteration.
+ *  - Credentials (client_secret, api_token) are AES-256-GCM encrypted at rest
+ *  - Failed polls use exponential backoff (1x→2x→4x→8x base interval, capped at 30 min)
  */
 
 import crypto from "crypto";
@@ -17,6 +17,7 @@ import { db, pool } from "./db";
 import { batchLogWriter, type BatchLogEntry } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
 import { sql } from "drizzle-orm";
+import { encryptField, decryptField, isEncrypted } from "./security";
 
 const log = createChildLogger("edr-collectors");
 
@@ -29,7 +30,11 @@ export type EdrPlatform =
   | "aws_securityhub"
   | "okta"
   | "github_audit"
-  | "cloudflare";
+  | "cloudflare"
+  | "duo"
+  | "azure_entra"
+  | "gcp_audit"
+  | "palo_alto";
 
 export interface EdrCollector {
   id: string;
@@ -65,7 +70,7 @@ const CREATE_TABLE_SQL = `
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id        TEXT NOT NULL,
     name             TEXT NOT NULL,
-    platform         TEXT NOT NULL CHECK (platform IN ('crowdstrike','sentinelone','ms_defender','aws_securityhub','okta','github_audit','cloudflare')),
+    platform         TEXT NOT NULL,
     base_url         TEXT,
     client_id        TEXT,
     client_secret    TEXT,
@@ -84,12 +89,25 @@ const CREATE_TABLE_SQL = `
 async function ensureSchema(): Promise<void> {
   try {
     await db.execute(sql.raw(CREATE_TABLE_SQL));
+    // Drop the old restrictive CHECK constraint if it exists (allows new platform values)
+    await db.execute(sql.raw(
+      `ALTER TABLE edr_collectors DROP CONSTRAINT IF EXISTS edr_collectors_platform_check`
+    ));
   } catch (err: any) {
     log.warn("EDR collectors table setup warning", { error: err?.message });
   }
 }
 
 // ── DB helpers ─────────────────────────────────────────────────────────────────
+
+function safeDecrypt(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    return isEncrypted(value) ? decryptField(value) : value;
+  } catch {
+    return value; // Return as-is if decryption fails (key rotation scenario)
+  }
+}
 
 function rowToCollector(row: Record<string, unknown>): EdrCollector {
   return {
@@ -99,8 +117,8 @@ function rowToCollector(row: Record<string, unknown>): EdrCollector {
     platform: row.platform as EdrPlatform,
     baseUrl: (row.base_url as string | null) ?? null,
     clientId: (row.client_id as string | null) ?? null,
-    clientSecret: (row.client_secret as string | null) ?? null,
-    apiToken: (row.api_token as string | null) ?? null,
+    clientSecret: safeDecrypt(row.client_secret as string | null),
+    apiToken: safeDecrypt(row.api_token as string | null),
     extraConfig: (row.extra_config as Record<string, string>) ?? {},
     enabled: Boolean(row.enabled),
     pollInterval: Number(row.poll_interval ?? 120),
@@ -138,13 +156,15 @@ export async function loadCollectorById(id: string): Promise<EdrCollector | null
 }
 
 export async function createCollector(data: Omit<EdrCollector, "id" | "createdAt" | "eventsCollected" | "lastPolledAt" | "lastEventCursor" | "lastError">): Promise<EdrCollector> {
+  const encSecret = data.clientSecret ? encryptField(data.clientSecret) : null;
+  const encToken  = data.apiToken     ? encryptField(data.apiToken)     : null;
   const rows = await db.execute(sql`
     INSERT INTO edr_collectors
       (tenant_id, name, platform, base_url, client_id, client_secret, api_token, extra_config, enabled, poll_interval)
     VALUES
       (${data.tenantId}, ${data.name}, ${data.platform},
-       ${data.baseUrl ?? null}, ${data.clientId ?? null}, ${data.clientSecret ?? null},
-       ${data.apiToken ?? null}, ${JSON.stringify(data.extraConfig ?? {})}::jsonb,
+       ${data.baseUrl ?? null}, ${data.clientId ?? null}, ${encSecret},
+       ${encToken}, ${JSON.stringify(data.extraConfig ?? {})}::jsonb,
        ${data.enabled}, ${data.pollInterval ?? 120})
     RETURNING *
   `) as unknown as Record<string, unknown>[];
@@ -166,8 +186,8 @@ export async function updateCollector(id: string, data: Partial<Omit<EdrCollecto
   if (data.platform !== undefined)      { sets.push(`platform = $${vals.push(data.platform)}`);       }
   if (data.baseUrl !== undefined)       { sets.push(`base_url = $${vals.push(data.baseUrl)}`);        }
   if (data.clientId !== undefined)      { sets.push(`client_id = $${vals.push(data.clientId)}`);      }
-  if (data.clientSecret !== undefined)  { sets.push(`client_secret = $${vals.push(data.clientSecret)}`); }
-  if (data.apiToken !== undefined)      { sets.push(`api_token = $${vals.push(data.apiToken)}`);      }
+  if (data.clientSecret !== undefined)  { sets.push(`client_secret = $${vals.push(data.clientSecret ? encryptField(data.clientSecret) : null)}`); }
+  if (data.apiToken !== undefined)      { sets.push(`api_token = $${vals.push(data.apiToken ? encryptField(data.apiToken) : null)}`);      }
   if (data.extraConfig !== undefined)   { sets.push(`extra_config = $${vals.push(JSON.stringify(data.extraConfig))}::jsonb`); }
   if (data.enabled !== undefined)       { sets.push(`enabled = $${vals.push(data.enabled)}`);         }
   if (data.pollInterval !== undefined)  { sets.push(`poll_interval = $${vals.push(data.pollInterval)}`); }
@@ -697,6 +717,197 @@ async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLogEntry[
   return { events: normalizedEvents, cursor: newCursor };
 }
 
+/** Duo Security — Admin API (Authentication Logs v2) */
+async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const host     = c.baseUrl ?? "";
+  const ikey     = c.clientId ?? "";
+  const skey     = c.clientSecret ?? "";
+  const mintime  = cursor(c);
+  const mintimeMs = new Date(mintime).getTime();
+
+  // Duo uses HMAC-SHA1 signature auth
+  const date = new Date().toUTCString();
+  const path = "/admin/v2/logs/authentication";
+  const params = `mintime=${mintimeMs}&limit=1000`;
+  const canon  = [date, "GET", host.replace(/^https?:\/\//, ""), path, params].join("\n");
+  const sig    = crypto.createHmac("sha1", skey).update(canon).digest("hex");
+  const authHeader = `Basic ${Buffer.from(`${ikey}:${sig}`).toString("base64")}`;
+
+  const res = await fetch(`${host}${path}?${params}`, {
+    headers: { Authorization: authHeader, Date: date },
+    signal:  AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`Duo API error: ${res.status}`);
+  const data = await res.json() as { response?: { authlogs?: Record<string, unknown>[] } };
+  const logs = data?.response?.authlogs ?? [];
+  if (logs.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = mintime;
+  const events: BatchLogEntry[] = logs.map((entry) => {
+    const ts = new Date((Number(entry.timestamp ?? 0)) * 1000).toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const result = (entry.result as string | undefined) ?? "";
+    return toNormalizedLog(c.tenantId, {
+      source:   "duo",
+      category: "Authentication",
+      level:    result === "FAILURE" ? "warn" : "info",
+      message:  `Duo auth ${result} for ${(entry.user as any)?.name ?? "unknown"} via ${entry.factor ?? "unknown"}`,
+      sourceIp: (entry.access_device as any)?.ip ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
+/** Azure Entra ID — Microsoft Graph sign-in logs */
+async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const tenantId = c.extraConfig?.azure_tenant_id ?? "";
+  const cur = cursor(c);
+
+  // Acquire token via client credentials
+  const form = new URLSearchParams({
+    grant_type:    "client_credentials",
+    client_id:     c.clientId ?? "",
+    client_secret: c.clientSecret ?? "",
+    scope:         "https://graph.microsoft.com/.default",
+  });
+  const tokenRes = await fetch(
+    `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`,
+    { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) }
+  );
+  if (!tokenRes.ok) throw new Error(`Azure Entra token error: ${tokenRes.status}`);
+  const tokenData = await tokenRes.json() as { access_token: string };
+
+  // Fetch sign-in logs
+  const filter = encodeURIComponent(`createdDateTime gt ${cur}`);
+  const signInRes = await fetch(
+    `https://graph.microsoft.com/v1.0/auditLogs/signIns?$filter=${filter}&$top=100&$orderby=createdDateTime`,
+    { headers: { Authorization: `Bearer ${tokenData.access_token}` }, signal: AbortSignal.timeout(15000) }
+  );
+  if (!signInRes.ok) throw new Error(`Azure Entra signIns error: ${signInRes.status}`);
+  const signInData = await signInRes.json() as { value?: Record<string, unknown>[] };
+  const entries = signInData.value ?? [];
+  if (entries.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = entries.map((entry) => {
+    const ts = (entry.createdDateTime as string) ?? new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const status = (entry.status as Record<string, unknown> | undefined) ?? {};
+    const success = status.errorCode === 0;
+    return toNormalizedLog(c.tenantId, {
+      source:   "azure_entra",
+      category: "Authentication",
+      level:    success ? "info" : "warn",
+      message:  `Azure Entra sign-in ${success ? "success" : "failure"}: ${entry.userPrincipalName} → ${entry.appDisplayName}`,
+      sourceIp: (entry.ipAddress as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
+/** GCP Cloud Audit Logs — via Cloud Logging API */
+async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const projectId  = c.extraConfig?.gcp_project_id ?? "";
+  const serviceKey = c.apiToken ?? "";
+  const cur = cursor(c);
+
+  // GCP uses service account JSON; apiToken holds the access token (pre-obtained or via Workload Identity)
+  // For simplicity, apiToken is a Bearer token (user handles refresh externally or via metadata server)
+  const filter = `timestamp >= "${cur}" logName:"cloudaudit.googleapis.com"`;
+  const res = await fetch(
+    `https://logging.googleapis.com/v2/entries:list`,
+    {
+      method:  "POST",
+      headers: { Authorization: `Bearer ${serviceKey}`, "Content-Type": "application/json" },
+      body:    JSON.stringify({ resourceNames: [`projects/${projectId}`], filter, pageSize: 100, orderBy: "timestamp asc" }),
+      signal:  AbortSignal.timeout(15000),
+    }
+  );
+  if (!res.ok) throw new Error(`GCP Logging error: ${res.status}`);
+  const data = await res.json() as { entries?: Record<string, unknown>[] };
+  const entries = data.entries ?? [];
+  if (entries.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = entries.map((entry) => {
+    const ts = (entry.timestamp as string) ?? new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const severity = ((entry.severity as string) ?? "INFO").toLowerCase();
+    const level = severity === "error" || severity === "critical" || severity === "alert" || severity === "emergency" ? "error"
+                : severity === "warning" ? "warn" : "info";
+    const proto = (entry.protoPayload as Record<string, unknown> | undefined) ?? {};
+    const msg = (proto.methodName as string | undefined) ?? (proto.status as string | undefined) ?? "GCP audit event";
+    return toNormalizedLog(c.tenantId, {
+      source:   "gcp_audit",
+      category: "Cloud",
+      level,
+      message:  `GCP ${entry.logName}: ${msg}`,
+      sourceIp: ((proto.requestMetadata as any)?.callerIp) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
+/** Palo Alto Cortex XDR — Alerts API */
+async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl   = c.baseUrl ?? "https://api.xdr.us.paloaltonetworks.com";
+  const apiKey    = c.apiToken ?? "";
+  const apiKeyId  = c.clientId ?? "";
+  const cur = cursor(c);
+  const fromMs = new Date(cur).getTime();
+
+  // Cortex XDR auth: HMAC-SHA256 of (api_key_id + nonce + timestamp)
+  const nonce     = crypto.randomBytes(16).toString("hex");
+  const timestamp = Date.now();
+  const authStr   = `${apiKey}${nonce}${timestamp}`;
+  const authHash  = crypto.createHash("sha256").update(authStr).digest("hex");
+
+  const res = await fetch(`${baseUrl}/public_api/v1/alerts/get_alerts_multi_events`, {
+    method:  "POST",
+    headers: {
+      "x-xdr-auth-id":   apiKeyId,
+      "x-xdr-timestamp": String(timestamp),
+      "x-xdr-nonce":     nonce,
+      "x-xdr-hmac-sha256": authHash,
+      "Content-Type":    "application/json",
+    },
+    body: JSON.stringify({
+      request_data: {
+        filters: [{ field: "creation_time", operator: "gte", value: fromMs }],
+        search_from: 0,
+        search_to: 100,
+        sort: { field: "creation_time", keyword: "asc" },
+      }
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`Palo Alto XDR error: ${res.status}`);
+  const data = await res.json() as { reply?: { alerts?: Record<string, unknown>[] } };
+  const alerts = data?.reply?.alerts ?? [];
+  if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = alerts.map((alert) => {
+    const tsMs = Number(alert.creation_time ?? 0);
+    const ts = tsMs ? new Date(tsMs).toISOString() : new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const sev = (alert.severity as string | undefined) ?? "low";
+    const level = sev === "high" || sev === "critical" ? "error" : sev === "medium" ? "warn" : "info";
+    return toNormalizedLog(c.tenantId, {
+      source:   "palo_alto_xdr",
+      category: "Malware",
+      level,
+      message:  (alert.description as string | undefined) ?? `XDR alert: ${alert.alert_name ?? "unknown"}`,
+      sourceIp: (alert.local_insert_job_id as string | undefined) ?? undefined,
+    } as Partial<BatchLogEntry> & { source: string; message: string });
+  });
+
+  return { events, cursor: newCursor };
+}
+
 // ── Platform dispatcher ────────────────────────────────────────────────────────
 
 export async function runCollectorPoll(
@@ -712,6 +923,10 @@ export async function runCollectorPoll(
     case "okta":           result = await pollOkta(c);           break;
     case "github_audit":   result = await pollGithubAudit(c);    break;
     case "cloudflare":     result = await pollCloudflare(c);     break;
+    case "duo":            result = await pollDuo(c);            break;
+    case "azure_entra":    result = await pollAzureEntra(c);     break;
+    case "gcp_audit":      result = await pollGcpAudit(c);       break;
+    case "palo_alto":      result = await pollPaloAlto(c);       break;
     default: {
       const _exhaustive: never = c.platform;
       throw new Error(`Unknown EDR platform: ${String(_exhaustive)}`);
@@ -831,6 +1046,71 @@ export async function testCollectorConnectivity(
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         break;
       }
+      case "duo": {
+        const host = c.baseUrl ?? "";
+        const ikey = c.clientId ?? "";
+        const skey = c.clientSecret ?? "";
+        const date = new Date().toUTCString();
+        const path = "/admin/v1/info/summary";
+        const canon = [date, "GET", host.replace(/^https?:\/\//, ""), path, ""].join("\n");
+        const sig = crypto.createHmac("sha1", skey).update(canon).digest("hex");
+        const authHeader = `Basic ${Buffer.from(`${ikey}:${sig}`).toString("base64")}`;
+        const res = await fetch(`${host}${path}`, {
+          headers: { Authorization: authHeader, Date: date },
+          signal:  AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "azure_entra": {
+        const tenantId = c.extraConfig?.azure_tenant_id ?? "";
+        const form = new URLSearchParams({
+          grant_type: "client_credentials",
+          client_id: c.clientId ?? "",
+          client_secret: c.clientSecret ?? "",
+          scope: "https://graph.microsoft.com/.default",
+        });
+        const res = await fetch(`https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "gcp_audit": {
+        const projectId = c.extraConfig?.gcp_project_id ?? "";
+        const res = await fetch(
+          `https://logging.googleapis.com/v2/projects/${encodeURIComponent(projectId)}/logs?pageSize=1`,
+          {
+            headers: { Authorization: `Bearer ${c.apiToken ?? ""}` },
+            signal:  AbortSignal.timeout(10000),
+          }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "palo_alto": {
+        const baseUrl = c.baseUrl ?? "https://api.xdr.us.paloaltonetworks.com";
+        const apiKey = c.apiToken ?? "";
+        const apiKeyId = c.clientId ?? "";
+        const nonce = crypto.randomBytes(16).toString("hex");
+        const timestamp = Date.now();
+        const authHash = crypto.createHash("sha256").update(`${apiKey}${nonce}${timestamp}`).digest("hex");
+        const res = await fetch(`${baseUrl}/public_api/v1/alerts/get_alerts_multi_events`, {
+          method: "POST",
+          headers: {
+            "x-xdr-auth-id": apiKeyId, "x-xdr-timestamp": String(timestamp),
+            "x-xdr-nonce": nonce, "x-xdr-hmac-sha256": authHash,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ request_data: { filters: [], search_from: 0, search_to: 1 } }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
       default: {
         const _ex: never = c.platform;
         throw new Error(`Unknown platform: ${String(_ex)}`);
@@ -856,30 +1136,47 @@ export async function testCollectorConnectivity(
 
 /** Map of collector id → setInterval handle */
 const _timers = new Map<string, NodeJS.Timeout>();
+/** Consecutive failure count per collector for exponential backoff */
+const _failureCounts = new Map<string, number>();
 let _running = false;
 
 function scheduleCollector(c: EdrCollector): void {
   if (_timers.has(c.id)) return; // already scheduled
 
-  const intervalMs = Math.max(60_000, (c.pollInterval ?? 120) * 1000);
+  const baseIntervalMs = Math.max(60_000, (c.pollInterval ?? 120) * 1000);
+  const MAX_BACKOFF_MS = 30 * 60_000; // 30 minutes cap
 
-  const timer = setInterval(async () => {
+  const runOnce = async () => {
     try {
-      // Re-load to pick up cursor + credential changes
       const fresh = await loadCollectorById(c.id);
       if (!fresh || !fresh.enabled) {
         unscheduleCollector(c.id);
         return;
       }
       await runCollectorPoll(fresh);
+      _failureCounts.delete(c.id); // Reset backoff on success
       log.info(`[EDR] Polled ${fresh.platform}/${fresh.name}`, { tenantId: fresh.tenantId });
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`[EDR] Poll error ${c.platform}/${c.name}`, { error: msg });
+      const failures = (_failureCounts.get(c.id) ?? 0) + 1;
+      _failureCounts.set(c.id, failures);
+      log.warn(`[EDR] Poll error ${c.platform}/${c.name} (attempt ${failures})`, { error: msg });
       updateLastError(c.id, msg).catch(() => {});
-    }
-  }, intervalMs);
 
+      // Reschedule with backoff — clear current timer and set a longer one
+      const backoffMs = Math.min(baseIntervalMs * Math.pow(2, failures - 1), MAX_BACKOFF_MS);
+      unscheduleCollector(c.id);
+      const retryTimer = setTimeout(() => {
+        _timers.delete(c.id);
+        scheduleCollector(c); // Reconnect at normal interval after backoff
+      }, backoffMs);
+      if (retryTimer.unref) retryTimer.unref();
+      _timers.set(c.id, retryTimer as any);
+      return;
+    }
+  };
+
+  const timer = setInterval(runOnce, baseIntervalMs);
   if (timer.unref) timer.unref();
   _timers.set(c.id, timer);
 }

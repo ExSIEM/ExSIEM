@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/useAuth";
 import { WebSocketProvider } from "@/hooks/use-websocket";
 import { EulaModal } from "@/components/EulaModal";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 // Critical-path pages — kept static (needed before auth resolves)
 import NotFound from "@/pages/not-found";
@@ -190,6 +191,7 @@ function Router() {
     )}
     <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
     <AppShell>
+    <ErrorBoundary>
     <Suspense fallback={<PageLoader />}>
     <Switch>
       <Route path="/" component={Home} />
@@ -293,6 +295,7 @@ function Router() {
       <Route component={NotFound} />
     </Switch>
     </Suspense>
+    </ErrorBoundary>
     </AppShell>
     </WebSocketProvider>
     </>

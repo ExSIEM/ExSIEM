@@ -33,7 +33,7 @@ export const createRateLimiter = (windowMs: number, max: number, message: string
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
-  message: "Too many authentication attempts, please try again later",
+  message: JSON.stringify({ error: "Too many authentication attempts, please try again later" }),
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req: Request) => {
@@ -46,9 +46,11 @@ export const authLimiter = rateLimit({
 
 // General API rate limiter — loopback IPs are exempt so that CI, monitoring agents,
 // and internal health checks don't fill up the window during test runs.
+// 500 requests per 15 min per IP:user covers normal navigation (73+ routes) plus
+// polling intervals without false-positive throttling.
 export const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: 500,
   message: JSON.stringify({ error: "Too many API requests, please try again later" }),
   standardHeaders: true,
   legacyHeaders: false,
