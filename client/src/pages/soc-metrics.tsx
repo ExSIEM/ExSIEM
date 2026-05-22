@@ -609,10 +609,10 @@ function AchievementsTab({
           <div className="h-2 flex-1 w-32 bg-gray-800 rounded-full overflow-hidden">
             <div
               className="h-full bg-gradient-to-r from-yellow-500 to-orange-500 rounded-full"
-              style={{ width: `${(myEarned.size / allAchievements.length) * 100}%` }}
+              style={{ width: `${allAchievements.length > 0 ? (myEarned.size / allAchievements.length) * 100 : 0}%` }}
             />
           </div>
-          <span className="text-xs text-gray-400">{Math.round((myEarned.size / allAchievements.length) * 100)}%</span>
+          <span className="text-xs text-gray-400">{allAchievements.length > 0 ? Math.round((myEarned.size / allAchievements.length) * 100) : 0}%</span>
         </div>
       </div>
 

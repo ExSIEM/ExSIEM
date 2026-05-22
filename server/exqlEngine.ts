@@ -3034,10 +3034,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             const chCutoff = new Date(Date.now() - CH_FANOUT_DAYS * 86_400_000);
 
             // Extract simple filter values that ClickHouse understands
+            const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
             const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value
-              ?? parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=")
-                  ? (parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level") as any)?.args?.value
-                  : undefined;
+              ?? (_levelPipe ? (_levelPipe.args as any)?.value : undefined);
             const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
             const sourceIpFilter = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
@@ -4028,7 +4027,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         let stat: number;
         switch (fn) {
           case "sum":   stat = next.sum; break;
-          case "avg":   stat = next.sum / next.count; break;
+          case "avg":   stat = next.count > 0 ? next.sum / next.count : 0; break;
           case "min":   stat = next.min === Infinity ? 0 : next.min; break;
           case "max":   stat = next.max === -Infinity ? 0 : next.max; break;
           default:      stat = next.count; break;
@@ -4938,8 +4937,9 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
       const cidr = String(args[0] ?? ''), ip = String(args[1] ?? '');
       try {
         const [network, bits] = cidr.split('/');
-        if (!bits) return false;
-        const mask = bits === '32' ? 0xFFFFFFFF : (~((1 << (32 - parseInt(bits))) - 1)) >>> 0;
+        const bitsN = parseInt(bits, 10);
+        if (!bits || isNaN(bitsN) || bitsN < 0 || bitsN > 32) return false;
+        const mask = bitsN === 32 ? 0xFFFFFFFF : (~((1 << (32 - bitsN)) - 1)) >>> 0;
         const netInt = ipv4ToInt(network) & mask;
         const ipInt  = ipv4ToInt(ip) & mask;
         return netInt === ipInt;
