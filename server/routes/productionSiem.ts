@@ -3382,46 +3382,51 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
     const days = Math.min(Math.max(parseInt(req.query.days as string) || 7, 1), 365);
     const now = new Date();
     
-    const allAlerts = await db.select().from(alerts)
-      .where(and(
-        eq(alerts.tenantId, tenantId),
-        sql`${alerts.createdAt} >= ${new Date(now.getTime() - days * 24 * 60 * 60 * 1000)}`
-      ));
-    
-    // Group by day
+    const startDate = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+
+    // Single SQL aggregation — avoids loading every alert row into memory
+    const trendRows = await db.select({
+      date: sql<string>`DATE(${alerts.createdAt})`,
+      total: sql<number>`COUNT(*)::int`,
+      critical: sql<number>`COUNT(CASE WHEN ${alerts.severity} = 'critical' THEN 1 END)::int`,
+      high: sql<number>`COUNT(CASE WHEN ${alerts.severity} = 'high' THEN 1 END)::int`,
+      medium: sql<number>`COUNT(CASE WHEN ${alerts.severity} = 'medium' THEN 1 END)::int`,
+      low: sql<number>`COUNT(CASE WHEN ${alerts.severity} = 'low' THEN 1 END)::int`,
+    })
+      .from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, startDate)))
+      .groupBy(sql`DATE(${alerts.createdAt})`)
+      .orderBy(sql`DATE(${alerts.createdAt})`);
+
+    // Initialise every day in range so the UI gets a continuous series
     const dailyTrends: Record<string, { date: string; total: number; critical: number; high: number; medium: number; low: number }> = {};
-    
     for (let i = 0; i < days; i++) {
-      const date = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-      const dateKey = date.toISOString().split('T')[0];
+      const dateKey = new Date(now.getTime() - i * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
       dailyTrends[dateKey] = { date: dateKey, total: 0, critical: 0, high: 0, medium: 0, low: 0 };
     }
-    
-    for (const alert of allAlerts) {
-      if (alert.createdAt) {
-        const dateKey = new Date(alert.createdAt).toISOString().split('T')[0];
-        if (dailyTrends[dateKey]) {
-          dailyTrends[dateKey].total++;
-          if (alert.severity === 'critical') dailyTrends[dateKey].critical++;
-          if (alert.severity === 'high') dailyTrends[dateKey].high++;
-          if (alert.severity === 'medium') dailyTrends[dateKey].medium++;
-          if (alert.severity === 'low') dailyTrends[dateKey].low++;
-        }
+    for (const row of trendRows) {
+      if (row.date && dailyTrends[row.date]) {
+        dailyTrends[row.date] = { date: row.date, total: row.total, critical: row.critical, high: row.high, medium: row.medium, low: row.low };
       }
     }
-    
+
+    const totalAlerts = trendRows.reduce((s: number, r: typeof trendRows[0]) => s + r.total, 0);
+    const severityCounts = { critical: 0, high: 0, medium: 0, low: 0 };
+    for (const row of trendRows) {
+      severityCounts.critical += row.critical;
+      severityCounts.high += row.high;
+      severityCounts.medium += row.medium;
+      severityCounts.low += row.low;
+    }
+    const mostCommonSeverity = (Object.entries(severityCounts).sort((a, b) => b[1] - a[1])[0]?.[0]) || 'none';
+
     res.json({
-      period: { days, startDate: new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString() },
+      period: { days, startDate: startDate.toISOString() },
       trends: Object.values(dailyTrends).sort((a, b) => a.date.localeCompare(b.date)),
       summary: {
-        totalAlerts: allAlerts.length,
-        avgPerDay: Math.round(allAlerts.length / days),
-        mostCommonSeverity: Object.entries({
-          critical: allAlerts.filter((a: any) => a.severity === 'critical').length,
-          high: allAlerts.filter((a: any) => a.severity === 'high').length,
-          medium: allAlerts.filter((a: any) => a.severity === 'medium').length,
-          low: allAlerts.filter((a: any) => a.severity === 'low').length
-        }).sort((a, b) => b[1] - a[1])[0]?.[0] || 'none'
+        totalAlerts,
+        avgPerDay: Math.round(totalAlerts / days),
+        mostCommonSeverity,
       }
     });
   } catch (error: any) {
