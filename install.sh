@@ -40,6 +40,7 @@ AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # --offline disables phone-home for air-gapped installs
+ASSUME_YES=false        # --yes skips all interactive prompts (use with --mode)
 
 # ── Argument parser ────────────────────────────────────────────────────────────
 parse_args() {
@@ -52,6 +53,7 @@ parse_args() {
             --service-user)  SERVICE_USER="$2";      shift 2 ;;
             --mode)          DEPLOY_MODE="$2";       shift 2 ;;
             --offline)       OFFLINE_MODE=true;  shift ;;  # disable phone-home
+            --yes|-y)        ASSUME_YES=true;    shift ;;  # non-interactive mode
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
             --manager-port)  MANAGER_PORT="$2";      shift 2 ;;
             --node-name)     NODE_NAME="$2";         shift 2 ;;
@@ -69,6 +71,8 @@ parse_args() {
                 echo "  --service-user <u>        System user           (default: exsiem)"
                 echo "  --offline                 Disable phone-home / registration ping"
                 echo "                            (use for air-gapped / no-internet installs)"
+                echo "  --yes, -y                 Non-interactive: accept all defaults / use"
+                echo "                            supplied --mode without prompting (CI/IaC)"
                 echo ""
                 echo "Deployment mode options:"
                 echo "  --mode <mode>             standalone | manager | ingest | database"
@@ -215,6 +219,13 @@ select_deployment_mode() {
             [[ -z "$NODE_NAME" ]]   && NODE_NAME="ingest-$(hostname -s)"
             [[ -z "$DB_HOST_REMOTE" ]] && DB_HOST_REMOTE="$MANAGER_IP"
         fi
+        return 0
+    fi
+
+    # Non-interactive mode: default to standalone when --yes is set
+    if [[ "$ASSUME_YES" == "true" ]]; then
+        DEPLOY_MODE="standalone"
+        print_status "Non-interactive mode (--yes): defaulting to standalone"
         return 0
     fi
 
