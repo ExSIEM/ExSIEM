@@ -10758,12 +10758,26 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (conditions.length > 0) {
         const c = conditions[0];
         const fm: Record<string, string> = { message: "message", sourceIp: "source_ip", level: "level", category: "category" };
-        const df = fm[c.field] ?? "message"; const pat2 = (c.value ?? "").replace(/'/g, "''");
-        const wc = c.operator === "regex" || c.operator === "matches" ? `${df} ~* '${pat2}'` : c.operator === "contains" ? `LOWER(${df}) LIKE LOWER('%${pat2}%')` : `${df} = '${pat2}'`;
+        const df = fm[c.field] ?? "message"; // whitelisted column name — safe as raw SQL
+        const val = c.value ?? "";
+        const colSql = sql.raw(df);
         try {
-          const cr = await db.execute(sql.raw(`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = '${tenantId}' AND timestamp >= '${since.toISOString()}' AND ${wc}`));
+          let cntSql: ReturnType<typeof sql>;
+          let rowSql: ReturnType<typeof sql>;
+          if (c.operator === "regex" || c.operator === "matches") {
+            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val}`;
+            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val} ORDER BY timestamp DESC LIMIT 5`;
+          } else if (c.operator === "contains") {
+            const likeVal = `%${val}%`;
+            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND LOWER(${colSql}) LIKE LOWER(${likeVal})`;
+            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND LOWER(${colSql}) LIKE LOWER(${likeVal}) ORDER BY timestamp DESC LIMIT 5`;
+          } else {
+            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} = ${val}`;
+            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} = ${val} ORDER BY timestamp DESC LIMIT 5`;
+          }
+          const cr = await db.execute(cntSql);
           matchCount = parseInt((cr.rows[0] as any)?.cnt ?? 0);
-          const sr = await db.execute(sql.raw(`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = '${tenantId}' AND timestamp >= '${since.toISOString()}' AND ${wc} ORDER BY timestamp DESC LIMIT 5`));
+          const sr = await db.execute(rowSql);
           sampleMatches2 = (sr.rows as any[]).map((r: any) => ({ timestamp: r.timestamp, source: r.source, messageSnippet: String(r.message ?? "").slice(0,150) }));
         } catch { /* pattern error — skip */ }
       }

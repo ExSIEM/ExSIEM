@@ -84,11 +84,9 @@ function resultTypeIcon(type: string) {
 
 function formatTs(ts?: string): string {
   if (!ts) return "—";
-  try {
-    return new Date(ts).toLocaleString();
-  } catch {
-    return ts;
-  }
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return "—";
+  return d.toLocaleString();
 }
 
 function resultSummary(r: FederatedResult): string {

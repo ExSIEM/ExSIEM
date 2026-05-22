@@ -95,8 +95,8 @@ export default function SuppressionRules() {
       queryClient.invalidateQueries({ queryKey: ["/api/siem/suppression-rules"] });
       toast({ title: "Rule deleted" });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete rule.", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to delete rule.", variant: "destructive" });
     },
   });
 
@@ -107,8 +107,8 @@ export default function SuppressionRules() {
       setSuggestions(suggestions);
       setIsSuggestOpen(true);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to fetch suggestions.", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to fetch suggestions.", variant: "destructive" });
     },
   });
 

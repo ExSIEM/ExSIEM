@@ -2013,6 +2013,9 @@ export const logIngestionSources = pgTable("log_ingestion_sources", {
   eventsReceived: integer("events_received").default(0),
   eventsDropped: integer("events_dropped").default(0),
   errorMessage: text("error_message"),
+  // Rolling EPS window: reset every hour to enable accurate rate calculation
+  eventsLastHour: integer("events_last_hour").default(0),
+  hourlyWindowStart: timestamp("hourly_window_start"),
   
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

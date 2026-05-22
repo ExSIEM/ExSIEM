@@ -267,8 +267,8 @@ export default function ZeroTrustPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/zero-trust/history"] });
       toast({ title: "Assessment complete", description: "Zero Trust posture has been re-evaluated." });
     },
-    onError: () => {
-      toast({ title: "Assessment failed", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Assessment failed", description: e?.message || "Could not complete assessment.", variant: "destructive" });
     },
   });
 

@@ -271,8 +271,8 @@ export default function ScheduledReportsPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/scheduled-reports"] });
       toast({ title: "Schedule deleted" });
     },
-    onError: () => {
-      toast({ title: "Failed to delete schedule", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Failed to delete schedule", description: e?.message || "Could not delete schedule.", variant: "destructive" });
     },
   });
 
@@ -283,8 +283,8 @@ export default function ScheduledReportsPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/scheduled-reports"] });
       toast({ title: "Report triggered", description: "Report is running now." });
     },
-    onError: () => {
-      toast({ title: "Failed to run report", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Failed to run report", description: e?.message || "Could not trigger report.", variant: "destructive" });
     },
   });
 

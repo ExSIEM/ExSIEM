@@ -109,8 +109,8 @@ export default function SLAConfiguration() {
       setSelectedConfig(null);
       setFormData(defaultForm);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to save SLA config.", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to save SLA config.", variant: "destructive" });
     }
   });
 
@@ -122,8 +122,8 @@ export default function SLAConfiguration() {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-configs'] });
       toast({ title: "SLA deleted", description: "SLA configuration has been removed." });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to delete SLA config.", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Failed to delete SLA config.", variant: "destructive" });
     }
   });
 

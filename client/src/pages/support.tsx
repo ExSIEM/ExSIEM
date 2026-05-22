@@ -47,8 +47,8 @@ export default function SupportPage() {
         toast({ title: "Notice", description: data.message, variant: "destructive" });
       }
     },
-    onError: () => {
-      toast({ title: "Error", description: "Registration failed. Please try again.", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Registration failed. Please try again.", variant: "destructive" });
     },
   });
 

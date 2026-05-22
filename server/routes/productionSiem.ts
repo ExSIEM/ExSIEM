@@ -218,16 +218,16 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=120");
     const now = Date.now();
     res.json(sources.map((s: any) => {
-      // Estimate real-time EPS: events in last 5 min / 300s
-      // createdAt serves as the start of the measurement window when no lastEventAt
-      const windowMs = Math.max(
-        s.lastEventAt ? now - new Date(s.lastEventAt).getTime() : Infinity,
-        60_000  // at least 1 minute window to avoid division by tiny numbers
-      );
-      const windowSec = windowMs / 1000;
-      const eps = s.eventsReceived && windowSec < 3600
-        ? Math.round((s.eventsReceived / windowSec) * 10) / 10
-        : null;
+      // Compute EPS from the rolling hourly window: events_last_hour / window_seconds
+      let eps: number | null = null;
+      if (s.eventsLastHour && s.hourlyWindowStart) {
+        const windowSec = Math.max((now - new Date(s.hourlyWindowStart).getTime()) / 1000, 60);
+        const windowAge = now - new Date(s.hourlyWindowStart).getTime();
+        // Only show EPS if the window is fresh (< 2 hours old)
+        if (windowAge < 7_200_000) {
+          eps = Math.round((s.eventsLastHour / windowSec) * 10) / 10;
+        }
+      }
       return {
         ...s,
         errorCount: s.eventsDropped ?? 0,
@@ -539,10 +539,17 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
     // Immediately update health counters (batchLogWriter also updates on flush
     // via sourceType match, but we update here too for instant UI feedback)
     if (accepted > 0) {
+      const windowStart = source.hourlyWindowStart;
+      const windowAge = windowStart ? now.getTime() - new Date(windowStart).getTime() : Infinity;
+      const resetHourly = windowAge > 3600_000; // reset rolling window every hour
       await db.update(logIngestionSources)
         .set({
           lastEventAt: now,
           eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
+          eventsLastHour: resetHourly
+            ? accepted
+            : sql`COALESCE(${logIngestionSources.eventsLastHour}, 0) + ${accepted}`,
+          hourlyWindowStart: resetHourly ? now : (source.hourlyWindowStart ?? now),
           status: 'active',
           updatedAt: now,
         })
@@ -706,10 +713,15 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
     // Concurrent requests updating the same source row can cause lock contention.
     const newStatus = dropped > 0 && accepted === 0 ? 'error' : 'active';
     if (accepted > 0 || dropped > 0) {
+      const windowStart = source.hourlyWindowStart;
+      const windowAge = windowStart ? now.getTime() - new Date(windowStart).getTime() : Infinity;
+      const resetHourly = windowAge > 3600_000;
       db.update(logIngestionSources)
         .set({
           lastEventAt: accepted > 0 ? now : undefined,
           eventsReceived: accepted > 0 ? sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}` : undefined,
+          eventsLastHour: accepted > 0 ? (resetHourly ? accepted : sql`COALESCE(${logIngestionSources.eventsLastHour}, 0) + ${accepted}`) : undefined,
+          hourlyWindowStart: accepted > 0 ? (resetHourly ? now : (source.hourlyWindowStart ?? now)) : undefined,
           eventsDropped: dropped > 0 ? sql`COALESCE(${logIngestionSources.eventsDropped}, 0) + ${dropped}` : undefined,
           status: newStatus,
           updatedAt: now,

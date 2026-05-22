@@ -316,6 +316,9 @@ function ChainDetailDialog({ chain, open, onClose }: {
       queryClient.invalidateQueries({ queryKey: ["/api/attack-chains"] });
       onClose();
     },
+    onError: (e: any) => {
+      toast({ title: "Dismiss failed", description: e?.message || "Could not dismiss attack chain.", variant: "destructive" });
+    },
   });
 
   if (!chain) return null;

@@ -178,7 +178,9 @@ function formatCurrency(amount: number, currency = "USD"): string {
 
 function getDeadlineCountdown(deadline: string): { days: number; hours: number; urgent: boolean; overdue: boolean } {
   const now = Date.now();
-  const target = new Date(deadline).getTime();
+  const d = new Date(deadline);
+  if (!deadline || isNaN(d.getTime())) return { days: 0, hours: 0, urgent: false, overdue: false };
+  const target = d.getTime();
   const diffMs = target - now;
   const diffHours = diffMs / (1000 * 60 * 60);
   const days = Math.floor(diffHours / 24);
@@ -424,7 +426,7 @@ function StepOrgProfile({ form, onChange }: StepProps) {
             className="bg-gray-800 border-gray-600 text-white pl-8"
           />
         </div>
-        {form.annualRevenue && (
+        {form.annualRevenue && !isNaN(parseFloat(form.annualRevenue)) && (
           <p className="text-xs text-gray-400 mt-1">
             = ${(parseFloat(form.annualRevenue) / 1_000_000).toFixed(1)}M annual revenue
           </p>

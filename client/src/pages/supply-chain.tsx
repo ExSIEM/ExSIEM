@@ -267,8 +267,8 @@ export default function SupplyChainPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/supply-chain/stats"] });
       queryClient.invalidateQueries({ queryKey: ["/api/supply-chain/scan-history"] });
     },
-    onError: () => {
-      toast({ title: "Scan failed", description: "Could not complete scan.", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Scan failed", description: e?.message || "Could not complete scan.", variant: "destructive" });
     },
   });
 
@@ -280,8 +280,8 @@ export default function SupplyChainPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/supply-chain/stats"] });
       toast({ title: "Status updated" });
     },
-    onError: () => {
-      toast({ title: "Update failed", variant: "destructive" });
+    onError: (e: any) => {
+      toast({ title: "Update failed", description: e?.message || "Could not update status.", variant: "destructive" });
     },
   });
 
