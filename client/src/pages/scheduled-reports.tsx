@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -289,6 +290,7 @@ export default function ScheduledReportsPage() {
   });
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="p-6 space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
@@ -476,5 +478,6 @@ export default function ScheduledReportsPage() {
         isSaving={createMutation.isPending}
       />
     </div>
+    </RoleGuard>
   );
 }

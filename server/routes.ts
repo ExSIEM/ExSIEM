@@ -1545,7 +1545,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/users/:id/reset-password", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/users/:id/reset-password", authLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
@@ -10869,6 +10869,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           let cntSql: ReturnType<typeof sql>;
           let rowSql: ReturnType<typeof sql>;
           if (c.operator === "regex" || c.operator === "matches") {
+            let validRegex = true;
+            try { new RegExp(val); } catch { validRegex = false; }
+            if (!validRegex) throw new Error("Invalid regex pattern");
             cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val}`;
             rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val} ORDER BY timestamp DESC LIMIT 5`;
           } else if (c.operator === "contains") {

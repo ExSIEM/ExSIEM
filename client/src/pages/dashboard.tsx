@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -911,6 +912,7 @@ export default function Dashboard() {
   );
 
   return (
+    <RoleGuard minimum="analyst" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       {/* Header Navigation */}
       <header className="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
@@ -1214,5 +1216,6 @@ export default function Dashboard() {
         </main>
       </div>
     </div>
+    </RoleGuard>
   );
 }
