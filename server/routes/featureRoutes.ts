@@ -159,6 +159,7 @@ router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async
 
     res.json({ ...playbook, steps });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch playbook" });
   }
 });
@@ -263,6 +264,7 @@ router.get("/soar/executions", isAuthenticated, enforceTenantIsolation, async (r
 
     res.json(executions);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch executions" });
   }
 });
@@ -285,6 +287,7 @@ router.get("/ueba/user-profiles", isAuthenticated, enforceTenantIsolation, async
 
     res.json(profiles);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch user profiles" });
   }
 });
@@ -303,6 +306,7 @@ router.get("/ueba/user-profiles/:id", isAuthenticated, enforceTenantIsolation, a
 
     res.json({ ...profile, anomalies });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch profile" });
   }
 });
@@ -320,6 +324,7 @@ router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (re
       .limit(pageLimit);
     res.json(anomalies);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch anomalies" });
   }
 });
@@ -362,6 +367,7 @@ router.get("/ueba/risk-rules", isAuthenticated, enforceTenantIsolation, async (r
       .limit(1000);
     res.json(rules);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch risk rules" });
   }
 });
@@ -374,6 +380,7 @@ router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req
     const result = await runUebaAnalysis(tenantId);
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Analysis failed" });
   }
 });
@@ -390,6 +397,7 @@ router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceT
     const result = await scanDomainNow(req.params.id);
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -425,6 +433,7 @@ router.get("/ai-analyst/actions", isAuthenticated, async (req: Request, res: Res
   try {
     res.json(getAvailableActions());
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch actions" });
   }
 });
@@ -448,6 +457,7 @@ router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async
       },
     });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch tier stats" });
   }
 });
@@ -457,6 +467,7 @@ router.post("/storage/tier-cycle", isAuthenticated, enforceTenantIsolation, asyn
     await runTieringCycle();
     res.json({ message: "Tiering cycle completed" });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Tiering cycle failed" });
   }
 });
@@ -477,6 +488,7 @@ router.get("/artifacts/cross-case/:value", isAuthenticated, enforceTenantIsolati
       offenses: results,
     });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Cross-case lookup failed" });
   }
 });
@@ -490,6 +502,7 @@ router.post("/ai/ollama-discover", isAuthenticated, async (req: Request, res: Re
     const result = await handleOllamaDiscovery();
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Ollama discovery failed" });
   }
 });
@@ -531,6 +544,7 @@ router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, asy
       uptimeSeconds: Math.floor(process.uptime()),
     });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch live stats" });
   }
 });
@@ -546,6 +560,7 @@ router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
       parsers: PARSER_REGISTRY,
     });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch parser registry" });
   }
 });
@@ -564,6 +579,7 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
       .limit(1000);
     res.json(parsers);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to list custom parsers" });
   }
 });
@@ -573,6 +589,7 @@ router.get("/custom-parsers/stats", isAuthenticated, async (_req: Request, res: 
   try {
     res.json(getCustomParserStats());
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to get stats" });
   }
 });
@@ -585,6 +602,7 @@ router.get("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async
     if (!parser || parser.tenantId !== tenantId) return res.status(404).json({ error: "Parser not found" });
     res.json(parser);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch parser" });
   }
 });
@@ -650,6 +668,7 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
 
     res.status(201).json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to create parser" });
   }
 });
@@ -701,6 +720,7 @@ router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, as
     await refreshCustomParsers();
     res.json({ deleted: true });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to delete parser" });
   }
 });
@@ -719,6 +739,7 @@ router.post("/custom-parsers/test", apiLimiter, isAuthenticated, async (req: Req
     const result = testParser(config, sanitizedLines);
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Test failed" });
   }
 });
@@ -753,6 +774,7 @@ router.get("/blade/detectors", isAuthenticated, async (req: Request, res: Respon
       detectors,
     });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch detector info" });
   }
 });
@@ -769,6 +791,7 @@ router.post("/causality/analyze", apiLimiter, isAuthenticated, enforceTenantIsol
     const result = await runCausalityAnalysis(tenantId);
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Causality analysis failed" });
   }
 });
@@ -799,6 +822,7 @@ router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsola
       confidence: result.chain?.confidence || 0,
     });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Offense analysis failed" });
   }
 });
@@ -841,6 +865,7 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     const msg = error?.message || "ExQL execution failed";
     featureLog.error("ExQL execute error:", { error: msg });
     res.status(500).json({ error: msg });
@@ -859,6 +884,7 @@ router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: R
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     const msg = error?.message || "ExQL execution failed";
     featureLog.error("ExQL execute error:", { error: msg });
     res.status(500).json({ error: msg });
@@ -886,6 +912,7 @@ router.post("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Re
     const feed = addFeed(req.body);
     res.status(201).json(feed);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(400).json({ error: "Internal server error" });
   }
 });
@@ -906,6 +933,7 @@ router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async
     const result = await runThreatIntelCycle();
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Threat intel poll failed" });
   }
 });
@@ -982,6 +1010,7 @@ router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, 
     if (!result) return res.status(404).json({ error: "Saved search not found" });
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Route error", { error: error?.message });
     res.status(500).json({ error: "Execution failed" });
   }
 });

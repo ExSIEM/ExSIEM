@@ -7,7 +7,10 @@ import { db } from "./db";
 import { tenants, users } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { workerId } from "./cluster";
+import { createChildLogger } from "./logger";
 import type { Express } from "express";
+
+const gamLog = createChildLogger("soc-gamification");
 
 // ─── Table Definitions ────────────────────────────────────────────────────────
 
@@ -560,6 +563,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
 
       res.json(leaderboard);
     } catch (err: any) {
+      gamLog.error("Route error", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -596,6 +600,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         achievements,
       });
     } catch (err: any) {
+      gamLog.error("Route error", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -635,6 +640,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
 
       res.json({ metrics, rankInfo, achievements, history });
     } catch (err: any) {
+      gamLog.error("Route error", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -644,6 +650,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
     try {
       res.json(ALL_ACHIEVEMENTS);
     } catch (err: any) {
+      gamLog.error("Route error", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -661,6 +668,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
 
       res.json(earned);
     } catch (err: any) {
+      gamLog.error("Route error", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -775,6 +783,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         rankInfo,
       });
     } catch (err: any) {
+      gamLog.error("Route error", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -880,6 +889,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
         weaknesses,
       });
     } catch (err: any) {
+      gamLog.error("Route error", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });

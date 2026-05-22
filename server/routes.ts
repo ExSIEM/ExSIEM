@@ -2358,7 +2358,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // GET /api/logs/live/stats — how many active SSE subscribers
   app.get("/api/logs/live/stats", isAuthenticated, apiLimiter, (req, res) => {
-    res.json({ activeSubscribers: liveSubscriberCount() });
+    try {
+      res.json({ activeSubscribers: liveSubscriberCount() });
+    } catch (e: any) {
+      res.status(500).json({ error: "Failed to fetch live stats" });
+    }
   });
 
   // Log Management API Endpoints
