@@ -306,10 +306,11 @@ function SLACountdown({ offense }: { offense: Offense }) {
     return () => clearInterval(id);
   }, []);
 
-  const createdAt = new Date(offense.createdAt).getTime();
+  const createdAtMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
+  if (!offense.createdAt || isNaN(createdAtMs)) return null;
   const slaHours =
     offense.severity === "critical" ? 8 : offense.severity === "high" ? 24 : 72;
-  const deadline = createdAt + slaHours * 3600 * 1000;
+  const deadline = createdAtMs + slaHours * 3600 * 1000;
   const remaining = deadline - now;
 
   if (remaining <= 0 || offense.status === "resolved" || offense.status === "closed") {
@@ -336,9 +337,9 @@ function SLACountdown({ offense }: { offense: Offense }) {
 // ─── Attack Timeline Chart ────────────────────────────────────────────────────
 
 function generateTimelineData(offense: Offense) {
-  const start = new Date(offense.firstSeen).getTime();
+  const start = offense.firstSeen ? new Date(offense.firstSeen).getTime() : Date.now() - 3600000;
   const end = Math.max(
-    new Date(offense.lastUpdated).getTime(),
+    offense.lastUpdated ? new Date(offense.lastUpdated).getTime() : start,
     start + 3600000
   );
   const total = offense.logCount || 50;
