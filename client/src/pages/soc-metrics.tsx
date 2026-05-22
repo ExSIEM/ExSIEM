@@ -437,30 +437,34 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
           <CardTitle className="text-sm font-medium text-gray-300">XP Progress — Last 30 Days</CardTitle>
         </CardHeader>
         <CardContent>
-          <ResponsiveContainer width="100%" height={180}>
-            <LineChart data={history}>
-              <XAxis
-                dataKey="date"
-                tick={{ fill: "#6B7280", fontSize: 10 }}
-                tickFormatter={(v) => v.slice(5)}
-                interval={6}
-              />
-              <YAxis tick={{ fill: "#6B7280", fontSize: 10 }} width={40} />
-              <Tooltip
-                contentStyle={{ backgroundColor: "#1F2937", border: "1px solid #374151", borderRadius: "8px" }}
-                labelStyle={{ color: "#9CA3AF" }}
-                itemStyle={{ color: "#60A5FA" }}
-              />
-              <Line
-                type="monotone"
-                dataKey="score"
-                stroke="#60A5FA"
-                strokeWidth={2}
-                dot={false}
-                activeDot={{ r: 4 }}
-              />
-            </LineChart>
-          </ResponsiveContainer>
+          {history.length === 0 ? (
+            <div className="h-[180px] flex items-center justify-center text-gray-500 text-sm">No XP history yet</div>
+          ) : (
+            <ResponsiveContainer width="100%" height={180}>
+              <LineChart data={history}>
+                <XAxis
+                  dataKey="date"
+                  tick={{ fill: "#6B7280", fontSize: 10 }}
+                  tickFormatter={(v) => v.slice(5)}
+                  interval={6}
+                />
+                <YAxis tick={{ fill: "#6B7280", fontSize: 10 }} width={40} />
+                <Tooltip
+                  contentStyle={{ backgroundColor: "#1F2937", border: "1px solid #374151", borderRadius: "8px" }}
+                  labelStyle={{ color: "#9CA3AF" }}
+                  itemStyle={{ color: "#60A5FA" }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="score"
+                  stroke="#60A5FA"
+                  strokeWidth={2}
+                  dot={false}
+                  activeDot={{ r: 4 }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          )}
         </CardContent>
       </Card>
 
