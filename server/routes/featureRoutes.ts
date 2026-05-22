@@ -191,7 +191,7 @@ router.delete("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, as
 });
 
 // Execute a playbook
-router.post("/soar/playbooks/:id/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const callerTenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
@@ -687,7 +687,7 @@ router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, as
 });
 
 // Live test a parser against sample log lines (does NOT save)
-router.post("/custom-parsers/test", isAuthenticated, async (req: Request, res: Response) => {
+router.post("/custom-parsers/test", apiLimiter, isAuthenticated, async (req: Request, res: Response) => {
   try {
     const { config, sampleLines } = req.body;
     if (!config || !sampleLines || !Array.isArray(sampleLines)) {
@@ -745,7 +745,7 @@ router.get("/blade/detectors", isAuthenticated, async (req: Request, res: Respon
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 
 // Trigger causality analysis for a tenant
-router.post("/causality/analyze", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/causality/analyze", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });

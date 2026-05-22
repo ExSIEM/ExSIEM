@@ -514,15 +514,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
+  const isValidPort = (s: string) => { const n = parseInt(s, 10); return n >= 1 && n <= 65535; };
   const portRangeShortcut = baseSegment.match(/\bport:(\d+)-(\d+)/i);
-  if (portRangeShortcut) {
+  if (portRangeShortcut && isValidPort(portRangeShortcut[1]) && isValidPort(portRangeShortcut[2])) {
     filters.push({ field: "port", operator: "between", value: portRangeShortcut[1], value2: portRangeShortcut[2] });
   } else {
     // Support port:80,443,8080 (comma-separated in a single shortcut) as well as multiple port: entries
     const portListMatch = baseSegment.match(/\bport:([\d,]+)/i);
     const allPorts = portListMatch
-      ? [...new Set(portListMatch[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p)))]
-      : [...baseSegment.matchAll(/\bport:(\d+)/gi)].map(m => m[1]);
+      ? [...new Set(portListMatch[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p)))]
+      : [...baseSegment.matchAll(/\bport:(\d+)/gi)].map(m => m[1]).filter(isValidPort);
     if (allPorts.length > 1) {
       filters.push({ field: "port", operator: "in_numeric", value: allPorts.join(",") });
     } else if (allPorts.length === 1) {
@@ -2019,8 +2020,13 @@ const FIELD_TO_DB_COL: Record<string, string> = {
   agentVersion:       "agent_version",
 };
 
+const JSONB_PATH_RE = /^[a-zA-Z_][a-zA-Z0-9_.]{0,200}$/;
+
 function safeField(field: string, fallback = "timestamp"): string {
-  if (field.startsWith("np.") || field.startsWith("rp.")) return field;
+  if (field.startsWith("np.") || field.startsWith("rp.")) {
+    const path = field.slice(3);
+    return JSONB_PATH_RE.test(path) ? field : fallback;
+  }
   if (!ALLOWED_EXQL_FIELDS.has(field)) {
     log.warn(`ExQL: unknown field '${field}', falling back to '${fallback}'`);
   }
@@ -2657,14 +2663,17 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         // CIDR filter using PostgreSQL inet operators — guard against non-IP strings in source_ip/destination_ip
         if (cidrFilter) {
-          try {
+          const cidrRe = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/;
+          const cm = cidrFilter.value.match(cidrRe);
+          const validCidr = cm && [cm[1],cm[2],cm[3],cm[4]].every(o => parseInt(o) <= 255) && parseInt(cm[5]) <= 32;
+          if (validCidr) {
             const ipRe = "^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$";
             conditions.push(sql`(
               (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ipRe} AND ${securityLogs.sourceIp}::inet << ${cidrFilter.value}::inet)
               OR
               (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ipRe} AND ${securityLogs.destinationIp}::inet << ${cidrFilter.value}::inet)
             )`);
-          } catch { /* invalid CIDR — skip */ }
+          }
         }
 
         // Pipe where conditions:

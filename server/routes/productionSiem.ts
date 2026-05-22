@@ -382,7 +382,7 @@ router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, as
     });
   } catch (error: any) {
     siemLog.error("Error testing log source:", { error: error?.message });
-    res.status(500).json({ error: "Test failed: " + (error?.message ?? "unknown error") });
+    res.status(500).json({ error: "Log source test failed" });
   }
 });
 
@@ -628,12 +628,14 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
 
     // Fire-and-forget: don't block the ingest response on a stats counter UPDATE.
     // Concurrent requests updating the same source row can cause lock contention.
-    if (accepted > 0) {
+    const newStatus = dropped > 0 && accepted === 0 ? 'error' : 'active';
+    if (accepted > 0 || dropped > 0) {
       db.update(logIngestionSources)
         .set({
-          lastEventAt: now,
-          eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
-          status: 'active',
+          lastEventAt: accepted > 0 ? now : undefined,
+          eventsReceived: accepted > 0 ? sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}` : undefined,
+          eventsDropped: dropped > 0 ? sql`COALESCE(${logIngestionSources.eventsDropped}, 0) + ${dropped}` : undefined,
+          status: newStatus,
           updatedAt: now,
         })
         .where(eq(logIngestionSources.id, sourceId))
@@ -1891,7 +1893,7 @@ router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIso
     });
   } catch (error: any) {
     siemLog.error("Error running correlation rule backtest:", { error: error?.message });
-    res.status(500).json({ error: "Backtest failed: " + error?.message });
+    res.status(500).json({ error: "Correlation rule backtest failed" });
   }
 });
 

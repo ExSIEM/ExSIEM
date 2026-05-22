@@ -1001,7 +1001,7 @@ export default function CorrelationRules() {
                       <strong>Conditions:</strong>
                       <ul className="list-disc list-inside mt-1 text-gray-600 dark:text-gray-400">
                         {aiGeneratedRule.conditions.map((c: any, i: number) => (
-                          <li key={i}>{c.field} {c.operator} "{c.value}"</li>
+                          <li key={`${c.field}-${c.operator}-${i}`}>{c.field} {c.operator} "{c.value}"</li>
                         ))}
                       </ul>
                     </div>

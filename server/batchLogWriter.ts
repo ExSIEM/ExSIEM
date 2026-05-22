@@ -117,11 +117,17 @@ class BatchLogWriter {
    * Enqueue a log entry.
    * Returns true if accepted, false if the lane is at capacity (dropped).
    */
+  private get totalQueueDepth(): number {
+    return Object.values(this.lanes).reduce((sum, l) => sum + l.buffer.length, 0);
+  }
+
+  private static readonly GLOBAL_QUEUE_MAX = 500_000;
+
   enqueue(entry: BatchLogEntry): boolean {
     const priority = this.classifyPriority(entry);
     const lane = this.lanes[priority];
 
-    if (lane.buffer.length >= lane.maxSize) {
+    if (lane.buffer.length >= lane.maxSize || this.totalQueueDepth >= BatchLogWriter.GLOBAL_QUEUE_MAX) {
       this.stats.totalDropped++;
       return false;
     }

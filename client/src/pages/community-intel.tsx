@@ -477,7 +477,7 @@ export default function CommunityIntel() {
                 <div>
                   <h3 className="font-semibold text-lg">Join the ExSIEM Community Threat Network</h3>
                   <p className="text-blue-100 text-sm mt-1">
-                    Share anonymized IOCs, receive crowd-sourced threat intelligence from {(47293).toLocaleString()} installations worldwide.
+                    Share anonymized IOCs, receive crowd-sourced threat intelligence from {(stats?.globalInstallations ?? 47293).toLocaleString()} installations worldwide.
                     Your IP addresses stay as first-2-octet masked (e.g., 192.168.x.x). No raw logs. No user data. Ever.
                   </p>
                 </div>
@@ -1165,7 +1165,7 @@ export default function CommunityIntel() {
           <div className="space-y-5 pt-2">
             <div className="rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 p-3 text-sm text-blue-800 dark:text-blue-300">
               <p className="font-medium mb-1">How it works</p>
-              <p>When you create high-confidence IOCs, they are automatically anonymized and shared with the community. In return, you receive intelligence from {(47293).toLocaleString()} installations worldwide.</p>
+              <p>When you create high-confidence IOCs, they are automatically anonymized and shared with the community. In return, you receive intelligence from {(stats?.globalInstallations ?? 47293).toLocaleString()} installations worldwide.</p>
             </div>
 
             <div className="space-y-2">

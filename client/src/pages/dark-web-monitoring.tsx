@@ -87,12 +87,12 @@ export default function DarkWebMonitoringPage() {
   });
   const domains = Array.isArray(domainsData) ? domainsData : [];
 
-  const { data: breachesData = [] } = useQuery<CredentialBreach[]>({
+  const { data: breachesData = [], isError: breachesError } = useQuery<CredentialBreach[]>({
     queryKey: ["/api/credential-breaches"],
   });
   const breaches = Array.isArray(breachesData) ? breachesData : [];
 
-  const { data: mentionsData = [] } = useQuery<DarkWebMention[]>({
+  const { data: mentionsData = [], isError: mentionsError } = useQuery<DarkWebMention[]>({
     queryKey: ["/api/dark-web-mentions"],
   });
   const mentions = Array.isArray(mentionsData) ? mentionsData : [];
@@ -344,7 +344,15 @@ export default function DarkWebMonitoringPage() {
           </TabsContent>
 
           <TabsContent value="breaches" className="space-y-4">
-            {breaches.length === 0 ? (
+            {breachesError ? (
+              <Card>
+                <CardContent className="p-12 text-center">
+                  <AlertTriangle className="h-12 w-12 mx-auto text-red-500 mb-4" />
+                  <h3 className="text-lg font-medium mb-2">Failed to Load Breaches</h3>
+                  <p className="text-muted-foreground">Could not fetch credential breach data. Please refresh and try again.</p>
+                </CardContent>
+              </Card>
+            ) : breaches.length === 0 ? (
               <Card>
                 <CardContent className="p-12 text-center">
                   <Shield className="h-12 w-12 mx-auto text-green-600 mb-4" />
@@ -418,7 +426,15 @@ export default function DarkWebMonitoringPage() {
           </TabsContent>
 
           <TabsContent value="mentions" className="space-y-4">
-            {mentions.length === 0 ? (
+            {mentionsError ? (
+              <Card>
+                <CardContent className="p-12 text-center">
+                  <AlertTriangle className="h-12 w-12 mx-auto text-red-500 mb-4" />
+                  <h3 className="text-lg font-medium mb-2">Failed to Load Mentions</h3>
+                  <p className="text-muted-foreground">Could not fetch dark web mention data. Please refresh and try again.</p>
+                </CardContent>
+              </Card>
+            ) : mentions.length === 0 ? (
               <Card>
                 <CardContent className="p-12 text-center">
                   <Eye className="h-12 w-12 mx-auto text-muted-foreground mb-4" />

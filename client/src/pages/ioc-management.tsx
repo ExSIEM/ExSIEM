@@ -676,8 +676,8 @@ export default function IOCManagement() {
                           
                           <div className="flex items-center justify-between mt-3">
                             <div className="flex flex-wrap gap-1">
-                              {ioc.tags.map((tag: string, index: number) => (
-                                <Badge key={index} variant="secondary" className="text-xs">
+                              {ioc.tags.map((tag: string) => (
+                                <Badge key={tag} variant="secondary" className="text-xs">
                                   {tag}
                                 </Badge>
                               ))}
@@ -896,8 +896,8 @@ export default function IOCManagement() {
                       </div>
                       
                       <div className="flex flex-wrap gap-1">
-                        {refSet.tags.map((tag: string, index: number) => (
-                          <Badge key={index} variant="outline" className="text-xs">
+                        {refSet.tags.map((tag: string) => (
+                          <Badge key={tag} variant="outline" className="text-xs">
                             {tag}
                           </Badge>
                         ))}
@@ -1623,8 +1623,8 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
                           </div>
                           {event.Tag && event.Tag.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-2">
-                              {event.Tag.slice(0, 3).map((tag: any, idx: number) => (
-                                <Badge key={idx} variant="secondary" className="text-xs">
+                              {event.Tag.slice(0, 3).map((tag: any) => (
+                                <Badge key={tag.name ?? tag.id} variant="secondary" className="text-xs">
                                   {tag.name}
                                 </Badge>
                               ))}

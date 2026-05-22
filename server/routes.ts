@@ -1264,10 +1264,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // GET /api/clickhouse/status
   app.get("/api/clickhouse/status", apiLimiter, isAuthenticated, async (_req, res) => {
-    const { clickhouse } = await import("./clickhouseClient");
-    if (!clickhouse.isEnabled) return res.json({ enabled: false, message: "CLICKHOUSE_URL not configured" });
-    const alive = await clickhouse.ping();
-    res.json({ enabled: true, connected: alive });
+    try {
+      const { clickhouse } = await import("./clickhouseClient");
+      if (!clickhouse.isEnabled) return res.json({ enabled: false, message: "CLICKHOUSE_URL not configured" });
+      const alive = await clickhouse.ping();
+      res.json({ enabled: true, connected: alive });
+    } catch (err: any) {
+      res.json({ enabled: true, connected: false, error: "ClickHouse unreachable" });
+    }
   });
 
   // Security middleware (must be first)

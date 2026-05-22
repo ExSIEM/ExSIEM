@@ -1584,8 +1584,8 @@ export default function OffensesPage() {
                     <div>
                       <label className="text-sm font-medium">MISP Tags</label>
                       <div className="flex flex-wrap gap-2 mt-1">
-                        {selectedOffense.mispTags.map((tag, index) => (
-                          <Badge key={index} variant="outline">{tag}</Badge>
+                        {selectedOffense.mispTags.map((tag) => (
+                          <Badge key={tag} variant="outline">{tag}</Badge>
                         ))}
                       </div>
                     </div>
@@ -2019,8 +2019,8 @@ export default function OffensesPage() {
                             <div>
                               <p className="text-sm font-medium mb-2">Timeline ({chainResult.timeline.length} events)</p>
                               <div className="max-h-60 overflow-y-auto space-y-1">
-                                {chainResult.timeline.map((evt: any, i: number) => (
-                                  <div key={i} className="flex items-start gap-2 text-xs border-l-2 border-muted pl-2 py-1">
+                                {chainResult.timeline.map((evt: any) => (
+                                  <div key={evt.id ?? `${evt.timestamp}-${evt.title}`} className="flex items-start gap-2 text-xs border-l-2 border-muted pl-2 py-1">
                                     <Badge variant={evt.severity === "critical" ? "destructive" : "outline"} className="text-[10px] shrink-0">{evt.severity}</Badge>
                                     <div>
                                       <span className="font-medium">{evt.title}</span>

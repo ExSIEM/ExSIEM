@@ -63,7 +63,7 @@ export default function LiveLogs() {
   const [searchFilter, setSearchFilter] = useState("");
   const [maxLogs, setMaxLogs] = useState(500);
   const [stats, setStats] = useState({ total: 0, errors: 0, warnings: 0 });
-  const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const esRef = useRef<EventSource | null>(null);
   const pendingRef = useRef<LiveLogEntry[]>([]);
@@ -135,7 +135,7 @@ export default function LiveLogs() {
   const handleClear = () => {
     setLogs([]);
     setStats({ total: 0, errors: 0, warnings: 0 });
-    setExpandedIdx(null);
+    setExpandedId(null);
   };
 
   const handleExport = () => {
@@ -311,14 +311,13 @@ export default function LiveLogs() {
               </div>
             ) : (
               <div>
-                {logs.map((log, idx) => {
-                  const colors = LEVEL_COLORS[log.level] || LEVEL_COLORS.info;
-                  const isExpanded = expandedIdx === idx;
+                {logs.map((log) => {
+                  const isExpanded = expandedId === log.id;
                   return (
                     <div
-                      key={log.id || idx}
+                      key={log.id}
                       className={`border-b border-gray-900 px-3 py-1 cursor-pointer hover:bg-gray-900/50 transition-colors ${isExpanded ? "bg-gray-900/70" : ""}`}
-                      onClick={() => setExpandedIdx(isExpanded ? null : idx)}
+                      onClick={() => setExpandedId(isExpanded ? null : (log.id ?? null))}
                     >
                       <div className="flex items-start gap-2 min-w-0">
                         <span className="text-gray-600 shrink-0 w-20 text-right">
