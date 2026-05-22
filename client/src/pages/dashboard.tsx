@@ -1099,7 +1099,7 @@ export default function Dashboard() {
               <ThreatTrendChart 
                 data={dashboardStats?.recentOffenses?.length ? 
                   dashboardStats.recentOffenses.map((offense: any) => ({
-                    date: new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+                    date: offense.createdAt ? new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : "—",
                     threats: 1,
                     resolved: offense.status === 'resolved' || offense.status === 'closed' ? 1 : 0,
                     pending: offense.status === 'open' || offense.status === 'investigating' ? 1 : 0

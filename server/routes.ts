@@ -23,6 +23,7 @@ import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared
 import { ObjectStorageService, ObjectNotFoundError, parseObjectPath, objectStorageClient } from "./objectStorage";
 import { randomUUID, randomBytes, createHash } from "crypto";
 import { ObjectPermission } from "./objectAcl";
+import { isSafeRegex } from "./customParserEngine";
 import { OriService } from "./oriService";
 import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
@@ -8534,7 +8535,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       let matchingLogs = logs;
 
       // Apply regex pattern if present
-      if (pattern) {
+      if (pattern && isSafeRegex(pattern)) {
         try {
           const re = new RegExp(pattern, "i");
           matchingLogs = matchingLogs.filter(

@@ -3,6 +3,7 @@ import { db, pool } from "../db";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
+import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
@@ -1926,7 +1927,7 @@ router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIso
     }
 
     // Also apply ruleLogic pattern if present
-    if (ruleLogic?.pattern) {
+    if (ruleLogic?.pattern && isSafeRegex(ruleLogic.pattern)) {
       try {
         const re = new RegExp(ruleLogic.pattern, "i");
         matchingLogs = matchingLogs.filter(
