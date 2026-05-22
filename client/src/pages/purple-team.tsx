@@ -380,7 +380,7 @@ function PurpleTeamInner() {
                       </div>
                       <div className="flex-1">
                         <div className="text-sm font-medium">{run.totalScenariosRun} scenarios</div>
-                        <div className="text-xs text-gray-500 dark:text-gray-400">{new Date(run.startedAt).toLocaleString()}</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400">{run.startedAt ? new Date(run.startedAt).toLocaleString() : "—"}</div>
                       </div>
                       <div className="text-right">
                         <div className={`text-2xl font-bold ${coverageColor(run.overallCoverageScore)}`}>{run.overallCoverageScore?.toFixed(0)}%</div>

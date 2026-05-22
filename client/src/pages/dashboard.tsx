@@ -223,7 +223,7 @@ function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
                       </Badge>
                     </div>
                     <span className="text-xs text-gray-500">
-                      {new Date(event.timestamp).toLocaleString()}
+                      {event.timestamp ? new Date(event.timestamp).toLocaleString() : "—"}
                     </span>
                   </div>
                   <h4 className="font-semibold text-sm text-gray-900 dark:text-white">{event.type}</h4>

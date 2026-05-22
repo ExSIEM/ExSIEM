@@ -783,7 +783,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
           </div>
         </CardTitle>
         <p className="text-xs text-gray-500 mt-1">
-          Generated {new Date(narrativeNote.createdAt).toLocaleString()}
+          Generated {narrativeNote.createdAt ? new Date(narrativeNote.createdAt).toLocaleString() : "—"}
         </p>
       </CardHeader>
       {expanded && (
@@ -1688,8 +1688,8 @@ export default function OffenseDetail() {
             <span>ID: <span className="text-gray-400 font-mono">{offense.id}</span></span>
             <span>Source: <span className="text-gray-400">{offense.source}</span></span>
             {offense.assignedTo && <span>Assigned: <span className="text-gray-400">{offense.assignedTo}</span></span>}
-            <span>First Seen: <span className="text-gray-400">{new Date(offense.firstSeen).toLocaleString()}</span></span>
-            <span>Updated: <span className="text-gray-400">{new Date(offense.lastUpdated).toLocaleString()}</span></span>
+            <span>First Seen: <span className="text-gray-400">{offense.firstSeen ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
+            <span>Updated: <span className="text-gray-400">{offense.lastUpdated ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
             <div className="ml-auto flex gap-3">
               <span className="flex items-center gap-1"><Target className="h-3 w-3 text-red-400" />{offense.iocCount} IOCs</span>
               <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{offense.logCount} Logs</span>

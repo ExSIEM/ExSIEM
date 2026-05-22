@@ -368,7 +368,7 @@ function EntityProfilesTab() {
                                 <span className="text-gray-300 flex-1 truncate">{s.context}</span>
                                 <span className="text-gray-400 w-12">conf: {(s.confidence * 100).toFixed(0)}%</span>
                                 <Badge className={`${getRiskColor(s.severity)} text-xs`}>{s.severity}</Badge>
-                                <span className="text-gray-500 w-20">{new Date(s.timestamp).toLocaleDateString()}</span>
+                                <span className="text-gray-500 w-20">{s.timestamp ? new Date(s.timestamp).toLocaleDateString() : "—"}</span>
                               </div>
                             ))}
                           </div>

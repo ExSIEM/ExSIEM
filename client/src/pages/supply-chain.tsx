@@ -533,7 +533,7 @@ export default function SupplyChainPage() {
                         {scanHistory.map((scan) => (
                           <TableRow key={scan.id}>
                             <TableCell className="text-xs">
-                              {new Date(scan.scanned_at).toLocaleString()}
+                              {scan.scanned_at ? new Date(scan.scanned_at).toLocaleString() : "—"}
                             </TableCell>
                             <TableCell className="text-xs">
                               {scan.logs_analyzed.toLocaleString()}
@@ -664,7 +664,7 @@ export default function SupplyChainPage() {
                                   <span className="line-clamp-2">{risk.description}</span>
                                 </TableCell>
                                 <TableCell className="text-xs text-gray-500">
-                                  {new Date(risk.detectedAt).toLocaleString()}
+                                  {risk.detectedAt ? new Date(risk.detectedAt).toLocaleString() : "—"}
                                 </TableCell>
                                 <TableCell>
                                   <StatusBadge status={risk.status} />
@@ -773,7 +773,7 @@ export default function SupplyChainPage() {
                                   {entry.description || "—"}
                                 </TableCell>
                                 <TableCell className="text-xs text-gray-500 dark:text-gray-400">
-                                  {new Date(entry.created_at).toLocaleDateString()}
+                                  {entry.created_at ? new Date(entry.created_at).toLocaleDateString() : "—"}
                                 </TableCell>
                                 <TableCell>
                                   <Button

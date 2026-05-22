@@ -59,7 +59,8 @@ function humanCron(expr: string): string {
 
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleString();
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "—" : d.toLocaleString();
 }
 
 // ── New Schedule Dialog ────────────────────────────────────────────────────────

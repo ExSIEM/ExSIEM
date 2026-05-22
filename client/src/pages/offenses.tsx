@@ -243,7 +243,7 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
                     <span className="text-[10px] text-muted-foreground">{event.mitreTactic}</span>
                   )}
                   <span className="text-[10px] text-muted-foreground ml-auto shrink-0">
-                    {new Date(event.timestamp).toLocaleString()}
+                    {event.timestamp ? new Date(event.timestamp).toLocaleString() : "—"}
                   </span>
                 </div>
                 <p className="text-sm font-medium truncate">{event.title}</p>
@@ -399,7 +399,7 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
                     <div key={a.id} className="flex items-center gap-2 p-2 rounded hover:bg-muted text-xs">
                       <Badge variant="outline" className="text-[10px]">{a.severity}</Badge>
                       <span className="flex-1 truncate">{a.title}</span>
-                      <span className="text-muted-foreground">{new Date(a.createdAt).toLocaleString()}</span>
+                      <span className="text-muted-foreground">{a.createdAt ? new Date(a.createdAt).toLocaleString() : "—"}</span>
                     </div>
                   ))}
                 </div>
@@ -1021,7 +1021,9 @@ export default function OffensesPage() {
   };
 
   const formatTimestamp = (timestamp: string) => {
-    return new Date(timestamp).toLocaleString();
+    if (!timestamp) return "—";
+    const d = new Date(timestamp);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
   };
 
   const openOffenseDetail = (offense: Offense) => {

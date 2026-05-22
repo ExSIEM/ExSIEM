@@ -456,11 +456,11 @@ function ChainDetailDialog({ chain, open, onClose }: {
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="bg-muted rounded p-2">
                 <div className="text-muted-foreground">First Observed</div>
-                <div className="font-medium">{new Date(chain.firstObservedAt).toLocaleString()}</div>
+                <div className="font-medium">{chain.firstObservedAt ? new Date(chain.firstObservedAt).toLocaleString() : "—"}</div>
               </div>
               <div className="bg-muted rounded p-2">
                 <div className="text-muted-foreground">Last Activity</div>
-                <div className="font-medium">{new Date(chain.lastActivityAt).toLocaleString()}</div>
+                <div className="font-medium">{chain.lastActivityAt ? new Date(chain.lastActivityAt).toLocaleString() : "—"}</div>
               </div>
             </div>
 

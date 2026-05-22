@@ -219,7 +219,7 @@ function BaselinePanel({ ip }: { ip: string }) {
       )}
 
       <div className="text-xs text-slate-600">
-        Last updated: {new Date(baseline.lastUpdated).toLocaleString()}
+        Last updated: {baseline.lastUpdated ? new Date(baseline.lastUpdated).toLocaleString() : "—"}
       </div>
     </div>
   );
@@ -367,7 +367,7 @@ export default function NetworkBaselinePage() {
                           {ip.events.toLocaleString()}
                         </TableCell>
                         <TableCell className="text-xs text-slate-400 py-2">
-                          {new Date(ip.lastSeen).toLocaleDateString()}
+                          {ip.lastSeen ? new Date(ip.lastSeen).toLocaleDateString() : "—"}
                         </TableCell>
                         <TableCell className="py-2">
                           <ChevronRight

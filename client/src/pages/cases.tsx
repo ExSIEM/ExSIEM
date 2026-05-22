@@ -676,7 +676,7 @@ export default function Cases() {
                               <span
                                 className={`text-xs ${c.slaBreached ? "text-red-600 font-medium" : "text-muted-foreground"}`}
                               >
-                                {new Date(c.slaDeadline).toLocaleDateString()}
+                                {c.slaDeadline ? new Date(c.slaDeadline).toLocaleDateString() : "—"}
                               </span>
                             </div>
                           ) : (
@@ -700,7 +700,7 @@ export default function Cases() {
                           )}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
-                          {new Date(c.createdAt).toLocaleDateString()}
+                          {c.createdAt ? new Date(c.createdAt).toLocaleDateString() : "—"}
                         </TableCell>
                         <TableCell onClick={(e) => e.stopPropagation()}>
                           <Button

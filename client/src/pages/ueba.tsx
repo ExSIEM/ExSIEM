@@ -1043,7 +1043,7 @@ export default function UebaPage() {
                             <span>Impact: +{rule.riskScoreImpact} points</span>
                             <span>Triggered: {rule.triggerCount || 0} times</span>
                             {rule.lastTriggeredAt && (
-                              <span>Last: {new Date(rule.lastTriggeredAt).toLocaleDateString()}</span>
+                              <span>Last: {rule.lastTriggeredAt ? new Date(rule.lastTriggeredAt).toLocaleDateString() : "Never"}</span>
                             )}
                           </div>
                         </div>

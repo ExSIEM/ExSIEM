@@ -260,7 +260,9 @@ export default function LogSearchPage() {
   };
 
   const formatTimestamp = (timestamp: string) => {
-    return new Date(timestamp).toLocaleString();
+    if (!timestamp) return "—";
+    const d = new Date(timestamp);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
   };
 
   const loadOffenseDetails = async (offenseId: string) => {
