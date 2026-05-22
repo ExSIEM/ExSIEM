@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -217,473 +218,475 @@ export default function AIAnalystPage() {
   );
 
   return (
-    <div className="space-y-6">
-      <SIEMNavigation
-        title="AI Analyst"
-        icon={Brain}
-        backTo="/"
-      />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="space-y-6">
+        <SIEMNavigation
+          title="AI Analyst"
+          icon={Brain}
+          backTo="/"
+        />
 
-      <div className="container mx-auto px-4 space-y-6">
-        {/* Header with capabilities */}
-        <div className="bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-900/20 dark:to-blue-900/20 border border-purple-200 dark:border-purple-800 rounded-lg p-6">
-          <div className="flex items-start space-x-3">
-            <Sparkles className="h-6 w-6 text-purple-600 dark:text-purple-400 mt-0.5" />
-            <div>
-              <h3 className="font-medium text-purple-900 dark:text-purple-100 mb-2">AI Security Analyst</h3>
-              <p className="text-sm text-purple-700 dark:text-purple-300 mb-3">
-                Let AI dig deeper into your security data. Ask questions about offenses, analyze log patterns, 
-                investigate threats, and get expert-level security insights.
-              </p>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
-                <div className="flex items-center space-x-1">
-                  <AlertTriangle className="h-3 w-3" />
-                  <span>Offense Analysis</span>
-                </div>
-                <div className="flex items-center space-x-1">
-                  <Search className="h-3 w-3" />
-                  <span>Log Investigation</span>
-                </div>
-                <div className="flex items-center space-x-1">
-                  <TrendingUp className="h-3 w-3" />
-                  <span>Pattern Detection</span>
-                </div>
-                <div className="flex items-center space-x-1">
-                  <Shield className="h-3 w-3" />
-                  <span>Threat Hunting</span>
+        <div className="container mx-auto px-4 space-y-6">
+          {/* Header with capabilities */}
+          <div className="bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-900/20 dark:to-blue-900/20 border border-purple-200 dark:border-purple-800 rounded-lg p-6">
+            <div className="flex items-start space-x-3">
+              <Sparkles className="h-6 w-6 text-purple-600 dark:text-purple-400 mt-0.5" />
+              <div>
+                <h3 className="font-medium text-purple-900 dark:text-purple-100 mb-2">AI Security Analyst</h3>
+                <p className="text-sm text-purple-700 dark:text-purple-300 mb-3">
+                  Let AI dig deeper into your security data. Ask questions about offenses, analyze log patterns, 
+                  investigate threats, and get expert-level security insights.
+                </p>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
+                  <div className="flex items-center space-x-1">
+                    <AlertTriangle className="h-3 w-3" />
+                    <span>Offense Analysis</span>
+                  </div>
+                  <div className="flex items-center space-x-1">
+                    <Search className="h-3 w-3" />
+                    <span>Log Investigation</span>
+                  </div>
+                  <div className="flex items-center space-x-1">
+                    <TrendingUp className="h-3 w-3" />
+                    <span>Pattern Detection</span>
+                  </div>
+                  <div className="flex items-center space-x-1">
+                    <Shield className="h-3 w-3" />
+                    <span>Threat Hunting</span>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <Tabs defaultValue="query" className="space-y-4">
-          <TabsList>
-            <TabsTrigger value="query">New Analysis</TabsTrigger>
-            <TabsTrigger value="history">Analysis History</TabsTrigger>
-            <TabsTrigger value="insights">AI Insights</TabsTrigger>
-            <TabsTrigger value="actions">Actions ({aiActions.length})</TabsTrigger>
-          </TabsList>
+          <Tabs defaultValue="query" className="space-y-4">
+            <TabsList>
+              <TabsTrigger value="query">New Analysis</TabsTrigger>
+              <TabsTrigger value="history">Analysis History</TabsTrigger>
+              <TabsTrigger value="insights">AI Insights</TabsTrigger>
+              <TabsTrigger value="actions">Actions ({aiActions.length})</TabsTrigger>
+            </TabsList>
 
-          <TabsContent value="query" className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center space-x-2">
-                  <MessageSquare className="h-5 w-5" />
-                  <span>Ask the AI Analyst</span>
-                </CardTitle>
-                <CardDescription>
-                  Describe what you want to investigate or ask a security question
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Analysis Type</label>
-                    <Select value={analysisType} onValueChange={(value: any) => setAnalysisType(value)}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="general">General Investigation</SelectItem>
-                        <SelectItem value="offense">Specific Offense</SelectItem>
-                        <SelectItem value="log">Log Analysis</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {analysisType === 'offense' && (
+            <TabsContent value="query" className="space-y-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center space-x-2">
+                    <MessageSquare className="h-5 w-5" />
+                    <span>Ask the AI Analyst</span>
+                  </CardTitle>
+                  <CardDescription>
+                    Describe what you want to investigate or ask a security question
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <label className="text-sm font-medium">Select Offense</label>
-                      <Select value={selectedOffense} onValueChange={setSelectedOffense}>
+                      <label className="text-sm font-medium">Analysis Type</label>
+                      <Select value={analysisType} onValueChange={(value: any) => setAnalysisType(value)}>
                         <SelectTrigger>
-                          <SelectValue placeholder="Choose an offense to analyze" />
+                          <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          {offenses.map((offense: any) => (
-                            <SelectItem key={offense.id} value={offense.id}>
-                              {offense.title} - {offense.severity}
-                            </SelectItem>
-                          ))}
+                          <SelectItem value="general">General Investigation</SelectItem>
+                          <SelectItem value="offense">Specific Offense</SelectItem>
+                          <SelectItem value="log">Log Analysis</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
-                  )}
-                </div>
 
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Your Question</label>
-                  <Textarea
-                    placeholder="e.g., 'What attack techniques were used in this offense?' or 'Show me unusual patterns in the authentication logs' or 'Help me understand the lateral movement in this incident'"
-                    value={analysisQuery}
-                    onChange={(e) => setAnalysisQuery(e.target.value)}
-                    className="min-h-[100px]"
-                  />
-                </div>
-
-                <Button 
-                  onClick={handleRunAnalysis}
-                  disabled={runAnalysisMutation.isPending}
-                  className="w-full"
-                >
-                  {runAnalysisMutation.isPending ? (
-                    <>
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      AI is analyzing...
-                    </>
-                  ) : (
-                    <>
-                      <Brain className="h-4 w-4 mr-2" />
-                      Run AI Analysis
-                    </>
-                  )}
-                </Button>
-
-                {/* Analysis Result */}
-                {currentResult && (
-                  <div className="border rounded-lg p-4 space-y-4 bg-gray-50 dark:bg-gray-900/40">
-                    <div className="flex items-center justify-between">
-                      <h4 className="font-semibold flex items-center gap-2">
-                        <Brain className="h-4 w-4 text-purple-500" />
-                        Analysis Result
-                      </h4>
-                      <div className="flex items-center gap-2">
-                        <Badge className={getSeverityColor(currentResult.severity)}>{currentResult.severity}</Badge>
-                        <span className="text-xs text-muted-foreground">Confidence: {Math.round(currentResult.confidence * 100)}%</span>
-                      </div>
-                    </div>
-                    <p className="text-sm text-gray-700 dark:text-gray-300">{currentResult.summary}</p>
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <div>
-                        <h5 className="text-sm font-medium mb-2">Key Findings</h5>
-                        <ul className="text-sm space-y-1">
-                          {currentResult.findings.map((f, i) => (
-                            <li key={`finding-${i}`} className="flex items-start gap-2">
-                              <span className="text-blue-500 mt-0.5">•</span>
-                              <span className="break-all">{f}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                      <div>
-                        <h5 className="text-sm font-medium mb-2">Recommendations</h5>
-                        <ul className="text-sm space-y-1">
-                          {currentResult.recommendations.map((r, i) => (
-                            <li key={`rec-${i}`} className="flex items-start gap-2">
-                              <span className="text-green-500 mt-0.5">✓</span>
-                              <span>{r}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
-                    {currentResult.iocs.length > 0 && (
-                      <div>
-                        <h5 className="text-sm font-medium mb-2">Source IPs / Indicators</h5>
-                        <div className="flex flex-wrap gap-2">
-                          {currentResult.iocs.map((ioc, i) => (
-                            <Badge key={`ioc-${i}-${ioc}`} variant="outline" className="font-mono text-xs">{ioc}</Badge>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    <div>
-                      <h5 className="text-sm font-medium mb-2">Next Steps</h5>
-                      <ul className="text-sm space-y-1">
-                        {currentResult.nextSteps.map((s, i) => (
-                          <li key={`step-${i}`} className="flex items-start gap-2">
-                            <span className="text-orange-500 mt-0.5">→</span>
-                            <span>{s}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                    <Button variant="outline" size="sm" onClick={() => setCurrentResult(null)}>Clear Result</Button>
-                  </div>
-                )}
-
-                {/* Context Information */}
-                <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-4">
-                  <div className="flex items-center gap-2 mb-2">
-                    <Brain className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                    <span className="text-sm font-medium text-blue-800 dark:text-blue-200">AI Context Available</span>
-                  </div>
-                  <div className="text-xs text-blue-700 dark:text-blue-300 space-y-1">
-                    <div>• {aiNotes.length} case management notes available for analysis</div>
-                    <div>• Network hierarchy with {networkHierarchy?.assets?.length || 0} assets across {networkHierarchy?.segments?.length || 0} segments</div>
-                    <div>• Historical offense patterns and investigation findings</div>
-                  </div>
-                </div>
-
-                {/* Example queries */}
-                <div className="border-t pt-4">
-                  <p className="text-sm font-medium mb-2">Example Questions:</p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-                    <button 
-                      className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                      onClick={() => setAnalysisQuery("What are the indicators of lateral movement in our network logs?")}
-                    >
-                      "What are the indicators of lateral movement in our network logs?"
-                    </button>
-                    <button 
-                      className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                      onClick={() => setAnalysisQuery("Analyze the attack chain and suggest containment strategies")}
-                    >
-                      "Analyze the attack chain and suggest containment strategies"
-                    </button>
-                    <button 
-                      className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                      onClick={() => setAnalysisQuery("Find patterns that indicate data exfiltration attempts")}
-                    >
-                      "Find patterns that indicate data exfiltration attempts"
-                    </button>
-                    <button 
-                      className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                      onClick={() => setAnalysisQuery("What threat actor TTPs match this attack pattern?")}
-                    >
-                      "What threat actor TTPs match this attack pattern?"
-                    </button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="history" className="space-y-4">
-            <div className="grid gap-4">
-              {recentAnalyses.length === 0 ? (
-                <Card>
-                  <CardContent className="py-12 text-center text-gray-500 dark:text-gray-400">
-                    <Clock className="h-10 w-10 mx-auto mb-3 opacity-30" />
-                    <p className="font-medium">No analysis history yet</p>
-                    <p className="text-sm mt-1">Run an AI analysis from the New Analysis tab to see results here.</p>
-                  </CardContent>
-                </Card>
-              ) : (
-              recentAnalyses.map((analysis) => (
-                <Card key={analysis.id}>
-                  <CardHeader>
-                    <div className="flex items-center justify-between">
-                      <CardTitle className="text-base">{analysis.query}</CardTitle>
-                      <div className="flex items-center space-x-2">
-                        <Badge variant="outline">{analysis.type}</Badge>
-                        <Badge className={getSeverityColor(analysis.result.severity)}>
-                          {analysis.result.severity}
-                        </Badge>
-                      </div>
-                    </div>
-                    <CardDescription>
-                      {analysis.timestamp && !isNaN(new Date(analysis.timestamp).getTime()) ? new Date(analysis.timestamp).toLocaleString() : "—"} • Confidence: {Math.round((analysis.result.confidence ?? 0) * 100)}%
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div>
-                      <h4 className="font-medium mb-2">Summary</h4>
-                      <p className="text-sm text-gray-600 dark:text-gray-300">{analysis.result.summary}</p>
-                    </div>
-
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <div>
-                        <h4 className="font-medium mb-2">Key Findings</h4>
-                        <ul className="text-sm space-y-1">
-                          {analysis.result.findings.map((finding: string, index: number) => (
-                            <li key={index} className="flex items-start space-x-2">
-                              <span className="text-blue-600 dark:text-blue-400">•</span>
-                              <span>{finding}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-
-                      <div>
-                        <h4 className="font-medium mb-2">Recommendations</h4>
-                        <ul className="text-sm space-y-1">
-                          {analysis.result.recommendations.map((rec, index) => (
-                            <li key={index} className="flex items-start space-x-2">
-                              <span className="text-green-600 dark:text-green-400">✓</span>
-                              <span>{rec}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
-
-                    {analysis.result.iocs.length > 0 && (
-                      <div>
-                        <h4 className="font-medium mb-2">Indicators of Compromise</h4>
-                        <div className="flex flex-wrap gap-2">
-                          {analysis.result.iocs.map((ioc: string, index: number) => (
-                            <Badge key={index} variant="outline" className="font-mono text-xs">
-                              {ioc}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <h4 className="font-medium mb-2">Next Steps</h4>
-                      <ul className="text-sm space-y-1">
-                        {analysis.result.nextSteps.map((step, index) => (
-                          <li key={index} className="flex items-start space-x-2">
-                            <span className="text-orange-600 dark:text-orange-400">→</span>
-                            <span>{step}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))
-              )}
-            </div>
-          </TabsContent>
-
-          <TabsContent value="insights" className="space-y-4">
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center space-x-2 text-base">
-                    <BarChart className="h-4 w-4" />
-                    <span>Analysis Summary</span>
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {(() => {
-                    const total = Array.isArray(fileInsights) ? fileInsights.length : 0;
-                    const highConf = Array.isArray(fileInsights) ? fileInsights.filter((i: any) => parseFloat(i.confidence ?? 0) >= 0.8).length : 0;
-                    const critical = Array.isArray(fileInsights) ? fileInsights.filter((i: any) => i.severity === "critical").length : 0;
-                    return (
-                      <div className="space-y-3">
-                        <div className="flex justify-between">
-                          <span className="text-sm">Total Analyses</span>
-                          <span className="font-medium">{total}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-sm">High Confidence</span>
-                          <span className="font-medium">{highConf}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-sm">Critical Findings</span>
-                          <span className="font-medium text-red-600">{critical}</span>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center space-x-2 text-base">
-                    <TrendingUp className="h-4 w-4" />
-                    <span>Top Threats</span>
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {(() => {
-                    const catCounts: Record<string, number> = {};
-                    if (Array.isArray(fileInsights)) {
-                      for (const i of fileInsights as any[]) {
-                        const c = i.category || "Unknown";
-                        catCounts[c] = (catCounts[c] || 0) + 1;
-                      }
-                    }
-                    const top = Object.entries(catCounts).sort((a, b) => b[1] - a[1]).slice(0, 3);
-                    const max = top[0]?.[1] || 1;
-                    const colors = ["bg-red-600", "bg-orange-600", "bg-yellow-600"];
-                    if (top.length === 0) return <p className="text-sm text-gray-500">No analysis data yet.</p>;
-                    return (
+                    {analysisType === 'offense' && (
                       <div className="space-y-2">
-                        {top.map(([cat, count], i) => (
-                          <div key={cat} className="text-sm">
-                            <div className="flex justify-between mb-1">
-                              <span className="truncate max-w-[120px]">{cat}</span>
-                              <span>{count}</span>
-                            </div>
-                            <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1">
-                              <div className={`${colors[i]} h-1 rounded-full`} style={{width: `${Math.round((count / max) * 100)}%`}}></div>
-                            </div>
-                          </div>
-                        ))}
+                        <label className="text-sm font-medium">Select Offense</label>
+                        <Select value={selectedOffense} onValueChange={setSelectedOffense}>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Choose an offense to analyze" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {offenses.map((offense: any) => (
+                              <SelectItem key={offense.id} value={offense.id}>
+                                {offense.title} - {offense.severity}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
-                    );
-                  })()}
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Your Question</label>
+                    <Textarea
+                      placeholder="e.g., 'What attack techniques were used in this offense?' or 'Show me unusual patterns in the authentication logs' or 'Help me understand the lateral movement in this incident'"
+                      value={analysisQuery}
+                      onChange={(e) => setAnalysisQuery(e.target.value)}
+                      className="min-h-[100px]"
+                    />
+                  </div>
+
+                  <Button 
+                    onClick={handleRunAnalysis}
+                    disabled={runAnalysisMutation.isPending}
+                    className="w-full"
+                  >
+                    {runAnalysisMutation.isPending ? (
+                      <>
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                        AI is analyzing...
+                      </>
+                    ) : (
+                      <>
+                        <Brain className="h-4 w-4 mr-2" />
+                        Run AI Analysis
+                      </>
+                    )}
+                  </Button>
+
+                  {/* Analysis Result */}
+                  {currentResult && (
+                    <div className="border rounded-lg p-4 space-y-4 bg-gray-50 dark:bg-gray-900/40">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-semibold flex items-center gap-2">
+                          <Brain className="h-4 w-4 text-purple-500" />
+                          Analysis Result
+                        </h4>
+                        <div className="flex items-center gap-2">
+                          <Badge className={getSeverityColor(currentResult.severity)}>{currentResult.severity}</Badge>
+                          <span className="text-xs text-muted-foreground">Confidence: {Math.round(currentResult.confidence * 100)}%</span>
+                        </div>
+                      </div>
+                      <p className="text-sm text-gray-700 dark:text-gray-300">{currentResult.summary}</p>
+                      <div className="grid md:grid-cols-2 gap-4">
+                        <div>
+                          <h5 className="text-sm font-medium mb-2">Key Findings</h5>
+                          <ul className="text-sm space-y-1">
+                            {currentResult.findings.map((f, i) => (
+                              <li key={`finding-${i}`} className="flex items-start gap-2">
+                                <span className="text-blue-500 mt-0.5">•</span>
+                                <span className="break-all">{f}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <h5 className="text-sm font-medium mb-2">Recommendations</h5>
+                          <ul className="text-sm space-y-1">
+                            {currentResult.recommendations.map((r, i) => (
+                              <li key={`rec-${i}`} className="flex items-start gap-2">
+                                <span className="text-green-500 mt-0.5">✓</span>
+                                <span>{r}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                      {currentResult.iocs.length > 0 && (
+                        <div>
+                          <h5 className="text-sm font-medium mb-2">Source IPs / Indicators</h5>
+                          <div className="flex flex-wrap gap-2">
+                            {currentResult.iocs.map((ioc, i) => (
+                              <Badge key={`ioc-${i}-${ioc}`} variant="outline" className="font-mono text-xs">{ioc}</Badge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <h5 className="text-sm font-medium mb-2">Next Steps</h5>
+                        <ul className="text-sm space-y-1">
+                          {currentResult.nextSteps.map((s, i) => (
+                            <li key={`step-${i}`} className="flex items-start gap-2">
+                              <span className="text-orange-500 mt-0.5">→</span>
+                              <span>{s}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <Button variant="outline" size="sm" onClick={() => setCurrentResult(null)}>Clear Result</Button>
+                    </div>
+                  )}
+
+                  {/* Context Information */}
+                  <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-4">
+                    <div className="flex items-center gap-2 mb-2">
+                      <Brain className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                      <span className="text-sm font-medium text-blue-800 dark:text-blue-200">AI Context Available</span>
+                    </div>
+                    <div className="text-xs text-blue-700 dark:text-blue-300 space-y-1">
+                      <div>• {aiNotes.length} case management notes available for analysis</div>
+                      <div>• Network hierarchy with {networkHierarchy?.assets?.length || 0} assets across {networkHierarchy?.segments?.length || 0} segments</div>
+                      <div>• Historical offense patterns and investigation findings</div>
+                    </div>
+                  </div>
+
+                  {/* Example queries */}
+                  <div className="border-t pt-4">
+                    <p className="text-sm font-medium mb-2">Example Questions:</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                      <button 
+                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        onClick={() => setAnalysisQuery("What are the indicators of lateral movement in our network logs?")}
+                      >
+                        "What are the indicators of lateral movement in our network logs?"
+                      </button>
+                      <button 
+                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        onClick={() => setAnalysisQuery("Analyze the attack chain and suggest containment strategies")}
+                      >
+                        "Analyze the attack chain and suggest containment strategies"
+                      </button>
+                      <button 
+                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        onClick={() => setAnalysisQuery("Find patterns that indicate data exfiltration attempts")}
+                      >
+                        "Find patterns that indicate data exfiltration attempts"
+                      </button>
+                      <button 
+                        className="text-left p-2 rounded bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                        onClick={() => setAnalysisQuery("What threat actor TTPs match this attack pattern?")}
+                      >
+                        "What threat actor TTPs match this attack pattern?"
+                      </button>
+                    </div>
+                  </div>
                 </CardContent>
               </Card>
+            </TabsContent>
 
+            <TabsContent value="history" className="space-y-4">
+              <div className="grid gap-4">
+                {recentAnalyses.length === 0 ? (
+                  <Card>
+                    <CardContent className="py-12 text-center text-gray-500 dark:text-gray-400">
+                      <Clock className="h-10 w-10 mx-auto mb-3 opacity-30" />
+                      <p className="font-medium">No analysis history yet</p>
+                      <p className="text-sm mt-1">Run an AI analysis from the New Analysis tab to see results here.</p>
+                    </CardContent>
+                  </Card>
+                ) : (
+                recentAnalyses.map((analysis) => (
+                  <Card key={analysis.id}>
+                    <CardHeader>
+                      <div className="flex items-center justify-between">
+                        <CardTitle className="text-base">{analysis.query}</CardTitle>
+                        <div className="flex items-center space-x-2">
+                          <Badge variant="outline">{analysis.type}</Badge>
+                          <Badge className={getSeverityColor(analysis.result.severity)}>
+                            {analysis.result.severity}
+                          </Badge>
+                        </div>
+                      </div>
+                      <CardDescription>
+                        {analysis.timestamp && !isNaN(new Date(analysis.timestamp).getTime()) ? new Date(analysis.timestamp).toLocaleString() : "—"} • Confidence: {Math.round((analysis.result.confidence ?? 0) * 100)}%
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-4">
+                      <div>
+                        <h4 className="font-medium mb-2">Summary</h4>
+                        <p className="text-sm text-gray-600 dark:text-gray-300">{analysis.result.summary}</p>
+                      </div>
+
+                      <div className="grid md:grid-cols-2 gap-4">
+                        <div>
+                          <h4 className="font-medium mb-2">Key Findings</h4>
+                          <ul className="text-sm space-y-1">
+                            {analysis.result.findings.map((finding: string, index: number) => (
+                              <li key={index} className="flex items-start space-x-2">
+                                <span className="text-blue-600 dark:text-blue-400">•</span>
+                                <span>{finding}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div>
+                          <h4 className="font-medium mb-2">Recommendations</h4>
+                          <ul className="text-sm space-y-1">
+                            {analysis.result.recommendations.map((rec, index) => (
+                              <li key={index} className="flex items-start space-x-2">
+                                <span className="text-green-600 dark:text-green-400">✓</span>
+                                <span>{rec}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+
+                      {analysis.result.iocs.length > 0 && (
+                        <div>
+                          <h4 className="font-medium mb-2">Indicators of Compromise</h4>
+                          <div className="flex flex-wrap gap-2">
+                            {analysis.result.iocs.map((ioc: string, index: number) => (
+                              <Badge key={index} variant="outline" className="font-mono text-xs">
+                                {ioc}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <h4 className="font-medium mb-2">Next Steps</h4>
+                        <ul className="text-sm space-y-1">
+                          {analysis.result.nextSteps.map((step, index) => (
+                            <li key={index} className="flex items-start space-x-2">
+                              <span className="text-orange-600 dark:text-orange-400">→</span>
+                              <span>{step}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))
+                )}
+              </div>
+            </TabsContent>
+
+            <TabsContent value="insights" className="space-y-4">
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center space-x-2 text-base">
+                      <BarChart className="h-4 w-4" />
+                      <span>Analysis Summary</span>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    {(() => {
+                      const total = Array.isArray(fileInsights) ? fileInsights.length : 0;
+                      const highConf = Array.isArray(fileInsights) ? fileInsights.filter((i: any) => parseFloat(i.confidence ?? 0) >= 0.8).length : 0;
+                      const critical = Array.isArray(fileInsights) ? fileInsights.filter((i: any) => i.severity === "critical").length : 0;
+                      return (
+                        <div className="space-y-3">
+                          <div className="flex justify-between">
+                            <span className="text-sm">Total Analyses</span>
+                            <span className="font-medium">{total}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-sm">High Confidence</span>
+                            <span className="font-medium">{highConf}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-sm">Critical Findings</span>
+                            <span className="font-medium text-red-600">{critical}</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center space-x-2 text-base">
+                      <TrendingUp className="h-4 w-4" />
+                      <span>Top Threats</span>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    {(() => {
+                      const catCounts: Record<string, number> = {};
+                      if (Array.isArray(fileInsights)) {
+                        for (const i of fileInsights as any[]) {
+                          const c = i.category || "Unknown";
+                          catCounts[c] = (catCounts[c] || 0) + 1;
+                        }
+                      }
+                      const top = Object.entries(catCounts).sort((a, b) => b[1] - a[1]).slice(0, 3);
+                      const max = top[0]?.[1] || 1;
+                      const colors = ["bg-red-600", "bg-orange-600", "bg-yellow-600"];
+                      if (top.length === 0) return <p className="text-sm text-gray-500">No analysis data yet.</p>;
+                      return (
+                        <div className="space-y-2">
+                          {top.map(([cat, count], i) => (
+                            <div key={cat} className="text-sm">
+                              <div className="flex justify-between mb-1">
+                                <span className="truncate max-w-[120px]">{cat}</span>
+                                <span>{count}</span>
+                              </div>
+                              <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1">
+                                <div className={`${colors[i]} h-1 rounded-full`} style={{width: `${Math.round((count / max) * 100)}%`}}></div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center space-x-2 text-base">
+                      <Brain className="h-4 w-4" />
+                      <span>AI Performance</span>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    {(() => {
+                      const all = Array.isArray(fileInsights) ? fileInsights as any[] : [];
+                      const confs = all.map(i => parseFloat(i.confidence ?? 0)).filter(n => !isNaN(n));
+                      const avgConf = confs.length ? confs.reduce((a, b) => a + b, 0) / confs.length : 0;
+                      const completed = all.filter(i => i.status !== "failed").length;
+                      const successRate = all.length ? (completed / all.length) * 100 : 0;
+                      return (
+                        <div className="space-y-3">
+                          <div className="flex justify-between">
+                            <span className="text-sm">Avg Confidence</span>
+                            <span className="font-medium">{all.length ? `${(avgConf * 100).toFixed(1)}%` : "—"}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-sm">Analyses Stored</span>
+                            <span className="font-medium">{all.length}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-sm">Success Rate</span>
+                            <span className="font-medium text-green-600">{all.length ? `${successRate.toFixed(1)}%` : "—"}</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </CardContent>
+                </Card>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="actions" className="space-y-4">
               <Card>
                 <CardHeader>
-                  <CardTitle className="flex items-center space-x-2 text-base">
-                    <Brain className="h-4 w-4" />
-                    <span>AI Performance</span>
+                  <CardTitle className="flex items-center space-x-2">
+                    <Zap className="h-5 w-5" />
+                    <span>Available AI Actions</span>
                   </CardTitle>
+                  <CardDescription>
+                    The AI analyst can execute these {aiActions.length} actions during investigations. 
+                    When you ask a question, the LLM plans which actions to run, executes them against real data, 
+                    then synthesizes a report.
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {(() => {
-                    const all = Array.isArray(fileInsights) ? fileInsights as any[] : [];
-                    const confs = all.map(i => parseFloat(i.confidence ?? 0)).filter(n => !isNaN(n));
-                    const avgConf = confs.length ? confs.reduce((a, b) => a + b, 0) / confs.length : 0;
-                    const completed = all.filter(i => i.status !== "failed").length;
-                    const successRate = all.length ? (completed / all.length) * 100 : 0;
-                    return (
-                      <div className="space-y-3">
-                        <div className="flex justify-between">
-                          <span className="text-sm">Avg Confidence</span>
-                          <span className="font-medium">{all.length ? `${(avgConf * 100).toFixed(1)}%` : "—"}</span>
+                  {aiActions.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {aiActions.map((action: any) => (
+                        <div key={action.name} className="border rounded-lg p-3 hover:bg-muted/50">
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-mono font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200">
+                              {action.name}
+                            </span>
+                          </div>
+                          <p className="text-sm text-muted-foreground">{action.description}</p>
+                          <p className="text-xs text-muted-foreground mt-1 font-mono">params: {action.parameters}</p>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-sm">Analyses Stored</span>
-                          <span className="font-medium">{all.length}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-sm">Success Rate</span>
-                          <span className="font-medium text-green-600">{all.length ? `${successRate.toFixed(1)}%` : "—"}</span>
-                        </div>
-                      </div>
-                    );
-                  })()}
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-center py-4 text-muted-foreground">Loading actions...</p>
+                  )}
                 </CardContent>
               </Card>
-            </div>
-          </TabsContent>
-
-          <TabsContent value="actions" className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center space-x-2">
-                  <Zap className="h-5 w-5" />
-                  <span>Available AI Actions</span>
-                </CardTitle>
-                <CardDescription>
-                  The AI analyst can execute these {aiActions.length} actions during investigations. 
-                  When you ask a question, the LLM plans which actions to run, executes them against real data, 
-                  then synthesizes a report.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {aiActions.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {aiActions.map((action: any) => (
-                      <div key={action.name} className="border rounded-lg p-3 hover:bg-muted/50">
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-mono font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200">
-                            {action.name}
-                          </span>
-                        </div>
-                        <p className="text-sm text-muted-foreground">{action.description}</p>
-                        <p className="text-xs text-muted-foreground mt-1 font-mono">params: {action.parameters}</p>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-center py-4 text-muted-foreground">Loading actions...</p>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
+            </TabsContent>
+          </Tabs>
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

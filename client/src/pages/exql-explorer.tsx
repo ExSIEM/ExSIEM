@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -223,429 +224,431 @@ export default function ExQLExplorer() {
   const filteredExamples = activeCategory ? (examplesByCategory[activeCategory] || []) : (syntax?.examples ?? []);
 
   return (
-    <div className="min-h-screen bg-white dark:bg-[#070b14] text-gray-800 dark:text-slate-200">
-      <SIEMNavigation title="ExQL Query Explorer" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-white dark:bg-[#070b14] text-gray-800 dark:text-slate-200">
+        <SIEMNavigation title="ExQL Query Explorer" />
 
-      <div className="max-w-screen-2xl mx-auto py-4 px-4 space-y-3">
-        {syntaxError && (
-          <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-            Failed to load query syntax data. Please refresh the page.
-          </div>
-        )}
+        <div className="max-w-screen-2xl mx-auto py-4 px-4 space-y-3">
+          {syntaxError && (
+            <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+              Failed to load query syntax data. Please refresh the page.
+            </div>
+          )}
 
-        {/* ── Query Input ─────────────────────────────────────────────── */}
-        <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
-          <div className="flex items-start gap-3">
-            <Terminal className="h-5 w-5 text-cyan-400 mt-2.5 shrink-0" />
-            <div className="flex-1 space-y-2">
-              <Textarea
-                ref={textareaRef}
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="source=firewall action=block last 1h | count by sourceIp | head 20"
-                maxLength={8000}
-                className="font-mono text-sm min-h-[72px] resize-none bg-[#080d1c] border-slate-600/50
-                           focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-slate-100
-                           placeholder:text-slate-600"
-                rows={3}
-              />
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="flex items-center gap-3 text-xs text-slate-500">
-                  <kbd className="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 font-mono text-[10px]">Ctrl+Enter</kbd>
-                  <span>to run</span>
-                  <span className="text-slate-600">•</span>
-                  <button onClick={() => setShowHelp(!showHelp)} className="flex items-center gap-1 hover:text-cyan-400 transition-colors">
-                    <HelpCircle className="h-3 w-3" />
-                    {showHelp ? "Hide" : "Syntax"} help
-                  </button>
-                  {query && (
-                    <>
-                      <span className="text-slate-600">•</span>
-                      <button onClick={() => setQuery("")} className="hover:text-red-400 transition-colors flex items-center gap-1">
-                        <X className="h-3 w-3" /> Clear
-                      </button>
-                    </>
-                  )}
-                  {query.length > 7000 && (
-                    <span className={query.length >= 8000 ? "text-red-400 font-medium" : "text-amber-400"}>
-                      {query.length}/8000 chars
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  {result?.success && (
-                    <>
-                      <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
-                        onClick={() => exportCSV(result)}>
-                        <Download className="h-3.5 w-3.5 mr-1" /> CSV
-                      </Button>
-                      <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
-                        onClick={() => exportJSON(result)}>
-                        <Download className="h-3.5 w-3.5 mr-1" /> JSON
-                      </Button>
-                    </>
-                  )}
-                  <Button
-                    onClick={handleExecute}
-                    disabled={executeMutation.isPending || !query.trim()}
-                    size="sm"
-                    className="bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-400 border border-cyan-500/30
-                               hover:border-cyan-400/50 disabled:opacity-40 h-8"
-                  >
-                    {executeMutation.isPending
-                      ? <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Running…</>
-                      : <><Play className="h-3.5 w-3.5 mr-1.5" />Run Query</>
-                    }
-                  </Button>
+          {/* ── Query Input ─────────────────────────────────────────────── */}
+          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
+            <div className="flex items-start gap-3">
+              <Terminal className="h-5 w-5 text-cyan-400 mt-2.5 shrink-0" />
+              <div className="flex-1 space-y-2">
+                <Textarea
+                  ref={textareaRef}
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="source=firewall action=block last 1h | count by sourceIp | head 20"
+                  maxLength={8000}
+                  className="font-mono text-sm min-h-[72px] resize-none bg-[#080d1c] border-slate-600/50
+                             focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-slate-100
+                             placeholder:text-slate-600"
+                  rows={3}
+                />
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-3 text-xs text-slate-500">
+                    <kbd className="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 font-mono text-[10px]">Ctrl+Enter</kbd>
+                    <span>to run</span>
+                    <span className="text-slate-600">•</span>
+                    <button onClick={() => setShowHelp(!showHelp)} className="flex items-center gap-1 hover:text-cyan-400 transition-colors">
+                      <HelpCircle className="h-3 w-3" />
+                      {showHelp ? "Hide" : "Syntax"} help
+                    </button>
+                    {query && (
+                      <>
+                        <span className="text-slate-600">•</span>
+                        <button onClick={() => setQuery("")} className="hover:text-red-400 transition-colors flex items-center gap-1">
+                          <X className="h-3 w-3" /> Clear
+                        </button>
+                      </>
+                    )}
+                    {query.length > 7000 && (
+                      <span className={query.length >= 8000 ? "text-red-400 font-medium" : "text-amber-400"}>
+                        {query.length}/8000 chars
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {result?.success && (
+                      <>
+                        <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
+                          onClick={() => exportCSV(result)}>
+                          <Download className="h-3.5 w-3.5 mr-1" /> CSV
+                        </Button>
+                        <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
+                          onClick={() => exportJSON(result)}>
+                          <Download className="h-3.5 w-3.5 mr-1" /> JSON
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      onClick={handleExecute}
+                      disabled={executeMutation.isPending || !query.trim()}
+                      size="sm"
+                      className="bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-400 border border-cyan-500/30
+                                 hover:border-cyan-400/50 disabled:opacity-40 h-8"
+                    >
+                      {executeMutation.isPending
+                        ? <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Running…</>
+                        : <><Play className="h-3.5 w-3.5 mr-1.5" />Run Query</>
+                      }
+                    </Button>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
 
-        {/* ── Syntax Help ─────────────────────────────────────────────── */}
-        {showHelp && syntax && (
-          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-4">
+          {/* ── Syntax Help ─────────────────────────────────────────────── */}
+          {showHelp && syntax && (
+            <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-cyan-400" /> ExQL Syntax Reference v{syntax.version}
+                </h3>
+                <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-slate-500 hover:text-slate-300"
+                  onClick={() => setShowHelp(false)}><X className="h-3.5 w-3.5" /></Button>
+              </div>
+
+              <Tabs defaultValue="shortcuts">
+                <TabsList className="bg-slate-800/50 border border-slate-700/50 h-8">
+                  {["shortcuts", "pipes", "sources", "operators"].map(t => (
+                    <TabsTrigger key={t} value={t}
+                      className="text-xs capitalize text-slate-400 data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400 h-7">
+                      {t}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+
+                <TabsContent value="shortcuts" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {syntax.shortcuts.map(s => (
+                    <div key={s.shortcut} className="flex gap-2 text-xs">
+                      <code className="font-mono text-cyan-400 shrink-0 min-w-[160px]">{s.shortcut}</code>
+                      <span className="text-slate-500">{s.description}</span>
+                    </div>
+                  ))}
+                </TabsContent>
+
+                <TabsContent value="pipes" className="mt-3 space-y-1.5">
+                  {syntax.pipes.map(p => (
+                    <div key={p.name} className="flex gap-3 text-xs">
+                      <code className="font-mono text-emerald-400 shrink-0 w-[280px]">{p.syntax}</code>
+                      <span className="text-slate-500">— {p.description}</span>
+                    </div>
+                  ))}
+                </TabsContent>
+
+                <TabsContent value="sources" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {syntax.sources.map(s => (
+                    <div key={s.source} className="flex gap-2 text-xs">
+                      <code className="font-mono text-violet-400 shrink-0 min-w-[140px]">{s.source}</code>
+                      <span className="text-slate-500">{s.description}</span>
+                    </div>
+                  ))}
+                </TabsContent>
+
+                <TabsContent value="operators" className="mt-3 space-y-1.5">
+                  {syntax.operators.map(o => (
+                    <div key={o.op} className="flex gap-2 text-xs">
+                      <code className="font-mono text-amber-400 shrink-0 min-w-[120px]">{o.op}</code>
+                      <span className="text-slate-500">— {o.description}</span>
+                    </div>
+                  ))}
+                </TabsContent>
+              </Tabs>
+            </div>
+          )}
+
+          {/* ── Query Templates ──────────────────────────────────────────── */}
+          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-                <BookOpen className="h-4 w-4 text-cyan-400" /> ExQL Syntax Reference v{syntax.version}
+              <h3 className="text-sm font-semibold text-slate-300 flex items-center gap-2">
+                <Zap className="h-4 w-4 text-amber-400" /> Query Templates
               </h3>
-              <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-slate-500 hover:text-slate-300"
-                onClick={() => setShowHelp(false)}><X className="h-3.5 w-3.5" /></Button>
+              <div className="flex gap-1.5 flex-wrap">
+                <button
+                  onClick={() => setActiveCategory(null)}
+                  className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
+                    activeCategory === null
+                      ? "bg-slate-600/60 text-slate-200"
+                      : "text-slate-500 hover:text-slate-300"
+                  }`}
+                >All</button>
+                {categories.map(cat => {
+                  const meta = CATEGORY_META[cat];
+                  const Icon = meta?.icon ?? Filter;
+                  return (
+                    <button
+                      key={cat}
+                      onClick={() => setActiveCategory(activeCategory === cat ? null : cat)}
+                      className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] transition-colors ${
+                        activeCategory === cat
+                          ? "bg-slate-600/60 text-slate-200"
+                          : "text-slate-500 hover:text-slate-300"
+                      }`}
+                    >
+                      <Icon className={`h-3 w-3 ${meta?.color ?? "text-slate-400"}`} />
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <Tabs defaultValue="shortcuts">
-              <TabsList className="bg-slate-800/50 border border-slate-700/50 h-8">
-                {["shortcuts", "pipes", "sources", "operators"].map(t => (
-                  <TabsTrigger key={t} value={t}
-                    className="text-xs capitalize text-slate-400 data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400 h-7">
-                    {t}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-
-              <TabsContent value="shortcuts" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                {syntax.shortcuts.map(s => (
-                  <div key={s.shortcut} className="flex gap-2 text-xs">
-                    <code className="font-mono text-cyan-400 shrink-0 min-w-[160px]">{s.shortcut}</code>
-                    <span className="text-slate-500">{s.description}</span>
-                  </div>
-                ))}
-              </TabsContent>
-
-              <TabsContent value="pipes" className="mt-3 space-y-1.5">
-                {syntax.pipes.map(p => (
-                  <div key={p.name} className="flex gap-3 text-xs">
-                    <code className="font-mono text-emerald-400 shrink-0 w-[280px]">{p.syntax}</code>
-                    <span className="text-slate-500">— {p.description}</span>
-                  </div>
-                ))}
-              </TabsContent>
-
-              <TabsContent value="sources" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                {syntax.sources.map(s => (
-                  <div key={s.source} className="flex gap-2 text-xs">
-                    <code className="font-mono text-violet-400 shrink-0 min-w-[140px]">{s.source}</code>
-                    <span className="text-slate-500">{s.description}</span>
-                  </div>
-                ))}
-              </TabsContent>
-
-              <TabsContent value="operators" className="mt-3 space-y-1.5">
-                {syntax.operators.map(o => (
-                  <div key={o.op} className="flex gap-2 text-xs">
-                    <code className="font-mono text-amber-400 shrink-0 min-w-[120px]">{o.op}</code>
-                    <span className="text-slate-500">— {o.description}</span>
-                  </div>
-                ))}
-              </TabsContent>
-            </Tabs>
-          </div>
-        )}
-
-        {/* ── Query Templates ──────────────────────────────────────────── */}
-        <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-300 flex items-center gap-2">
-              <Zap className="h-4 w-4 text-amber-400" /> Query Templates
-            </h3>
-            <div className="flex gap-1.5 flex-wrap">
-              <button
-                onClick={() => setActiveCategory(null)}
-                className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
-                  activeCategory === null
-                    ? "bg-slate-600/60 text-slate-200"
-                    : "text-slate-500 hover:text-slate-300"
-                }`}
-              >All</button>
-              {categories.map(cat => {
-                const meta = CATEGORY_META[cat];
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-52 overflow-y-auto pr-1">
+              {filteredExamples.map((ex, i) => {
+                const meta = CATEGORY_META[ex.category];
                 const Icon = meta?.icon ?? Filter;
                 return (
                   <button
-                    key={cat}
-                    onClick={() => setActiveCategory(activeCategory === cat ? null : cat)}
-                    className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] transition-colors ${
-                      activeCategory === cat
-                        ? "bg-slate-600/60 text-slate-200"
-                        : "text-slate-500 hover:text-slate-300"
-                    }`}
+                    key={ex.query}
+                    onClick={() => loadQuery(ex.query)}
+                    className="text-left p-2.5 rounded border border-slate-700/50 hover:border-cyan-500/30
+                               hover:bg-cyan-500/5 transition-all group"
                   >
-                    <Icon className={`h-3 w-3 ${meta?.color ?? "text-slate-400"}`} />
-                    {cat}
+                    <div className="flex items-start justify-between gap-2 mb-1">
+                      <div className={`flex items-center gap-1 text-[10px] ${meta?.color ?? "text-slate-400"}`}>
+                        <Icon className="h-3 w-3 shrink-0" /> {ex.category}
+                      </div>
+                      <button
+                        onClick={e => { e.stopPropagation(); copyQuery(ex.query); }}
+                        className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-500 hover:text-cyan-400"
+                        title="Copy query"
+                      >
+                        {copiedQuery === ex.query ? <ChevronDown className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      </button>
+                    </div>
+                    <code className="text-[11px] font-mono text-cyan-300 block truncate">{ex.query}</code>
+                    <p className="text-[10px] text-slate-500 mt-0.5 leading-tight">{ex.description}</p>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-52 overflow-y-auto pr-1">
-            {filteredExamples.map((ex, i) => {
-              const meta = CATEGORY_META[ex.category];
-              const Icon = meta?.icon ?? Filter;
-              return (
-                <button
-                  key={ex.query}
-                  onClick={() => loadQuery(ex.query)}
-                  className="text-left p-2.5 rounded border border-slate-700/50 hover:border-cyan-500/30
-                             hover:bg-cyan-500/5 transition-all group"
-                >
-                  <div className="flex items-start justify-between gap-2 mb-1">
-                    <div className={`flex items-center gap-1 text-[10px] ${meta?.color ?? "text-slate-400"}`}>
-                      <Icon className="h-3 w-3 shrink-0" /> {ex.category}
+          {/* ── Results ─────────────────────────────────────────────────── */}
+          {result && (
+            <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg overflow-hidden">
+              {/* Result header */}
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-700/50">
+                <div className="flex items-center gap-3">
+                  {result.success ? (
+                    <>
+                      <Zap className="h-4 w-4 text-cyan-400" />
+                      <span className="text-sm font-medium text-slate-200">
+                        {(result.totalCount ?? 0).toLocaleString()} results
+                      </span>
+                      {result.rows.length < result.totalCount && (
+                        <span className="text-xs text-slate-500">
+                          (showing {result.rows.length.toLocaleString()})
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="h-4 w-4 text-red-400" />
+                      <span className="text-sm font-medium text-red-400">Query Error</span>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-3 text-xs text-slate-500">
+                  <Clock className="h-3 w-3" />
+                  <span>{result.executionMs}ms</span>
+                  {result.columns.length > 0 && (
+                    <span className="text-slate-600">• {result.columns.length} col{result.columns.length !== 1 ? "s" : ""}</span>
+                  )}
+                </div>
+              </div>
+
+              {result.error ? (
+                <div className="p-4">
+                  <div className="bg-red-500/10 border border-red-500/20 rounded p-3 text-sm font-mono text-red-300">
+                    {result.error}
+                  </div>
+                </div>
+              ) : result.aggregation ? (
+                /* ── Aggregation bar chart ── */
+                <div className="p-4 space-y-2">
+                  <p className="text-xs text-slate-500 mb-3">
+                    Grouped by <span className="text-cyan-400 font-mono">{result.aggregation.groupBy}</span>
+                    {" · "}{Object.keys(result.aggregation.values).length} groups
+                  </p>
+                  <div className="space-y-1.5 max-h-96 overflow-y-auto">
+                    {(() => {
+                      const aggVals = Object.values(result.aggregation!.values);
+                      const maxCount = aggVals.length > 0 ? Math.max(...aggVals) : 1;
+                      return Object.entries(result.aggregation!.values).map(([key, count], i) => {
+                      const pct = maxCount > 0 ? (count / maxCount) * 100 : 0;
+                      const COLORS = [
+                        "bg-cyan-500", "bg-blue-500", "bg-violet-500", "bg-amber-500",
+                        "bg-emerald-500", "bg-rose-500", "bg-orange-500", "bg-teal-500",
+                      ];
+                      const bar = COLORS[i % COLORS.length];
+                      return (
+                        <div key={key} className="flex items-center gap-3 text-xs">
+                          <span className="w-44 truncate font-mono text-slate-300 shrink-0">{key || "(empty)"}</span>
+                          <div className="flex-1 bg-slate-800 rounded h-5 overflow-hidden">
+                            <div className={`h-full ${bar} rounded opacity-70`} style={{ width: `${pct}%` }} />
+                          </div>
+                          <span className="w-16 text-right font-mono text-slate-400 shrink-0">{count.toLocaleString()}</span>
+                          <span className="w-10 text-right text-slate-600 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
+                        </div>
+                      );
+                    });
+                    })()}
+                  </div>
+                </div>
+              ) : (
+                /* ── Table results ── */
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-[#080d1c] border-b border-slate-700/50">
+                        <th className="text-left px-2 py-2 font-medium text-slate-500 w-8">#</th>
+                        {result.columns.slice(0, 14).map(col => (
+                          <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
+                            {col}
+                          </th>
+                        ))}
+                        {result.columns.length > 14 && (
+                          <th className="text-slate-600 px-2 py-2">+{result.columns.length - 14} more</th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.rows.slice(0, 200).map((row, i) => (
+                        <React.Fragment key={i}>
+                          <tr
+                            className={`border-b border-slate-700/30 cursor-pointer transition-colors ${
+                              expandedRow === i
+                                ? "bg-cyan-500/5 border-cyan-500/20"
+                                : "hover:bg-slate-700/20"
+                            }`}
+                            onClick={() => setExpandedRow(expandedRow === i ? null : i)}
+                          >
+                            <td className="px-2 py-1.5 text-slate-600 font-mono w-8">
+                              {expandedRow === i
+                                ? <ChevronUp className="h-3 w-3 text-cyan-400" />
+                                : <ChevronRight className="h-3 w-3" />
+                              }
+                            </td>
+                            {result.columns.slice(0, 14).map(col => {
+                              const { display, isBadge, badgeClass } = formatCellValue(col, (row as any)[col]);
+                              return (
+                                <td key={col} className="px-2 py-1.5 font-mono whitespace-nowrap max-w-[220px] truncate">
+                                  {isBadge && badgeClass ? (
+                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badgeClass}`}>{display}</span>
+                                  ) : (
+                                    <span className="text-slate-300">{display}</span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                          {expandedRow === i && (
+                            <tr key={`${i}-expand`} className="bg-[#080d1c] border-b border-cyan-500/20">
+                              <td colSpan={result.columns.slice(0, 14).length + 2} className="px-4 py-3">
+                                <div className="flex items-start justify-between mb-2">
+                                  <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
+                                  <button
+                                    onClick={() => navigator.clipboard.writeText(JSON.stringify(row, null, 2))}
+                                    className="text-slate-500 hover:text-cyan-400 text-xs flex items-center gap-1"
+                                  >
+                                    <Copy className="h-3 w-3" /> Copy JSON
+                                  </button>
+                                </div>
+                                <pre className="text-xs font-mono text-slate-300 bg-[#070b14] rounded p-3 overflow-x-auto max-h-64 whitespace-pre-wrap">
+                                  {JSON.stringify(row, null, 2)}
+                                </pre>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </tbody>
+                  </table>
+                  {result.rows.length === 0 && (
+                    <div className="py-12 text-center text-slate-500 text-sm">
+                      No results matched your query.
                     </div>
+                  )}
+                  {result.totalCount > PAGE_SIZE && (
+                    <div className="flex items-center justify-between text-xs text-slate-500 py-3 px-4 border-t border-slate-700/30">
+                      <span>
+                        Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.totalCount.toLocaleString()} results
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={handlePrevPage}
+                          disabled={offset === 0 || executeMutation.isPending}
+                          className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                        >← Prev</button>
+                        <span className="text-slate-600">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
+                        <button
+                          onClick={handleLoadMore}
+                          disabled={offset + result.rows.length >= result.totalCount || executeMutation.isPending}
+                          className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                        >Next →</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Bottom tabs: History & Bookmarks ────────────────────────── */}
+          {history.length > 0 && (
+            <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
+              <div className="flex items-center gap-2 mb-3">
+                <Clock className="h-4 w-4 text-slate-400" />
+                <span className="text-sm font-medium text-slate-300">Recent Queries</span>
+                <span className="text-xs text-slate-600">({history.length})</span>
+                <button
+                  onClick={() => setHistory([])}
+                  className="ml-auto text-xs text-slate-600 hover:text-red-400 transition-colors"
+                >Clear</button>
+              </div>
+              <div className="space-y-1 max-h-48 overflow-y-auto">
+                {history.map((h, i) => (
+                  <div key={`${i}-${h.slice(0, 30)}`} className="flex items-center gap-2 group">
                     <button
-                      onClick={e => { e.stopPropagation(); copyQuery(ex.query); }}
-                      className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-500 hover:text-cyan-400"
-                      title="Copy query"
+                      onClick={() => { setOffset(0); setQuery(h); executeMutation.mutate({ q: h, off: 0 }); }}
+                      className="flex-1 text-left py-1 px-2 rounded text-xs font-mono hover:bg-slate-700/30
+                                 flex items-center gap-2 text-slate-400 hover:text-cyan-300 transition-colors"
                     >
-                      {copiedQuery === ex.query ? <ChevronDown className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      <ChevronRight className="h-3 w-3 text-cyan-600 shrink-0" />
+                      <span className="truncate">{h}</span>
+                    </button>
+                    <button
+                      onClick={() => copyQuery(h)}
+                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-cyan-400 transition-all"
+                      title="Copy"
+                    >
+                      {copiedQuery === h ? <Zap className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    </button>
+                    <button
+                      onClick={() => loadQuery(h)}
+                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-amber-400 transition-all"
+                      title="Load without running"
+                    >
+                      <Bookmark className="h-3 w-3" />
                     </button>
                   </div>
-                  <code className="text-[11px] font-mono text-cyan-300 block truncate">{ex.query}</code>
-                  <p className="text-[10px] text-slate-500 mt-0.5 leading-tight">{ex.description}</p>
-                </button>
-              );
-            })}
-          </div>
+                ))}
+              </div>
+            </div>
+          )}
+
         </div>
-
-        {/* ── Results ─────────────────────────────────────────────────── */}
-        {result && (
-          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg overflow-hidden">
-            {/* Result header */}
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-700/50">
-              <div className="flex items-center gap-3">
-                {result.success ? (
-                  <>
-                    <Zap className="h-4 w-4 text-cyan-400" />
-                    <span className="text-sm font-medium text-slate-200">
-                      {(result.totalCount ?? 0).toLocaleString()} results
-                    </span>
-                    {result.rows.length < result.totalCount && (
-                      <span className="text-xs text-slate-500">
-                        (showing {result.rows.length.toLocaleString()})
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <AlertTriangle className="h-4 w-4 text-red-400" />
-                    <span className="text-sm font-medium text-red-400">Query Error</span>
-                  </>
-                )}
-              </div>
-              <div className="flex items-center gap-3 text-xs text-slate-500">
-                <Clock className="h-3 w-3" />
-                <span>{result.executionMs}ms</span>
-                {result.columns.length > 0 && (
-                  <span className="text-slate-600">• {result.columns.length} col{result.columns.length !== 1 ? "s" : ""}</span>
-                )}
-              </div>
-            </div>
-
-            {result.error ? (
-              <div className="p-4">
-                <div className="bg-red-500/10 border border-red-500/20 rounded p-3 text-sm font-mono text-red-300">
-                  {result.error}
-                </div>
-              </div>
-            ) : result.aggregation ? (
-              /* ── Aggregation bar chart ── */
-              <div className="p-4 space-y-2">
-                <p className="text-xs text-slate-500 mb-3">
-                  Grouped by <span className="text-cyan-400 font-mono">{result.aggregation.groupBy}</span>
-                  {" · "}{Object.keys(result.aggregation.values).length} groups
-                </p>
-                <div className="space-y-1.5 max-h-96 overflow-y-auto">
-                  {(() => {
-                    const aggVals = Object.values(result.aggregation!.values);
-                    const maxCount = aggVals.length > 0 ? Math.max(...aggVals) : 1;
-                    return Object.entries(result.aggregation!.values).map(([key, count], i) => {
-                    const pct = maxCount > 0 ? (count / maxCount) * 100 : 0;
-                    const COLORS = [
-                      "bg-cyan-500", "bg-blue-500", "bg-violet-500", "bg-amber-500",
-                      "bg-emerald-500", "bg-rose-500", "bg-orange-500", "bg-teal-500",
-                    ];
-                    const bar = COLORS[i % COLORS.length];
-                    return (
-                      <div key={key} className="flex items-center gap-3 text-xs">
-                        <span className="w-44 truncate font-mono text-slate-300 shrink-0">{key || "(empty)"}</span>
-                        <div className="flex-1 bg-slate-800 rounded h-5 overflow-hidden">
-                          <div className={`h-full ${bar} rounded opacity-70`} style={{ width: `${pct}%` }} />
-                        </div>
-                        <span className="w-16 text-right font-mono text-slate-400 shrink-0">{count.toLocaleString()}</span>
-                        <span className="w-10 text-right text-slate-600 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
-                      </div>
-                    );
-                  });
-                  })()}
-                </div>
-              </div>
-            ) : (
-              /* ── Table results ── */
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="bg-[#080d1c] border-b border-slate-700/50">
-                      <th className="text-left px-2 py-2 font-medium text-slate-500 w-8">#</th>
-                      {result.columns.slice(0, 14).map(col => (
-                        <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
-                          {col}
-                        </th>
-                      ))}
-                      {result.columns.length > 14 && (
-                        <th className="text-slate-600 px-2 py-2">+{result.columns.length - 14} more</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.rows.slice(0, 200).map((row, i) => (
-                      <React.Fragment key={i}>
-                        <tr
-                          className={`border-b border-slate-700/30 cursor-pointer transition-colors ${
-                            expandedRow === i
-                              ? "bg-cyan-500/5 border-cyan-500/20"
-                              : "hover:bg-slate-700/20"
-                          }`}
-                          onClick={() => setExpandedRow(expandedRow === i ? null : i)}
-                        >
-                          <td className="px-2 py-1.5 text-slate-600 font-mono w-8">
-                            {expandedRow === i
-                              ? <ChevronUp className="h-3 w-3 text-cyan-400" />
-                              : <ChevronRight className="h-3 w-3" />
-                            }
-                          </td>
-                          {result.columns.slice(0, 14).map(col => {
-                            const { display, isBadge, badgeClass } = formatCellValue(col, (row as any)[col]);
-                            return (
-                              <td key={col} className="px-2 py-1.5 font-mono whitespace-nowrap max-w-[220px] truncate">
-                                {isBadge && badgeClass ? (
-                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badgeClass}`}>{display}</span>
-                                ) : (
-                                  <span className="text-slate-300">{display}</span>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                        {expandedRow === i && (
-                          <tr key={`${i}-expand`} className="bg-[#080d1c] border-b border-cyan-500/20">
-                            <td colSpan={result.columns.slice(0, 14).length + 2} className="px-4 py-3">
-                              <div className="flex items-start justify-between mb-2">
-                                <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
-                                <button
-                                  onClick={() => navigator.clipboard.writeText(JSON.stringify(row, null, 2))}
-                                  className="text-slate-500 hover:text-cyan-400 text-xs flex items-center gap-1"
-                                >
-                                  <Copy className="h-3 w-3" /> Copy JSON
-                                </button>
-                              </div>
-                              <pre className="text-xs font-mono text-slate-300 bg-[#070b14] rounded p-3 overflow-x-auto max-h-64 whitespace-pre-wrap">
-                                {JSON.stringify(row, null, 2)}
-                              </pre>
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
-                    ))}
-                  </tbody>
-                </table>
-                {result.rows.length === 0 && (
-                  <div className="py-12 text-center text-slate-500 text-sm">
-                    No results matched your query.
-                  </div>
-                )}
-                {result.totalCount > PAGE_SIZE && (
-                  <div className="flex items-center justify-between text-xs text-slate-500 py-3 px-4 border-t border-slate-700/30">
-                    <span>
-                      Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.totalCount.toLocaleString()} results
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={handlePrevPage}
-                        disabled={offset === 0 || executeMutation.isPending}
-                        className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                      >← Prev</button>
-                      <span className="text-slate-600">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
-                      <button
-                        onClick={handleLoadMore}
-                        disabled={offset + result.rows.length >= result.totalCount || executeMutation.isPending}
-                        className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                      >Next →</button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ── Bottom tabs: History & Bookmarks ────────────────────────── */}
-        {history.length > 0 && (
-          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
-            <div className="flex items-center gap-2 mb-3">
-              <Clock className="h-4 w-4 text-slate-400" />
-              <span className="text-sm font-medium text-slate-300">Recent Queries</span>
-              <span className="text-xs text-slate-600">({history.length})</span>
-              <button
-                onClick={() => setHistory([])}
-                className="ml-auto text-xs text-slate-600 hover:text-red-400 transition-colors"
-              >Clear</button>
-            </div>
-            <div className="space-y-1 max-h-48 overflow-y-auto">
-              {history.map((h, i) => (
-                <div key={`${i}-${h.slice(0, 30)}`} className="flex items-center gap-2 group">
-                  <button
-                    onClick={() => { setOffset(0); setQuery(h); executeMutation.mutate({ q: h, off: 0 }); }}
-                    className="flex-1 text-left py-1 px-2 rounded text-xs font-mono hover:bg-slate-700/30
-                               flex items-center gap-2 text-slate-400 hover:text-cyan-300 transition-colors"
-                  >
-                    <ChevronRight className="h-3 w-3 text-cyan-600 shrink-0" />
-                    <span className="truncate">{h}</span>
-                  </button>
-                  <button
-                    onClick={() => copyQuery(h)}
-                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-cyan-400 transition-all"
-                    title="Copy"
-                  >
-                    {copiedQuery === h ? <Zap className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                  </button>
-                  <button
-                    onClick={() => loadQuery(h)}
-                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-amber-400 transition-all"
-                    title="Load without running"
-                  >
-                    <Bookmark className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
       </div>
-    </div>
+    </RoleGuard>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -407,8 +408,10 @@ function PurpleTeamInner() {
 
 export default function PurpleTeam() {
   return (
-    <PurpleTeamBoundary>
-      <PurpleTeamInner />
-    </PurpleTeamBoundary>
+    <RoleGuard minimum="analyst" fallback="page">
+      <PurpleTeamBoundary>
+        <PurpleTeamInner />
+      </PurpleTeamBoundary>
+    </RoleGuard>
   );
 }

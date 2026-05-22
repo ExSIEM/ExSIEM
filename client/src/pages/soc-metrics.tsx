@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -843,123 +844,125 @@ export default function SOCMetrics() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
-      <SIEMNavigation title="SOC Analyst Metrics & Gamification" />
-      <div className="max-w-[1400px] mx-auto px-4 py-6">
-        {/* Header */}
-        <div className="mb-6">
-          <div className="flex items-center gap-3 mb-1">
-            <div className="p-2 rounded-lg bg-yellow-500/20 border border-yellow-500/30">
-              <Trophy className="w-5 h-5 text-yellow-400" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
+        <SIEMNavigation title="SOC Analyst Metrics & Gamification" />
+        <div className="max-w-[1400px] mx-auto px-4 py-6">
+          {/* Header */}
+          <div className="mb-6">
+            <div className="flex items-center gap-3 mb-1">
+              <div className="p-2 rounded-lg bg-yellow-500/20 border border-yellow-500/30">
+                <Trophy className="w-5 h-5 text-yellow-400" />
+              </div>
+              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">SOC Analyst Metrics & Gamification</h1>
             </div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">SOC Analyst Metrics & Gamification</h1>
+            <p className="text-gray-500 dark:text-gray-400 ml-12">Track performance, earn achievements, and compete with your team</p>
           </div>
-          <p className="text-gray-500 dark:text-gray-400 ml-12">Track performance, earn achievements, and compete with your team</p>
+
+          {/* My stats hero card */}
+          {myStatsError ? (
+            <Card className="bg-gray-900 border-gray-700 mb-6">
+              <CardContent className="pt-6 flex items-center justify-center h-32">
+                <AlertTriangle className="w-6 h-6 text-red-400 mr-2" />
+                <span className="text-gray-400">Failed to load your stats.</span>
+              </CardContent>
+            </Card>
+          ) : meLoading ? (
+            <Card className="bg-gray-900 border-gray-700 mb-6">
+              <CardContent className="pt-6 flex items-center justify-center h-32">
+                <Loader2 className="w-6 h-6 animate-spin text-yellow-400 mr-2" />
+                <span className="text-gray-400">Loading your stats...</span>
+              </CardContent>
+            </Card>
+          ) : (
+            <MyStatsCard myStats={displayStats} />
+          )}
+
+          {/* Tabs */}
+          <Tabs value={activeTab} onValueChange={setActiveTab}>
+            <TabsList className="bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 mb-6">
+              <TabsTrigger value="leaderboard" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+                <Trophy className="w-4 h-4 mr-2" />
+                Leaderboard
+              </TabsTrigger>
+              <TabsTrigger value="mystats" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+                <BarChart3 className="w-4 h-4 mr-2" />
+                My Stats
+              </TabsTrigger>
+              <TabsTrigger value="achievements" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+                <Award className="w-4 h-4 mr-2" />
+                Achievements
+              </TabsTrigger>
+              <TabsTrigger value="team" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
+                <Users className="w-4 h-4 mr-2" />
+                Team Performance
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="leaderboard">
+              <Card className="bg-gray-900 border-gray-700">
+                <CardContent className="pt-6">
+                  <LeaderboardTab myUserId={myUserId} />
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="mystats">
+              <Card className="bg-gray-900 border-gray-700">
+                <CardContent className="pt-6">
+                  {meLoading ? (
+                    <div className="flex items-center justify-center h-40 text-gray-400">
+                      <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                      Loading...
+                    </div>
+                  ) : (
+                    <MyStatsTab myStats={displayStats} />
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="achievements">
+              <Card className="bg-gray-900 border-gray-700">
+                <CardContent className="pt-6">
+                  {achievementsLoading || earnedLoading ? (
+                    <div className="flex items-center justify-center h-40 text-gray-400">
+                      <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                      Loading achievements...
+                    </div>
+                  ) : (
+                    <AchievementsTab
+                      allAchievements={allAchievements as Achievement[]}
+                      earnedAchievements={earnedAchievements as EarnedAchievement[]}
+                      meUserId={myUserId}
+                    />
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="team">
+              <Card className="bg-gray-900 border-gray-700">
+                <CardContent className="pt-6">
+                  {teamLoading ? (
+                    <div className="flex items-center justify-center h-40 text-gray-400">
+                      <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                      Loading team data...
+                    </div>
+                  ) : teamSummary ? (
+                    <TeamPerformanceTab teamSummary={teamSummary} />
+                  ) : (
+                    <div className="text-center py-12 text-gray-400">
+                      <Users className="w-8 h-8 mx-auto mb-3 opacity-30" />
+                      <p>No team data available</p>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
         </div>
-
-        {/* My stats hero card */}
-        {myStatsError ? (
-          <Card className="bg-gray-900 border-gray-700 mb-6">
-            <CardContent className="pt-6 flex items-center justify-center h-32">
-              <AlertTriangle className="w-6 h-6 text-red-400 mr-2" />
-              <span className="text-gray-400">Failed to load your stats.</span>
-            </CardContent>
-          </Card>
-        ) : meLoading ? (
-          <Card className="bg-gray-900 border-gray-700 mb-6">
-            <CardContent className="pt-6 flex items-center justify-center h-32">
-              <Loader2 className="w-6 h-6 animate-spin text-yellow-400 mr-2" />
-              <span className="text-gray-400">Loading your stats...</span>
-            </CardContent>
-          </Card>
-        ) : (
-          <MyStatsCard myStats={displayStats} />
-        )}
-
-        {/* Tabs */}
-        <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 mb-6">
-            <TabsTrigger value="leaderboard" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
-              <Trophy className="w-4 h-4 mr-2" />
-              Leaderboard
-            </TabsTrigger>
-            <TabsTrigger value="mystats" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
-              <BarChart3 className="w-4 h-4 mr-2" />
-              My Stats
-            </TabsTrigger>
-            <TabsTrigger value="achievements" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
-              <Award className="w-4 h-4 mr-2" />
-              Achievements
-            </TabsTrigger>
-            <TabsTrigger value="team" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-gray-700 data-[state=active]:text-white">
-              <Users className="w-4 h-4 mr-2" />
-              Team Performance
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="leaderboard">
-            <Card className="bg-gray-900 border-gray-700">
-              <CardContent className="pt-6">
-                <LeaderboardTab myUserId={myUserId} />
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="mystats">
-            <Card className="bg-gray-900 border-gray-700">
-              <CardContent className="pt-6">
-                {meLoading ? (
-                  <div className="flex items-center justify-center h-40 text-gray-400">
-                    <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                    Loading...
-                  </div>
-                ) : (
-                  <MyStatsTab myStats={displayStats} />
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="achievements">
-            <Card className="bg-gray-900 border-gray-700">
-              <CardContent className="pt-6">
-                {achievementsLoading || earnedLoading ? (
-                  <div className="flex items-center justify-center h-40 text-gray-400">
-                    <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                    Loading achievements...
-                  </div>
-                ) : (
-                  <AchievementsTab
-                    allAchievements={allAchievements as Achievement[]}
-                    earnedAchievements={earnedAchievements as EarnedAchievement[]}
-                    meUserId={myUserId}
-                  />
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="team">
-            <Card className="bg-gray-900 border-gray-700">
-              <CardContent className="pt-6">
-                {teamLoading ? (
-                  <div className="flex items-center justify-center h-40 text-gray-400">
-                    <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                    Loading team data...
-                  </div>
-                ) : teamSummary ? (
-                  <TeamPerformanceTab teamSummary={teamSummary} />
-                ) : (
-                  <div className="text-center py-12 text-gray-400">
-                    <Users className="w-8 h-8 mx-auto mb-3 opacity-30" />
-                    <p>No team data available</p>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

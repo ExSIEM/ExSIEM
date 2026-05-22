@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useLocation, Link } from "wouter";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -249,8 +250,10 @@ function SocContent() {
 
 function RoiContent() {
   return (
-    <div className="roi-embed [&>div>nav]:hidden [&>div>header]:hidden [&>div>.min-h-screen]:min-h-0 [&>div>.min-h-screen]:bg-transparent">
-      <RoiDashboardPage />
-    </div>
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="roi-embed [&>div>nav]:hidden [&>div>header]:hidden [&>div>.min-h-screen]:min-h-0 [&>div>.min-h-screen]:bg-transparent">
+        <RoiDashboardPage />
+      </div>
+    </RoleGuard>
   );
 }

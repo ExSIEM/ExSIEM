@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -1093,177 +1094,179 @@ export default function ThreatHunting() {
     : hunts.filter((h) => ["concluded", "false_positive"].includes(h.status));
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
-      <SIEMNavigation title="Threat Hunting" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
+        <SIEMNavigation title="Threat Hunting" />
 
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left Sidebar */}
-        <div className="w-72 border-r flex flex-col overflow-hidden shrink-0">
-          {/* Sidebar Header */}
-          <div className="border-b px-3 py-3">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-bold text-sm flex items-center gap-1.5">
-                <Search className="h-4 w-4 text-blue-500" />
-                Threat Hunting
-              </h2>
-              <Button
-                size="sm"
-                className="h-7 px-2 text-xs gap-1 bg-blue-600 hover:bg-blue-700"
-                onClick={() => setCreateDialogOpen(true)}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New Hunt
-              </Button>
-            </div>
-
-            {/* Stats */}
-            <div className="grid grid-cols-3 gap-1 text-center">
-              <div className="bg-muted rounded p-1.5">
-                <div className="text-lg font-bold">{totalHunts}</div>
-                <div className="text-[10px] text-muted-foreground">Total</div>
-              </div>
-              <div className="bg-muted rounded p-1.5">
-                <div className="text-lg font-bold text-red-600">{truePositivesThisMonth}</div>
-                <div className="text-[10px] text-muted-foreground">TP/month</div>
-              </div>
-              <div className="bg-muted rounded p-1.5">
-                <div className="text-lg font-bold">
-                  {avgDurationHours > 0 ? `${Math.round(avgDurationHours)}h` : "—"}
-                </div>
-                <div className="text-[10px] text-muted-foreground">Avg Time</div>
-              </div>
-            </div>
-          </div>
-
-          {/* Status Filter */}
-          <div className="border-b px-3 py-2">
-            <div className="flex gap-1">
-              {["all", "active", "concluded"].map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setStatusFilter(f)}
-                  className={`flex-1 text-xs py-1 rounded-md capitalize transition-colors ${
-                    statusFilter === f
-                      ? "bg-blue-600 text-white"
-                      : "text-muted-foreground hover:bg-muted"
-                  }`}
+        <div className="flex-1 flex overflow-hidden">
+          {/* Left Sidebar */}
+          <div className="w-72 border-r flex flex-col overflow-hidden shrink-0">
+            {/* Sidebar Header */}
+            <div className="border-b px-3 py-3">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="font-bold text-sm flex items-center gap-1.5">
+                  <Search className="h-4 w-4 text-blue-500" />
+                  Threat Hunting
+                </h2>
+                <Button
+                  size="sm"
+                  className="h-7 px-2 text-xs gap-1 bg-blue-600 hover:bg-blue-700"
+                  onClick={() => setCreateDialogOpen(true)}
                 >
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
+                  <Plus className="h-3.5 w-3.5" />
+                  New Hunt
+                </Button>
+              </div>
 
-          {/* Hunt List */}
-          <ScrollArea className="flex-1">
-            {huntsError ? (
-              <div className="p-4">
-                <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400 text-xs">
-                  Failed to load hunts. Please refresh the page.
+              {/* Stats */}
+              <div className="grid grid-cols-3 gap-1 text-center">
+                <div className="bg-muted rounded p-1.5">
+                  <div className="text-lg font-bold">{totalHunts}</div>
+                  <div className="text-[10px] text-muted-foreground">Total</div>
+                </div>
+                <div className="bg-muted rounded p-1.5">
+                  <div className="text-lg font-bold text-red-600">{truePositivesThisMonth}</div>
+                  <div className="text-[10px] text-muted-foreground">TP/month</div>
+                </div>
+                <div className="bg-muted rounded p-1.5">
+                  <div className="text-lg font-bold">
+                    {avgDurationHours > 0 ? `${Math.round(avgDurationHours)}h` : "—"}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">Avg Time</div>
                 </div>
               </div>
-            ) : isLoading ? (
-              <div className="flex items-center justify-center py-10">
-                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              </div>
-            ) : filteredHunts.length === 0 ? (
-              <div className="text-center text-muted-foreground text-xs py-8 px-3">
-                No hunts found. Create a new hunt to get started.
-              </div>
-            ) : (
-              <div className="divide-y">
-                {filteredHunts.map((hunt) => (
-                  <div
-                    key={hunt.id}
-                    className={`px-3 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors ${
-                      selectedHuntId === hunt.id ? "bg-muted" : ""
+            </div>
+
+            {/* Status Filter */}
+            <div className="border-b px-3 py-2">
+              <div className="flex gap-1">
+                {["all", "active", "concluded"].map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setStatusFilter(f)}
+                    className={`flex-1 text-xs py-1 rounded-md capitalize transition-colors ${
+                      statusFilter === f
+                        ? "bg-blue-600 text-white"
+                        : "text-muted-foreground hover:bg-muted"
                     }`}
-                    onClick={() => setSelectedHuntId(hunt.id)}
                   >
-                    <div className="flex items-start gap-2">
-                      <div className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${priorityDots[hunt.priority]}`} />
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-medium truncate">{hunt.title}</div>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <Badge className={`text-[10px] h-4 ${statusColors[hunt.status] ?? ""}`}>
-                            {statusLabel(hunt.status)}
-                          </Badge>
-                          <span className="text-[10px] text-muted-foreground">
-                            {timeAgo(hunt.updatedAt)}
-                          </span>
-                        </div>
-                        {hunt.assignedTo && (
-                          <div className="text-[10px] text-muted-foreground mt-0.5 truncate">
-                            {hunt.assignedTo}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                    {f}
+                  </button>
                 ))}
               </div>
-            )}
-          </ScrollArea>
-
-          <div className="border-t p-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="w-full text-xs gap-1"
-              onClick={() => refetch()}
-            >
-              <RefreshCw className="h-3 w-3" />
-              Refresh
-            </Button>
-          </div>
-        </div>
-
-        {/* Main Workspace */}
-        {selectedHuntError ? (
-          <div className="flex-1 p-6">
-            <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-              Failed to load hunt details. Please refresh the page.
             </div>
-          </div>
-        ) : selectedHunt ? (
-          <HuntWorkspace
-            hunt={selectedHunt}
-            onUpdate={() => {
-              refetchSelected();
-              queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
-            }}
-          />
-        ) : (
-          <div className="flex-1 flex items-center justify-center text-muted-foreground">
-            <div className="text-center space-y-3">
-              <Search className="h-14 w-14 mx-auto opacity-20" />
-              <div className="font-medium">Select a hunt or create a new one</div>
-              <div className="text-sm">
-                Use the Threat Hunting Workbench to investigate hypotheses,
-                <br />run queries, collect evidence, and conclude findings.
-              </div>
+
+            {/* Hunt List */}
+            <ScrollArea className="flex-1">
+              {huntsError ? (
+                <div className="p-4">
+                  <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400 text-xs">
+                    Failed to load hunts. Please refresh the page.
+                  </div>
+                </div>
+              ) : isLoading ? (
+                <div className="flex items-center justify-center py-10">
+                  <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                </div>
+              ) : filteredHunts.length === 0 ? (
+                <div className="text-center text-muted-foreground text-xs py-8 px-3">
+                  No hunts found. Create a new hunt to get started.
+                </div>
+              ) : (
+                <div className="divide-y">
+                  {filteredHunts.map((hunt) => (
+                    <div
+                      key={hunt.id}
+                      className={`px-3 py-2.5 cursor-pointer hover:bg-muted/50 transition-colors ${
+                        selectedHuntId === hunt.id ? "bg-muted" : ""
+                      }`}
+                      onClick={() => setSelectedHuntId(hunt.id)}
+                    >
+                      <div className="flex items-start gap-2">
+                        <div className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${priorityDots[hunt.priority]}`} />
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-medium truncate">{hunt.title}</div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <Badge className={`text-[10px] h-4 ${statusColors[hunt.status] ?? ""}`}>
+                              {statusLabel(hunt.status)}
+                            </Badge>
+                            <span className="text-[10px] text-muted-foreground">
+                              {timeAgo(hunt.updatedAt)}
+                            </span>
+                          </div>
+                          {hunt.assignedTo && (
+                            <div className="text-[10px] text-muted-foreground mt-0.5 truncate">
+                              {hunt.assignedTo}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </ScrollArea>
+
+            <div className="border-t p-2">
               <Button
                 size="sm"
-                className="bg-blue-600 hover:bg-blue-700 gap-1"
-                onClick={() => setCreateDialogOpen(true)}
+                variant="ghost"
+                className="w-full text-xs gap-1"
+                onClick={() => refetch()}
               >
-                <Plus className="h-3.5 w-3.5" />
-                New Threat Hunt
+                <RefreshCw className="h-3 w-3" />
+                Refresh
               </Button>
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Create Dialog */}
-      <CreateHuntDialog
-        open={createDialogOpen}
-        onClose={() => setCreateDialogOpen(false)}
-        onCreate={(hunt) => {
-          queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
-          setSelectedHuntId(hunt.id);
-        }}
-      />
-    </div>
+          {/* Main Workspace */}
+          {selectedHuntError ? (
+            <div className="flex-1 p-6">
+              <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+                Failed to load hunt details. Please refresh the page.
+              </div>
+            </div>
+          ) : selectedHunt ? (
+            <HuntWorkspace
+              hunt={selectedHunt}
+              onUpdate={() => {
+                refetchSelected();
+                queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
+              }}
+            />
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-muted-foreground">
+              <div className="text-center space-y-3">
+                <Search className="h-14 w-14 mx-auto opacity-20" />
+                <div className="font-medium">Select a hunt or create a new one</div>
+                <div className="text-sm">
+                  Use the Threat Hunting Workbench to investigate hypotheses,
+                  <br />run queries, collect evidence, and conclude findings.
+                </div>
+                <Button
+                  size="sm"
+                  className="bg-blue-600 hover:bg-blue-700 gap-1"
+                  onClick={() => setCreateDialogOpen(true)}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Threat Hunt
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Create Dialog */}
+        <CreateHuntDialog
+          open={createDialogOpen}
+          onClose={() => setCreateDialogOpen(false)}
+          onCreate={(hunt) => {
+            queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
+            setSelectedHuntId(hunt.id);
+          }}
+        />
+      </div>
+    </RoleGuard>
   );
 }

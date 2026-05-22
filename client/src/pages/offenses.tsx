@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -1104,1228 +1105,1230 @@ export default function OffensesPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Header */}
-      <SIEMNavigation
-        title="Security Offenses" 
-        icon={AlertTriangle}
-        backTo="/"
-      >
-        <Button onClick={() => setIsCreateModalOpen(true)}>
-          <Plus className="h-4 w-4 mr-2" />
-          Create Offense
-        </Button>
-      </SIEMNavigation>
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        {/* Header */}
+        <SIEMNavigation
+          title="Security Offenses" 
+          icon={AlertTriangle}
+          backTo="/"
+        >
+          <Button onClick={() => setIsCreateModalOpen(true)}>
+            <Plus className="h-4 w-4 mr-2" />
+            Create Offense
+          </Button>
+        </SIEMNavigation>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Search and Filters */}
-        <Card className="mb-6">
-          <CardContent className="p-6">
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <div className="md:col-span-2">
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
-                  <Input
-                    placeholder="Search offenses..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-10"
-                  />
-                </div>
-              </div>
-              <div>
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Active</SelectItem>
-                    <SelectItem value="open">Open</SelectItem>
-                    <SelectItem value="investigating">Investigating</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Select value={severityFilter} onValueChange={setSeverityFilter}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Severity" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Severities</SelectItem>
-                    <SelectItem value="critical">Critical</SelectItem>
-                    <SelectItem value="high">High</SelectItem>
-                    <SelectItem value="medium">Medium</SelectItem>
-                    <SelectItem value="low">Low</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Statistics Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-          <Card>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {/* Search and Filters */}
+          <Card className="mb-6">
             <CardContent className="p-6">
-              <div className="flex items-center">
-                <div className="p-2 bg-red-100 rounded-lg">
-                  <AlertTriangle className="h-6 w-6 text-red-600" />
-                </div>
-                <div className="ml-4">
-                  <p className="text-2xl font-bold">
-                    {filteredOffenses.filter((o: Offense) => o.status === "open").length}
-                  </p>
-                  <p className="text-sm text-muted-foreground">Open Offenses</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          
-          <Card>
-            <CardContent className="p-6">
-              <div className="flex items-center">
-                <div className="p-2 bg-orange-100 rounded-lg">
-                  <Shield className="h-6 w-6 text-orange-600" />
-                </div>
-                <div className="ml-4">
-                  <p className="text-2xl font-bold">
-                    {filteredOffenses.reduce((sum: number, o: Offense) => sum + (o.artifactCount || 0), 0)}
-                  </p>
-                  <p className="text-sm text-muted-foreground">Artifacts</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          
-          <Card>
-            <CardContent className="p-6">
-              <div className="flex items-center">
-                <div className="p-2 bg-blue-100 rounded-lg">
-                  <Eye className="h-6 w-6 text-blue-600" />
-                </div>
-                <div className="ml-4">
-                  <p className="text-2xl font-bold">
-                    {filteredOffenses.filter((o: Offense) => o.status === "investigating").length}
-                  </p>
-                  <p className="text-sm text-muted-foreground">Investigating</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          
-          <Card>
-            <CardContent className="p-6">
-              <div className="flex items-center">
-                <div className="p-2 bg-green-100 rounded-lg">
-                  <CheckCircle className="h-6 w-6 text-green-600" />
-                </div>
-                <div className="ml-4">
-                  <p className="text-2xl font-bold">
-                    {filteredOffenses.filter((o: Offense) => o.status === "resolved" || o.status === "closed").length}
-                  </p>
-                  <p className="text-sm text-muted-foreground">Resolved</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Offenses Table */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Active Offenses ({filteredOffenses.length})</CardTitle>
-            <CardDescription>
-              Security incidents and threat detections requiring analyst attention
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-4">
-              {filteredOffenses.map((offense: Offense) => (
-                <div 
-                  key={offense.id}
-                  className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors"
-                  onClick={() => openOffenseDetail(offense)}
-                >
-                  <div className="flex items-start justify-between">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-3 mb-2">
-                        <h3 className="font-semibold text-lg">{offense.title}</h3>
-                        <Badge 
-                          variant="outline" 
-                          className={getSeverityColor(offense.severity)}
-                        >
-                          {(offense.severity || 'unknown').toUpperCase()}
-                        </Badge>
-                        <Badge
-                          variant="outline"
-                          className={getStatusColor(offense.status)}
-                        >
-                          {(offense.status || 'unknown').replace("_", " ").toUpperCase()}
-                        </Badge>
-                      </div>
-                      
-                      <p className="text-sm text-muted-foreground mb-3">
-                        {offense.description}
-                      </p>
-                      
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                        <div>
-                          <span className="font-medium">Category:</span> {offense.category}
-                        </div>
-                        <div>
-                          <span className="font-medium">Risk Score:</span> {offense.riskScore}/100
-                        </div>
-                        <div>
-                          <span className="font-medium">Logs:</span> {offense.logCount}
-                        </div>
-                        <div>
-                          <span className="font-medium">Artifacts:</span> {offense.artifactCount}
-                        </div>
-                      </div>
-                      
-                      <div className="flex items-center gap-4 mt-3 text-sm text-muted-foreground">
-                        <div className="flex items-center gap-1">
-                          <Clock className="h-3 w-3" />
-                          Created: {formatTimestamp(offense.createdAt)}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <Clock className="h-3 w-3" />
-                          Updated: {formatTimestamp(offense.lastUpdated)}
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <div className="flex items-center gap-2 ml-4">
-                      <div className="text-right">
-                        <div className="text-2xl font-bold">{offense.riskScore}</div>
-                        <div className="text-xs text-muted-foreground">Risk Score</div>
-                      </div>
-                      
-                      <div className="flex flex-col gap-1">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleStatusChange(offense.id,
-                              offense.status === "open" ? "investigating" :
-                              offense.status === "investigating" ? "resolved" : "open"
-                            );
-                          }}
-                        >
-                          {offense.status === "open" ? <Eye className="h-3 w-3" /> :
-                           offense.status === "investigating" ? <CheckCircle className="h-3 w-3" /> :
-                           <AlertCircle className="h-3 w-3" />}
-                        </Button>
-                        <Link href={`/offenses/${offense.id}`}>
-                          <Button
-                            variant="default"
-                            size="sm"
-                            onClick={(e) => e.stopPropagation()}
-                            className="text-xs px-2"
-                          >
-                            Investigate
-                          </Button>
-                        </Link>
-                      </div>
-                    </div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div className="md:col-span-2">
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
+                    <Input
+                      placeholder="Search offenses..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="pl-10"
+                    />
                   </div>
                 </div>
-              ))}
-              
-              {filteredOffenses.length === 0 && (
-                <div className="text-center py-12">
-                  <AlertTriangle className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
-                  <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
-                    No Offenses Found
-                  </h3>
-                  <p className="text-gray-600 dark:text-gray-300">
-                    {searchQuery || statusFilter !== "all" || severityFilter !== "all" 
-                      ? "No offenses match your current filters."
-                      : "No security offenses have been created yet."}
-                  </p>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Create Offense Modal */}
-        <Dialog open={isCreateModalOpen} onOpenChange={setIsCreateModalOpen}>
-          <DialogContent className="max-w-2xl">
-            <DialogHeader>
-              <DialogTitle>Create New Offense</DialogTitle>
-            </DialogHeader>
-            <div className="space-y-4">
-              <div>
-                <label className="text-sm font-medium">Title *</label>
-                <Input
-                  value={newOffense.title}
-                  onChange={(e) => setNewOffense({...newOffense, title: e.target.value})}
-                  placeholder="Security incident title"
-                />
-              </div>
-              
-              <div>
-                <label className="text-sm font-medium">Description *</label>
-                <Textarea
-                  value={newOffense.description}
-                  onChange={(e) => setNewOffense({...newOffense, description: e.target.value})}
-                  placeholder="Detailed description of the security incident"
-                  rows={3}
-                />
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="text-sm font-medium">Severity</label>
-                  <Select 
-                    value={newOffense.severity} 
-                    onValueChange={(value) => setNewOffense({...newOffense, severity: value})}
-                  >
+                  <Select value={statusFilter} onValueChange={setStatusFilter}>
                     <SelectTrigger>
-                      <SelectValue />
+                      <SelectValue placeholder="Status" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="low">Low</SelectItem>
-                      <SelectItem value="medium">Medium</SelectItem>
-                      <SelectItem value="high">High</SelectItem>
-                      <SelectItem value="critical">Critical</SelectItem>
+                      <SelectItem value="all">All Active</SelectItem>
+                      <SelectItem value="open">Open</SelectItem>
+                      <SelectItem value="investigating">Investigating</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
-                
                 <div>
-                  <label className="text-sm font-medium">Category *</label>
-                  <Input
-                    value={newOffense.category}
-                    onChange={(e) => setNewOffense({...newOffense, category: e.target.value})}
-                    placeholder="e.g., malware, data_breach, unauthorized_access"
-                  />
+                  <Select value={severityFilter} onValueChange={setSeverityFilter}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Severity" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Severities</SelectItem>
+                      <SelectItem value="critical">Critical</SelectItem>
+                      <SelectItem value="high">High</SelectItem>
+                      <SelectItem value="medium">Medium</SelectItem>
+                      <SelectItem value="low">Low</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
-              
-              <div>
-                <label className="text-sm font-medium">Source</label>
-                <Input
-                  value={newOffense.source}
-                  onChange={(e) => setNewOffense({...newOffense, source: e.target.value})}
-                  placeholder="Detection source (e.g., SIEM, IDS, Manual)"
-                />
-              </div>
-              
-              <div>
-                <label className="text-sm font-medium">Impact Assessment</label>
-                <Textarea
-                  value={newOffense.impactAssessment}
-                  onChange={(e) => setNewOffense({...newOffense, impactAssessment: e.target.value})}
-                  placeholder="Assessment of potential impact and affected systems"
-                  rows={2}
-                />
-              </div>
-              
-              <div className="flex justify-end gap-2 pt-4">
-                <Button 
-                  variant="outline" 
-                  onClick={() => setIsCreateModalOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button 
-                  onClick={handleCreateOffense}
-                  disabled={createOffenseMutation.isPending}
-                >
-                  {createOffenseMutation.isPending ? "Creating..." : "Create Offense"}
-                </Button>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
+            </CardContent>
+          </Card>
 
-        {/* Offense Detail Modal */}
-        <Dialog open={isDetailModalOpen} onOpenChange={setIsDetailModalOpen}>
-          <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto">
-            <DialogHeader>
-              <div className="flex items-center justify-between">
-                <DialogTitle className="flex items-center gap-2">
-                  <AlertTriangle className="h-5 w-5" />
-                  {selectedOffense?.title}
-                </DialogTitle>
-                {selectedOffense && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      const url = `/api/offenses/${selectedOffense.id}/export`;
-                      window.open(url, "_blank");
-                    }}
-                    data-testid="btn-export-offense"
+          {/* Statistics Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+            <Card>
+              <CardContent className="p-6">
+                <div className="flex items-center">
+                  <div className="p-2 bg-red-100 rounded-lg">
+                    <AlertTriangle className="h-6 w-6 text-red-600" />
+                  </div>
+                  <div className="ml-4">
+                    <p className="text-2xl font-bold">
+                      {filteredOffenses.filter((o: Offense) => o.status === "open").length}
+                    </p>
+                    <p className="text-sm text-muted-foreground">Open Offenses</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          
+            <Card>
+              <CardContent className="p-6">
+                <div className="flex items-center">
+                  <div className="p-2 bg-orange-100 rounded-lg">
+                    <Shield className="h-6 w-6 text-orange-600" />
+                  </div>
+                  <div className="ml-4">
+                    <p className="text-2xl font-bold">
+                      {filteredOffenses.reduce((sum: number, o: Offense) => sum + (o.artifactCount || 0), 0)}
+                    </p>
+                    <p className="text-sm text-muted-foreground">Artifacts</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          
+            <Card>
+              <CardContent className="p-6">
+                <div className="flex items-center">
+                  <div className="p-2 bg-blue-100 rounded-lg">
+                    <Eye className="h-6 w-6 text-blue-600" />
+                  </div>
+                  <div className="ml-4">
+                    <p className="text-2xl font-bold">
+                      {filteredOffenses.filter((o: Offense) => o.status === "investigating").length}
+                    </p>
+                    <p className="text-sm text-muted-foreground">Investigating</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          
+            <Card>
+              <CardContent className="p-6">
+                <div className="flex items-center">
+                  <div className="p-2 bg-green-100 rounded-lg">
+                    <CheckCircle className="h-6 w-6 text-green-600" />
+                  </div>
+                  <div className="ml-4">
+                    <p className="text-2xl font-bold">
+                      {filteredOffenses.filter((o: Offense) => o.status === "resolved" || o.status === "closed").length}
+                    </p>
+                    <p className="text-sm text-muted-foreground">Resolved</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Offenses Table */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Active Offenses ({filteredOffenses.length})</CardTitle>
+              <CardDescription>
+                Security incidents and threat detections requiring analyst attention
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-4">
+                {filteredOffenses.map((offense: Offense) => (
+                  <div 
+                    key={offense.id}
+                    className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors"
+                    onClick={() => openOffenseDetail(offense)}
                   >
-                    <Download className="h-4 w-4 mr-2" />
-                    Export Report
-                  </Button>
-                )}
-              </div>
-            </DialogHeader>
-            {selectedOffense && (
-              <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-                <TabsList className="flex w-full overflow-x-auto">
-                  <TabsTrigger value="timeline" className="flex items-center gap-2">
-                    <Clock className="h-4 w-4" />
-                    Timeline
-                  </TabsTrigger>
-                  <TabsTrigger value="overview">Overview</TabsTrigger>
-                  <TabsTrigger value="artifacts">Artifacts ({selectedOffense.artifactCount})</TabsTrigger>
-                  <TabsTrigger value="logs">Logs ({selectedOffense.logCount})</TabsTrigger>
-                  <TabsTrigger value="notes">Notes ({offenseNotes?.length || 0})</TabsTrigger>
-                  <TabsTrigger value="ai-summary" className="flex items-center gap-2">
-                    <Brain className="h-4 w-4" />
-                    AI
-                  </TabsTrigger>
-                  <TabsTrigger value="chain" className="flex items-center gap-2">
-                    <GitBranch className="h-4 w-4" />
-                    Chain
-                  </TabsTrigger>
-                </TabsList>
-
-                {/* UNIFIED TIMELINE — the single pane of glass */}
-                <TabsContent value="timeline" className="space-y-4">
-                  <UnifiedTimeline offenseId={selectedOffense.id} />
-                </TabsContent>
-
-                <TabsContent value="overview" className="space-y-6">
-                  <div className="grid grid-cols-2 gap-6">
-                    <div className="space-y-4">
-                      <div>
-                        <label className="text-sm font-medium">Status</label>
-                        <div className="flex items-center gap-2">
-                          <Badge className={getStatusColor(selectedOffense.status)}>
-                            {(selectedOffense.status || 'unknown').replace("_", " ").toUpperCase()}
-                          </Badge>
-                          <Select
-                            value={selectedOffense.status}
-                            onValueChange={(value) => handleStatusChange(selectedOffense.id, value)}
-                            disabled={updateOffenseMutation.isPending}
+                    <div className="flex items-start justify-between">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-3 mb-2">
+                          <h3 className="font-semibold text-lg">{offense.title}</h3>
+                          <Badge 
+                            variant="outline" 
+                            className={getSeverityColor(offense.severity)}
                           >
-                            <SelectTrigger className="w-32" data-testid="select-status">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="open">Open</SelectItem>
-                              <SelectItem value="investigating">Investigating</SelectItem>
-                              <SelectItem value="resolved">Resolved</SelectItem>
-                              <SelectItem value="closed">Closed</SelectItem>
-                              <SelectItem value="false_positive">False Positive</SelectItem>
-                            </SelectContent>
-                          </Select>
+                            {(offense.severity || 'unknown').toUpperCase()}
+                          </Badge>
+                          <Badge
+                            variant="outline"
+                            className={getStatusColor(offense.status)}
+                          >
+                            {(offense.status || 'unknown').replace("_", " ").toUpperCase()}
+                          </Badge>
+                        </div>
+                      
+                        <p className="text-sm text-muted-foreground mb-3">
+                          {offense.description}
+                        </p>
+                      
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                          <div>
+                            <span className="font-medium">Category:</span> {offense.category}
+                          </div>
+                          <div>
+                            <span className="font-medium">Risk Score:</span> {offense.riskScore}/100
+                          </div>
+                          <div>
+                            <span className="font-medium">Logs:</span> {offense.logCount}
+                          </div>
+                          <div>
+                            <span className="font-medium">Artifacts:</span> {offense.artifactCount}
+                          </div>
+                        </div>
+                      
+                        <div className="flex items-center gap-4 mt-3 text-sm text-muted-foreground">
+                          <div className="flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
+                            Created: {formatTimestamp(offense.createdAt)}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
+                            Updated: {formatTimestamp(offense.lastUpdated)}
+                          </div>
                         </div>
                       </div>
-                      
-                      <div>
-                        <label className="text-sm font-medium">Severity</label>
-                        <div className="flex items-center gap-2">
-                          <Badge className={getSeverityColor(selectedOffense.severity)}>
-                            {(selectedOffense.severity || 'unknown').toUpperCase()}
-                          </Badge>
-                          <Select
-                            value={selectedOffense.severity}
-                            onValueChange={(value) => handleSeverityChange(selectedOffense.id, value)}
-                            disabled={updateOffenseMutation.isPending}
-                          >
-                            <SelectTrigger className="w-32" data-testid="select-severity">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="low">Low</SelectItem>
-                              <SelectItem value="medium">Medium</SelectItem>
-                              <SelectItem value="high">High</SelectItem>
-                              <SelectItem value="critical">Critical</SelectItem>
-                            </SelectContent>
-                          </Select>
+                    
+                      <div className="flex items-center gap-2 ml-4">
+                        <div className="text-right">
+                          <div className="text-2xl font-bold">{offense.riskScore}</div>
+                          <div className="text-xs text-muted-foreground">Risk Score</div>
                         </div>
-                      </div>
                       
-                      <div>
-                        <label className="text-sm font-medium">Category</label>
-                        <p>{selectedOffense.category}</p>
-                      </div>
-                      
-                      <div>
-                        <label className="text-sm font-medium">Source</label>
-                        <p>{selectedOffense.source}</p>
+                        <div className="flex flex-col gap-1">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleStatusChange(offense.id,
+                                offense.status === "open" ? "investigating" :
+                                offense.status === "investigating" ? "resolved" : "open"
+                              );
+                            }}
+                          >
+                            {offense.status === "open" ? <Eye className="h-3 w-3" /> :
+                             offense.status === "investigating" ? <CheckCircle className="h-3 w-3" /> :
+                             <AlertCircle className="h-3 w-3" />}
+                          </Button>
+                          <Link href={`/offenses/${offense.id}`}>
+                            <Button
+                              variant="default"
+                              size="sm"
+                              onClick={(e) => e.stopPropagation()}
+                              className="text-xs px-2"
+                            >
+                              Investigate
+                            </Button>
+                          </Link>
+                        </div>
                       </div>
                     </div>
-                    
-                    <div className="space-y-4">
-                      <div>
-                        <label className="text-sm font-medium">Risk Score</label>
-                        <div className="text-3xl font-bold">{selectedOffense.riskScore}/100</div>
-                      </div>
-                      
-                      <div>
-                        <label className="text-sm font-medium">First Seen</label>
-                        <p>{formatTimestamp(selectedOffense.firstSeen)}</p>
-                      </div>
-                      
-                      <div>
-                        <label className="text-sm font-medium">Last Updated</label>
-                        <p>{formatTimestamp(selectedOffense.lastUpdated)}</p>
-                      </div>
-                      
-                      {selectedOffense.resolvedAt && (
+                  </div>
+                ))}
+              
+                {filteredOffenses.length === 0 && (
+                  <div className="text-center py-12">
+                    <AlertTriangle className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
+                    <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+                      No Offenses Found
+                    </h3>
+                    <p className="text-gray-600 dark:text-gray-300">
+                      {searchQuery || statusFilter !== "all" || severityFilter !== "all" 
+                        ? "No offenses match your current filters."
+                        : "No security offenses have been created yet."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Create Offense Modal */}
+          <Dialog open={isCreateModalOpen} onOpenChange={setIsCreateModalOpen}>
+            <DialogContent className="max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>Create New Offense</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4">
+                <div>
+                  <label className="text-sm font-medium">Title *</label>
+                  <Input
+                    value={newOffense.title}
+                    onChange={(e) => setNewOffense({...newOffense, title: e.target.value})}
+                    placeholder="Security incident title"
+                  />
+                </div>
+              
+                <div>
+                  <label className="text-sm font-medium">Description *</label>
+                  <Textarea
+                    value={newOffense.description}
+                    onChange={(e) => setNewOffense({...newOffense, description: e.target.value})}
+                    placeholder="Detailed description of the security incident"
+                    rows={3}
+                  />
+                </div>
+              
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-sm font-medium">Severity</label>
+                    <Select 
+                      value={newOffense.severity} 
+                      onValueChange={(value) => setNewOffense({...newOffense, severity: value})}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="low">Low</SelectItem>
+                        <SelectItem value="medium">Medium</SelectItem>
+                        <SelectItem value="high">High</SelectItem>
+                        <SelectItem value="critical">Critical</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                
+                  <div>
+                    <label className="text-sm font-medium">Category *</label>
+                    <Input
+                      value={newOffense.category}
+                      onChange={(e) => setNewOffense({...newOffense, category: e.target.value})}
+                      placeholder="e.g., malware, data_breach, unauthorized_access"
+                    />
+                  </div>
+                </div>
+              
+                <div>
+                  <label className="text-sm font-medium">Source</label>
+                  <Input
+                    value={newOffense.source}
+                    onChange={(e) => setNewOffense({...newOffense, source: e.target.value})}
+                    placeholder="Detection source (e.g., SIEM, IDS, Manual)"
+                  />
+                </div>
+              
+                <div>
+                  <label className="text-sm font-medium">Impact Assessment</label>
+                  <Textarea
+                    value={newOffense.impactAssessment}
+                    onChange={(e) => setNewOffense({...newOffense, impactAssessment: e.target.value})}
+                    placeholder="Assessment of potential impact and affected systems"
+                    rows={2}
+                  />
+                </div>
+              
+                <div className="flex justify-end gap-2 pt-4">
+                  <Button 
+                    variant="outline" 
+                    onClick={() => setIsCreateModalOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button 
+                    onClick={handleCreateOffense}
+                    disabled={createOffenseMutation.isPending}
+                  >
+                    {createOffenseMutation.isPending ? "Creating..." : "Create Offense"}
+                  </Button>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+
+          {/* Offense Detail Modal */}
+          <Dialog open={isDetailModalOpen} onOpenChange={setIsDetailModalOpen}>
+            <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto">
+              <DialogHeader>
+                <div className="flex items-center justify-between">
+                  <DialogTitle className="flex items-center gap-2">
+                    <AlertTriangle className="h-5 w-5" />
+                    {selectedOffense?.title}
+                  </DialogTitle>
+                  {selectedOffense && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const url = `/api/offenses/${selectedOffense.id}/export`;
+                        window.open(url, "_blank");
+                      }}
+                      data-testid="btn-export-offense"
+                    >
+                      <Download className="h-4 w-4 mr-2" />
+                      Export Report
+                    </Button>
+                  )}
+                </div>
+              </DialogHeader>
+              {selectedOffense && (
+                <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+                  <TabsList className="flex w-full overflow-x-auto">
+                    <TabsTrigger value="timeline" className="flex items-center gap-2">
+                      <Clock className="h-4 w-4" />
+                      Timeline
+                    </TabsTrigger>
+                    <TabsTrigger value="overview">Overview</TabsTrigger>
+                    <TabsTrigger value="artifacts">Artifacts ({selectedOffense.artifactCount})</TabsTrigger>
+                    <TabsTrigger value="logs">Logs ({selectedOffense.logCount})</TabsTrigger>
+                    <TabsTrigger value="notes">Notes ({offenseNotes?.length || 0})</TabsTrigger>
+                    <TabsTrigger value="ai-summary" className="flex items-center gap-2">
+                      <Brain className="h-4 w-4" />
+                      AI
+                    </TabsTrigger>
+                    <TabsTrigger value="chain" className="flex items-center gap-2">
+                      <GitBranch className="h-4 w-4" />
+                      Chain
+                    </TabsTrigger>
+                  </TabsList>
+
+                  {/* UNIFIED TIMELINE — the single pane of glass */}
+                  <TabsContent value="timeline" className="space-y-4">
+                    <UnifiedTimeline offenseId={selectedOffense.id} />
+                  </TabsContent>
+
+                  <TabsContent value="overview" className="space-y-6">
+                    <div className="grid grid-cols-2 gap-6">
+                      <div className="space-y-4">
                         <div>
-                          <label className="text-sm font-medium">Resolved At</label>
-                          <p>{formatTimestamp(selectedOffense.resolvedAt)}</p>
+                          <label className="text-sm font-medium">Status</label>
+                          <div className="flex items-center gap-2">
+                            <Badge className={getStatusColor(selectedOffense.status)}>
+                              {(selectedOffense.status || 'unknown').replace("_", " ").toUpperCase()}
+                            </Badge>
+                            <Select
+                              value={selectedOffense.status}
+                              onValueChange={(value) => handleStatusChange(selectedOffense.id, value)}
+                              disabled={updateOffenseMutation.isPending}
+                            >
+                              <SelectTrigger className="w-32" data-testid="select-status">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="open">Open</SelectItem>
+                                <SelectItem value="investigating">Investigating</SelectItem>
+                                <SelectItem value="resolved">Resolved</SelectItem>
+                                <SelectItem value="closed">Closed</SelectItem>
+                                <SelectItem value="false_positive">False Positive</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                      
+                        <div>
+                          <label className="text-sm font-medium">Severity</label>
+                          <div className="flex items-center gap-2">
+                            <Badge className={getSeverityColor(selectedOffense.severity)}>
+                              {(selectedOffense.severity || 'unknown').toUpperCase()}
+                            </Badge>
+                            <Select
+                              value={selectedOffense.severity}
+                              onValueChange={(value) => handleSeverityChange(selectedOffense.id, value)}
+                              disabled={updateOffenseMutation.isPending}
+                            >
+                              <SelectTrigger className="w-32" data-testid="select-severity">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="low">Low</SelectItem>
+                                <SelectItem value="medium">Medium</SelectItem>
+                                <SelectItem value="high">High</SelectItem>
+                                <SelectItem value="critical">Critical</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                      
+                        <div>
+                          <label className="text-sm font-medium">Category</label>
+                          <p>{selectedOffense.category}</p>
+                        </div>
+                      
+                        <div>
+                          <label className="text-sm font-medium">Source</label>
+                          <p>{selectedOffense.source}</p>
+                        </div>
+                      </div>
+                    
+                      <div className="space-y-4">
+                        <div>
+                          <label className="text-sm font-medium">Risk Score</label>
+                          <div className="text-3xl font-bold">{selectedOffense.riskScore}/100</div>
+                        </div>
+                      
+                        <div>
+                          <label className="text-sm font-medium">First Seen</label>
+                          <p>{formatTimestamp(selectedOffense.firstSeen)}</p>
+                        </div>
+                      
+                        <div>
+                          <label className="text-sm font-medium">Last Updated</label>
+                          <p>{formatTimestamp(selectedOffense.lastUpdated)}</p>
+                        </div>
+                      
+                        {selectedOffense.resolvedAt && (
+                          <div>
+                            <label className="text-sm font-medium">Resolved At</label>
+                            <p>{formatTimestamp(selectedOffense.resolvedAt)}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  
+                    <div>
+                      <label className="text-sm font-medium">Description</label>
+                      <p className="text-sm text-muted-foreground mt-1">{selectedOffense.description}</p>
+                    </div>
+                  
+                    {selectedOffense.impactAssessment && (
+                      <div>
+                        <label className="text-sm font-medium">Impact Assessment</label>
+                        <p className="text-sm text-muted-foreground mt-1">{selectedOffense.impactAssessment}</p>
+                      </div>
+                    )}
+                  
+                    {selectedOffense.mispTags && selectedOffense.mispTags.length > 0 && (
+                      <div>
+                        <label className="text-sm font-medium">MISP Tags</label>
+                        <div className="flex flex-wrap gap-2 mt-1">
+                          {selectedOffense.mispTags.map((tag) => (
+                            <Badge key={tag} variant="outline">{tag}</Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  
+                    <div className="grid grid-cols-3 gap-4">
+                      <Card>
+                        <CardContent className="p-4 text-center">
+                          <p className="text-2xl font-bold">{selectedOffense.logCount}</p>
+                          <p className="text-sm text-muted-foreground">Associated Logs</p>
+                        </CardContent>
+                      </Card>
+                      <Card>
+                        <CardContent className="p-4 text-center">
+                          <p className="text-2xl font-bold">{selectedOffense.artifactCount}</p>
+                          <p className="text-sm text-muted-foreground">Digital Artifacts</p>
+                        </CardContent>
+                      </Card>
+                      <Card>
+                        <CardContent className="p-4 text-center">
+                          <p className="text-2xl font-bold">{selectedOffense.iocCount}</p>
+                          <p className="text-sm text-muted-foreground">IOCs</p>
+                        </CardContent>
+                      </Card>
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="artifacts" className="space-y-4">
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-medium">Digital Artifacts</h3>
+                      <Button size="sm" onClick={() => setIsArtifactDialogOpen(true)} data-testid="button-add-artifact">
+                        <Plus className="h-4 w-4 mr-2" />
+                        Add Artifact
+                      </Button>
+                    </div>
+                  
+                    <div className="space-y-3">
+                      {Array.isArray(offenseArtifacts) && offenseArtifacts.map((artifact: OffenseArtifact) => (
+                        <div key={artifact.id} className="border rounded-lg p-4">
+                          <div className="flex items-start justify-between">
+                            <div className="flex items-center gap-3">
+                              {getArtifactTypeIcon(artifact.artifactType)}
+                              <div>
+                                <div className="font-medium">{artifact.value}</div>
+                                <div className="text-sm text-muted-foreground">
+                                  {artifact.artifactType.replace("_", " ")} • Confidence: {artifact.confidence}%
+                                </div>
+                                {artifact.description && (
+                                  <div className="text-sm text-muted-foreground mt-1">
+                                    {artifact.description}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {artifact.isMalicious && (
+                                <Badge variant="destructive">Malicious</Badge>
+                              )}
+                              {artifact.threatIntelMatch && (
+                                <Badge variant="outline">Threat Intel Match</Badge>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    
+                      {artifactsError && (
+                        <div className="text-center py-8">
+                          <AlertTriangle className="mx-auto h-8 w-8 text-red-400 mb-2" />
+                          <p className="text-sm text-muted-foreground">Failed to load artifacts. Please try again.</p>
+                        </div>
+                      )}
+                      {!artifactsError && (!offenseArtifacts || offenseArtifacts.length === 0) && (
+                        <div className="text-center py-8">
+                          <Target className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
+                          <p className="text-sm text-muted-foreground">No artifacts found for this offense</p>
                         </div>
                       )}
                     </div>
-                  </div>
-                  
-                  <div>
-                    <label className="text-sm font-medium">Description</label>
-                    <p className="text-sm text-muted-foreground mt-1">{selectedOffense.description}</p>
-                  </div>
-                  
-                  {selectedOffense.impactAssessment && (
-                    <div>
-                      <label className="text-sm font-medium">Impact Assessment</label>
-                      <p className="text-sm text-muted-foreground mt-1">{selectedOffense.impactAssessment}</p>
+                  </TabsContent>
+
+                  <TabsContent value="logs" className="space-y-4">
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-medium">Associated Logs</h3>
+                      <Button size="sm" onClick={() => setIsLinkLogsDialogOpen(true)} data-testid="button-link-logs">
+                        <Link2 className="h-4 w-4 mr-2" />
+                        Link Logs
+                      </Button>
                     </div>
-                  )}
                   
-                  {selectedOffense.mispTags && selectedOffense.mispTags.length > 0 && (
-                    <div>
-                      <label className="text-sm font-medium">MISP Tags</label>
-                      <div className="flex flex-wrap gap-2 mt-1">
-                        {selectedOffense.mispTags.map((tag) => (
-                          <Badge key={tag} variant="outline">{tag}</Badge>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  
-                  <div className="grid grid-cols-3 gap-4">
-                    <Card>
-                      <CardContent className="p-4 text-center">
-                        <p className="text-2xl font-bold">{selectedOffense.logCount}</p>
-                        <p className="text-sm text-muted-foreground">Associated Logs</p>
-                      </CardContent>
-                    </Card>
-                    <Card>
-                      <CardContent className="p-4 text-center">
-                        <p className="text-2xl font-bold">{selectedOffense.artifactCount}</p>
-                        <p className="text-sm text-muted-foreground">Digital Artifacts</p>
-                      </CardContent>
-                    </Card>
-                    <Card>
-                      <CardContent className="p-4 text-center">
-                        <p className="text-2xl font-bold">{selectedOffense.iocCount}</p>
-                        <p className="text-sm text-muted-foreground">IOCs</p>
-                      </CardContent>
-                    </Card>
-                  </div>
-                </TabsContent>
-
-                <TabsContent value="artifacts" className="space-y-4">
-                  <div className="flex justify-between items-center">
-                    <h3 className="text-lg font-medium">Digital Artifacts</h3>
-                    <Button size="sm" onClick={() => setIsArtifactDialogOpen(true)} data-testid="button-add-artifact">
-                      <Plus className="h-4 w-4 mr-2" />
-                      Add Artifact
-                    </Button>
-                  </div>
-                  
-                  <div className="space-y-3">
-                    {Array.isArray(offenseArtifacts) && offenseArtifacts.map((artifact: OffenseArtifact) => (
-                      <div key={artifact.id} className="border rounded-lg p-4">
-                        <div className="flex items-start justify-between">
-                          <div className="flex items-center gap-3">
-                            {getArtifactTypeIcon(artifact.artifactType)}
-                            <div>
-                              <div className="font-medium">{artifact.value}</div>
-                              <div className="text-sm text-muted-foreground">
-                                {artifact.artifactType.replace("_", " ")} • Confidence: {artifact.confidence}%
-                              </div>
-                              {artifact.description && (
-                                <div className="text-sm text-muted-foreground mt-1">
-                                  {artifact.description}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {artifact.isMalicious && (
-                              <Badge variant="destructive">Malicious</Badge>
-                            )}
-                            {artifact.threatIntelMatch && (
-                              <Badge variant="outline">Threat Intel Match</Badge>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                    
-                    {artifactsError && (
-                      <div className="text-center py-8">
-                        <AlertTriangle className="mx-auto h-8 w-8 text-red-400 mb-2" />
-                        <p className="text-sm text-muted-foreground">Failed to load artifacts. Please try again.</p>
-                      </div>
-                    )}
-                    {!artifactsError && (!offenseArtifacts || offenseArtifacts.length === 0) && (
-                      <div className="text-center py-8">
-                        <Target className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
-                        <p className="text-sm text-muted-foreground">No artifacts found for this offense</p>
-                      </div>
-                    )}
-                  </div>
-                </TabsContent>
-
-                <TabsContent value="logs" className="space-y-4">
-                  <div className="flex justify-between items-center">
-                    <h3 className="text-lg font-medium">Associated Logs</h3>
-                    <Button size="sm" onClick={() => setIsLinkLogsDialogOpen(true)} data-testid="button-link-logs">
-                      <Link2 className="h-4 w-4 mr-2" />
-                      Link Logs
-                    </Button>
-                  </div>
-                  
-                  <div className="space-y-3">
-                    {Array.isArray(offenseLogs) && offenseLogs.map((log: LogEntry) => (
-                      <div key={log.id} className="border rounded-lg p-4">
-                        <div className="flex items-start justify-between mb-2">
-                          <div className="flex items-center gap-3">
-                            <Badge variant="outline">{(log.level || 'info').toUpperCase()}</Badge>
-                            <Badge variant="secondary">{log.category}</Badge>
-                            <span className="text-sm text-muted-foreground">
-                              {formatTimestamp(log.timestamp)}
-                            </span>
-                          </div>
-                          {log.threatScore && (
-                            <Badge variant="outline">Threat: {log.threatScore}%</Badge>
-                          )}
-                        </div>
-                        <p className="text-sm font-mono bg-gray-100 dark:bg-gray-800 p-2 rounded">
-                          {log.message}
-                        </p>
-                        <div className="text-sm text-muted-foreground mt-2">
-                          Source: {log.source}
-                        </div>
-                      </div>
-                    ))}
-                    
-                    {(!offenseLogs || offenseLogs.length === 0) && (
-                      <div className="text-center py-8">
-                        <FileText className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
-                        <p className="text-sm text-muted-foreground">No logs associated with this offense</p>
-                      </div>
-                    )}
-                  </div>
-                </TabsContent>
-
-                <TabsContent value="notes" className="space-y-4">
-                  <div className="flex justify-between items-center">
-                    <h3 className="text-lg font-medium">Case Management Notes</h3>
-                    <Button size="sm" onClick={handleAddNote} data-testid="button-add-note">
-                      <Plus className="h-4 w-4 mr-2" />
-                      Add Note
-                    </Button>
-                  </div>
-                  
-                  <div className="space-y-3">
-                    {Array.isArray(offenseNotes) && offenseNotes.length > 0 ? (
-                      offenseNotes.map((note: OffenseNote) => (
-                        <div key={note.id} className="border rounded-lg p-4" data-testid={`note-card-${note.id}`}>
-                          <div className="flex items-start justify-between mb-3">
+                    <div className="space-y-3">
+                      {Array.isArray(offenseLogs) && offenseLogs.map((log: LogEntry) => (
+                        <div key={log.id} className="border rounded-lg p-4">
+                          <div className="flex items-start justify-between mb-2">
                             <div className="flex items-center gap-3">
-                              <div className="flex items-center gap-2">
-                                <div className={`w-3 h-3 rounded-full ${getPriorityColor(note.priority)}`}></div>
-                                <Badge className={getNoteTypeColor(note.noteType)} data-testid={`badge-note-type-${note.noteType}`}>
-                                  {(note.noteType || 'note').replace("_", " ").toUpperCase()}
-                                </Badge>
-                              </div>
+                              <Badge variant="outline">{(log.level || 'info').toUpperCase()}</Badge>
+                              <Badge variant="secondary">{log.category}</Badge>
                               <span className="text-sm text-muted-foreground">
-                                {formatTimestamp(note.createdAt)}
+                                {formatTimestamp(log.timestamp)}
                               </span>
-                              {note.aiAccessible && (
-                                <Badge variant="outline" className="text-xs" data-testid="badge-ai-accessible">
-                                  🤖 AI Accessible
-                                </Badge>
-                              )}
                             </div>
-                            <div className="flex items-center gap-2">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleEditNote(note)}
-                                data-testid={`button-edit-note-${note.id}`}
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleDeleteNote(note.id)}
-                                className="text-red-600 hover:text-red-700"
-                                data-testid={`button-delete-note-${note.id}`}
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </Button>
-                            </div>
+                            {log.threatScore && (
+                              <Badge variant="outline">Threat: {log.threatScore}%</Badge>
+                            )}
                           </div>
-                          
-                          <h4 className="font-semibold mb-2" data-testid={`text-note-title-${note.id}`}>{note.title}</h4>
-                          <p className="text-sm text-muted-foreground whitespace-pre-wrap mb-3" data-testid={`text-note-content-${note.id}`}>
-                            {note.content}
+                          <p className="text-sm font-mono bg-gray-100 dark:bg-gray-800 p-2 rounded">
+                            {log.message}
                           </p>
-                          
-                          {note.tags && note.tags.length > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {note.tags.map((tag) => (
-                                <Badge key={tag} variant="secondary" className="text-xs" data-testid={`tag-${tag}`}>
-                                  #{tag}
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
+                          <div className="text-sm text-muted-foreground mt-2">
+                            Source: {log.source}
+                          </div>
+                        </div>
+                      ))}
+                    
+                      {(!offenseLogs || offenseLogs.length === 0) && (
+                        <div className="text-center py-8">
+                          <FileText className="mx-auto h-8 w-8 text-gray-500 dark:text-gray-400 mb-2" />
+                          <p className="text-sm text-muted-foreground">No logs associated with this offense</p>
+                        </div>
+                      )}
+                    </div>
+                  </TabsContent>
 
-                          {/* Attachments Section */}
-                          <div className="mt-3 pt-3 border-t">
-                            <div className="flex items-center justify-between mb-2">
-                              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                                <Paperclip className="h-4 w-4" />
-                                <span>Attachments ({getAttachmentsForNote(note.id).length})</span>
+                  <TabsContent value="notes" className="space-y-4">
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-medium">Case Management Notes</h3>
+                      <Button size="sm" onClick={handleAddNote} data-testid="button-add-note">
+                        <Plus className="h-4 w-4 mr-2" />
+                        Add Note
+                      </Button>
+                    </div>
+                  
+                    <div className="space-y-3">
+                      {Array.isArray(offenseNotes) && offenseNotes.length > 0 ? (
+                        offenseNotes.map((note: OffenseNote) => (
+                          <div key={note.id} className="border rounded-lg p-4" data-testid={`note-card-${note.id}`}>
+                            <div className="flex items-start justify-between mb-3">
+                              <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-2">
+                                  <div className={`w-3 h-3 rounded-full ${getPriorityColor(note.priority)}`}></div>
+                                  <Badge className={getNoteTypeColor(note.noteType)} data-testid={`badge-note-type-${note.noteType}`}>
+                                    {(note.noteType || 'note').replace("_", " ").toUpperCase()}
+                                  </Badge>
+                                </div>
+                                <span className="text-sm text-muted-foreground">
+                                  {formatTimestamp(note.createdAt)}
+                                </span>
+                                {note.aiAccessible && (
+                                  <Badge variant="outline" className="text-xs" data-testid="badge-ai-accessible">
+                                    🤖 AI Accessible
+                                  </Badge>
+                                )}
                               </div>
-                              <label className="cursor-pointer">
-                                <input
-                                  type="file"
-                                  multiple
-                                  className="hidden"
-                                  accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.json,.log,.pcap,.zip"
-                                  onChange={(e) => e.target.files && handleFileUpload(note.id, e.target.files)}
-                                  data-testid={`input-upload-file-${note.id}`}
-                                />
+                              <div className="flex items-center gap-2">
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  disabled={uploadingNoteId === note.id}
-                                  asChild
+                                  onClick={() => handleEditNote(note)}
+                                  data-testid={`button-edit-note-${note.id}`}
                                 >
-                                  <span>
-                                    {uploadingNoteId === note.id ? (
-                                      <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-                                    ) : (
-                                      <Upload className="h-3 w-3 mr-1" />
-                                    )}
-                                    Upload
-                                  </span>
+                                  <Pencil className="h-3 w-3" />
                                 </Button>
-                              </label>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => handleDeleteNote(note.id)}
+                                  className="text-red-600 hover:text-red-700"
+                                  data-testid={`button-delete-note-${note.id}`}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </Button>
+                              </div>
                             </div>
-                            
-                            {getAttachmentsForNote(note.id).length > 0 && (
-                              <div className="space-y-2">
-                                {getAttachmentsForNote(note.id).map((attachment: NoteAttachment) => (
-                                  <div
-                                    key={attachment.id}
-                                    className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-800 rounded-lg"
-                                    data-testid={`attachment-${attachment.id}`}
-                                  >
-                                    <div className="flex items-center gap-2 flex-1 min-w-0">
-                                      {getFileTypeIcon(attachment.fileType)}
-                                      <div className="flex-1 min-w-0">
-                                        <p className="text-sm font-medium truncate">{attachment.originalName}</p>
-                                        <p className="text-xs text-muted-foreground">
-                                          {formatFileSize(attachment.fileSize)} • {attachment.fileType}
-                                        </p>
-                                      </div>
-                                    </div>
-                                    <div className="flex items-center gap-1">
-                                      <a
-                                        href={`/api/note-attachments/${attachment.id}/download`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded"
-                                        data-testid={`button-download-${attachment.id}`}
-                                      >
-                                        <Download className="h-4 w-4" />
-                                      </a>
-                                      <button
-                                        onClick={() => deleteAttachmentMutation.mutate(attachment.id)}
-                                        className="p-1 hover:bg-red-100 dark:hover:bg-red-900 rounded text-red-600"
-                                        data-testid={`button-delete-attachment-${attachment.id}`}
-                                      >
-                                        <X className="h-4 w-4" />
-                                      </button>
-                                    </div>
-                                  </div>
+                          
+                            <h4 className="font-semibold mb-2" data-testid={`text-note-title-${note.id}`}>{note.title}</h4>
+                            <p className="text-sm text-muted-foreground whitespace-pre-wrap mb-3" data-testid={`text-note-content-${note.id}`}>
+                              {note.content}
+                            </p>
+                          
+                            {note.tags && note.tags.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {note.tags.map((tag) => (
+                                  <Badge key={tag} variant="secondary" className="text-xs" data-testid={`tag-${tag}`}>
+                                    #{tag}
+                                  </Badge>
                                 ))}
                               </div>
                             )}
-                          </div>
-                          
-                          {note.editedBy && note.updatedAt && (
-                            <div className="text-xs text-muted-foreground mt-2 border-t pt-2">
-                              Last edited {formatTimestamp(note.updatedAt)}
+
+                            {/* Attachments Section */}
+                            <div className="mt-3 pt-3 border-t">
+                              <div className="flex items-center justify-between mb-2">
+                                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                  <Paperclip className="h-4 w-4" />
+                                  <span>Attachments ({getAttachmentsForNote(note.id).length})</span>
+                                </div>
+                                <label className="cursor-pointer">
+                                  <input
+                                    type="file"
+                                    multiple
+                                    className="hidden"
+                                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.json,.log,.pcap,.zip"
+                                    onChange={(e) => e.target.files && handleFileUpload(note.id, e.target.files)}
+                                    data-testid={`input-upload-file-${note.id}`}
+                                  />
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={uploadingNoteId === note.id}
+                                    asChild
+                                  >
+                                    <span>
+                                      {uploadingNoteId === note.id ? (
+                                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                                      ) : (
+                                        <Upload className="h-3 w-3 mr-1" />
+                                      )}
+                                      Upload
+                                    </span>
+                                  </Button>
+                                </label>
+                              </div>
+                            
+                              {getAttachmentsForNote(note.id).length > 0 && (
+                                <div className="space-y-2">
+                                  {getAttachmentsForNote(note.id).map((attachment: NoteAttachment) => (
+                                    <div
+                                      key={attachment.id}
+                                      className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-800 rounded-lg"
+                                      data-testid={`attachment-${attachment.id}`}
+                                    >
+                                      <div className="flex items-center gap-2 flex-1 min-w-0">
+                                        {getFileTypeIcon(attachment.fileType)}
+                                        <div className="flex-1 min-w-0">
+                                          <p className="text-sm font-medium truncate">{attachment.originalName}</p>
+                                          <p className="text-xs text-muted-foreground">
+                                            {formatFileSize(attachment.fileSize)} • {attachment.fileType}
+                                          </p>
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-1">
+                                        <a
+                                          href={`/api/note-attachments/${attachment.id}/download`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded"
+                                          data-testid={`button-download-${attachment.id}`}
+                                        >
+                                          <Download className="h-4 w-4" />
+                                        </a>
+                                        <button
+                                          onClick={() => deleteAttachmentMutation.mutate(attachment.id)}
+                                          className="p-1 hover:bg-red-100 dark:hover:bg-red-900 rounded text-red-600"
+                                          data-testid={`button-delete-attachment-${attachment.id}`}
+                                        >
+                                          <X className="h-4 w-4" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                          )}
+                          
+                            {note.editedBy && note.updatedAt && (
+                              <div className="text-xs text-muted-foreground mt-2 border-t pt-2">
+                                Last edited {formatTimestamp(note.updatedAt)}
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      ) : (
+                        <div className="text-center py-8 text-muted-foreground" data-testid="text-no-notes">
+                          <FileText className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                          <p>No notes added yet</p>
+                          <p className="text-sm">Add notes to track investigation progress and findings</p>
                         </div>
-                      ))
-                    ) : (
-                      <div className="text-center py-8 text-muted-foreground" data-testid="text-no-notes">
-                        <FileText className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                        <p>No notes added yet</p>
-                        <p className="text-sm">Add notes to track investigation progress and findings</p>
-                      </div>
-                    )}
-                  </div>
-                </TabsContent>
-
-                <TabsContent value="ai-summary" className="space-y-4">
-                  <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-lg font-medium">AI Analysis & Recommendations</h3>
-                    <div className="flex items-center gap-2">
-                      <Select value={aiSummaryType} onValueChange={(value) => setAiSummaryType(value as any)}>
-                        <SelectTrigger className="w-48">
-                          <SelectValue placeholder="Select analysis type" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="remediation">Remediation Guide</SelectItem>
-                          <SelectItem value="investigation">Investigation Plan</SelectItem>
-                          <SelectItem value="threat_analysis">Threat Analysis</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Button 
-                        onClick={() => generateAiSummary(aiSummaryType)}
-                        disabled={isGeneratingAi}
-                        size="sm"
-                        data-testid="button-generate-ai-summary"
-                      >
-                        {isGeneratingAi ? (
-                          <>
-                            <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                            Generating...
-                          </>
-                        ) : (
-                          <>
-                            <Brain className="h-4 w-4 mr-2" />
-                            Generate Analysis
-                          </>
-                        )}
-                      </Button>
+                      )}
                     </div>
-                  </div>
+                  </TabsContent>
 
-                  {aiSummary ? (
-                    <div className="space-y-4">
-                      {aiSummary.cached && (
-                        <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
-                          <div className="flex items-center gap-2 text-blue-700 text-sm font-medium mb-1">
-                            <TrendingUp className="h-4 w-4" />
-                            Cached Result (Cost Optimized)
-                          </div>
-                          <p className="text-blue-600 text-sm">
-                            This analysis was retrieved from cache (accessed {aiSummary.cacheHitCount} times). 
-                            Generated on {aiSummary.generatedAt && !isNaN(new Date(aiSummary.generatedAt).getTime()) ? new Date(aiSummary.generatedAt).toLocaleDateString() : "—"}.
-                          </p>
-                        </div>
-                      )}
-
-                      <div className="bg-gray-50 border rounded-lg p-6" data-testid="ai-summary-content">
-                        <div className="prose prose-sm max-w-none">
-                          <div className="whitespace-pre-wrap">{aiSummary.summary}</div>
-                        </div>
-                      </div>
-
-                      {!aiSummary.cached && (
-                        <div className="grid grid-cols-3 gap-4 text-sm text-muted-foreground">
-                          <div className="flex items-center gap-2">
-                            <Brain className="h-4 w-4" />
-                            Confidence: {(aiSummary.confidence * 100).toFixed(1)}%
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <FileText className="h-4 w-4" />
-                            Tokens: {aiSummary.tokensUsed}
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <DollarSign className="h-4 w-4" />
-                            Cost: ${aiSummary.estimatedCost?.toFixed(4)}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="flex gap-2">
+                  <TabsContent value="ai-summary" className="space-y-4">
+                    <div className="flex items-center justify-between mb-4">
+                      <h3 className="text-lg font-medium">AI Analysis & Recommendations</h3>
+                      <div className="flex items-center gap-2">
+                        <Select value={aiSummaryType} onValueChange={(value) => setAiSummaryType(value as any)}>
+                          <SelectTrigger className="w-48">
+                            <SelectValue placeholder="Select analysis type" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="remediation">Remediation Guide</SelectItem>
+                            <SelectItem value="investigation">Investigation Plan</SelectItem>
+                            <SelectItem value="threat_analysis">Threat Analysis</SelectItem>
+                          </SelectContent>
+                        </Select>
                         <Button 
-                          variant="outline" 
-                          size="sm"
                           onClick={() => generateAiSummary(aiSummaryType)}
                           disabled={isGeneratingAi}
-                          data-testid="button-regenerate-ai"
-                        >
-                          <RefreshCw className="h-4 w-4 mr-2" />
-                          Regenerate
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-center py-12 text-muted-foreground" data-testid="ai-summary-empty">
-                      <Brain className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                      <p className="text-lg font-medium mb-2">AI Analysis Ready</p>
-                      <p className="max-w-md mx-auto">
-                        Generate comprehensive AI-powered analysis and recommendations for this offense. 
-                        Our AI will analyze the threat data and provide actionable insights.
-                      </p>
-                    </div>
-                  )}
-                </TabsContent>
-
-                <TabsContent value="chain" className="space-y-4">
-                  <Card>
-                    <CardHeader>
-                      <div className="flex items-center justify-between">
-                        <CardTitle className="text-base">Causality Chain Analysis</CardTitle>
-                        <Button
                           size="sm"
-                          onClick={() => analyzeChainMutation.mutate(selectedOffense.id)}
-                          disabled={analyzeChainMutation.isPending}
+                          data-testid="button-generate-ai-summary"
                         >
-                          {analyzeChainMutation.isPending ? (
-                            <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Analyzing...</>
+                          {isGeneratingAi ? (
+                            <>
+                              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                              Generating...
+                            </>
                           ) : (
-                            <><GitBranch className="h-4 w-4 mr-1" /> Analyze Chain</>
+                            <>
+                              <Brain className="h-4 w-4 mr-2" />
+                              Generate Analysis
+                            </>
                           )}
                         </Button>
                       </div>
-                    </CardHeader>
-                    <CardContent>
-                      {chainResult ? (
-                        <div className="space-y-4">
-                          {chainResult.rootCause && (
-                            <div className="border rounded-lg p-3 bg-red-50 dark:bg-red-950">
-                              <p className="text-sm font-semibold text-red-700 dark:text-red-300">Root Cause</p>
-                              <p className="text-sm">{chainResult.rootCause.title}</p>
-                              <p className="text-xs text-muted-foreground mt-1">
-                                {chainResult.rootCause.mitreTactic} • {chainResult.rootCause.timestamp && !isNaN(new Date(chainResult.rootCause.timestamp).getTime()) ? new Date(chainResult.rootCause.timestamp).toLocaleString() : "—"} • {chainResult.rootCause.sourceIp || "N/A"}
-                              </p>
+                    </div>
+
+                    {aiSummary ? (
+                      <div className="space-y-4">
+                        {aiSummary.cached && (
+                          <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
+                            <div className="flex items-center gap-2 text-blue-700 text-sm font-medium mb-1">
+                              <TrendingUp className="h-4 w-4" />
+                              Cached Result (Cost Optimized)
                             </div>
-                          )}
-                          {chainResult.killChainPhases?.length > 0 && (
-                            <div>
-                              <p className="text-sm font-medium mb-2">Kill Chain Coverage</p>
-                              <div className="flex flex-wrap gap-1">
-                                {chainResult.killChainPhases.map((p: string) => (
-                                  <Badge key={p} variant="outline" className="text-xs">{p}</Badge>
-                                ))}
+                            <p className="text-blue-600 text-sm">
+                              This analysis was retrieved from cache (accessed {aiSummary.cacheHitCount} times). 
+                              Generated on {aiSummary.generatedAt && !isNaN(new Date(aiSummary.generatedAt).getTime()) ? new Date(aiSummary.generatedAt).toLocaleDateString() : "—"}.
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="bg-gray-50 border rounded-lg p-6" data-testid="ai-summary-content">
+                          <div className="prose prose-sm max-w-none">
+                            <div className="whitespace-pre-wrap">{aiSummary.summary}</div>
+                          </div>
+                        </div>
+
+                        {!aiSummary.cached && (
+                          <div className="grid grid-cols-3 gap-4 text-sm text-muted-foreground">
+                            <div className="flex items-center gap-2">
+                              <Brain className="h-4 w-4" />
+                              Confidence: {(aiSummary.confidence * 100).toFixed(1)}%
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <FileText className="h-4 w-4" />
+                              Tokens: {aiSummary.tokensUsed}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <DollarSign className="h-4 w-4" />
+                              Cost: ${aiSummary.estimatedCost?.toFixed(4)}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex gap-2">
+                          <Button 
+                            variant="outline" 
+                            size="sm"
+                            onClick={() => generateAiSummary(aiSummaryType)}
+                            disabled={isGeneratingAi}
+                            data-testid="button-regenerate-ai"
+                          >
+                            <RefreshCw className="h-4 w-4 mr-2" />
+                            Regenerate
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-center py-12 text-muted-foreground" data-testid="ai-summary-empty">
+                        <Brain className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                        <p className="text-lg font-medium mb-2">AI Analysis Ready</p>
+                        <p className="max-w-md mx-auto">
+                          Generate comprehensive AI-powered analysis and recommendations for this offense. 
+                          Our AI will analyze the threat data and provide actionable insights.
+                        </p>
+                      </div>
+                    )}
+                  </TabsContent>
+
+                  <TabsContent value="chain" className="space-y-4">
+                    <Card>
+                      <CardHeader>
+                        <div className="flex items-center justify-between">
+                          <CardTitle className="text-base">Causality Chain Analysis</CardTitle>
+                          <Button
+                            size="sm"
+                            onClick={() => analyzeChainMutation.mutate(selectedOffense.id)}
+                            disabled={analyzeChainMutation.isPending}
+                          >
+                            {analyzeChainMutation.isPending ? (
+                              <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Analyzing...</>
+                            ) : (
+                              <><GitBranch className="h-4 w-4 mr-1" /> Analyze Chain</>
+                            )}
+                          </Button>
+                        </div>
+                      </CardHeader>
+                      <CardContent>
+                        {chainResult ? (
+                          <div className="space-y-4">
+                            {chainResult.rootCause && (
+                              <div className="border rounded-lg p-3 bg-red-50 dark:bg-red-950">
+                                <p className="text-sm font-semibold text-red-700 dark:text-red-300">Root Cause</p>
+                                <p className="text-sm">{chainResult.rootCause.title}</p>
+                                <p className="text-xs text-muted-foreground mt-1">
+                                  {chainResult.rootCause.mitreTactic} • {chainResult.rootCause.timestamp && !isNaN(new Date(chainResult.rootCause.timestamp).getTime()) ? new Date(chainResult.rootCause.timestamp).toLocaleString() : "—"} • {chainResult.rootCause.sourceIp || "N/A"}
+                                </p>
                               </div>
-                            </div>
-                          )}
-                          {chainResult.attackZone?.length > 0 && (
-                            <div>
-                              <p className="text-sm font-medium mb-2">Attack Zone ({chainResult.attackZone.length} entities)</p>
-                              <div className="flex flex-wrap gap-1">
-                                {chainResult.attackZone.map((e: string) => (
-                                  <Badge key={e} variant="secondary" className="text-xs font-mono">{e}</Badge>
-                                ))}
+                            )}
+                            {chainResult.killChainPhases?.length > 0 && (
+                              <div>
+                                <p className="text-sm font-medium mb-2">Kill Chain Coverage</p>
+                                <div className="flex flex-wrap gap-1">
+                                  {chainResult.killChainPhases.map((p: string) => (
+                                    <Badge key={p} variant="outline" className="text-xs">{p}</Badge>
+                                  ))}
+                                </div>
                               </div>
-                            </div>
-                          )}
-                          {chainResult.timeline?.length > 0 && (
-                            <div>
-                              <p className="text-sm font-medium mb-2">Timeline ({chainResult.timeline.length} events)</p>
-                              <div className="max-h-60 overflow-y-auto space-y-1">
-                                {chainResult.timeline.map((evt: any) => (
-                                  <div key={evt.id ?? `${evt.timestamp}-${evt.title}`} className="flex items-start gap-2 text-xs border-l-2 border-muted pl-2 py-1">
-                                    <Badge variant={evt.severity === "critical" ? "destructive" : "outline"} className="text-[10px] shrink-0">{evt.severity}</Badge>
-                                    <div>
-                                      <span className="font-medium">{evt.title}</span>
-                                      <span className="text-muted-foreground ml-2">{evt.mitreTactic}</span>
-                                      <p className="text-muted-foreground">{evt.timestamp && !isNaN(new Date(evt.timestamp).getTime()) ? new Date(evt.timestamp).toLocaleString() : "—"} • {evt.sourceIp || ""}</p>
+                            )}
+                            {chainResult.attackZone?.length > 0 && (
+                              <div>
+                                <p className="text-sm font-medium mb-2">Attack Zone ({chainResult.attackZone.length} entities)</p>
+                                <div className="flex flex-wrap gap-1">
+                                  {chainResult.attackZone.map((e: string) => (
+                                    <Badge key={e} variant="secondary" className="text-xs font-mono">{e}</Badge>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {chainResult.timeline?.length > 0 && (
+                              <div>
+                                <p className="text-sm font-medium mb-2">Timeline ({chainResult.timeline.length} events)</p>
+                                <div className="max-h-60 overflow-y-auto space-y-1">
+                                  {chainResult.timeline.map((evt: any) => (
+                                    <div key={evt.id ?? `${evt.timestamp}-${evt.title}`} className="flex items-start gap-2 text-xs border-l-2 border-muted pl-2 py-1">
+                                      <Badge variant={evt.severity === "critical" ? "destructive" : "outline"} className="text-[10px] shrink-0">{evt.severity}</Badge>
+                                      <div>
+                                        <span className="font-medium">{evt.title}</span>
+                                        <span className="text-muted-foreground ml-2">{evt.mitreTactic}</span>
+                                        <p className="text-muted-foreground">{evt.timestamp && !isNaN(new Date(evt.timestamp).getTime()) ? new Date(evt.timestamp).toLocaleString() : "—"} • {evt.sourceIp || ""}</p>
+                                      </div>
                                     </div>
-                                  </div>
-                                ))}
+                                  ))}
+                                </div>
                               </div>
-                            </div>
-                          )}
-                          {chainResult.confidence > 0 && (
-                            <p className="text-xs text-muted-foreground">Confidence: {Math.round(chainResult.confidence * 100)}%</p>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="text-center py-8 text-muted-foreground">
-                          <GitBranch className="h-8 w-8 mx-auto mb-2" />
-                          <p>Click "Analyze Chain" to discover correlated attack events</p>
-                          <p className="text-xs mt-1">Correlates alerts, BLADE anomalies, and logs by shared entities</p>
-                        </div>
-                      )}
-                    </CardContent>
-                  </Card>
-                </TabsContent>
-              </Tabs>
-            )}
-          </DialogContent>
-        </Dialog>
+                            )}
+                            {chainResult.confidence > 0 && (
+                              <p className="text-xs text-muted-foreground">Confidence: {Math.round(chainResult.confidence * 100)}%</p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-center py-8 text-muted-foreground">
+                            <GitBranch className="h-8 w-8 mx-auto mb-2" />
+                            <p>Click "Analyze Chain" to discover correlated attack events</p>
+                            <p className="text-xs mt-1">Correlates alerts, BLADE anomalies, and logs by shared entities</p>
+                          </div>
+                        )}
+                      </CardContent>
+                    </Card>
+                  </TabsContent>
+                </Tabs>
+              )}
+            </DialogContent>
+          </Dialog>
 
-        {/* Note Dialog */}
-        <Dialog open={isNoteDialogOpen} onOpenChange={setIsNoteDialogOpen}>
-          <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle data-testid="dialog-note-title">
-                {editingNote ? "Edit Note" : "Add New Note"}
-              </DialogTitle>
-            </DialogHeader>
+          {/* Note Dialog */}
+          <Dialog open={isNoteDialogOpen} onOpenChange={setIsNoteDialogOpen}>
+            <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+              <DialogHeader>
+                <DialogTitle data-testid="dialog-note-title">
+                  {editingNote ? "Edit Note" : "Add New Note"}
+                </DialogTitle>
+              </DialogHeader>
             
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Title</label>
-                <Input
-                  value={noteForm.title}
-                  onChange={(e) => setNoteForm(prev => ({ ...prev, title: e.target.value }))}
-                  placeholder="Enter note title..."
-                  data-testid="input-note-title"
-                />
-              </div>
-              
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Content</label>
-                <Textarea
-                  value={noteForm.content}
-                  onChange={(e) => setNoteForm(prev => ({ ...prev, content: e.target.value }))}
-                  placeholder="Enter note content..."
-                  className="min-h-[120px]"
-                  data-testid="input-note-content"
-                />
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-4">
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Type</label>
-                  <Select
-                    value={noteForm.noteType}
-                    onValueChange={(value: any) => setNoteForm(prev => ({ ...prev, noteType: value }))}
-                  >
-                    <SelectTrigger data-testid="select-note-type">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="general">General</SelectItem>
-                      <SelectItem value="investigation">Investigation</SelectItem>
-                      <SelectItem value="analysis">Analysis</SelectItem>
-                      <SelectItem value="evidence">Evidence</SelectItem>
-                      <SelectItem value="action_taken">Action Taken</SelectItem>
-                      <SelectItem value="decision">Decision</SelectItem>
-                      <SelectItem value="communication">Communication</SelectItem>
-                      <SelectItem value="technical">Technical</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <label className="text-sm font-medium">Title</label>
+                  <Input
+                    value={noteForm.title}
+                    onChange={(e) => setNoteForm(prev => ({ ...prev, title: e.target.value }))}
+                    placeholder="Enter note title..."
+                    data-testid="input-note-title"
+                  />
                 </div>
+              
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Content</label>
+                  <Textarea
+                    value={noteForm.content}
+                    onChange={(e) => setNoteForm(prev => ({ ...prev, content: e.target.value }))}
+                    placeholder="Enter note content..."
+                    className="min-h-[120px]"
+                    data-testid="input-note-content"
+                  />
+                </div>
+              
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Type</label>
+                    <Select
+                      value={noteForm.noteType}
+                      onValueChange={(value: any) => setNoteForm(prev => ({ ...prev, noteType: value }))}
+                    >
+                      <SelectTrigger data-testid="select-note-type">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="general">General</SelectItem>
+                        <SelectItem value="investigation">Investigation</SelectItem>
+                        <SelectItem value="analysis">Analysis</SelectItem>
+                        <SelectItem value="evidence">Evidence</SelectItem>
+                        <SelectItem value="action_taken">Action Taken</SelectItem>
+                        <SelectItem value="decision">Decision</SelectItem>
+                        <SelectItem value="communication">Communication</SelectItem>
+                        <SelectItem value="technical">Technical</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                 
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Priority</label>
+                    <Select
+                      value={noteForm.priority}
+                      onValueChange={(value: any) => setNoteForm(prev => ({ ...prev, priority: value }))}
+                    >
+                      <SelectTrigger data-testid="select-note-priority">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="low">Low</SelectItem>
+                        <SelectItem value="medium">Medium</SelectItem>
+                        <SelectItem value="high">High</SelectItem>
+                        <SelectItem value="critical">Critical</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Priority</label>
-                  <Select
-                    value={noteForm.priority}
-                    onValueChange={(value: any) => setNoteForm(prev => ({ ...prev, priority: value }))}
+                  <label className="text-sm font-medium">Tags (comma-separated)</label>
+                  <Input
+                    value={noteForm.tags.join(", ")}
+                    onChange={(e) => setNoteForm(prev => ({ 
+                      ...prev, 
+                      tags: e.target.value.split(",").map(tag => tag.trim()).filter(Boolean)
+                    }))}
+                    placeholder="investigation, incident-response, escalated..."
+                    data-testid="input-note-tags"
+                  />
+                </div>
+              
+                <div className="flex items-center space-x-2">
+                  <input
+                    type="checkbox"
+                    id="aiAccessible"
+                    checked={noteForm.aiAccessible}
+                    onChange={(e) => setNoteForm(prev => ({ ...prev, aiAccessible: e.target.checked }))}
+                    data-testid="checkbox-ai-accessible"
+                  />
+                  <label htmlFor="aiAccessible" className="text-sm">
+                    Allow AI access to this note for learning and pattern recognition
+                  </label>
+                </div>
+              
+                <div className="flex justify-end gap-3 pt-4">
+                  <Button 
+                    variant="outline" 
+                    onClick={() => setIsNoteDialogOpen(false)}
+                    data-testid="button-cancel-note"
                   >
-                    <SelectTrigger data-testid="select-note-priority">
+                    Cancel
+                  </Button>
+                  <Button 
+                    onClick={handleSubmitNote}
+                    disabled={!noteForm.title.trim() || !noteForm.content.trim() || createNoteMutation.isPending || updateNoteMutation.isPending}
+                    data-testid="button-save-note"
+                  >
+                    {createNoteMutation.isPending || updateNoteMutation.isPending ? "Saving..." : editingNote ? "Update Note" : "Add Note"}
+                  </Button>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+
+          {/* Add Artifact Dialog */}
+          <Dialog open={isArtifactDialogOpen} onOpenChange={setIsArtifactDialogOpen}>
+            <DialogContent className="max-w-md">
+              <DialogHeader>
+                <DialogTitle>Add Digital Artifact</DialogTitle>
+                <DialogDescription>
+                  Add a new artifact (IP, domain, hash, URL, etc.) to this offense
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Artifact Type</label>
+                  <Select
+                    value={newArtifact.artifactType}
+                    onValueChange={(value) => setNewArtifact(prev => ({ ...prev, artifactType: value }))}
+                  >
+                    <SelectTrigger data-testid="select-artifact-type">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="low">Low</SelectItem>
-                      <SelectItem value="medium">Medium</SelectItem>
-                      <SelectItem value="high">High</SelectItem>
-                      <SelectItem value="critical">Critical</SelectItem>
+                      <SelectItem value="ip_address">IP Address</SelectItem>
+                      <SelectItem value="domain">Domain</SelectItem>
+                      <SelectItem value="url">URL</SelectItem>
+                      <SelectItem value="hash_md5">Hash (MD5)</SelectItem>
+                      <SelectItem value="hash_sha1">Hash (SHA1)</SelectItem>
+                      <SelectItem value="hash_sha256">Hash (SHA256)</SelectItem>
+                      <SelectItem value="email">Email Address</SelectItem>
+                      <SelectItem value="file_name">File Name</SelectItem>
+                      <SelectItem value="user_agent">User Agent</SelectItem>
+                      <SelectItem value="registry_key">Registry Key</SelectItem>
+                      <SelectItem value="process">Process</SelectItem>
+                      <SelectItem value="port">Port</SelectItem>
+                      <SelectItem value="other">Other</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Value *</label>
+                  <Input
+                    value={newArtifact.value}
+                    onChange={(e) => setNewArtifact(prev => ({ ...prev, value: e.target.value }))}
+                    placeholder="Enter artifact value (e.g., 192.168.1.1)"
+                    data-testid="input-artifact-value"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Description</label>
+                  <Textarea
+                    value={newArtifact.description}
+                    onChange={(e) => setNewArtifact(prev => ({ ...prev, description: e.target.value }))}
+                    placeholder="Additional context about this artifact"
+                    data-testid="input-artifact-description"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Confidence ({newArtifact.confidence}%)</label>
+                  <Slider
+                    value={[newArtifact.confidence]}
+                    onValueChange={([value]) => setNewArtifact(prev => ({ ...prev, confidence: value }))}
+                    max={100}
+                    min={0}
+                    step={5}
+                    data-testid="slider-artifact-confidence"
+                  />
+                </div>
+
+                <div className="flex items-center space-x-2">
+                  <input
+                    type="checkbox"
+                    id="isMalicious"
+                    checked={newArtifact.isMalicious}
+                    onChange={(e) => setNewArtifact(prev => ({ ...prev, isMalicious: e.target.checked }))}
+                    data-testid="checkbox-is-malicious"
+                  />
+                  <label htmlFor="isMalicious" className="text-sm">
+                    Mark as malicious
+                  </label>
+                </div>
+
+                <div className="flex justify-end gap-3 pt-4">
+                  <Button 
+                    variant="outline" 
+                    onClick={() => setIsArtifactDialogOpen(false)}
+                    data-testid="button-cancel-artifact"
+                  >
+                    Cancel
+                  </Button>
+                  <Button 
+                    onClick={() => createArtifactMutation.mutate(newArtifact)}
+                    disabled={!newArtifact.value.trim() || createArtifactMutation.isPending}
+                    data-testid="button-save-artifact"
+                  >
+                    {createArtifactMutation.isPending ? "Adding..." : "Add Artifact"}
+                  </Button>
+                </div>
               </div>
+            </DialogContent>
+          </Dialog>
+
+          {/* Link Logs Dialog */}
+          <Dialog open={isLinkLogsDialogOpen} onOpenChange={setIsLinkLogsDialogOpen}>
+            <DialogContent className="max-w-lg">
+              <DialogHeader>
+                <DialogTitle>Link Logs to Offense</DialogTitle>
+                <DialogDescription>
+                  Log linking allows you to associate existing log entries with this offense.
+                  Use the Log Search feature to find relevant logs, then link them here.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-4 py-4">
+                <div className="bg-muted p-4 rounded-lg">
+                  <h4 className="font-medium mb-2">How to Link Logs:</h4>
+                  <ol className="text-sm text-muted-foreground space-y-2 list-decimal list-inside">
+                    <li>Go to the Log Search page from the main navigation</li>
+                    <li>Search for relevant logs using keywords, time range, or source filters</li>
+                    <li>Select the logs you want to link</li>
+                    <li>Use the "Link to Offense" action and select this offense</li>
+                  </ol>
+                </div>
               
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Tags (comma-separated)</label>
-                <Input
-                  value={noteForm.tags.join(", ")}
-                  onChange={(e) => setNoteForm(prev => ({ 
-                    ...prev, 
-                    tags: e.target.value.split(",").map(tag => tag.trim()).filter(Boolean)
-                  }))}
-                  placeholder="investigation, incident-response, escalated..."
-                  data-testid="input-note-tags"
-                />
-              </div>
+                <div className="text-center py-4">
+                  <Link2 className="mx-auto h-12 w-12 text-muted-foreground mb-2" />
+                  <p className="text-sm text-muted-foreground">
+                    Currently linked: <span className="font-medium">{offenseLogs?.length || 0}</span> logs
+                  </p>
+                </div>
               
-              <div className="flex items-center space-x-2">
-                <input
-                  type="checkbox"
-                  id="aiAccessible"
-                  checked={noteForm.aiAccessible}
-                  onChange={(e) => setNoteForm(prev => ({ ...prev, aiAccessible: e.target.checked }))}
-                  data-testid="checkbox-ai-accessible"
-                />
-                <label htmlFor="aiAccessible" className="text-sm">
-                  Allow AI access to this note for learning and pattern recognition
-                </label>
+                <div className="flex justify-end gap-3">
+                  <Button 
+                    variant="outline" 
+                    onClick={() => setIsLinkLogsDialogOpen(false)}
+                    data-testid="button-close-link-logs"
+                  >
+                    Close
+                  </Button>
+                </div>
               </div>
-              
-              <div className="flex justify-end gap-3 pt-4">
-                <Button 
-                  variant="outline" 
-                  onClick={() => setIsNoteDialogOpen(false)}
-                  data-testid="button-cancel-note"
-                >
-                  Cancel
-                </Button>
-                <Button 
-                  onClick={handleSubmitNote}
-                  disabled={!noteForm.title.trim() || !noteForm.content.trim() || createNoteMutation.isPending || updateNoteMutation.isPending}
-                  data-testid="button-save-note"
-                >
-                  {createNoteMutation.isPending || updateNoteMutation.isPending ? "Saving..." : editingNote ? "Update Note" : "Add Note"}
-                </Button>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        {/* Add Artifact Dialog */}
-        <Dialog open={isArtifactDialogOpen} onOpenChange={setIsArtifactDialogOpen}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>Add Digital Artifact</DialogTitle>
-              <DialogDescription>
-                Add a new artifact (IP, domain, hash, URL, etc.) to this offense
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Artifact Type</label>
-                <Select
-                  value={newArtifact.artifactType}
-                  onValueChange={(value) => setNewArtifact(prev => ({ ...prev, artifactType: value }))}
-                >
-                  <SelectTrigger data-testid="select-artifact-type">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ip_address">IP Address</SelectItem>
-                    <SelectItem value="domain">Domain</SelectItem>
-                    <SelectItem value="url">URL</SelectItem>
-                    <SelectItem value="hash_md5">Hash (MD5)</SelectItem>
-                    <SelectItem value="hash_sha1">Hash (SHA1)</SelectItem>
-                    <SelectItem value="hash_sha256">Hash (SHA256)</SelectItem>
-                    <SelectItem value="email">Email Address</SelectItem>
-                    <SelectItem value="file_name">File Name</SelectItem>
-                    <SelectItem value="user_agent">User Agent</SelectItem>
-                    <SelectItem value="registry_key">Registry Key</SelectItem>
-                    <SelectItem value="process">Process</SelectItem>
-                    <SelectItem value="port">Port</SelectItem>
-                    <SelectItem value="other">Other</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Value *</label>
-                <Input
-                  value={newArtifact.value}
-                  onChange={(e) => setNewArtifact(prev => ({ ...prev, value: e.target.value }))}
-                  placeholder="Enter artifact value (e.g., 192.168.1.1)"
-                  data-testid="input-artifact-value"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Description</label>
-                <Textarea
-                  value={newArtifact.description}
-                  onChange={(e) => setNewArtifact(prev => ({ ...prev, description: e.target.value }))}
-                  placeholder="Additional context about this artifact"
-                  data-testid="input-artifact-description"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Confidence ({newArtifact.confidence}%)</label>
-                <Slider
-                  value={[newArtifact.confidence]}
-                  onValueChange={([value]) => setNewArtifact(prev => ({ ...prev, confidence: value }))}
-                  max={100}
-                  min={0}
-                  step={5}
-                  data-testid="slider-artifact-confidence"
-                />
-              </div>
-
-              <div className="flex items-center space-x-2">
-                <input
-                  type="checkbox"
-                  id="isMalicious"
-                  checked={newArtifact.isMalicious}
-                  onChange={(e) => setNewArtifact(prev => ({ ...prev, isMalicious: e.target.checked }))}
-                  data-testid="checkbox-is-malicious"
-                />
-                <label htmlFor="isMalicious" className="text-sm">
-                  Mark as malicious
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-3 pt-4">
-                <Button 
-                  variant="outline" 
-                  onClick={() => setIsArtifactDialogOpen(false)}
-                  data-testid="button-cancel-artifact"
-                >
-                  Cancel
-                </Button>
-                <Button 
-                  onClick={() => createArtifactMutation.mutate(newArtifact)}
-                  disabled={!newArtifact.value.trim() || createArtifactMutation.isPending}
-                  data-testid="button-save-artifact"
-                >
-                  {createArtifactMutation.isPending ? "Adding..." : "Add Artifact"}
-                </Button>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        {/* Link Logs Dialog */}
-        <Dialog open={isLinkLogsDialogOpen} onOpenChange={setIsLinkLogsDialogOpen}>
-          <DialogContent className="max-w-lg">
-            <DialogHeader>
-              <DialogTitle>Link Logs to Offense</DialogTitle>
-              <DialogDescription>
-                Log linking allows you to associate existing log entries with this offense.
-                Use the Log Search feature to find relevant logs, then link them here.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-4 py-4">
-              <div className="bg-muted p-4 rounded-lg">
-                <h4 className="font-medium mb-2">How to Link Logs:</h4>
-                <ol className="text-sm text-muted-foreground space-y-2 list-decimal list-inside">
-                  <li>Go to the Log Search page from the main navigation</li>
-                  <li>Search for relevant logs using keywords, time range, or source filters</li>
-                  <li>Select the logs you want to link</li>
-                  <li>Use the "Link to Offense" action and select this offense</li>
-                </ol>
-              </div>
-              
-              <div className="text-center py-4">
-                <Link2 className="mx-auto h-12 w-12 text-muted-foreground mb-2" />
-                <p className="text-sm text-muted-foreground">
-                  Currently linked: <span className="font-medium">{offenseLogs?.length || 0}</span> logs
-                </p>
-              </div>
-              
-              <div className="flex justify-end gap-3">
-                <Button 
-                  variant="outline" 
-                  onClick={() => setIsLinkLogsDialogOpen(false)}
-                  data-testid="button-close-link-logs"
-                >
-                  Close
-                </Button>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
+            </DialogContent>
+          </Dialog>
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

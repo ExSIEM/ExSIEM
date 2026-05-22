@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
@@ -1052,35 +1053,37 @@ function AnalystWorkloadStrip({
   const maxCount = Math.max(...entries.map(([, n]) => n), 1);
 
   return (
-    <div className="flex flex-wrap gap-3 items-end">
-      {entries.map(([analyst, count]) => {
-        const label = analyst === "__unassigned__" ? "Unassigned" : analyst;
-        const pct   = Math.round((count / maxCount) * 100);
-        const isUnassigned = analyst === "__unassigned__";
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="flex flex-wrap gap-3 items-end">
+        {entries.map(([analyst, count]) => {
+          const label = analyst === "__unassigned__" ? "Unassigned" : analyst;
+          const pct   = Math.round((count / maxCount) * 100);
+          const isUnassigned = analyst === "__unassigned__";
 
-        return (
-          <div key={analyst} className="flex flex-col items-center gap-1 min-w-[70px]">
-            <div className="text-xs font-bold text-gray-700 dark:text-gray-200">{count}</div>
-            <div className="w-full h-12 bg-gray-100 dark:bg-gray-800 rounded-t-md flex items-end overflow-hidden">
+          return (
+            <div key={analyst} className="flex flex-col items-center gap-1 min-w-[70px]">
+              <div className="text-xs font-bold text-gray-700 dark:text-gray-200">{count}</div>
+              <div className="w-full h-12 bg-gray-100 dark:bg-gray-800 rounded-t-md flex items-end overflow-hidden">
+                <div
+                  className={`w-full rounded-t-md transition-all ${isUnassigned ? "bg-gray-400 dark:bg-gray-600" : "bg-blue-500"}`}
+                  style={{ height: `${pct}%` }}
+                />
+              </div>
               <div
-                className={`w-full rounded-t-md transition-all ${isUnassigned ? "bg-gray-400 dark:bg-gray-600" : "bg-blue-500"}`}
-                style={{ height: `${pct}%` }}
-              />
+                className={`text-xs text-center leading-tight truncate w-full ${
+                  isUnassigned ? "text-gray-500" : "text-gray-700 dark:text-gray-300"
+                }`}
+                title={label}
+              >
+                {label.length > 10 ? label.slice(0, 9) + "…" : label}
+              </div>
             </div>
-            <div
-              className={`text-xs text-center leading-tight truncate w-full ${
-                isUnassigned ? "text-gray-500" : "text-gray-700 dark:text-gray-300"
-              }`}
-              title={label}
-            >
-              {label.length > 10 ? label.slice(0, 9) + "…" : label}
-            </div>
-          </div>
-        );
-      })}
-      <div className="ml-auto text-xs text-gray-500 dark:text-gray-400 self-center">
-        {total} total open
+          );
+        })}
+        <div className="ml-auto text-xs text-gray-500 dark:text-gray-400 self-center">
+          {total} total open
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

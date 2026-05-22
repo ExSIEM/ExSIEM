@@ -1,4 +1,5 @@
 // INTEGRATION: import MitreCoverage from "@/pages/mitre-coverage";
+import { RoleGuard } from "@/components/RoleGuard";
 // <Route path="/mitre-coverage" component={MitreCoverage} />
 
 import { useState } from "react";
@@ -475,180 +476,182 @@ export default function MitreCoverage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100">
-      <SIEMNavigation
-        title="MITRE ATT&CK Coverage"
-        icon={Shield}
-        showRefresh={true}
-      >
-        <div className="flex items-center gap-3">
-          <div className="text-right">
-            <p className="text-xs text-gray-500">Coverage Score</p>
-            <p className="text-lg font-bold text-cyan-600 dark:text-cyan-400">
-              {summary?.coveragePercent ?? 0}%{" "}
-              <span className="text-sm text-gray-500 dark:text-gray-400 font-normal">
-                ({summary?.coveredTechniques ?? 0}/{summary?.totalTechniques ?? 0} techniques)
-              </span>
-            </p>
-          </div>
-          <Button
-            onClick={handleExport}
-            variant="outline"
-            className="border-gray-300 dark:border-gray-600 hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400"
-          >
-            <Download className="h-4 w-4 mr-2" />
-            Export CSV
-          </Button>
-        </div>
-      </SIEMNavigation>
-
-      <div className="px-6 py-6 space-y-6">
-        {/* Summary cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <SummaryCard
-            title="Total Techniques"
-            value={summary?.totalTechniques ?? 0}
-            subtitle="Across 14 MITRE tactics"
-            icon={Target}
-            color="text-gray-600 dark:text-gray-300"
-          />
-          <SummaryCard
-            title="Covered"
-            value={summary?.coveredTechniques ?? 0}
-            subtitle="Rules + recent detections"
-            icon={CheckCircle2}
-            color="text-green-400"
-          />
-          <SummaryCard
-            title="Coverage Gaps"
-            value={gapCount}
-            subtitle="No rule or detection"
-            icon={XCircle}
-            color="text-red-400"
-          />
-          <SummaryCard
-            title="Critical Gaps"
-            value={criticalGapCount}
-            subtitle="High CISA KEV priority"
-            icon={AlertTriangle}
-            color="text-orange-400"
-          />
-        </div>
-
-        {/* Coverage progress bar */}
-        <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
-          <CardContent className="pt-4 pb-4">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-sm text-gray-500 dark:text-gray-400">Overall ATT&CK Coverage</span>
-              <span className="text-sm font-bold text-cyan-600 dark:text-cyan-400">{summary?.coveragePercent ?? 0}%</span>
-            </div>
-            <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-red-500 via-yellow-500 to-green-500 transition-all duration-500"
-                style={{ width: `${summary?.coveragePercent ?? 0}%` }}
-              />
-            </div>
-            <div className="flex justify-between mt-1.5">
-              <span className="text-[10px] text-gray-400 dark:text-gray-500">0% (No coverage)</span>
-              <span className="text-[10px] text-gray-400 dark:text-gray-500">50% (Partial)</span>
-              <span className="text-[10px] text-gray-400 dark:text-gray-500">100% (Full)</span>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Main content tabs */}
-        <Tabs
-          value={activeTab}
-          onValueChange={(v) => setActiveTab(v as typeof activeTab)}
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100">
+        <SIEMNavigation
+          title="MITRE ATT&CK Coverage"
+          icon={Shield}
+          showRefresh={true}
         >
-          <div className="flex items-center justify-between">
-            <TabsList className="bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700">
-              <TabsTrigger value="heatmap" className="data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400">
-                <Shield className="h-4 w-4 mr-2" />
-                Coverage Heatmap
-              </TabsTrigger>
-              <TabsTrigger value="gaps" className="data-[state=active]:bg-red-500/20 data-[state=active]:text-red-400">
-                <AlertTriangle className="h-4 w-4 mr-2" />
-                Critical Gaps
-                {criticalGapCount > 0 && (
-                  <span className="ml-1.5 bg-red-500 text-white text-[10px] rounded-full px-1.5 py-0.5 font-bold">
-                    {criticalGapCount}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="strong" className="data-[state=active]:bg-green-500/20 data-[state=active]:text-green-400">
-                <TrendingUp className="h-4 w-4 mr-2" />
-                Strong Coverage
-              </TabsTrigger>
-            </TabsList>
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <p className="text-xs text-gray-500">Coverage Score</p>
+              <p className="text-lg font-bold text-cyan-600 dark:text-cyan-400">
+                {summary?.coveragePercent ?? 0}%{" "}
+                <span className="text-sm text-gray-500 dark:text-gray-400 font-normal">
+                  ({summary?.coveredTechniques ?? 0}/{summary?.totalTechniques ?? 0} techniques)
+                </span>
+              </p>
+            </div>
+            <Button
+              onClick={handleExport}
+              variant="outline"
+              className="border-gray-300 dark:border-gray-600 hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400"
+            >
+              <Download className="h-4 w-4 mr-2" />
+              Export CSV
+            </Button>
+          </div>
+        </SIEMNavigation>
 
-            {activeTab === "heatmap" && <ColorLegend />}
+        <div className="px-6 py-6 space-y-6">
+          {/* Summary cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <SummaryCard
+              title="Total Techniques"
+              value={summary?.totalTechniques ?? 0}
+              subtitle="Across 14 MITRE tactics"
+              icon={Target}
+              color="text-gray-600 dark:text-gray-300"
+            />
+            <SummaryCard
+              title="Covered"
+              value={summary?.coveredTechniques ?? 0}
+              subtitle="Rules + recent detections"
+              icon={CheckCircle2}
+              color="text-green-400"
+            />
+            <SummaryCard
+              title="Coverage Gaps"
+              value={gapCount}
+              subtitle="No rule or detection"
+              icon={XCircle}
+              color="text-red-400"
+            />
+            <SummaryCard
+              title="Critical Gaps"
+              value={criticalGapCount}
+              subtitle="High CISA KEV priority"
+              icon={AlertTriangle}
+              color="text-orange-400"
+            />
           </div>
 
-          <TabsContent value="heatmap" className="mt-4">
-            <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base text-gray-800 dark:text-gray-200">
-                  MITRE ATT&CK Matrix — All Tactics & Techniques
-                </CardTitle>
-                <p className="text-xs text-gray-500">
-                  Hover over any cell to see alert counts, last detection date, and quick-add rule link.
-                  Scroll horizontally to see all 14 tactics.
-                </p>
-              </CardHeader>
-              <CardContent>
-                <div className="overflow-y-auto max-h-[70vh]">
-                  {coverage?.tactics && <MitreHeatmap tactics={coverage.tactics} />}
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="gaps" className="mt-4">
-            {gapsError ? (
-              <div className="p-6">
-                <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-                  Failed to load gaps data. Please refresh the page.
-                </div>
+          {/* Coverage progress bar */}
+          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+            <CardContent className="pt-4 pb-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-sm text-gray-500 dark:text-gray-400">Overall ATT&CK Coverage</span>
+                <span className="text-sm font-bold text-cyan-600 dark:text-cyan-400">{summary?.coveragePercent ?? 0}%</span>
               </div>
-            ) : (
-            <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base text-gray-800 dark:text-gray-200 flex items-center gap-2">
-                  <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400" />
-                  Uncovered Techniques — Sorted by CISA KEV Exploitation Frequency
-                </CardTitle>
-                <p className="text-xs text-gray-500">
-                  These techniques have no active detection rules and no alerts in the last 30 days.
-                  Prioritised by how frequently each is exploited in real-world attacks (CISA KEV).
-                </p>
-              </CardHeader>
-              <CardContent>
-                <GapsTable gaps={gapsData?.gaps ?? []} />
-              </CardContent>
-            </Card>
-            )}
-          </TabsContent>
+              <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-red-500 via-yellow-500 to-green-500 transition-all duration-500"
+                  style={{ width: `${summary?.coveragePercent ?? 0}%` }}
+                />
+              </div>
+              <div className="flex justify-between mt-1.5">
+                <span className="text-[10px] text-gray-400 dark:text-gray-500">0% (No coverage)</span>
+                <span className="text-[10px] text-gray-400 dark:text-gray-500">50% (Partial)</span>
+                <span className="text-[10px] text-gray-400 dark:text-gray-500">100% (Full)</span>
+              </div>
+            </CardContent>
+          </Card>
 
-          <TabsContent value="strong" className="mt-4">
-            <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base text-gray-800 dark:text-gray-200 flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-green-600 dark:text-green-400" />
-                  Well-Covered Techniques — Most Active Detections
-                </CardTitle>
-                <p className="text-xs text-gray-500">
-                  Techniques with the highest detection activity in the last 30 days.
-                  These represent your strongest detection capabilities.
-                </p>
-              </CardHeader>
-              <CardContent>
-                <StrongCoverageTable tactics={coverage?.tactics ?? []} />
-              </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
+          {/* Main content tabs */}
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as typeof activeTab)}
+          >
+            <div className="flex items-center justify-between">
+              <TabsList className="bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700">
+                <TabsTrigger value="heatmap" className="data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400">
+                  <Shield className="h-4 w-4 mr-2" />
+                  Coverage Heatmap
+                </TabsTrigger>
+                <TabsTrigger value="gaps" className="data-[state=active]:bg-red-500/20 data-[state=active]:text-red-400">
+                  <AlertTriangle className="h-4 w-4 mr-2" />
+                  Critical Gaps
+                  {criticalGapCount > 0 && (
+                    <span className="ml-1.5 bg-red-500 text-white text-[10px] rounded-full px-1.5 py-0.5 font-bold">
+                      {criticalGapCount}
+                    </span>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="strong" className="data-[state=active]:bg-green-500/20 data-[state=active]:text-green-400">
+                  <TrendingUp className="h-4 w-4 mr-2" />
+                  Strong Coverage
+                </TabsTrigger>
+              </TabsList>
+
+              {activeTab === "heatmap" && <ColorLegend />}
+            </div>
+
+            <TabsContent value="heatmap" className="mt-4">
+              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base text-gray-800 dark:text-gray-200">
+                    MITRE ATT&CK Matrix — All Tactics & Techniques
+                  </CardTitle>
+                  <p className="text-xs text-gray-500">
+                    Hover over any cell to see alert counts, last detection date, and quick-add rule link.
+                    Scroll horizontally to see all 14 tactics.
+                  </p>
+                </CardHeader>
+                <CardContent>
+                  <div className="overflow-y-auto max-h-[70vh]">
+                    {coverage?.tactics && <MitreHeatmap tactics={coverage.tactics} />}
+                  </div>
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="gaps" className="mt-4">
+              {gapsError ? (
+                <div className="p-6">
+                  <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+                    Failed to load gaps data. Please refresh the page.
+                  </div>
+                </div>
+              ) : (
+              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base text-gray-800 dark:text-gray-200 flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400" />
+                    Uncovered Techniques — Sorted by CISA KEV Exploitation Frequency
+                  </CardTitle>
+                  <p className="text-xs text-gray-500">
+                    These techniques have no active detection rules and no alerts in the last 30 days.
+                    Prioritised by how frequently each is exploited in real-world attacks (CISA KEV).
+                  </p>
+                </CardHeader>
+                <CardContent>
+                  <GapsTable gaps={gapsData?.gaps ?? []} />
+                </CardContent>
+              </Card>
+              )}
+            </TabsContent>
+
+            <TabsContent value="strong" className="mt-4">
+              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base text-gray-800 dark:text-gray-200 flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4 text-green-600 dark:text-green-400" />
+                    Well-Covered Techniques — Most Active Detections
+                  </CardTitle>
+                  <p className="text-xs text-gray-500">
+                    Techniques with the highest detection activity in the last 30 days.
+                    These represent your strongest detection capabilities.
+                  </p>
+                </CardHeader>
+                <CardContent>
+                  <StrongCoverageTable tactics={coverage?.tactics ?? []} />
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

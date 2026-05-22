@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -1148,113 +1149,115 @@ function NetworkAssetForm({
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-      <Card className="w-full max-w-md mx-4">
-        <CardHeader>
-          <CardTitle>
-            {asset ? "Edit Network Asset" : "Add Network Asset"}
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <Label htmlFor="name">Asset Name</Label>
-              <Input
-                id="name"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="e.g., Web Server 01"
-                required
-              />
-            </div>
+    <RoleGuard minimum="admin" fallback="page">
+      <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+        <Card className="w-full max-w-md mx-4">
+          <CardHeader>
+            <CardTitle>
+              {asset ? "Edit Network Asset" : "Add Network Asset"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <Label htmlFor="name">Asset Name</Label>
+                <Input
+                  id="name"
+                  value={formData.name}
+                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  placeholder="e.g., Web Server 01"
+                  required
+                />
+              </div>
 
-            <div>
-              <Label htmlFor="ipAddress">IP Address</Label>
-              <Input
-                id="ipAddress"
-                value={formData.ipAddress}
-                onChange={(e) => setFormData({ ...formData, ipAddress: e.target.value })}
-                placeholder="e.g., 192.168.1.100"
-                required
-              />
-            </div>
+              <div>
+                <Label htmlFor="ipAddress">IP Address</Label>
+                <Input
+                  id="ipAddress"
+                  value={formData.ipAddress}
+                  onChange={(e) => setFormData({ ...formData, ipAddress: e.target.value })}
+                  placeholder="e.g., 192.168.1.100"
+                  required
+                />
+              </div>
 
-            <div>
-              <Label htmlFor="assetType">Asset Type</Label>
-              <Input
-                id="assetType"
-                value={formData.assetType}
-                onChange={(e) => setFormData({ ...formData, assetType: e.target.value })}
-                placeholder="e.g., server, workstation, router, switch, firewall"
-                required
-              />
-            </div>
+              <div>
+                <Label htmlFor="assetType">Asset Type</Label>
+                <Input
+                  id="assetType"
+                  value={formData.assetType}
+                  onChange={(e) => setFormData({ ...formData, assetType: e.target.value })}
+                  placeholder="e.g., server, workstation, router, switch, firewall"
+                  required
+                />
+              </div>
 
-            <div>
-              <Label htmlFor="segmentId">Network Segment</Label>
-              <Select 
-                value={formData.segmentId} 
-                onValueChange={(value) => setFormData({ ...formData, segmentId: value })}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select segment" />
-                </SelectTrigger>
-                <SelectContent>
-                  {segments.map(s => (
-                    <SelectItem key={s.id} value={s.id}>{s.name} ({s.cidr})</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+              <div>
+                <Label htmlFor="segmentId">Network Segment</Label>
+                <Select 
+                  value={formData.segmentId} 
+                  onValueChange={(value) => setFormData({ ...formData, segmentId: value })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select segment" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {segments.map(s => (
+                      <SelectItem key={s.id} value={s.id}>{s.name} ({s.cidr})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-            <div>
-              <Label htmlFor="status">Status</Label>
-              <Select 
-                value={formData.status} 
-                onValueChange={(value) => setFormData({ ...formData, status: value as any })}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="online">Online</SelectItem>
-                  <SelectItem value="offline">Offline</SelectItem>
-                  <SelectItem value="unknown">Unknown</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+              <div>
+                <Label htmlFor="status">Status</Label>
+                <Select 
+                  value={formData.status} 
+                  onValueChange={(value) => setFormData({ ...formData, status: value as any })}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="online">Online</SelectItem>
+                    <SelectItem value="offline">Offline</SelectItem>
+                    <SelectItem value="unknown">Unknown</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
 
-            <div>
-              <Label htmlFor="macAddress">MAC Address (Optional)</Label>
-              <Input
-                id="macAddress"
-                value={formData.macAddress}
-                onChange={(e) => setFormData({ ...formData, macAddress: e.target.value })}
-                placeholder="e.g., AA:BB:CC:DD:EE:FF"
-              />
-            </div>
+              <div>
+                <Label htmlFor="macAddress">MAC Address (Optional)</Label>
+                <Input
+                  id="macAddress"
+                  value={formData.macAddress}
+                  onChange={(e) => setFormData({ ...formData, macAddress: e.target.value })}
+                  placeholder="e.g., AA:BB:CC:DD:EE:FF"
+                />
+              </div>
 
-            <div>
-              <Label htmlFor="operatingSystem">Operating System (Optional)</Label>
-              <Input
-                id="operatingSystem"
-                value={formData.operatingSystem}
-                onChange={(e) => setFormData({ ...formData, operatingSystem: e.target.value })}
-                placeholder="e.g., Ubuntu 20.04"
-              />
-            </div>
+              <div>
+                <Label htmlFor="operatingSystem">Operating System (Optional)</Label>
+                <Input
+                  id="operatingSystem"
+                  value={formData.operatingSystem}
+                  onChange={(e) => setFormData({ ...formData, operatingSystem: e.target.value })}
+                  placeholder="e.g., Ubuntu 20.04"
+                />
+              </div>
 
-            <div className="flex space-x-2 pt-4">
-              <Button type="button" variant="outline" onClick={onClose} className="flex-1">
-                Cancel
-              </Button>
-              <Button type="submit" disabled={isSubmitting} className="flex-1">
-                {isSubmitting ? "Saving..." : asset ? "Update" : "Create"}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
+              <div className="flex space-x-2 pt-4">
+                <Button type="button" variant="outline" onClick={onClose} className="flex-1">
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={isSubmitting} className="flex-1">
+                  {isSubmitting ? "Saving..." : asset ? "Update" : "Create"}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    </RoleGuard>
   );
 }

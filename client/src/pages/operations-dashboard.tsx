@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -217,312 +218,314 @@ export default function OperationsDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation title="Operations Dashboard" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation title="Operations Dashboard" />
       
-      <div className="container mx-auto py-6 px-4">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
-                Operations Dashboard
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Real-time SIEM metrics and system health monitoring
-              </p>
-            </div>
-            <div className="flex items-center gap-4">
-              <div className="flex items-center gap-2">
-                <span className={`h-3 w-3 rounded-full ${health?.status === 'healthy' ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
-                <span className="text-sm text-gray-500">
-                  {health?.status === 'healthy' ? 'All Systems Operational' : 'System Issues Detected'}
-                </span>
+        <div className="container mx-auto py-6 px-4">
+            <div className="flex items-center justify-between mb-6">
+              <div>
+                <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+                  Operations Dashboard
+                </h1>
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  Real-time SIEM metrics and system health monitoring
+                </p>
               </div>
-              <Button variant="outline" onClick={() => { refetchSummary(); refetchHealth(); }}>
-                <RefreshCw className="h-4 w-4 mr-2" />
-                Refresh
-              </Button>
+              <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <span className={`h-3 w-3 rounded-full ${health?.status === 'healthy' ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
+                  <span className="text-sm text-gray-500">
+                    {health?.status === 'healthy' ? 'All Systems Operational' : 'System Issues Detected'}
+                  </span>
+                </div>
+                <Button variant="outline" onClick={() => { refetchSummary(); refetchHealth(); }}>
+                  <RefreshCw className="h-4 w-4 mr-2" />
+                  Refresh
+                </Button>
+              </div>
             </div>
-          </div>
 
-          <div className="grid grid-cols-3 gap-4 mb-6">
-            <Link href="/siem-alerts">
-              <Card className="cursor-pointer hover:border-orange-400/40 transition-colors">
-                <CardContent className="pt-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-gray-500">Total Alerts</p>
-                      <p className="text-2xl font-bold text-orange-500">{summary?.alerts?.total || 0}</p>
-                    </div>
-                    <AlertTriangle className="h-6 w-6 text-orange-500" />
-                  </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to view all alerts</p>
-                </CardContent>
-              </Card>
-            </Link>
-            <Link href="/correlation-rules">
-              <Card className="cursor-pointer hover:border-purple-400/40 transition-colors">
-                <CardContent className="pt-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-gray-500">Correlation Rules</p>
-                      <p className="text-2xl font-bold text-purple-500">{summary?.infrastructure?.correlationRules || 0}</p>
-                    </div>
-                    <Target className="h-6 w-6 text-purple-500" />
-                  </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage rules</p>
-                </CardContent>
-              </Card>
-            </Link>
-            <Link href="/log-sources">
-              <Card className="cursor-pointer hover:border-blue-400/40 transition-colors">
-                <CardContent className="pt-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-xs font-medium text-gray-500">Log Sources</p>
-                      <p className="text-2xl font-bold text-blue-500">{summary?.infrastructure?.logSources || 0}</p>
-                    </div>
-                    <Server className="h-6 w-6 text-blue-500" />
-                  </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage sources</p>
-                </CardContent>
-              </Card>
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-6 gap-4 mb-6">
-            {(summary?.cards ?? []).map((card) => {
-              const Icon = getCardIcon(card.icon);
-              return (
-                <Card key={card.id} data-testid={`card-${card.id}`}>
+            <div className="grid grid-cols-3 gap-4 mb-6">
+              <Link href="/siem-alerts">
+                <Card className="cursor-pointer hover:border-orange-400/40 transition-colors">
                   <CardContent className="pt-6">
                     <div className="flex items-center justify-between">
                       <div>
-                        <p className="text-xs font-medium text-gray-500">{card.title}</p>
-                        <p className={`text-2xl font-bold ${getCardColor(card.color)}`}>{card.value}</p>
+                        <p className="text-xs font-medium text-gray-500">Total Alerts</p>
+                        <p className="text-2xl font-bold text-orange-500">{summary?.alerts?.total || 0}</p>
                       </div>
-                      <Icon className={`h-6 w-6 ${getCardColor(card.color)}`} />
+                      <AlertTriangle className="h-6 w-6 text-orange-500" />
                     </div>
-                    {card.trend === 'up' && (
-                      <div className="flex items-center gap-1 mt-2 text-xs text-green-500">
-                        <TrendingUp className="h-3 w-3" /> Increasing
-                      </div>
-                    )}
-                    {card.trend === 'down' && (
-                      <div className="flex items-center gap-1 mt-2 text-xs text-red-500">
-                        <TrendingDown className="h-3 w-3" /> Decreasing
-                      </div>
-                    )}
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to view all alerts</p>
                   </CardContent>
                 </Card>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-12 gap-6 mb-6">
-            <Card className="col-span-8" data-testid="card-alert-trends">
-              <CardHeader>
-                <CardTitle>Alert Trends (7 Days)</CardTitle>
-                <CardDescription>Daily alert counts by severity</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-64">
-                  {(trends?.trends || []).length === 0 ? (
-                    <div className="h-full flex items-center justify-center text-muted-foreground text-sm">No alert trend data available</div>
-                  ) : (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={trends?.trends || []}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="date" tick={{ fontSize: 12 }} />
-                        <YAxis tick={{ fontSize: 12 }} />
-                        <Tooltip />
-                        <Bar dataKey="critical" stackId="a" fill="#ef4444" name="Critical" />
-                        <Bar dataKey="high" stackId="a" fill="#f97316" name="High" />
-                        <Bar dataKey="medium" stackId="a" fill="#eab308" name="Medium" />
-                        <Bar dataKey="low" stackId="a" fill="#3b82f6" name="Low" />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card className="col-span-4" data-testid="card-severity-distribution">
-              <CardHeader>
-                <CardTitle>Severity Distribution</CardTitle>
-                <CardDescription>Current alerts by severity</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-64">
-                  {severityPieData.length === 0 ? (
-                    <div className="h-full flex items-center justify-center text-muted-foreground text-sm">No alerts to display</div>
-                  ) : (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={severityPieData}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={60}
-                          outerRadius={80}
-                          paddingAngle={2}
-                          dataKey="value"
-                        >
-                          {severityPieData.map((entry, index) => (
-                            <Cell key={`cell-${index}`} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  )}
-                </div>
-                <div className="flex flex-wrap justify-center gap-2 mt-2">
-                  {severityPieData.map((entry) => (
-                    <div key={entry.name} className="flex items-center gap-1 text-xs">
-                      <div className="w-3 h-3 rounded" style={{ backgroundColor: entry.color }} />
-                      <span>{entry.name}: {entry.value}</span>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-
-          <div className="grid grid-cols-3 gap-6 mb-6">
-            <Card data-testid="card-system-health">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Activity className="h-5 w-5" />
-                  System Health
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {health?.components && Object.entries(health.components).map(([name, comp]) => (
-                    <div key={name} className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        {comp.status === 'healthy' ? (
-                          <CheckCircle className="h-4 w-4 text-green-500" />
-                        ) : (
-                          <XCircle className="h-4 w-4 text-red-500" />
-                        )}
-                        <span className="text-sm capitalize">{name.replace('_', ' ')}</span>
+              </Link>
+              <Link href="/correlation-rules">
+                <Card className="cursor-pointer hover:border-purple-400/40 transition-colors">
+                  <CardContent className="pt-6">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-medium text-gray-500">Correlation Rules</p>
+                        <p className="text-2xl font-bold text-purple-500">{summary?.infrastructure?.correlationRules || 0}</p>
                       </div>
-                      <Badge variant={comp.status === 'healthy' ? 'outline' : 'destructive'}>
-                        {comp.status}
-                      </Badge>
+                      <Target className="h-6 w-6 text-purple-500" />
                     </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage rules</p>
+                  </CardContent>
+                </Card>
+              </Link>
+              <Link href="/log-sources">
+                <Card className="cursor-pointer hover:border-blue-400/40 transition-colors">
+                  <CardContent className="pt-6">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-medium text-gray-500">Log Sources</p>
+                        <p className="text-2xl font-bold text-blue-500">{summary?.infrastructure?.logSources || 0}</p>
+                      </div>
+                      <Server className="h-6 w-6 text-blue-500" />
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Click to manage sources</p>
+                  </CardContent>
+                </Card>
+              </Link>
+            </div>
 
-            <Card data-testid="card-resource-usage">
+            <div className="grid grid-cols-6 gap-4 mb-6">
+              {(summary?.cards ?? []).map((card) => {
+                const Icon = getCardIcon(card.icon);
+                return (
+                  <Card key={card.id} data-testid={`card-${card.id}`}>
+                    <CardContent className="pt-6">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-medium text-gray-500">{card.title}</p>
+                          <p className={`text-2xl font-bold ${getCardColor(card.color)}`}>{card.value}</p>
+                        </div>
+                        <Icon className={`h-6 w-6 ${getCardColor(card.color)}`} />
+                      </div>
+                      {card.trend === 'up' && (
+                        <div className="flex items-center gap-1 mt-2 text-xs text-green-500">
+                          <TrendingUp className="h-3 w-3" /> Increasing
+                        </div>
+                      )}
+                      {card.trend === 'down' && (
+                        <div className="flex items-center gap-1 mt-2 text-xs text-red-500">
+                          <TrendingDown className="h-3 w-3" /> Decreasing
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-12 gap-6 mb-6">
+              <Card className="col-span-8" data-testid="card-alert-trends">
+                <CardHeader>
+                  <CardTitle>Alert Trends (7 Days)</CardTitle>
+                  <CardDescription>Daily alert counts by severity</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="h-64">
+                    {(trends?.trends || []).length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-muted-foreground text-sm">No alert trend data available</div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={trends?.trends || []}>
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                          <YAxis tick={{ fontSize: 12 }} />
+                          <Tooltip />
+                          <Bar dataKey="critical" stackId="a" fill="#ef4444" name="Critical" />
+                          <Bar dataKey="high" stackId="a" fill="#f97316" name="High" />
+                          <Bar dataKey="medium" stackId="a" fill="#eab308" name="Medium" />
+                          <Bar dataKey="low" stackId="a" fill="#3b82f6" name="Low" />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card className="col-span-4" data-testid="card-severity-distribution">
+                <CardHeader>
+                  <CardTitle>Severity Distribution</CardTitle>
+                  <CardDescription>Current alerts by severity</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="h-64">
+                    {severityPieData.length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-muted-foreground text-sm">No alerts to display</div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={severityPieData}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={60}
+                            outerRadius={80}
+                            paddingAngle={2}
+                            dataKey="value"
+                          >
+                            {severityPieData.map((entry, index) => (
+                              <Cell key={`cell-${index}`} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap justify-center gap-2 mt-2">
+                    {severityPieData.map((entry) => (
+                      <div key={entry.name} className="flex items-center gap-1 text-xs">
+                        <div className="w-3 h-3 rounded" style={{ backgroundColor: entry.color }} />
+                        <span>{entry.name}: {entry.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            <div className="grid grid-cols-3 gap-6 mb-6">
+              <Card data-testid="card-system-health">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Activity className="h-5 w-5" />
+                    System Health
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-4">
+                    {health?.components && Object.entries(health.components).map(([name, comp]) => (
+                      <div key={name} className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          {comp.status === 'healthy' ? (
+                            <CheckCircle className="h-4 w-4 text-green-500" />
+                          ) : (
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          )}
+                          <span className="text-sm capitalize">{name.replace('_', ' ')}</span>
+                        </div>
+                        <Badge variant={comp.status === 'healthy' ? 'outline' : 'destructive'}>
+                          {comp.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card data-testid="card-resource-usage">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Cpu className="h-5 w-5" />
+                    Resource Usage
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-4">
+                    <div>
+                      <div className="flex justify-between text-sm mb-1">
+                        <span>CPU Usage</span>
+                        <span>{health?.metrics?.cpuUsage || 0}%</span>
+                      </div>
+                      <Progress value={health?.metrics?.cpuUsage || 0} className="h-2" />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-sm mb-1">
+                        <span>Memory Usage</span>
+                        <span>{health?.metrics?.memoryUsage || 0}%</span>
+                      </div>
+                      <Progress value={health?.metrics?.memoryUsage || 0} className="h-2" />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-sm mb-1">
+                        <span>Disk Usage</span>
+                        <span>{health?.metrics?.diskUsage || 0}%</span>
+                      </div>
+                      <Progress value={health?.metrics?.diskUsage || 0} className="h-2" />
+                    </div>
+                    <div className="pt-2 border-t">
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-gray-500">Uptime</span>
+                        <span className="font-medium">{formatUptime(health?.uptime || 0)}</span>
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card data-testid="card-performance">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Wifi className="h-5 w-5" />
+                    Performance Metrics
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-gray-500">Active Connections</span>
+                      <span className="text-lg font-bold">{health?.metrics?.activeConnections || 0}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-gray-500">Requests/min</span>
+                      <span className="text-lg font-bold">{health?.metrics?.requestsPerMinute || 0}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-gray-500">Avg Latency</span>
+                      <span className="text-lg font-bold">{health?.metrics?.averageLatency || 0}ms</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-gray-500">Events/sec</span>
+                      <span className="text-lg font-bold">{realtimeMetrics?.logIngestion?.eventsPerSecond || 0}</span>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            <Card data-testid="card-infrastructure">
               <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Cpu className="h-5 w-5" />
-                  Resource Usage
-                </CardTitle>
+                <CardTitle>Infrastructure Summary</CardTitle>
+                <CardDescription>SIEM components and configurations</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="space-y-4">
-                  <div>
-                    <div className="flex justify-between text-sm mb-1">
-                      <span>CPU Usage</span>
-                      <span>{health?.metrics?.cpuUsage || 0}%</span>
-                    </div>
-                    <Progress value={health?.metrics?.cpuUsage || 0} className="h-2" />
+                <div className="grid grid-cols-5 gap-4">
+                  <div className="border rounded-lg p-4 text-center">
+                    <Target className="h-8 w-8 mx-auto text-purple-500 mb-2" />
+                    <p className="text-2xl font-bold">{summary?.infrastructure?.correlationRules || 0}</p>
+                    <p className="text-sm text-gray-500">Correlation Rules</p>
                   </div>
-                  <div>
-                    <div className="flex justify-between text-sm mb-1">
-                      <span>Memory Usage</span>
-                      <span>{health?.metrics?.memoryUsage || 0}%</span>
-                    </div>
-                    <Progress value={health?.metrics?.memoryUsage || 0} className="h-2" />
+                  <div className="border rounded-lg p-4 text-center">
+                    <Server className="h-8 w-8 mx-auto text-blue-500 mb-2" />
+                    <p className="text-2xl font-bold">{summary?.infrastructure?.logSources || 0}</p>
+                    <p className="text-sm text-gray-500">Log Sources</p>
                   </div>
-                  <div>
-                    <div className="flex justify-between text-sm mb-1">
-                      <span>Disk Usage</span>
-                      <span>{health?.metrics?.diskUsage || 0}%</span>
-                    </div>
-                    <Progress value={health?.metrics?.diskUsage || 0} className="h-2" />
+                  <div className="border rounded-lg p-4 text-center">
+                    <Plug className="h-8 w-8 mx-auto text-green-500 mb-2" />
+                    <p className="text-2xl font-bold">{summary?.infrastructure?.integrations || 0}</p>
+                    <p className="text-sm text-gray-500">Integrations</p>
                   </div>
-                  <div className="pt-2 border-t">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-gray-500">Uptime</span>
-                      <span className="font-medium">{formatUptime(health?.uptime || 0)}</span>
-                    </div>
+                  <div className="border rounded-lg p-4 text-center">
+                    <Clock className="h-8 w-8 mx-auto text-orange-500 mb-2" />
+                    <p className="text-2xl font-bold">{summary?.infrastructure?.slaConfigs || 0}</p>
+                    <p className="text-sm text-gray-500">SLA Configs</p>
                   </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card data-testid="card-performance">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Wifi className="h-5 w-5" />
-                  Performance Metrics
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm text-gray-500">Active Connections</span>
-                    <span className="text-lg font-bold">{health?.metrics?.activeConnections || 0}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm text-gray-500">Requests/min</span>
-                    <span className="text-lg font-bold">{health?.metrics?.requestsPerMinute || 0}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm text-gray-500">Avg Latency</span>
-                    <span className="text-lg font-bold">{health?.metrics?.averageLatency || 0}ms</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm text-gray-500">Events/sec</span>
-                    <span className="text-lg font-bold">{realtimeMetrics?.logIngestion?.eventsPerSecond || 0}</span>
+                  <div className="border rounded-lg p-4 text-center">
+                    <Shield className="h-8 w-8 mx-auto text-red-500 mb-2" />
+                    <p className="text-2xl font-bold">{summary?.infrastructure?.complianceReports || 0}</p>
+                    <p className="text-sm text-gray-500">Compliance Reports</p>
                   </div>
                 </div>
               </CardContent>
             </Card>
           </div>
-
-          <Card data-testid="card-infrastructure">
-            <CardHeader>
-              <CardTitle>Infrastructure Summary</CardTitle>
-              <CardDescription>SIEM components and configurations</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-5 gap-4">
-                <div className="border rounded-lg p-4 text-center">
-                  <Target className="h-8 w-8 mx-auto text-purple-500 mb-2" />
-                  <p className="text-2xl font-bold">{summary?.infrastructure?.correlationRules || 0}</p>
-                  <p className="text-sm text-gray-500">Correlation Rules</p>
-                </div>
-                <div className="border rounded-lg p-4 text-center">
-                  <Server className="h-8 w-8 mx-auto text-blue-500 mb-2" />
-                  <p className="text-2xl font-bold">{summary?.infrastructure?.logSources || 0}</p>
-                  <p className="text-sm text-gray-500">Log Sources</p>
-                </div>
-                <div className="border rounded-lg p-4 text-center">
-                  <Plug className="h-8 w-8 mx-auto text-green-500 mb-2" />
-                  <p className="text-2xl font-bold">{summary?.infrastructure?.integrations || 0}</p>
-                  <p className="text-sm text-gray-500">Integrations</p>
-                </div>
-                <div className="border rounded-lg p-4 text-center">
-                  <Clock className="h-8 w-8 mx-auto text-orange-500 mb-2" />
-                  <p className="text-2xl font-bold">{summary?.infrastructure?.slaConfigs || 0}</p>
-                  <p className="text-sm text-gray-500">SLA Configs</p>
-                </div>
-                <div className="border rounded-lg p-4 text-center">
-                  <Shield className="h-8 w-8 mx-auto text-red-500 mb-2" />
-                  <p className="text-2xl font-bold">{summary?.infrastructure?.complianceReports || 0}</p>
-                  <p className="text-sm text-gray-500">Compliance Reports</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-    </div>
+      </div>
+    </RoleGuard>
   );
 }

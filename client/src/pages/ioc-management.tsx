@@ -1427,6 +1427,7 @@ export default function IOCManagement() {
         </Dialog>
       </main>
     </div>
+    </RoleGuard>
   );
 }
 
@@ -1789,6 +1790,5 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
         </div>
       </div>
     </div>
-    </RoleGuard>
   );
 }

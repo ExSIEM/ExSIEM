@@ -1,4 +1,5 @@
 // INTEGRATION: import ExecutiveDashboard from "@/pages/executive-dashboard";
+import { RoleGuard } from "@/components/RoleGuard";
 // <Route path="/executive-dashboard" component={ExecutiveDashboard} />
 
 import { useState } from "react";
@@ -447,243 +448,245 @@ export default function ExecutiveDashboard() {
     riskTrend === "worsening" ? "up" : "neutral";
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-900 dark:text-gray-100">
-      <SIEMNavigation
-        title="Executive Risk Dashboard"
-        icon={Shield}
-        showRefresh={true}
-      >
-        <div className="flex items-center gap-3">
-          <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${
-            riskTrend === "improving" ? "bg-green-500/10 text-green-400 border border-green-500/20" :
-            riskTrend === "worsening" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
-            "bg-gray-700/50 text-gray-400 border border-gray-600/30"
-          }`}>
-            <TrendIcon trend={riskTrend} />
-            Risk {riskTrend === "improving" ? "Improving" : riskTrend === "worsening" ? "Worsening" : "Stable"}
-            {riskTrendPercent > 0 && ` (${riskTrendPercent}%)`}
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-900 dark:text-gray-100">
+        <SIEMNavigation
+          title="Executive Risk Dashboard"
+          icon={Shield}
+          showRefresh={true}
+        >
+          <div className="flex items-center gap-3">
+            <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${
+              riskTrend === "improving" ? "bg-green-500/10 text-green-400 border border-green-500/20" :
+              riskTrend === "worsening" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
+              "bg-gray-700/50 text-gray-400 border border-gray-600/30"
+            }`}>
+              <TrendIcon trend={riskTrend} />
+              Risk {riskTrend === "improving" ? "Improving" : riskTrend === "worsening" ? "Worsening" : "Stable"}
+              {riskTrendPercent > 0 && ` (${riskTrendPercent}%)`}
+            </div>
+            <Button
+              onClick={() => setShowReport(true)}
+              className="bg-cyan-600 hover:bg-cyan-700 text-white"
+            >
+              <FileText className="h-4 w-4 mr-2" />
+              Generate Board Report
+            </Button>
           </div>
-          <Button
-            onClick={() => setShowReport(true)}
-            className="bg-cyan-600 hover:bg-cyan-700 text-white"
-          >
-            <FileText className="h-4 w-4 mr-2" />
-            Generate Board Report
-          </Button>
-        </div>
-      </SIEMNavigation>
+        </SIEMNavigation>
 
-      <div className="px-6 py-6 space-y-6">
+        <div className="px-6 py-6 space-y-6">
 
-        {/* ── Hero section: Gauge + grade ──────────────────────────────────── */}
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-          {/* Gauge card */}
-          <Card className="bg-[#0d1b2a] border-[#1e3a5f] lg:col-span-1">
-            <CardContent className="pt-6 pb-4 flex flex-col items-center">
-              <RiskGauge score={overallRiskScore} grade={securityPostureGrade} />
-              <div className={`mt-3 flex items-center gap-1.5 text-sm ${
-                riskTrend === "improving" ? "text-green-400" :
-                riskTrend === "worsening" ? "text-red-400" : "text-yellow-400"
-              }`}>
-                <TrendIcon trend={riskTrend} />
-                <span className="capitalize">{riskTrend}</span>
-                {riskTrendPercent > 0 && <span className="text-gray-500">vs. last week</span>}
-              </div>
-            </CardContent>
-          </Card>
+          {/* ── Hero section: Gauge + grade ──────────────────────────────────── */}
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+            {/* Gauge card */}
+            <Card className="bg-[#0d1b2a] border-[#1e3a5f] lg:col-span-1">
+              <CardContent className="pt-6 pb-4 flex flex-col items-center">
+                <RiskGauge score={overallRiskScore} grade={securityPostureGrade} />
+                <div className={`mt-3 flex items-center gap-1.5 text-sm ${
+                  riskTrend === "improving" ? "text-green-400" :
+                  riskTrend === "worsening" ? "text-red-400" : "text-yellow-400"
+                }`}>
+                  <TrendIcon trend={riskTrend} />
+                  <span className="capitalize">{riskTrend}</span>
+                  {riskTrendPercent > 0 && <span className="text-gray-500">vs. last week</span>}
+                </div>
+              </CardContent>
+            </Card>
 
-          {/* Row 1 — Business risk metrics */}
-          <div className="lg:col-span-3 grid grid-cols-2 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            {/* Row 1 — Business risk metrics */}
+            <div className="lg:col-span-3 grid grid-cols-2 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              <MetricCard
+                title="Breach Probability"
+                value={`${breachProbability30Days}%`}
+                subtitle="Next 30 days"
+                icon={AlertTriangle}
+                color={breachProbability30Days > 25 ? "text-red-400" : breachProbability30Days > 12 ? "text-yellow-400" : "text-green-400"}
+                trend={riskTrend === "improving" ? "down" : riskTrend === "worsening" ? "up" : "neutral"}
+                trendLabel={`${riskTrendPercent}% shift`}
+              />
+              <MetricCard
+                title="Estimated Breach Cost"
+                value={formatCurrency(estimatedBreachCost)}
+                subtitle="Risk-adjusted exposure"
+                icon={DollarSign}
+                color={estimatedBreachCost > 1_000_000 ? "text-red-400" : estimatedBreachCost > 500_000 ? "text-yellow-400" : "text-green-400"}
+              />
+              <MetricCard
+                title="Mean Time to Detect"
+                value={`${meanTimeToDetect}h`}
+                subtitle={meanTimeToDetect <= 4 ? "Excellent" : meanTimeToDetect <= 24 ? "On target" : "Needs work"}
+                icon={Clock}
+                color={meanTimeToDetect <= 4 ? "text-green-400" : meanTimeToDetect <= 24 ? "text-yellow-400" : "text-red-400"}
+              />
+              <MetricCard
+                title="Mean Time to Respond"
+                value={`${meanTimeToRespond}h`}
+                subtitle={meanTimeToRespond <= 4 ? "Excellent" : meanTimeToRespond <= 24 ? "On target" : "Needs work"}
+                icon={Activity}
+                color={meanTimeToRespond <= 4 ? "text-green-400" : meanTimeToRespond <= 24 ? "text-yellow-400" : "text-red-400"}
+              />
+            </div>
+          </div>
+
+          {/* ── Row 2 — Threat status cards ──────────────────────────────────── */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <MetricCard
-              title="Breach Probability"
-              value={`${breachProbability30Days}%`}
-              subtitle="Next 30 days"
+              title="Active Critical Threats"
+              value={criticalThreatsActive}
+              subtitle={criticalThreatsActive === 0 ? "All clear" : "Requires immediate action"}
               icon={AlertTriangle}
-              color={breachProbability30Days > 25 ? "text-red-400" : breachProbability30Days > 12 ? "text-yellow-400" : "text-green-400"}
-              trend={riskTrend === "improving" ? "down" : riskTrend === "worsening" ? "up" : "neutral"}
-              trendLabel={`${riskTrendPercent}% shift`}
+              color={criticalThreatsActive > 0 ? "text-red-400" : "text-green-400"}
             />
             <MetricCard
-              title="Estimated Breach Cost"
-              value={formatCurrency(estimatedBreachCost)}
-              subtitle="Risk-adjusted exposure"
-              icon={DollarSign}
-              color={estimatedBreachCost > 1_000_000 ? "text-red-400" : estimatedBreachCost > 500_000 ? "text-yellow-400" : "text-green-400"}
+              title="Systems Monitored"
+              value="Real-time"
+              subtitle="24/7 continuous coverage"
+              icon={Cpu}
+              color="text-cyan-400"
             />
             <MetricCard
-              title="Mean Time to Detect"
-              value={`${meanTimeToDetect}h`}
-              subtitle={meanTimeToDetect <= 4 ? "Excellent" : meanTimeToDetect <= 24 ? "On target" : "Needs work"}
-              icon={Clock}
-              color={meanTimeToDetect <= 4 ? "text-green-400" : meanTimeToDetect <= 24 ? "text-yellow-400" : "text-red-400"}
+              title="Detection Coverage"
+              value={`${Math.max(0, 100 - Math.round(overallRiskScore * 0.4))}%`}
+              subtitle="Of known attack techniques"
+              icon={Shield}
+              color="text-blue-400"
             />
             <MetricCard
-              title="Mean Time to Respond"
-              value={`${meanTimeToRespond}h`}
-              subtitle={meanTimeToRespond <= 4 ? "Excellent" : meanTimeToRespond <= 24 ? "On target" : "Needs work"}
-              icon={Activity}
-              color={meanTimeToRespond <= 4 ? "text-green-400" : meanTimeToRespond <= 24 ? "text-yellow-400" : "text-red-400"}
+              title="Analysts on Duty"
+              value="Active"
+              subtitle="SOC team monitoring"
+              icon={Users}
+              color="text-purple-400"
             />
           </div>
-        </div>
 
-        {/* ── Row 2 — Threat status cards ──────────────────────────────────── */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <MetricCard
-            title="Active Critical Threats"
-            value={criticalThreatsActive}
-            subtitle={criticalThreatsActive === 0 ? "All clear" : "Requires immediate action"}
-            icon={AlertTriangle}
-            color={criticalThreatsActive > 0 ? "text-red-400" : "text-green-400"}
-          />
-          <MetricCard
-            title="Systems Monitored"
-            value="Real-time"
-            subtitle="24/7 continuous coverage"
-            icon={Cpu}
-            color="text-cyan-400"
-          />
-          <MetricCard
-            title="Detection Coverage"
-            value={`${Math.max(0, 100 - Math.round(overallRiskScore * 0.4))}%`}
-            subtitle="Of known attack techniques"
-            icon={Shield}
-            color="text-blue-400"
-          />
-          <MetricCard
-            title="Analysts on Duty"
-            value="Active"
-            subtitle="SOC team monitoring"
-            icon={Users}
-            color="text-purple-400"
-          />
-        </div>
+          {/* ── Row 3 — Trend chart + Top risks ──────────────────────────────── */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* 7-day risk trend */}
+            <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm text-gray-300 font-semibold">7-Day Risk Trend</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <RiskTrendChart data={weeklyTrend} />
+              </CardContent>
+            </Card>
 
-        {/* ── Row 3 — Trend chart + Top risks ──────────────────────────────── */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* 7-day risk trend */}
+            {/* Top risks table */}
+            <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm text-gray-300 font-semibold">Top Business Risks</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-3">
+                  {topRisks.map((risk, idx) => (
+                    <div key={idx} className="flex items-start gap-3 p-3 rounded-lg bg-[#162030] border border-[#1e3a5f]">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-1 flex-wrap">
+                          <span className="text-sm font-medium text-gray-200 truncate">{risk.title}</span>
+                          <Badge className={`text-xs shrink-0 ${impactBadgeClass(risk.impact)}`}>
+                            {risk.impact.charAt(0).toUpperCase() + risk.impact.slice(1)}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-gray-400 leading-relaxed">{risk.description}</p>
+                        <div className="mt-2 flex items-center gap-2">
+                          <span className="text-xs text-gray-500">Likelihood</span>
+                          <div className="flex-1 h-1.5 bg-[#0d1b2a] rounded-full overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${risk.likelihood}%`,
+                                backgroundColor: risk.impact === "critical" ? "#dc2626" :
+                                                 risk.impact === "high" ? "#f97316" : "#ca8a04",
+                              }}
+                            />
+                          </div>
+                          <span className={`text-xs font-medium ${
+                            risk.impact === "critical" ? "text-red-400" :
+                            risk.impact === "high" ? "text-orange-400" : "text-yellow-400"
+                          }`}>{risk.likelihood}%</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* ── Row 4 — Compliance status ─────────────────────────────────────── */}
+          <div>
+            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">
+              Regulatory Compliance Status
+            </h2>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+              {complianceStatus.map((item) => (
+                <ComplianceCard key={item.framework} item={item} />
+              ))}
+            </div>
+          </div>
+
+          {/* ── Row 5 — Recommendations ───────────────────────────────────────── */}
           <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm text-gray-300 font-semibold">7-Day Risk Trend</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <RiskTrendChart data={weeklyTrend} />
-            </CardContent>
-          </Card>
-
-          {/* Top risks table */}
-          <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm text-gray-300 font-semibold">Top Business Risks</CardTitle>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm text-gray-300 font-semibold flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-cyan-400" />
+                Recommended Security Improvements
+              </CardTitle>
+              <p className="text-xs text-gray-500">Prioritised by risk reduction impact</p>
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
-                {topRisks.map((risk, idx) => (
-                  <div key={idx} className="flex items-start gap-3 p-3 rounded-lg bg-[#162030] border border-[#1e3a5f]">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <span className="text-sm font-medium text-gray-200 truncate">{risk.title}</span>
-                        <Badge className={`text-xs shrink-0 ${impactBadgeClass(risk.impact)}`}>
-                          {risk.impact.charAt(0).toUpperCase() + risk.impact.slice(1)}
-                        </Badge>
+                {recommendations.map((rec) => {
+                  const effort = effortBadge(rec.estimatedEffort);
+                  return (
+                    <div
+                      key={rec.priority}
+                      className="flex items-start gap-4 p-4 rounded-lg bg-[#162030] border border-[#1e3a5f] hover:border-[#2563eb]/40 transition-colors"
+                    >
+                      {/* Priority badge */}
+                      <div className="shrink-0 w-7 h-7 rounded-full bg-[#0d1b2a] border border-[#1e3a5f] flex items-center justify-center text-xs font-bold text-cyan-400">
+                        {rec.priority}
                       </div>
-                      <p className="text-xs text-gray-400 leading-relaxed">{risk.description}</p>
-                      <div className="mt-2 flex items-center gap-2">
-                        <span className="text-xs text-gray-500">Likelihood</span>
-                        <div className="flex-1 h-1.5 bg-[#0d1b2a] rounded-full overflow-hidden">
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${risk.likelihood}%`,
-                              backgroundColor: risk.impact === "critical" ? "#dc2626" :
-                                               risk.impact === "high" ? "#f97316" : "#ca8a04",
-                            }}
-                          />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-2 mb-1">
+                          <p className="text-sm font-semibold text-gray-200">{rec.title}</p>
+                          <Badge className={`text-[11px] shrink-0 ${effort.class}`}>{effort.label}</Badge>
                         </div>
-                        <span className={`text-xs font-medium ${
-                          risk.impact === "critical" ? "text-red-400" :
-                          risk.impact === "high" ? "text-orange-400" : "text-yellow-400"
-                        }`}>{risk.likelihood}%</span>
+                        <p className="text-xs text-gray-400 leading-relaxed">{rec.description}</p>
                       </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0 h-8 text-xs border-[#1e3a5f] hover:border-cyan-500/50 hover:text-cyan-400"
+                      >
+                        <Users className="h-3 w-3 mr-1" />
+                        Assign
+                      </Button>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </CardContent>
           </Card>
-        </div>
 
-        {/* ── Row 4 — Compliance status ─────────────────────────────────────── */}
-        <div>
-          <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">
-            Regulatory Compliance Status
-          </h2>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-            {complianceStatus.map((item) => (
-              <ComplianceCard key={item.framework} item={item} />
-            ))}
+          {/* ── Bottom CTA ────────────────────────────────────────────────────── */}
+          <div className="flex justify-center pt-2 pb-6">
+            <Button
+              onClick={() => setShowReport(true)}
+              size="lg"
+              className="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-700 hover:to-blue-700 text-white font-semibold px-8 py-3 text-base shadow-lg shadow-cyan-500/20"
+            >
+              <FileText className="h-5 w-5 mr-2" />
+              Generate Board Presentation Report
+            </Button>
           </div>
         </div>
 
-        {/* ── Row 5 — Recommendations ───────────────────────────────────────── */}
-        <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm text-gray-300 font-semibold flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-cyan-400" />
-              Recommended Security Improvements
-            </CardTitle>
-            <p className="text-xs text-gray-500">Prioritised by risk reduction impact</p>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {recommendations.map((rec) => {
-                const effort = effortBadge(rec.estimatedEffort);
-                return (
-                  <div
-                    key={rec.priority}
-                    className="flex items-start gap-4 p-4 rounded-lg bg-[#162030] border border-[#1e3a5f] hover:border-[#2563eb]/40 transition-colors"
-                  >
-                    {/* Priority badge */}
-                    <div className="shrink-0 w-7 h-7 rounded-full bg-[#0d1b2a] border border-[#1e3a5f] flex items-center justify-center text-xs font-bold text-cyan-400">
-                      {rec.priority}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2 mb-1">
-                        <p className="text-sm font-semibold text-gray-200">{rec.title}</p>
-                        <Badge className={`text-[11px] shrink-0 ${effort.class}`}>{effort.label}</Badge>
-                      </div>
-                      <p className="text-xs text-gray-400 leading-relaxed">{rec.description}</p>
-                    </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="shrink-0 h-8 text-xs border-[#1e3a5f] hover:border-cyan-500/50 hover:text-cyan-400"
-                    >
-                      <Users className="h-3 w-3 mr-1" />
-                      Assign
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* ── Bottom CTA ────────────────────────────────────────────────────── */}
-        <div className="flex justify-center pt-2 pb-6">
-          <Button
-            onClick={() => setShowReport(true)}
-            size="lg"
-            className="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-700 hover:to-blue-700 text-white font-semibold px-8 py-3 text-base shadow-lg shadow-cyan-500/20"
-          >
-            <FileText className="h-5 w-5 mr-2" />
-            Generate Board Presentation Report
-          </Button>
-        </div>
+        {/* Board report modal */}
+        <BoardReportModal open={showReport} onClose={() => setShowReport(false)} />
       </div>
-
-      {/* Board report modal */}
-      <BoardReportModal open={showReport} onClose={() => setShowReport(false)} />
-    </div>
+    </RoleGuard>
   );
 }

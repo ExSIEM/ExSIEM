@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiJson } from "@/lib/queryClient";
@@ -478,365 +479,367 @@ export default function MobileDashboard() {
   const m = metrics ?? { criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 };
 
   return (
-    <div
-      style={{
-        background: "#0f172a",
-        minHeight: "100dvh",
-        color: "#f1f5f9",
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-        maxWidth: 430,
-        margin: "0 auto",
-        paddingBottom: 68,
-      }}
-    >
-      {/* Header */}
-      <header
+    <RoleGuard minimum="analyst" fallback="page">
+      <div
         style={{
           background: "#0f172a",
-          borderBottom: "1px solid #1e293b",
-          padding: "12px 16px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          position: "sticky",
-          top: 0,
-          zIndex: 50,
-          paddingTop: "calc(12px + env(safe-area-inset-top))",
+          minHeight: "100dvh",
+          color: "#f1f5f9",
+          fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+          maxWidth: 430,
+          margin: "0 auto",
+          paddingBottom: 68,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <ShieldAlert size={24} color="#dc2626" />
-          <span style={{ fontSize: 18, fontWeight: 700, color: "#f1f5f9" }}>ExSIEM</span>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          {/* Live indicator */}
-          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <div
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: "50%",
-                background: isConnected ? "#22c55e" : "#dc2626",
-                boxShadow: isConnected ? "0 0 6px #22c55e" : "0 0 6px #dc2626",
-                animation: isConnected ? "pulse 2s infinite" : "none",
-              }}
-            />
-            <span style={{ fontSize: 11, color: isConnected ? "#22c55e" : "#dc2626" }}>
-              {isConnected ? "LIVE" : "OFFLINE"}
-            </span>
+        {/* Header */}
+        <header
+          style={{
+            background: "#0f172a",
+            borderBottom: "1px solid #1e293b",
+            padding: "12px 16px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            position: "sticky",
+            top: 0,
+            zIndex: 50,
+            paddingTop: "calc(12px + env(safe-area-inset-top))",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <ShieldAlert size={24} color="#dc2626" />
+            <span style={{ fontSize: 18, fontWeight: 700, color: "#f1f5f9" }}>ExSIEM</span>
           </div>
-          <button
-            onClick={handleRefresh}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "#64748b",
-              cursor: "pointer",
-              padding: 4,
-              minHeight: 44,
-              minWidth: 44,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              touchAction: "manipulation",
-            }}
-          >
-            <RefreshCw size={18} />
-          </button>
-        </div>
-      </header>
-
-      <style>{`
-        @keyframes pulse {
-          0%, 100% { opacity: 1; }
-          50% { opacity: 0.4; }
-        }
-      `}</style>
-
-      {/* Install banner */}
-      {showInstallBanner && (
-        <div style={{
-          background: "#1e293b",
-          borderBottom: "1px solid #dc262633",
-          padding: "10px 16px",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-        }}>
-          <Download size={18} color="#dc2626" />
-          <span style={{ flex: 1, fontSize: 13, color: "#f1f5f9" }}>
-            Add ExSIEM to your home screen
-          </span>
-          <button
-            onClick={handleInstall}
-            style={{
-              background: "#dc2626",
-              border: "none",
-              borderRadius: 8,
-              color: "#fff",
-              padding: "6px 14px",
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: "pointer",
-              touchAction: "manipulation",
-            }}
-          >
-            Install
-          </button>
-          <button
-            onClick={() => setShowInstallBanner(false)}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "#64748b",
-              cursor: "pointer",
-              padding: 4,
-              touchAction: "manipulation",
-            }}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      )}
-
-      <main style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 16 }}>
-        {(metricsError || alertsError) && (
-          <div className="p-6">
-            <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-              Failed to load dashboard data. Please refresh the page.
-            </div>
-          </div>
-        )}
-        {/* Stats row */}
-        <section>
-          <div style={{ display: "flex", gap: 8 }}>
-            <StatCard
-              label="Critical Alerts"
-              value={metricsLoading ? "—" : m.criticalAlerts}
-              color="#dc2626"
-              icon={ShieldAlert}
-            />
-            <StatCard
-              label="Active Offenses"
-              value={metricsLoading ? "—" : m.activeOffenses}
-              color="#ea580c"
-              icon={AlertTriangle}
-            />
-            <StatCard
-              label="Threat Score"
-              value={metricsLoading ? "—" : m.threatScore}
-              color="#a855f7"
-              icon={Swords}
-            />
-            <StatCard
-              label="Health %"
-              value={metricsLoading ? "—" : m.systemHealth}
-              color="#22c55e"
-              icon={Heart}
-            />
-          </div>
-        </section>
-
-        {/* Quick actions */}
-        <section>
-          <h2 style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-            Quick Actions
-          </h2>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <QuickActionButton
-              label="Acknowledge Alert"
-              icon={CheckCircle}
-              color="#22c55e"
-              onClick={() => navigate("/siem-alerts")}
-            />
-            <QuickActionButton
-              label="Create Offense"
-              icon={AlertTriangle}
-              color="#ea580c"
-              onClick={() => navigate("/offenses")}
-            />
-            <QuickActionButton
-              label="View Logs"
-              icon={List}
-              color="#3b82f6"
-              onClick={() => navigate("/log-search")}
-            />
-            <QuickActionButton
-              label="Run Playbook"
-              icon={BookOpen}
-              color="#a855f7"
-              onClick={() => navigate("/soar-playbooks")}
-            />
-          </div>
-        </section>
-
-        {/* Push notification opt-in */}
-        {notifState !== "unsupported" && (
-          <section>
-            {notifState === "granted" ? (
-              <div style={{
-                background: "rgba(34,197,94,0.08)",
-                border: "1px solid rgba(34,197,94,0.25)",
-                borderRadius: 12,
-                padding: "10px 14px",
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-              }}>
-                <BellRing size={18} color="#22c55e" />
-                <span style={{ flex: 1, fontSize: 13, color: "#86efac" }}>
-                  Offense alerts enabled
-                </span>
-                <button
-                  onClick={handleDisableNotifications}
-                  disabled={notifLoading}
-                  style={{
-                    background: "transparent",
-                    border: "1px solid rgba(34,197,94,0.3)",
-                    borderRadius: 8,
-                    color: "#86efac",
-                    padding: "5px 12px",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    touchAction: "manipulation",
-                    opacity: notifLoading ? 0.5 : 1,
-                  }}
-                >
-                  Disable
-                </button>
-              </div>
-            ) : notifState === "denied" ? (
-              <div style={{
-                background: "rgba(220,38,38,0.08)",
-                border: "1px solid rgba(220,38,38,0.25)",
-                borderRadius: 12,
-                padding: "10px 14px",
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-              }}>
-                <BellOff size={18} color="#dc2626" />
-                <span style={{ fontSize: 13, color: "#fca5a5", lineHeight: 1.4 }}>
-                  Notifications blocked. Enable them in your browser/phone settings.
-                </span>
-              </div>
-            ) : (
-              <button
-                onClick={handleEnableNotifications}
-                disabled={notifLoading}
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {/* Live indicator */}
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <div
                 style={{
-                  width: "100%",
-                  background: notifLoading ? "#1e293b" : "rgba(220,38,38,0.12)",
-                  border: "1px solid rgba(220,38,38,0.35)",
-                  borderRadius: 12,
-                  padding: "12px 14px",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  cursor: notifLoading ? "default" : "pointer",
-                  touchAction: "manipulation",
-                  opacity: notifLoading ? 0.6 : 1,
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  background: isConnected ? "#22c55e" : "#dc2626",
+                  boxShadow: isConnected ? "0 0 6px #22c55e" : "0 0 6px #dc2626",
+                  animation: isConnected ? "pulse 2s infinite" : "none",
                 }}
-              >
-                <Bell size={18} color="#dc2626" />
-                <div style={{ flex: 1, textAlign: "left" }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: "#f1f5f9" }}>
-                    {notifLoading ? "Requesting…" : "Enable Offense Alerts"}
-                  </div>
-                  <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
-                    Get push notifications for critical & high offenses
-                  </div>
-                </div>
-                <ChevronRight size={14} color="#64748b" />
-              </button>
-            )}
-          </section>
-        )}
-
-        {/* Recent critical alerts */}
-        <section>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-            <h2 style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-              Critical Alerts
-            </h2>
+              />
+              <span style={{ fontSize: 11, color: isConnected ? "#22c55e" : "#dc2626" }}>
+                {isConnected ? "LIVE" : "OFFLINE"}
+              </span>
+            </div>
             <button
-              onClick={() => navigate("/siem-alerts")}
+              onClick={handleRefresh}
               style={{
                 background: "transparent",
                 border: "none",
-                color: "#dc2626",
-                fontSize: 12,
+                color: "#64748b",
                 cursor: "pointer",
+                padding: 4,
+                minHeight: 44,
+                minWidth: 44,
                 display: "flex",
                 alignItems: "center",
-                gap: 2,
-                minHeight: 44,
-                padding: "0 4px",
+                justifyContent: "center",
                 touchAction: "manipulation",
               }}
             >
-              View All <ChevronRight size={14} />
+              <RefreshCw size={18} />
             </button>
           </div>
+        </header>
 
-          {alertsError ? (
-            <div style={{ color: "#f87171", fontSize: 13, textAlign: "center", padding: 24, background: "rgba(220,38,38,0.1)", borderRadius: 10, border: "1px solid rgba(220,38,38,0.3)" }}>
-              Failed to load alerts. Please refresh.
-            </div>
-          ) : alertsLoading ? (
-            <div style={{ color: "#64748b", fontSize: 13, textAlign: "center", padding: 24 }}>
-              Loading alerts...
-            </div>
-          ) : alertsData.length === 0 ? (
-            <div
+        <style>{`
+          @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+          }
+        `}</style>
+
+        {/* Install banner */}
+        {showInstallBanner && (
+          <div style={{
+            background: "#1e293b",
+            borderBottom: "1px solid #dc262633",
+            padding: "10px 16px",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }}>
+            <Download size={18} color="#dc2626" />
+            <span style={{ flex: 1, fontSize: 13, color: "#f1f5f9" }}>
+              Add ExSIEM to your home screen
+            </span>
+            <button
+              onClick={handleInstall}
               style={{
-                background: "#1e293b",
-                borderRadius: 12,
-                padding: 24,
-                textAlign: "center",
-                color: "#64748b",
-                fontSize: 13,
+                background: "#dc2626",
+                border: "none",
+                borderRadius: 8,
+                color: "#fff",
+                padding: "6px 14px",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                touchAction: "manipulation",
               }}
             >
-              <CheckCircle size={32} color="#22c55e" style={{ margin: "0 auto 8px" }} />
-              No critical alerts
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {alertsData.slice(0, 10).map((alert) => (
-                <AlertRow
-                  key={alert.id}
-                  alert={alert}
-                  onAcknowledge={(id) => acknowledgeMutation.mutate(id)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Connection status banner when offline */}
-        {!isConnected && (
-          <div
-            style={{
-              background: "rgba(220,38,38,0.1)",
-              border: "1px solid rgba(220,38,38,0.3)",
-              borderRadius: 10,
-              padding: "10px 14px",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              fontSize: 12,
-              color: "#fca5a5",
-            }}
-          >
-            <WifiOff size={16} color="#dc2626" />
-            Live updates paused — working offline
+              Install
+            </button>
+            <button
+              onClick={() => setShowInstallBanner(false)}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#64748b",
+                cursor: "pointer",
+                padding: 4,
+                touchAction: "manipulation",
+              }}
+            >
+              <X size={16} />
+            </button>
           </div>
         )}
-      </main>
 
-      <BottomNav active={activeTab} onChange={handleTabChange} />
-    </div>
+        <main style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 16 }}>
+          {(metricsError || alertsError) && (
+            <div className="p-6">
+              <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+                Failed to load dashboard data. Please refresh the page.
+              </div>
+            </div>
+          )}
+          {/* Stats row */}
+          <section>
+            <div style={{ display: "flex", gap: 8 }}>
+              <StatCard
+                label="Critical Alerts"
+                value={metricsLoading ? "—" : m.criticalAlerts}
+                color="#dc2626"
+                icon={ShieldAlert}
+              />
+              <StatCard
+                label="Active Offenses"
+                value={metricsLoading ? "—" : m.activeOffenses}
+                color="#ea580c"
+                icon={AlertTriangle}
+              />
+              <StatCard
+                label="Threat Score"
+                value={metricsLoading ? "—" : m.threatScore}
+                color="#a855f7"
+                icon={Swords}
+              />
+              <StatCard
+                label="Health %"
+                value={metricsLoading ? "—" : m.systemHealth}
+                color="#22c55e"
+                icon={Heart}
+              />
+            </div>
+          </section>
+
+          {/* Quick actions */}
+          <section>
+            <h2 style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.05em" }}>
+              Quick Actions
+            </h2>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              <QuickActionButton
+                label="Acknowledge Alert"
+                icon={CheckCircle}
+                color="#22c55e"
+                onClick={() => navigate("/siem-alerts")}
+              />
+              <QuickActionButton
+                label="Create Offense"
+                icon={AlertTriangle}
+                color="#ea580c"
+                onClick={() => navigate("/offenses")}
+              />
+              <QuickActionButton
+                label="View Logs"
+                icon={List}
+                color="#3b82f6"
+                onClick={() => navigate("/log-search")}
+              />
+              <QuickActionButton
+                label="Run Playbook"
+                icon={BookOpen}
+                color="#a855f7"
+                onClick={() => navigate("/soar-playbooks")}
+              />
+            </div>
+          </section>
+
+          {/* Push notification opt-in */}
+          {notifState !== "unsupported" && (
+            <section>
+              {notifState === "granted" ? (
+                <div style={{
+                  background: "rgba(34,197,94,0.08)",
+                  border: "1px solid rgba(34,197,94,0.25)",
+                  borderRadius: 12,
+                  padding: "10px 14px",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                }}>
+                  <BellRing size={18} color="#22c55e" />
+                  <span style={{ flex: 1, fontSize: 13, color: "#86efac" }}>
+                    Offense alerts enabled
+                  </span>
+                  <button
+                    onClick={handleDisableNotifications}
+                    disabled={notifLoading}
+                    style={{
+                      background: "transparent",
+                      border: "1px solid rgba(34,197,94,0.3)",
+                      borderRadius: 8,
+                      color: "#86efac",
+                      padding: "5px 12px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      touchAction: "manipulation",
+                      opacity: notifLoading ? 0.5 : 1,
+                    }}
+                  >
+                    Disable
+                  </button>
+                </div>
+              ) : notifState === "denied" ? (
+                <div style={{
+                  background: "rgba(220,38,38,0.08)",
+                  border: "1px solid rgba(220,38,38,0.25)",
+                  borderRadius: 12,
+                  padding: "10px 14px",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                }}>
+                  <BellOff size={18} color="#dc2626" />
+                  <span style={{ fontSize: 13, color: "#fca5a5", lineHeight: 1.4 }}>
+                    Notifications blocked. Enable them in your browser/phone settings.
+                  </span>
+                </div>
+              ) : (
+                <button
+                  onClick={handleEnableNotifications}
+                  disabled={notifLoading}
+                  style={{
+                    width: "100%",
+                    background: notifLoading ? "#1e293b" : "rgba(220,38,38,0.12)",
+                    border: "1px solid rgba(220,38,38,0.35)",
+                    borderRadius: 12,
+                    padding: "12px 14px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    cursor: notifLoading ? "default" : "pointer",
+                    touchAction: "manipulation",
+                    opacity: notifLoading ? 0.6 : 1,
+                  }}
+                >
+                  <Bell size={18} color="#dc2626" />
+                  <div style={{ flex: 1, textAlign: "left" }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: "#f1f5f9" }}>
+                      {notifLoading ? "Requesting…" : "Enable Offense Alerts"}
+                    </div>
+                    <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
+                      Get push notifications for critical & high offenses
+                    </div>
+                  </div>
+                  <ChevronRight size={14} color="#64748b" />
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* Recent critical alerts */}
+          <section>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+              <h2 style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                Critical Alerts
+              </h2>
+              <button
+                onClick={() => navigate("/siem-alerts")}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#dc2626",
+                  fontSize: 12,
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 2,
+                  minHeight: 44,
+                  padding: "0 4px",
+                  touchAction: "manipulation",
+                }}
+              >
+                View All <ChevronRight size={14} />
+              </button>
+            </div>
+
+            {alertsError ? (
+              <div style={{ color: "#f87171", fontSize: 13, textAlign: "center", padding: 24, background: "rgba(220,38,38,0.1)", borderRadius: 10, border: "1px solid rgba(220,38,38,0.3)" }}>
+                Failed to load alerts. Please refresh.
+              </div>
+            ) : alertsLoading ? (
+              <div style={{ color: "#64748b", fontSize: 13, textAlign: "center", padding: 24 }}>
+                Loading alerts...
+              </div>
+            ) : alertsData.length === 0 ? (
+              <div
+                style={{
+                  background: "#1e293b",
+                  borderRadius: 12,
+                  padding: 24,
+                  textAlign: "center",
+                  color: "#64748b",
+                  fontSize: 13,
+                }}
+              >
+                <CheckCircle size={32} color="#22c55e" style={{ margin: "0 auto 8px" }} />
+                No critical alerts
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {alertsData.slice(0, 10).map((alert) => (
+                  <AlertRow
+                    key={alert.id}
+                    alert={alert}
+                    onAcknowledge={(id) => acknowledgeMutation.mutate(id)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Connection status banner when offline */}
+          {!isConnected && (
+            <div
+              style={{
+                background: "rgba(220,38,38,0.1)",
+                border: "1px solid rgba(220,38,38,0.3)",
+                borderRadius: 10,
+                padding: "10px 14px",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12,
+                color: "#fca5a5",
+              }}
+            >
+              <WifiOff size={16} color="#dc2626" />
+              Live updates paused — working offline
+            </div>
+          )}
+        </main>
+
+        <BottomNav active={activeTab} onChange={handleTabChange} />
+      </div>
+    </RoleGuard>
   );
 }

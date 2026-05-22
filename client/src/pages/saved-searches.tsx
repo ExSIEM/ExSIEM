@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -185,222 +186,224 @@ export default function SavedSearchesPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation title="Saved Searches" icon={Bookmark} />
-      <div className="container mx-auto p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-3xl font-bold flex items-center gap-2">
-              <Bookmark className="h-8 w-8" /> Saved Searches
-            </h1>
-            <p className="text-muted-foreground">Schedule ExQL queries and get alerted when results match</p>
-          </div>
-          <Dialog open={isCreateOpen} onOpenChange={(o) => { setIsCreateOpen(o); if (!o) resetForm(); }}>
-            <DialogTrigger asChild>
-              <Button data-testid="btn-new-search"><Plus className="h-4 w-4 mr-2" /> New Saved Search</Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-2xl">
-              <DialogHeader>
-                <DialogTitle>{editingSearch ? "Edit" : "Create"} Saved Search</DialogTitle>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div>
-                  <Label>Name</Label>
-                  <Input
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    placeholder="e.g. Failed SSH logins from external IPs"
-                  />
-                </div>
-                <div>
-                  <Label>Description (optional)</Label>
-                  <Textarea
-                    value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    placeholder="What does this search detect?"
-                    rows={2}
-                  />
-                </div>
-                <div>
-                  <Label>ExQL Query</Label>
-                  <Textarea
-                    value={formData.query}
-                    onChange={(e) => setFormData({ ...formData, query: e.target.value })}
-                    placeholder='category=authentication level=error last 1h | top 10 sourceIp'
-                    rows={3}
-                    className="font-mono text-sm"
-                  />
-                </div>
-                <div>
-                  <Label>Schedule</Label>
-                  <Select value={formData.schedule} onValueChange={(v) => setFormData({ ...formData, schedule: v })}>
-                    <SelectTrigger><SelectValue placeholder="Manual only" /></SelectTrigger>
-                    <SelectContent>
-                      {SCHEDULE_PRESETS.map((p) => (
-                        <SelectItem key={p.value || "manual"} value={p.value || "manual"}>{p.label}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex items-center justify-between">
-                  <Label>Enabled</Label>
-                  <Switch checked={formData.isEnabled} onCheckedChange={(v) => setFormData({ ...formData, isEnabled: v })} />
-                </div>
-                <div className="flex items-center justify-between border-t pt-4">
-                  <Label>Create alert when results found</Label>
-                  <Switch checked={formData.alertOnResults} onCheckedChange={(v) => setFormData({ ...formData, alertOnResults: v })} />
-                </div>
-                {formData.alertOnResults && (
-                  <>
-                    <div>
-                      <Label>Alert Severity</Label>
-                      <Select value={formData.alertSeverity} onValueChange={(v: any) => setFormData({ ...formData, alertSeverity: v })}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="critical">Critical</SelectItem>
-                          <SelectItem value="high">High</SelectItem>
-                          <SelectItem value="medium">Medium</SelectItem>
-                          <SelectItem value="low">Low</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label>Minimum Results to Trigger</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        value={formData.alertMinResults}
-                        onChange={(e) => setFormData({ ...formData, alertMinResults: parseInt(e.target.value) || 1 })}
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setIsCreateOpen(false)}>Cancel</Button>
-                <Button onClick={handleSubmit} disabled={createMutation.isPending || updateMutation.isPending}>
-                  {(createMutation.isPending || updateMutation.isPending) && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-                  {editingSearch ? "Update" : "Create"}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        </div>
-
-        {/* Saved search list */}
-        {isLoading ? (
-          <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin" /></div>
-        ) : searchesError ? (
-          <Card>
-            <CardContent className="py-12 text-center text-red-500">
-              <p>Failed to load saved searches. Please refresh the page.</p>
-            </CardContent>
-          </Card>
-        ) : searches.length === 0 ? (
-          <Card>
-            <CardContent className="py-12 text-center text-muted-foreground">
-              <Search className="h-12 w-12 mx-auto mb-3 opacity-50" />
-              <p>No saved searches yet.</p>
-              <p className="text-sm mt-1">Create one to schedule ExQL queries and get alerted on matches.</p>
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid gap-4">
-            {searches.map((search) => (
-              <Card key={search.id} data-testid={`search-${search.id}`}>
-                <CardHeader>
-                  <div className="flex items-start justify-between">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-1">
-                        <CardTitle className="text-lg">{search.name}</CardTitle>
-                        {search.isEnabled ? (
-                          <Badge variant="outline" className="bg-green-50 text-green-700">
-                            <CheckCircle2 className="h-3 w-3 mr-1" /> Enabled
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline" className="bg-gray-100 text-gray-600">
-                            <XCircle className="h-3 w-3 mr-1" /> Disabled
-                          </Badge>
-                        )}
-                        {search.alertOnResults && (
-                          <Badge className={severityColor(search.alertSeverity)}>
-                            <Bell className="h-3 w-3 mr-1" /> Alerts {search.alertSeverity}
-                          </Badge>
-                        )}
-                        {search.schedule && (
-                          <Badge variant="outline">
-                            <Clock className="h-3 w-3 mr-1" /> {search.schedule}
-                          </Badge>
-                        )}
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation title="Saved Searches" icon={Bookmark} />
+        <div className="container mx-auto p-6 space-y-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <h1 className="text-3xl font-bold flex items-center gap-2">
+                <Bookmark className="h-8 w-8" /> Saved Searches
+              </h1>
+              <p className="text-muted-foreground">Schedule ExQL queries and get alerted when results match</p>
+            </div>
+            <Dialog open={isCreateOpen} onOpenChange={(o) => { setIsCreateOpen(o); if (!o) resetForm(); }}>
+              <DialogTrigger asChild>
+                <Button data-testid="btn-new-search"><Plus className="h-4 w-4 mr-2" /> New Saved Search</Button>
+              </DialogTrigger>
+              <DialogContent className="max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>{editingSearch ? "Edit" : "Create"} Saved Search</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-4">
+                  <div>
+                    <Label>Name</Label>
+                    <Input
+                      value={formData.name}
+                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                      placeholder="e.g. Failed SSH logins from external IPs"
+                    />
+                  </div>
+                  <div>
+                    <Label>Description (optional)</Label>
+                    <Textarea
+                      value={formData.description}
+                      onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                      placeholder="What does this search detect?"
+                      rows={2}
+                    />
+                  </div>
+                  <div>
+                    <Label>ExQL Query</Label>
+                    <Textarea
+                      value={formData.query}
+                      onChange={(e) => setFormData({ ...formData, query: e.target.value })}
+                      placeholder='category=authentication level=error last 1h | top 10 sourceIp'
+                      rows={3}
+                      className="font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <Label>Schedule</Label>
+                    <Select value={formData.schedule} onValueChange={(v) => setFormData({ ...formData, schedule: v })}>
+                      <SelectTrigger><SelectValue placeholder="Manual only" /></SelectTrigger>
+                      <SelectContent>
+                        {SCHEDULE_PRESETS.map((p) => (
+                          <SelectItem key={p.value || "manual"} value={p.value || "manual"}>{p.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Label>Enabled</Label>
+                    <Switch checked={formData.isEnabled} onCheckedChange={(v) => setFormData({ ...formData, isEnabled: v })} />
+                  </div>
+                  <div className="flex items-center justify-between border-t pt-4">
+                    <Label>Create alert when results found</Label>
+                    <Switch checked={formData.alertOnResults} onCheckedChange={(v) => setFormData({ ...formData, alertOnResults: v })} />
+                  </div>
+                  {formData.alertOnResults && (
+                    <>
+                      <div>
+                        <Label>Alert Severity</Label>
+                        <Select value={formData.alertSeverity} onValueChange={(v: any) => setFormData({ ...formData, alertSeverity: v })}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="critical">Critical</SelectItem>
+                            <SelectItem value="high">High</SelectItem>
+                            <SelectItem value="medium">Medium</SelectItem>
+                            <SelectItem value="low">Low</SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
-                      {search.description && (
-                        <CardDescription>{search.description}</CardDescription>
-                      )}
-                      <pre className="mt-2 p-2 rounded bg-muted text-xs font-mono overflow-x-auto">{search.query}</pre>
-                    </div>
-                    <div className="flex items-center gap-2 ml-4">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => runMutation.mutate(search.id)}
-                        disabled={runningId === search.id}
-                        data-testid={`btn-run-${search.id}`}
-                      >
-                        {runningId === search.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-                      </Button>
-                      <Switch
-                        checked={search.isEnabled}
-                        onCheckedChange={(v) => toggleMutation.mutate({ id: search.id, isEnabled: v })}
-                      />
-                      <Button size="sm" variant="ghost" onClick={() => openEdit(search)}>
-                        <Edit className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => { if (confirm(`Delete "${search.name}"?`)) deleteMutation.mutate(search.id); }}
-                      >
-                        <Trash2 className="h-4 w-4 text-red-500" />
-                      </Button>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-center gap-4 text-xs text-muted-foreground">
-                    <span>Runs: {search.runCount || 0}</span>
-                    {search.lastRunAt && !isNaN(new Date(search.lastRunAt).getTime()) && <span>Last: {new Date(search.lastRunAt).toLocaleString()}</span>}
-                    {search.lastRunResults != null && <span>Last results: {search.lastRunResults}</span>}
-                    {search.lastRunMs != null && <span>Took: {search.lastRunMs}ms</span>}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-
-        {/* Last run result inline display */}
-        {lastRunResult && (
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <CardTitle>Last Run Result</CardTitle>
-                <Button size="sm" variant="ghost" onClick={() => setLastRunResult(null)}>×</Button>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center gap-4 mb-3 text-sm">
-                <Badge>{lastRunResult.totalCount || 0} results</Badge>
-                <span className="text-muted-foreground">Query: <code className="font-mono">{lastRunResult.query}</code></span>
-              </div>
-              {Array.isArray(lastRunResult.rows) && lastRunResult.rows.length > 0 && (
-                <div className="max-h-80 overflow-y-auto">
-                  <pre className="text-xs font-mono">{JSON.stringify(lastRunResult.rows.slice(0, 20), null, 2)}</pre>
+                      <div>
+                        <Label>Minimum Results to Trigger</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={formData.alertMinResults}
+                          onChange={(e) => setFormData({ ...formData, alertMinResults: parseInt(e.target.value) || 1 })}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setIsCreateOpen(false)}>Cancel</Button>
+                  <Button onClick={handleSubmit} disabled={createMutation.isPending || updateMutation.isPending}>
+                    {(createMutation.isPending || updateMutation.isPending) && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                    {editingSearch ? "Update" : "Create"}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
+
+          {/* Saved search list */}
+          {isLoading ? (
+            <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin" /></div>
+          ) : searchesError ? (
+            <Card>
+              <CardContent className="py-12 text-center text-red-500">
+                <p>Failed to load saved searches. Please refresh the page.</p>
+              </CardContent>
+            </Card>
+          ) : searches.length === 0 ? (
+            <Card>
+              <CardContent className="py-12 text-center text-muted-foreground">
+                <Search className="h-12 w-12 mx-auto mb-3 opacity-50" />
+                <p>No saved searches yet.</p>
+                <p className="text-sm mt-1">Create one to schedule ExQL queries and get alerted on matches.</p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid gap-4">
+              {searches.map((search) => (
+                <Card key={search.id} data-testid={`search-${search.id}`}>
+                  <CardHeader>
+                    <div className="flex items-start justify-between">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <CardTitle className="text-lg">{search.name}</CardTitle>
+                          {search.isEnabled ? (
+                            <Badge variant="outline" className="bg-green-50 text-green-700">
+                              <CheckCircle2 className="h-3 w-3 mr-1" /> Enabled
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="bg-gray-100 text-gray-600">
+                              <XCircle className="h-3 w-3 mr-1" /> Disabled
+                            </Badge>
+                          )}
+                          {search.alertOnResults && (
+                            <Badge className={severityColor(search.alertSeverity)}>
+                              <Bell className="h-3 w-3 mr-1" /> Alerts {search.alertSeverity}
+                            </Badge>
+                          )}
+                          {search.schedule && (
+                            <Badge variant="outline">
+                              <Clock className="h-3 w-3 mr-1" /> {search.schedule}
+                            </Badge>
+                          )}
+                        </div>
+                        {search.description && (
+                          <CardDescription>{search.description}</CardDescription>
+                        )}
+                        <pre className="mt-2 p-2 rounded bg-muted text-xs font-mono overflow-x-auto">{search.query}</pre>
+                      </div>
+                      <div className="flex items-center gap-2 ml-4">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => runMutation.mutate(search.id)}
+                          disabled={runningId === search.id}
+                          data-testid={`btn-run-${search.id}`}
+                        >
+                          {runningId === search.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                        </Button>
+                        <Switch
+                          checked={search.isEnabled}
+                          onCheckedChange={(v) => toggleMutation.mutate({ id: search.id, isEnabled: v })}
+                        />
+                        <Button size="sm" variant="ghost" onClick={() => openEdit(search)}>
+                          <Edit className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => { if (confirm(`Delete "${search.name}"?`)) deleteMutation.mutate(search.id); }}
+                        >
+                          <Trash2 className="h-4 w-4 text-red-500" />
+                        </Button>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="flex items-center gap-4 text-xs text-muted-foreground">
+                      <span>Runs: {search.runCount || 0}</span>
+                      {search.lastRunAt && !isNaN(new Date(search.lastRunAt).getTime()) && <span>Last: {new Date(search.lastRunAt).toLocaleString()}</span>}
+                      {search.lastRunResults != null && <span>Last results: {search.lastRunResults}</span>}
+                      {search.lastRunMs != null && <span>Took: {search.lastRunMs}ms</span>}
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {/* Last run result inline display */}
+          {lastRunResult && (
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between">
+                  <CardTitle>Last Run Result</CardTitle>
+                  <Button size="sm" variant="ghost" onClick={() => setLastRunResult(null)}>×</Button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="flex items-center gap-4 mb-3 text-sm">
+                  <Badge>{lastRunResult.totalCount || 0} results</Badge>
+                  <span className="text-muted-foreground">Query: <code className="font-mono">{lastRunResult.query}</code></span>
+                </div>
+                {Array.isArray(lastRunResult.rows) && lastRunResult.rows.length > 0 && (
+                  <div className="max-h-80 overflow-y-auto">
+                    <pre className="text-xs font-mono">{JSON.stringify(lastRunResult.rows.slice(0, 20), null, 2)}</pre>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

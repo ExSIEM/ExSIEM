@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -440,273 +441,135 @@ export default function AssetsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-4">
-          <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Dashboard
-          </Button>
-          <div>
-            <h1 className="text-3xl font-bold">Asset Management</h1>
-            <p className="text-muted-foreground">Manage network assets, inventory, and topology</p>
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-4">
+            <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              Back to Dashboard
+            </Button>
+            <div>
+              <h1 className="text-3xl font-bold">Asset Management</h1>
+              <p className="text-muted-foreground">Manage network assets, inventory, and topology</p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex space-x-2 items-center">
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button variant="ghost" size="sm" className="text-gray-500 hover:text-gray-700">
-                <HelpCircle className="h-4 w-4" />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-96" align="end">
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <Info className="h-4 w-4 text-blue-600" />
-                  <h4 className="font-medium">CSV Import Format</h4>
-                </div>
-                
-                {uploadType === 'assets' ? (
-                  <div className="text-sm space-y-2">
-                    <p className="text-gray-600">Required columns for assets:</p>
-                    <div className="bg-gray-50 dark:bg-gray-800 p-2 rounded text-xs space-y-1">
-                      <div><code className="font-semibold">name</code> - Asset name (required)</div>
-                      <div><code className="font-semibold">assetType</code> - server, workstation, router, switch, firewall, database, etc.</div>
-                      <div><code>ipAddress</code> - IP address</div>
-                      <div><code>macAddress</code> - MAC address</div>
-                      <div><code>hostname</code> - Network hostname</div>
-                      <div><code>operatingSystem</code> - OS name</div>
-                      <div><code>criticality</code> - low, medium, high, critical</div>
-                      <div><code>status</code> - active, inactive, maintenance</div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-sm space-y-2">
-                    <p className="text-gray-600">Required columns for segments:</p>
-                    <div className="bg-gray-50 dark:bg-gray-800 p-2 rounded text-xs space-y-1">
-                      <div><code className="font-semibold">name</code> - Segment name (required)</div>
-                      <div><code className="font-semibold">networkRange</code> - CIDR notation (e.g., 192.168.1.0/24)</div>
-                      <div><code>segmentType</code> - dmz, internal, guest, production, etc.</div>
-                      <div><code>securityZone</code> - trusted, untrusted</div>
-                      <div><code>vlanId</code> - VLAN identifier</div>
-                      <div><code>description</code> - Description text</div>
-                    </div>
-                  </div>
-                )}
-                
-                <Button 
-                  variant="outline" 
-                  size="sm" 
-                  className="w-full"
-                  onClick={() => downloadCSVTemplate(uploadType)}
-                >
-                  <Download className="h-3 w-3 mr-2" />
-                  Download {uploadType === 'assets' ? 'Assets' : 'Segments'} Template
+          <div className="flex space-x-2 items-center">
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="ghost" size="sm" className="text-gray-500 hover:text-gray-700">
+                  <HelpCircle className="h-4 w-4" />
                 </Button>
-              </div>
-            </PopoverContent>
-          </Popover>
+              </PopoverTrigger>
+              <PopoverContent className="w-96" align="end">
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Info className="h-4 w-4 text-blue-600" />
+                    <h4 className="font-medium">CSV Import Format</h4>
+                  </div>
+                
+                  {uploadType === 'assets' ? (
+                    <div className="text-sm space-y-2">
+                      <p className="text-gray-600">Required columns for assets:</p>
+                      <div className="bg-gray-50 dark:bg-gray-800 p-2 rounded text-xs space-y-1">
+                        <div><code className="font-semibold">name</code> - Asset name (required)</div>
+                        <div><code className="font-semibold">assetType</code> - server, workstation, router, switch, firewall, database, etc.</div>
+                        <div><code>ipAddress</code> - IP address</div>
+                        <div><code>macAddress</code> - MAC address</div>
+                        <div><code>hostname</code> - Network hostname</div>
+                        <div><code>operatingSystem</code> - OS name</div>
+                        <div><code>criticality</code> - low, medium, high, critical</div>
+                        <div><code>status</code> - active, inactive, maintenance</div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-sm space-y-2">
+                      <p className="text-gray-600">Required columns for segments:</p>
+                      <div className="bg-gray-50 dark:bg-gray-800 p-2 rounded text-xs space-y-1">
+                        <div><code className="font-semibold">name</code> - Segment name (required)</div>
+                        <div><code className="font-semibold">networkRange</code> - CIDR notation (e.g., 192.168.1.0/24)</div>
+                        <div><code>segmentType</code> - dmz, internal, guest, production, etc.</div>
+                        <div><code>securityZone</code> - trusted, untrusted</div>
+                        <div><code>vlanId</code> - VLAN identifier</div>
+                        <div><code>description</code> - Description text</div>
+                      </div>
+                    </div>
+                  )}
+                
+                  <Button 
+                    variant="outline" 
+                    size="sm" 
+                    className="w-full"
+                    onClick={() => downloadCSVTemplate(uploadType)}
+                  >
+                    <Download className="h-3 w-3 mr-2" />
+                    Download {uploadType === 'assets' ? 'Assets' : 'Segments'} Template
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
 
-          <ObjectUploader
-            maxNumberOfFiles={1}
-            maxFileSize={10485760}
-            onGetUploadParameters={handleGetUploadParameters}
-            onComplete={handleUploadComplete}
-            allowedFileTypes={["text/csv"]}
-            buttonClassName="mr-2"
-          >
-            <Upload className="h-4 w-4 mr-2" />
-            Import CSV
-          </ObjectUploader>
+            <ObjectUploader
+              maxNumberOfFiles={1}
+              maxFileSize={10485760}
+              onGetUploadParameters={handleGetUploadParameters}
+              onComplete={handleUploadComplete}
+              allowedFileTypes={["text/csv"]}
+              buttonClassName="mr-2"
+            >
+              <Upload className="h-4 w-4 mr-2" />
+              Import CSV
+            </ObjectUploader>
 
-          <Select value={uploadType} onValueChange={(value) => setUploadType(value as 'assets' | 'segments')}>
-            <SelectTrigger className="w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="assets">Assets</SelectItem>
-              <SelectItem value="segments">Segments</SelectItem>
-            </SelectContent>
-          </Select>
+            <Select value={uploadType} onValueChange={(value) => setUploadType(value as 'assets' | 'segments')}>
+              <SelectTrigger className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="assets">Assets</SelectItem>
+                <SelectItem value="segments">Segments</SelectItem>
+              </SelectContent>
+            </Select>
 
-          <Button
-            variant="outline"
-            onClick={() => discoverMutation.mutate()}
-            disabled={discoverMutation.isPending}
-          >
-            <Wifi className="h-4 w-4 mr-2" />
-            {discoverMutation.isPending ? "Scanning..." : "Auto-Discover"}
-          </Button>
+            <Button
+              variant="outline"
+              onClick={() => discoverMutation.mutate()}
+              disabled={discoverMutation.isPending}
+            >
+              <Wifi className="h-4 w-4 mr-2" />
+              {discoverMutation.isPending ? "Scanning..." : "Auto-Discover"}
+            </Button>
 
-          <Dialog open={segmentDialogOpen} onOpenChange={(open) => {
-            setSegmentDialogOpen(open);
-            if (!open) { setEditingSegment(null); segmentForm.reset(); }
-          }}>
-            <DialogTrigger asChild>
-              <Button variant="outline">
-                <Network className="h-4 w-4 mr-2" />
-                Add Segment
-              </Button>
-            </DialogTrigger>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>{editingSegment ? "Edit Network Segment" : "Create Network Segment"}</DialogTitle>
-                <DialogDescription>
-                  {editingSegment ? "Update this network segment." : "Define a network segment to organize your assets."}
-                </DialogDescription>
-              </DialogHeader>
+            <Dialog open={segmentDialogOpen} onOpenChange={(open) => {
+              setSegmentDialogOpen(open);
+              if (!open) { setEditingSegment(null); segmentForm.reset(); }
+            }}>
+              <DialogTrigger asChild>
+                <Button variant="outline">
+                  <Network className="h-4 w-4 mr-2" />
+                  Add Segment
+                </Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>{editingSegment ? "Edit Network Segment" : "Create Network Segment"}</DialogTitle>
+                  <DialogDescription>
+                    {editingSegment ? "Update this network segment." : "Define a network segment to organize your assets."}
+                  </DialogDescription>
+                </DialogHeader>
 
-              <Form {...segmentForm}>
-                <form onSubmit={segmentForm.handleSubmit(onSubmitSegment)} className="space-y-4">
-                  <FormField
-                    control={segmentForm.control}
-                    name="name"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Segment Name</FormLabel>
-                        <FormControl>
-                          <Input placeholder="Production Network" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={segmentForm.control}
-                    name="networkRange"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Network Range (CIDR)</FormLabel>
-                        <FormControl>
-                          <Input placeholder="192.168.1.0/24" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <div className="grid grid-cols-2 gap-4">
+                <Form {...segmentForm}>
+                  <form onSubmit={segmentForm.handleSubmit(onSubmitSegment)} className="space-y-4">
                     <FormField
                       control={segmentForm.control}
-                      name="segmentType"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Segment Type</FormLabel>
-                          <Select onValueChange={field.onChange} defaultValue={field.value}>
-                            <FormControl>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select type" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value="dmz">DMZ</SelectItem>
-                              <SelectItem value="internal">Internal</SelectItem>
-                              <SelectItem value="guest">Guest</SelectItem>
-                              <SelectItem value="management">Management</SelectItem>
-                              <SelectItem value="production">Production</SelectItem>
-                              <SelectItem value="development">Development</SelectItem>
-                              <SelectItem value="iot">IoT</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={segmentForm.control}
-                      name="securityZone"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Security Zone</FormLabel>
-                          <Select onValueChange={field.onChange} defaultValue={field.value ?? undefined}>
-                            <FormControl>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select zone" />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value="trusted">Trusted</SelectItem>
-                              <SelectItem value="untrusted">Untrusted</SelectItem>
-                              <SelectItem value="restricted">Restricted</SelectItem>
-                              <SelectItem value="public">Public</SelectItem>
-                              <SelectItem value="guest">Guest</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <FormField
-                    control={segmentForm.control}
-                    name="description"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Description</FormLabel>
-                        <FormControl>
-                          <Textarea
-                            placeholder="Describe this network segment..."
-                            className="resize-none"
-                            {...field}
-                            value={field.value ?? ''}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <div className="flex justify-end space-x-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setSegmentDialogOpen(false)}
-                    >
-                      Cancel
-                    </Button>
-                    <Button type="submit" disabled={createSegmentMutation.isPending || updateSegmentMutation.isPending}>
-                      {editingSegment ? "Update Segment" : "Create Segment"}
-                    </Button>
-                  </div>
-                </form>
-              </Form>
-            </DialogContent>
-          </Dialog>
-
-          <Dialog open={assetDialogOpen} onOpenChange={(open) => {
-            setAssetDialogOpen(open);
-            if (!open) { setEditingAsset(null); assetForm.reset(); }
-          }}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="h-4 w-4 mr-2" />
-                Add Asset
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
-              <DialogHeader>
-                <DialogTitle>{editingAsset ? "Edit Asset" : "Add Network Asset"}</DialogTitle>
-                <DialogDescription>
-                  Add a new network asset to your inventory management system.
-                </DialogDescription>
-              </DialogHeader>
-
-              <Form {...assetForm}>
-                <form onSubmit={assetForm.handleSubmit(onSubmitAsset)} className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={assetForm.control}
                       name="name"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel>Asset Name</FormLabel>
+                          <FormLabel>Segment Name</FormLabel>
                           <FormControl>
-                            <Input placeholder="Web Server 01" {...field} />
+                            <Input placeholder="Production Network" {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -714,406 +577,546 @@ export default function AssetsPage() {
                     />
 
                     <FormField
-                      control={assetForm.control}
-                      name="assetType"
+                      control={segmentForm.control}
+                      name="networkRange"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel>Asset Type</FormLabel>
-                          <Select onValueChange={field.onChange} defaultValue={field.value}>
+                          <FormLabel>Network Range (CIDR)</FormLabel>
+                          <FormControl>
+                            <Input placeholder="192.168.1.0/24" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+
+                    <div className="grid grid-cols-2 gap-4">
+                      <FormField
+                        control={segmentForm.control}
+                        name="segmentType"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Segment Type</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value}>
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select type" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="dmz">DMZ</SelectItem>
+                                <SelectItem value="internal">Internal</SelectItem>
+                                <SelectItem value="guest">Guest</SelectItem>
+                                <SelectItem value="management">Management</SelectItem>
+                                <SelectItem value="production">Production</SelectItem>
+                                <SelectItem value="development">Development</SelectItem>
+                                <SelectItem value="iot">IoT</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={segmentForm.control}
+                        name="securityZone"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Security Zone</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value ?? undefined}>
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select zone" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="trusted">Trusted</SelectItem>
+                                <SelectItem value="untrusted">Untrusted</SelectItem>
+                                <SelectItem value="restricted">Restricted</SelectItem>
+                                <SelectItem value="public">Public</SelectItem>
+                                <SelectItem value="guest">Guest</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+
+                    <FormField
+                      control={segmentForm.control}
+                      name="description"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Description</FormLabel>
+                          <FormControl>
+                            <Textarea
+                              placeholder="Describe this network segment..."
+                              className="resize-none"
+                              {...field}
+                              value={field.value ?? ''}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+
+                    <div className="flex justify-end space-x-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setSegmentDialogOpen(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button type="submit" disabled={createSegmentMutation.isPending || updateSegmentMutation.isPending}>
+                        {editingSegment ? "Update Segment" : "Create Segment"}
+                      </Button>
+                    </div>
+                  </form>
+                </Form>
+              </DialogContent>
+            </Dialog>
+
+            <Dialog open={assetDialogOpen} onOpenChange={(open) => {
+              setAssetDialogOpen(open);
+              if (!open) { setEditingAsset(null); assetForm.reset(); }
+            }}>
+              <DialogTrigger asChild>
+                <Button>
+                  <Plus className="h-4 w-4 mr-2" />
+                  Add Asset
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+                <DialogHeader>
+                  <DialogTitle>{editingAsset ? "Edit Asset" : "Add Network Asset"}</DialogTitle>
+                  <DialogDescription>
+                    Add a new network asset to your inventory management system.
+                  </DialogDescription>
+                </DialogHeader>
+
+                <Form {...assetForm}>
+                  <form onSubmit={assetForm.handleSubmit(onSubmitAsset)} className="space-y-4">
+                    <div className="grid grid-cols-2 gap-4">
+                      <FormField
+                        control={assetForm.control}
+                        name="name"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Asset Name</FormLabel>
                             <FormControl>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select type" />
-                              </SelectTrigger>
+                              <Input placeholder="Web Server 01" {...field} />
                             </FormControl>
-                            <SelectContent>
-                              {Object.entries(ASSET_TYPE_LABELS).map(([value, label]) => (
-                                <SelectItem key={value} value={value}>
-                                  {label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
 
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={assetForm.control}
-                      name="ipAddress"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>IP Address</FormLabel>
-                          <FormControl>
-                            <Input placeholder="192.168.1.100" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
+                      <FormField
+                        control={assetForm.control}
+                        name="assetType"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Asset Type</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value}>
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select type" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                {Object.entries(ASSET_TYPE_LABELS).map(([value, label]) => (
+                                  <SelectItem key={value} value={value}>
+                                    {label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
 
-                    <FormField
-                      control={assetForm.control}
-                      name="hostname"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Hostname</FormLabel>
-                          <FormControl>
-                            <Input placeholder="web-server-01" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={assetForm.control}
-                      name="operatingSystem"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Operating System</FormLabel>
-                          <FormControl>
-                            <Input placeholder="Ubuntu 22.04" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={assetForm.control}
-                      name="version"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Version</FormLabel>
-                          <FormControl>
-                            <Input placeholder="22.04.3 LTS" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <FormField
-                      control={assetForm.control}
-                      name="location"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Location</FormLabel>
-                          <FormControl>
-                            <Input placeholder="Data Center A, Rack 12" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={assetForm.control}
-                      name="department"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Department</FormLabel>
-                          <FormControl>
-                            <Input placeholder="IT Infrastructure" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-4">
-                    <FormField
-                      control={assetForm.control}
-                      name="criticality"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Criticality</FormLabel>
-                          <Select onValueChange={field.onChange} defaultValue={field.value ?? undefined}>
+                    <div className="grid grid-cols-2 gap-4">
+                      <FormField
+                        control={assetForm.control}
+                        name="ipAddress"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>IP Address</FormLabel>
                             <FormControl>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select criticality" />
-                              </SelectTrigger>
+                              <Input placeholder="192.168.1.100" {...field} />
                             </FormControl>
-                            <SelectContent>
-                              <SelectItem value="critical">Critical</SelectItem>
-                              <SelectItem value="high">High</SelectItem>
-                              <SelectItem value="medium">Medium</SelectItem>
-                              <SelectItem value="low">Low</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
 
-                    <FormField
-                      control={assetForm.control}
-                      name="status"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Status</FormLabel>
-                          <Select onValueChange={field.onChange} defaultValue={field.value ?? undefined}>
+                      <FormField
+                        control={assetForm.control}
+                        name="hostname"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Hostname</FormLabel>
                             <FormControl>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select status" />
-                              </SelectTrigger>
+                              <Input placeholder="web-server-01" {...field} />
                             </FormControl>
-                            <SelectContent>
-                              <SelectItem value="active">Active</SelectItem>
-                              <SelectItem value="inactive">Inactive</SelectItem>
-                              <SelectItem value="maintenance">Maintenance</SelectItem>
-                              <SelectItem value="decommissioned">Decommissioned</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
 
-                    <FormField
-                      control={assetForm.control}
-                      name="owner"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Owner</FormLabel>
-                          <FormControl>
-                            <Input placeholder="john.doe@company.com" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <FormField
+                        control={assetForm.control}
+                        name="operatingSystem"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Operating System</FormLabel>
+                            <FormControl>
+                              <Input placeholder="Ubuntu 22.04" {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
 
-                  <div className="flex justify-end space-x-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        setAssetDialogOpen(false);
-                        setEditingAsset(null);
-                        assetForm.reset();
-                      }}
-                    >
-                      Cancel
-                    </Button>
-                    <Button 
-                      type="submit" 
-                      disabled={createAssetMutation.isPending || updateAssetMutation.isPending}
-                    >
-                      {editingAsset ? "Update Asset" : "Add Asset"}
-                    </Button>
-                  </div>
-                </form>
-              </Form>
-            </DialogContent>
-          </Dialog>
-        </div>
-      </div>
+                      <FormField
+                        control={assetForm.control}
+                        name="version"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Version</FormLabel>
+                            <FormControl>
+                              <Input placeholder="22.04.3 LTS" {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
 
-      <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-6">
-        <div className="flex items-start space-x-3">
-          <FileText className="h-5 w-5 text-blue-600 dark:text-blue-400 mt-0.5" />
-          <div>
-            <h3 className="font-medium text-blue-900 dark:text-blue-100">CSV Import Format</h3>
-            <p className="text-sm text-blue-700 dark:text-blue-300 mt-1">
-              For assets: Include columns like name, assetType, ipAddress, hostname, operatingSystem, criticality, status
-            </p>
-            <p className="text-sm text-blue-700 dark:text-blue-300">
-              For segments: Include columns like name, networkRange, segmentType, securityZone, description
-            </p>
+                    <div className="grid grid-cols-2 gap-4">
+                      <FormField
+                        control={assetForm.control}
+                        name="location"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Location</FormLabel>
+                            <FormControl>
+                              <Input placeholder="Data Center A, Rack 12" {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={assetForm.control}
+                        name="department"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Department</FormLabel>
+                            <FormControl>
+                              <Input placeholder="IT Infrastructure" {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-4">
+                      <FormField
+                        control={assetForm.control}
+                        name="criticality"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Criticality</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value ?? undefined}>
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select criticality" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="critical">Critical</SelectItem>
+                                <SelectItem value="high">High</SelectItem>
+                                <SelectItem value="medium">Medium</SelectItem>
+                                <SelectItem value="low">Low</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={assetForm.control}
+                        name="status"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Status</FormLabel>
+                            <Select onValueChange={field.onChange} defaultValue={field.value ?? undefined}>
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select status" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="active">Active</SelectItem>
+                                <SelectItem value="inactive">Inactive</SelectItem>
+                                <SelectItem value="maintenance">Maintenance</SelectItem>
+                                <SelectItem value="decommissioned">Decommissioned</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={assetForm.control}
+                        name="owner"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Owner</FormLabel>
+                            <FormControl>
+                              <Input placeholder="john.doe@company.com" {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+
+                    <div className="flex justify-end space-x-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setAssetDialogOpen(false);
+                          setEditingAsset(null);
+                          assetForm.reset();
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                      <Button 
+                        type="submit" 
+                        disabled={createAssetMutation.isPending || updateAssetMutation.isPending}
+                      >
+                        {editingAsset ? "Update Asset" : "Add Asset"}
+                      </Button>
+                    </div>
+                  </form>
+                </Form>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
-      </div>
 
-      <Tabs defaultValue="assets" className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="assets">Network Assets</TabsTrigger>
-          <TabsTrigger value="segments">Network Segments</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="assets" className="space-y-4">
-          <div className="flex items-center space-x-4">
-            <Select value={selectedSegment} onValueChange={setSelectedSegment}>
-              <SelectTrigger className="w-[200px]">
-                <SelectValue placeholder="Filter by segment" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Segments</SelectItem>
-                {segments.map((segment) => (
-                  <SelectItem key={segment.id} value={segment.id}>
-                    {segment.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+        <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-6">
+          <div className="flex items-start space-x-3">
+            <FileText className="h-5 w-5 text-blue-600 dark:text-blue-400 mt-0.5" />
+            <div>
+              <h3 className="font-medium text-blue-900 dark:text-blue-100">CSV Import Format</h3>
+              <p className="text-sm text-blue-700 dark:text-blue-300 mt-1">
+                For assets: Include columns like name, assetType, ipAddress, hostname, operatingSystem, criticality, status
+              </p>
+              <p className="text-sm text-blue-700 dark:text-blue-300">
+                For segments: Include columns like name, networkRange, segmentType, securityZone, description
+              </p>
+            </div>
           </div>
+        </div>
 
-          <div className="grid gap-4">
-            {filteredAssets.map((asset) => (
-              <Card key={asset.id}>
-                <CardHeader>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-3">
-                      {getAssetIcon(asset.assetType)}
-                      <div>
-                        <CardTitle>{asset.name}</CardTitle>
-                        <CardDescription>
-                          {ASSET_TYPE_LABELS[asset.assetType as keyof typeof ASSET_TYPE_LABELS]}
-                          {asset.ipAddress && ` • ${asset.ipAddress}`}
-                          {asset.hostname && ` • ${asset.hostname}`}
-                        </CardDescription>
+        <Tabs defaultValue="assets" className="space-y-4">
+          <TabsList>
+            <TabsTrigger value="assets">Network Assets</TabsTrigger>
+            <TabsTrigger value="segments">Network Segments</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="assets" className="space-y-4">
+            <div className="flex items-center space-x-4">
+              <Select value={selectedSegment} onValueChange={setSelectedSegment}>
+                <SelectTrigger className="w-[200px]">
+                  <SelectValue placeholder="Filter by segment" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Segments</SelectItem>
+                  {segments.map((segment) => (
+                    <SelectItem key={segment.id} value={segment.id}>
+                      {segment.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="grid gap-4">
+              {filteredAssets.map((asset) => (
+                <Card key={asset.id}>
+                  <CardHeader>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-3">
+                        {getAssetIcon(asset.assetType)}
+                        <div>
+                          <CardTitle>{asset.name}</CardTitle>
+                          <CardDescription>
+                            {ASSET_TYPE_LABELS[asset.assetType as keyof typeof ASSET_TYPE_LABELS]}
+                            {asset.ipAddress && ` • ${asset.ipAddress}`}
+                            {asset.hostname && ` • ${asset.hostname}`}
+                          </CardDescription>
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <Badge variant={CRITICALITY_COLORS[asset.criticality as keyof typeof CRITICALITY_COLORS]}>
+                          {asset.criticality}
+                        </Badge>
+                        <Badge variant={STATUS_COLORS[asset.status as keyof typeof STATUS_COLORS]}>
+                          {asset.status}
+                        </Badge>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleEditAsset(asset)}
+                        >
+                          <Edit className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            if (confirm("Are you sure you want to delete this asset?")) {
+                              deleteAssetMutation.mutate(asset.id);
+                            }
+                          }}
+                          disabled={deleteAssetMutation.isPending}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
                       </div>
                     </div>
-                    <div className="flex items-center space-x-2">
-                      <Badge variant={CRITICALITY_COLORS[asset.criticality as keyof typeof CRITICALITY_COLORS]}>
-                        {asset.criticality}
-                      </Badge>
-                      <Badge variant={STATUS_COLORS[asset.status as keyof typeof STATUS_COLORS]}>
-                        {asset.status}
-                      </Badge>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleEditAsset(asset)}
-                      >
-                        <Edit className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          if (confirm("Are you sure you want to delete this asset?")) {
-                            deleteAssetMutation.mutate(asset.id);
-                          }
-                        }}
-                        disabled={deleteAssetMutation.isPending}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="grid grid-cols-3 gap-4 text-sm">
+                      <div>
+                        <p className="font-medium">Operating System</p>
+                        <p className="text-muted-foreground">{asset.operatingSystem || "Unknown"}</p>
+                      </div>
+                      <div>
+                        <p className="font-medium">Location</p>
+                        <p className="text-muted-foreground">{asset.location || "Not specified"}</p>
+                      </div>
+                      <div>
+                        <p className="font-medium">Department</p>
+                        <p className="text-muted-foreground">{asset.department || "Not specified"}</p>
+                      </div>
                     </div>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-3 gap-4 text-sm">
-                    <div>
-                      <p className="font-medium">Operating System</p>
-                      <p className="text-muted-foreground">{asset.operatingSystem || "Unknown"}</p>
-                    </div>
-                    <div>
-                      <p className="font-medium">Location</p>
-                      <p className="text-muted-foreground">{asset.location || "Not specified"}</p>
-                    </div>
-                    <div>
-                      <p className="font-medium">Department</p>
-                      <p className="text-muted-foreground">{asset.department || "Not specified"}</p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
+                  </CardContent>
+                </Card>
+              ))}
 
-            {filteredAssets.length === 0 && (
-              <Card>
-                <CardContent className="flex flex-col items-center justify-center py-16">
-                  <HardDrive className="h-12 w-12 text-muted-foreground mb-4" />
-                  <h3 className="text-lg font-semibold mb-2">No Assets Found</h3>
-                  <p className="text-muted-foreground text-center mb-4">
-                    {selectedSegment === "all" 
-                      ? "Start building your asset inventory by adding your first network asset."
-                      : "No assets found in the selected segment."
-                    }
-                  </p>
-                  <Button onClick={() => setAssetDialogOpen(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add First Asset
-                  </Button>
-                </CardContent>
-              </Card>
-            )}
-          </div>
-        </TabsContent>
+              {filteredAssets.length === 0 && (
+                <Card>
+                  <CardContent className="flex flex-col items-center justify-center py-16">
+                    <HardDrive className="h-12 w-12 text-muted-foreground mb-4" />
+                    <h3 className="text-lg font-semibold mb-2">No Assets Found</h3>
+                    <p className="text-muted-foreground text-center mb-4">
+                      {selectedSegment === "all" 
+                        ? "Start building your asset inventory by adding your first network asset."
+                        : "No assets found in the selected segment."
+                      }
+                    </p>
+                    <Button onClick={() => setAssetDialogOpen(true)}>
+                      <Plus className="h-4 w-4 mr-2" />
+                      Add First Asset
+                    </Button>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          </TabsContent>
 
-        <TabsContent value="segments" className="space-y-4">
-          <div className="grid gap-4">
-            {segments.map((segment) => (
-              <Card key={segment.id}>
-                <CardHeader>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <CardTitle className="flex items-center space-x-2">
-                        <Network className="h-5 w-5" />
-                        <span>{segment.name}</span>
-                      </CardTitle>
-                      <CardDescription>{segment.description}</CardDescription>
+          <TabsContent value="segments" className="space-y-4">
+            <div className="grid gap-4">
+              {segments.map((segment) => (
+                <Card key={segment.id}>
+                  <CardHeader>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <CardTitle className="flex items-center space-x-2">
+                          <Network className="h-5 w-5" />
+                          <span>{segment.name}</span>
+                        </CardTitle>
+                        <CardDescription>{segment.description}</CardDescription>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <Badge variant="outline">{segment.segmentType}</Badge>
+                        <Badge variant="secondary">{segment.securityZone}</Badge>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleEditSegment(segment)}
+                        >
+                          <Edit className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            if (confirm("Delete this network segment?")) {
+                              deleteSegmentMutation.mutate(segment.id);
+                            }
+                          }}
+                          disabled={deleteSegmentMutation.isPending}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex items-center space-x-2">
-                      <Badge variant="outline">{segment.segmentType}</Badge>
-                      <Badge variant="secondary">{segment.securityZone}</Badge>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleEditSegment(segment)}
-                      >
-                        <Edit className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          if (confirm("Delete this network segment?")) {
-                            deleteSegmentMutation.mutate(segment.id);
-                          }
-                        }}
-                        disabled={deleteSegmentMutation.isPending}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="grid grid-cols-2 gap-4 text-sm">
+                      <div>
+                        <p className="font-medium">Network Range</p>
+                        <p className="text-muted-foreground">{segment.networkRange}</p>
+                      </div>
+                      <div>
+                        <p className="font-medium">VLAN ID</p>
+                        <p className="text-muted-foreground">{segment.vlanId || "Not specified"}</p>
+                      </div>
                     </div>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-2 gap-4 text-sm">
-                    <div>
-                      <p className="font-medium">Network Range</p>
-                      <p className="text-muted-foreground">{segment.networkRange}</p>
-                    </div>
-                    <div>
-                      <p className="font-medium">VLAN ID</p>
-                      <p className="text-muted-foreground">{segment.vlanId || "Not specified"}</p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
+                  </CardContent>
+                </Card>
+              ))}
 
-            {segments.length === 0 && (
-              <Card>
-                <CardContent className="flex flex-col items-center justify-center py-16">
-                  <Network className="h-12 w-12 text-muted-foreground mb-4" />
-                  <h3 className="text-lg font-semibold mb-2">No Network Segments</h3>
-                  <p className="text-muted-foreground text-center mb-4">
-                    Create network segments to organize and manage your network topology.
-                  </p>
-                  <Button onClick={() => setSegmentDialogOpen(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Create First Segment
-                  </Button>
-                </CardContent>
-              </Card>
-            )}
-          </div>
-        </TabsContent>
-      </Tabs>
-    </div>
-    </div>
+              {segments.length === 0 && (
+                <Card>
+                  <CardContent className="flex flex-col items-center justify-center py-16">
+                    <Network className="h-12 w-12 text-muted-foreground mb-4" />
+                    <h3 className="text-lg font-semibold mb-2">No Network Segments</h3>
+                    <p className="text-muted-foreground text-center mb-4">
+                      Create network segments to organize and manage your network topology.
+                    </p>
+                    <Button onClick={() => setSegmentDialogOpen(true)}>
+                      <Plus className="h-4 w-4 mr-2" />
+                      Create First Segment
+                    </Button>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          </TabsContent>
+        </Tabs>
+      </div>
+      </div>
+    </RoleGuard>
   );
 }

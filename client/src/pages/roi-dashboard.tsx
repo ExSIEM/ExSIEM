@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -122,322 +123,324 @@ export default function RoiDashboardPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation 
-        title="ROI Dashboard" 
-        icon={DollarSign}
-        backTo="/"
-      />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation 
+          title="ROI Dashboard" 
+          icon={DollarSign}
+          backTo="/"
+        />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <h2 className="text-2xl font-bold">Security ROI & Value Dashboard</h2>
-            <p className="text-muted-foreground">
-              {hasRealData 
-                ? "Calculated from actual platform activity data"
-                : "Track the value delivered by your security operations"}
-            </p>
-          </div>
-          <Select value={periodType} onValueChange={setPeriodType}>
-            <SelectTrigger className="w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="daily">Daily</SelectItem>
-              <SelectItem value="weekly">Weekly</SelectItem>
-              <SelectItem value="monthly">Monthly</SelectItem>
-              <SelectItem value="quarterly">Quarterly</SelectItem>
-              <SelectItem value="yearly">Yearly</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        {metricsError && (
-          <div className="flex items-center gap-2 py-4 text-red-600 dark:text-red-400">
-            <AlertTriangle className="h-5 w-5" />
-            <span className="text-sm">Failed to load ROI metrics.</span>
-          </div>
-        )}
-
-        {metricsLoading && (
-          <div className="flex items-center justify-center py-8">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-            <span className="ml-3 text-muted-foreground">Calculating metrics...</span>
-          </div>
-        )}
-
-        {!metricsLoading && latestMetric.threatsBlocked === 0 && latestMetric.alertsGenerated === 0 && (
-          <Card className="mb-6 border-blue-200 bg-blue-50 dark:bg-blue-900/20 dark:border-blue-800">
-            <CardContent className="p-6">
-              <div className="flex items-center gap-3">
-                <BarChart3 className="h-8 w-8 text-blue-600" />
-                <div>
-                  <h3 className="font-semibold text-blue-800 dark:text-blue-200">No Activity Data Yet</h3>
-                  <p className="text-sm text-blue-600 dark:text-blue-300">
-                    ROI metrics will be calculated automatically as you process offenses, alerts, and run automated playbooks.
-                    Start by creating offenses and resolving security incidents to see your value metrics.
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-          <Card className="bg-gradient-to-br from-green-50 to-green-100 dark:from-green-900/20 dark:to-green-800/20 border-green-200 dark:border-green-800">
-            <CardContent className="p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-green-700 dark:text-green-300">Total Value Delivered</p>
-                  <p className="text-3xl font-bold text-green-800 dark:text-green-200">
-                    {formatCurrency(latestMetric.totalRoiUsd)}
-                  </p>
-                  <p className="text-sm text-green-600 dark:text-green-400 mt-1">
-                    {latestMetric.roiPercentage}% ROI
-                  </p>
-                </div>
-                <DollarSign className="h-12 w-12 text-green-600 dark:text-green-400 opacity-80" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-gradient-to-br from-blue-50 to-blue-100 dark:from-blue-900/20 dark:to-blue-800/20 border-blue-200 dark:border-blue-800">
-            <CardContent className="p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-blue-700 dark:text-blue-300">Damage Prevented</p>
-                  <p className="text-3xl font-bold text-blue-800 dark:text-blue-200">
-                    {formatCurrency(latestMetric.estimatedDamagePreventedUsd)}
-                  </p>
-                  <p className="text-sm text-blue-600 dark:text-blue-400 mt-1">
-                    {latestMetric.threatsBlocked} threats blocked
-                  </p>
-                </div>
-                <Shield className="h-12 w-12 text-blue-600 dark:text-blue-400 opacity-80" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-gradient-to-br from-purple-50 to-purple-100 dark:from-purple-900/20 dark:to-purple-800/20 border-purple-200 dark:border-purple-800">
-            <CardContent className="p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-purple-700 dark:text-purple-300">Time Saved</p>
-                  <p className="text-3xl font-bold text-purple-800 dark:text-purple-200">
-                    {latestMetric.manualHoursSaved}h
-                  </p>
-                  <p className="text-sm text-purple-600 dark:text-purple-400 mt-1">
-                    {formatCurrency(latestMetric.staffTimeSavedUsd)} staff costs
-                  </p>
-                </div>
-                <Clock className="h-12 w-12 text-purple-600 dark:text-purple-400 opacity-80" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="bg-gradient-to-br from-orange-50 to-orange-100 dark:from-orange-900/20 dark:to-orange-800/20 border-orange-200 dark:border-orange-800">
-            <CardContent className="p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-orange-700 dark:text-orange-300">Compliance Value</p>
-                  <p className="text-3xl font-bold text-orange-800 dark:text-orange-200">
-                    {formatCurrency(latestMetric.estimatedFinesPrevented)}
-                  </p>
-                  <p className="text-sm text-orange-600 dark:text-orange-400 mt-1">
-                    {latestMetric.complianceViolationsPrevented} violations prevented
-                  </p>
-                </div>
-                <Target className="h-12 w-12 text-orange-600 dark:text-orange-400 opacity-80" />
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Shield className="h-5 w-5" />
-                Threat Prevention Summary
-              </CardTitle>
-              <CardDescription>Breakdown of blocked threats by category</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                <div className="flex items-center justify-between p-3 bg-red-50 dark:bg-red-900/20 rounded-lg">
-                  <div className="flex items-center gap-3">
-                    <AlertTriangle className="h-5 w-5 text-red-600" />
-                    <div>
-                      <p className="font-medium">Malware Incidents Blocked</p>
-                      <p className="text-sm text-muted-foreground">Including ransomware, trojans, worms</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-2xl font-bold text-red-600">{latestMetric.malwareIncidentsBlocked}</p>
-                    <p className="text-sm text-muted-foreground">
-                      ~{formatCurrency(latestMetric.malwareIncidentsBlocked * 25000)} saved
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
-                  <div className="flex items-center gap-3">
-                    <AlertTriangle className="h-5 w-5 text-orange-600" />
-                    <div>
-                      <p className="font-medium">Phishing Attacks Blocked</p>
-                      <p className="text-sm text-muted-foreground">Email and web-based phishing</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-2xl font-bold text-orange-600">{latestMetric.phishingAttacksBlocked}</p>
-                    <p className="text-sm text-muted-foreground">
-                      ~{formatCurrency(latestMetric.phishingAttacksBlocked * 14800)} saved
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-                  <div className="flex items-center gap-3">
-                    <Shield className="h-5 w-5 text-purple-600" />
-                    <div>
-                      <p className="font-medium">Data Breaches Prevented</p>
-                      <p className="text-sm text-muted-foreground">Estimated based on attack patterns</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-2xl font-bold text-purple-600">{latestMetric.dataBreachesPreventedEstimate}</p>
-                    <p className="text-sm text-muted-foreground">
-                      ~{formatCurrency(latestMetric.dataBreachesPreventedEstimate * 4450000)} saved
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Zap className="h-5 w-5" />
-                Operational Efficiency
-              </CardTitle>
-              <CardDescription>Time and resource savings through automation</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                <div className="flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                  <div>
-                    <p className="font-medium">Mean Time to Detect (MTTD)</p>
-                    <p className="text-sm text-muted-foreground">Industry avg: 197 days</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-2xl font-bold text-blue-600">{latestMetric.meanTimeToDetectMinutes} min</p>
-                    <Badge variant="outline" className="text-green-600">99.9% faster</Badge>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                  <div>
-                    <p className="font-medium">Mean Time to Respond (MTTR)</p>
-                    <p className="text-sm text-muted-foreground">Industry avg: 69 days</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-2xl font-bold text-green-600">{latestMetric.meanTimeToRespondMinutes} min</p>
-                    <Badge variant="outline" className="text-green-600">99.9% faster</Badge>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-                  <div>
-                    <p className="font-medium">Automated Responses</p>
-                    <p className="text-sm text-muted-foreground">SOAR playbook executions</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-2xl font-bold text-purple-600">{latestMetric.automatedResponsesCount}</p>
-                    <p className="text-sm text-muted-foreground">This period</p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-3 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg">
-                  <div>
-                    <p className="font-medium">False Positives Reduced</p>
-                    <p className="text-sm text-muted-foreground">Through AI tuning</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-2xl font-bold text-yellow-600">{latestMetric.falsePositivesReduced}%</p>
-                    <p className="text-sm text-muted-foreground">Reduction</p>
-                  </div>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <BarChart3 className="h-5 w-5" />
-                Operational Metrics
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm">Logs Processed</span>
-                  <span className="font-bold">{formatNumber(latestMetric.logsProcessed)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm">Alerts Generated</span>
-                  <span className="font-bold">{formatNumber(latestMetric.alertsGenerated)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm">Offenses Investigated</span>
-                  <span className="font-bold">{latestMetric.offensesInvestigated}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm">Incidents Resolved</span>
-                  <span className="font-bold">{latestMetric.incidentsResolved}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm">Compliance Audits Supported</span>
-                  <span className="font-bold">{latestMetric.complianceAuditsSupported}</span>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="lg:col-span-2">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <PieChart className="h-5 w-5" />
-                Threat Cost Reference
-              </CardTitle>
-              <CardDescription>Industry average costs for security incidents</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-2 gap-4">
-                {threatValues.map((threat) => (
-                  <div key={threat.id} className="p-3 border rounded-lg">
-                    <p className="font-medium text-sm">{threat.displayName}</p>
-                    <p className="text-xl font-bold text-red-600">{formatCurrency(threat.averageCostUsd)}</p>
-                    <p className="text-xs text-muted-foreground">
-                      Range: {formatCurrency(threat.minimumCostUsd)} - {formatCurrency(threat.maximumCostUsd)}
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Recovery: ~{threat.recoveryTimeHours}h
-                    </p>
-                  </div>
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground mt-4 text-center">
-                Sources: IBM Cost of Data Breach Report 2024, Verizon DBIR 2024, Ponemon Institute
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h2 className="text-2xl font-bold">Security ROI & Value Dashboard</h2>
+              <p className="text-muted-foreground">
+                {hasRealData 
+                  ? "Calculated from actual platform activity data"
+                  : "Track the value delivered by your security operations"}
               </p>
-            </CardContent>
-          </Card>
+            </div>
+            <Select value={periodType} onValueChange={setPeriodType}>
+              <SelectTrigger className="w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="daily">Daily</SelectItem>
+                <SelectItem value="weekly">Weekly</SelectItem>
+                <SelectItem value="monthly">Monthly</SelectItem>
+                <SelectItem value="quarterly">Quarterly</SelectItem>
+                <SelectItem value="yearly">Yearly</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {metricsError && (
+            <div className="flex items-center gap-2 py-4 text-red-600 dark:text-red-400">
+              <AlertTriangle className="h-5 w-5" />
+              <span className="text-sm">Failed to load ROI metrics.</span>
+            </div>
+          )}
+
+          {metricsLoading && (
+            <div className="flex items-center justify-center py-8">
+              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
+              <span className="ml-3 text-muted-foreground">Calculating metrics...</span>
+            </div>
+          )}
+
+          {!metricsLoading && latestMetric.threatsBlocked === 0 && latestMetric.alertsGenerated === 0 && (
+            <Card className="mb-6 border-blue-200 bg-blue-50 dark:bg-blue-900/20 dark:border-blue-800">
+              <CardContent className="p-6">
+                <div className="flex items-center gap-3">
+                  <BarChart3 className="h-8 w-8 text-blue-600" />
+                  <div>
+                    <h3 className="font-semibold text-blue-800 dark:text-blue-200">No Activity Data Yet</h3>
+                    <p className="text-sm text-blue-600 dark:text-blue-300">
+                      ROI metrics will be calculated automatically as you process offenses, alerts, and run automated playbooks.
+                      Start by creating offenses and resolving security incidents to see your value metrics.
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            <Card className="bg-gradient-to-br from-green-50 to-green-100 dark:from-green-900/20 dark:to-green-800/20 border-green-200 dark:border-green-800">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-green-700 dark:text-green-300">Total Value Delivered</p>
+                    <p className="text-3xl font-bold text-green-800 dark:text-green-200">
+                      {formatCurrency(latestMetric.totalRoiUsd)}
+                    </p>
+                    <p className="text-sm text-green-600 dark:text-green-400 mt-1">
+                      {latestMetric.roiPercentage}% ROI
+                    </p>
+                  </div>
+                  <DollarSign className="h-12 w-12 text-green-600 dark:text-green-400 opacity-80" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="bg-gradient-to-br from-blue-50 to-blue-100 dark:from-blue-900/20 dark:to-blue-800/20 border-blue-200 dark:border-blue-800">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-blue-700 dark:text-blue-300">Damage Prevented</p>
+                    <p className="text-3xl font-bold text-blue-800 dark:text-blue-200">
+                      {formatCurrency(latestMetric.estimatedDamagePreventedUsd)}
+                    </p>
+                    <p className="text-sm text-blue-600 dark:text-blue-400 mt-1">
+                      {latestMetric.threatsBlocked} threats blocked
+                    </p>
+                  </div>
+                  <Shield className="h-12 w-12 text-blue-600 dark:text-blue-400 opacity-80" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="bg-gradient-to-br from-purple-50 to-purple-100 dark:from-purple-900/20 dark:to-purple-800/20 border-purple-200 dark:border-purple-800">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-purple-700 dark:text-purple-300">Time Saved</p>
+                    <p className="text-3xl font-bold text-purple-800 dark:text-purple-200">
+                      {latestMetric.manualHoursSaved}h
+                    </p>
+                    <p className="text-sm text-purple-600 dark:text-purple-400 mt-1">
+                      {formatCurrency(latestMetric.staffTimeSavedUsd)} staff costs
+                    </p>
+                  </div>
+                  <Clock className="h-12 w-12 text-purple-600 dark:text-purple-400 opacity-80" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="bg-gradient-to-br from-orange-50 to-orange-100 dark:from-orange-900/20 dark:to-orange-800/20 border-orange-200 dark:border-orange-800">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-orange-700 dark:text-orange-300">Compliance Value</p>
+                    <p className="text-3xl font-bold text-orange-800 dark:text-orange-200">
+                      {formatCurrency(latestMetric.estimatedFinesPrevented)}
+                    </p>
+                    <p className="text-sm text-orange-600 dark:text-orange-400 mt-1">
+                      {latestMetric.complianceViolationsPrevented} violations prevented
+                    </p>
+                  </div>
+                  <Target className="h-12 w-12 text-orange-600 dark:text-orange-400 opacity-80" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Shield className="h-5 w-5" />
+                  Threat Prevention Summary
+                </CardTitle>
+                <CardDescription>Breakdown of blocked threats by category</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between p-3 bg-red-50 dark:bg-red-900/20 rounded-lg">
+                    <div className="flex items-center gap-3">
+                      <AlertTriangle className="h-5 w-5 text-red-600" />
+                      <div>
+                        <p className="font-medium">Malware Incidents Blocked</p>
+                        <p className="text-sm text-muted-foreground">Including ransomware, trojans, worms</p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold text-red-600">{latestMetric.malwareIncidentsBlocked}</p>
+                      <p className="text-sm text-muted-foreground">
+                        ~{formatCurrency(latestMetric.malwareIncidentsBlocked * 25000)} saved
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
+                    <div className="flex items-center gap-3">
+                      <AlertTriangle className="h-5 w-5 text-orange-600" />
+                      <div>
+                        <p className="font-medium">Phishing Attacks Blocked</p>
+                        <p className="text-sm text-muted-foreground">Email and web-based phishing</p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold text-orange-600">{latestMetric.phishingAttacksBlocked}</p>
+                      <p className="text-sm text-muted-foreground">
+                        ~{formatCurrency(latestMetric.phishingAttacksBlocked * 14800)} saved
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
+                    <div className="flex items-center gap-3">
+                      <Shield className="h-5 w-5 text-purple-600" />
+                      <div>
+                        <p className="font-medium">Data Breaches Prevented</p>
+                        <p className="text-sm text-muted-foreground">Estimated based on attack patterns</p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold text-purple-600">{latestMetric.dataBreachesPreventedEstimate}</p>
+                      <p className="text-sm text-muted-foreground">
+                        ~{formatCurrency(latestMetric.dataBreachesPreventedEstimate * 4450000)} saved
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Zap className="h-5 w-5" />
+                  Operational Efficiency
+                </CardTitle>
+                <CardDescription>Time and resource savings through automation</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
+                    <div>
+                      <p className="font-medium">Mean Time to Detect (MTTD)</p>
+                      <p className="text-sm text-muted-foreground">Industry avg: 197 days</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold text-blue-600">{latestMetric.meanTimeToDetectMinutes} min</p>
+                      <Badge variant="outline" className="text-green-600">99.9% faster</Badge>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 bg-green-50 dark:bg-green-900/20 rounded-lg">
+                    <div>
+                      <p className="font-medium">Mean Time to Respond (MTTR)</p>
+                      <p className="text-sm text-muted-foreground">Industry avg: 69 days</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold text-green-600">{latestMetric.meanTimeToRespondMinutes} min</p>
+                      <Badge variant="outline" className="text-green-600">99.9% faster</Badge>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
+                    <div>
+                      <p className="font-medium">Automated Responses</p>
+                      <p className="text-sm text-muted-foreground">SOAR playbook executions</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold text-purple-600">{latestMetric.automatedResponsesCount}</p>
+                      <p className="text-sm text-muted-foreground">This period</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg">
+                    <div>
+                      <p className="font-medium">False Positives Reduced</p>
+                      <p className="text-sm text-muted-foreground">Through AI tuning</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold text-yellow-600">{latestMetric.falsePositivesReduced}%</p>
+                      <p className="text-sm text-muted-foreground">Reduction</p>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <BarChart3 className="h-5 w-5" />
+                  Operational Metrics
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm">Logs Processed</span>
+                    <span className="font-bold">{formatNumber(latestMetric.logsProcessed)}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm">Alerts Generated</span>
+                    <span className="font-bold">{formatNumber(latestMetric.alertsGenerated)}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm">Offenses Investigated</span>
+                    <span className="font-bold">{latestMetric.offensesInvestigated}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm">Incidents Resolved</span>
+                    <span className="font-bold">{latestMetric.incidentsResolved}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm">Compliance Audits Supported</span>
+                    <span className="font-bold">{latestMetric.complianceAuditsSupported}</span>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <PieChart className="h-5 w-5" />
+                  Threat Cost Reference
+                </CardTitle>
+                <CardDescription>Industry average costs for security incidents</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 gap-4">
+                  {threatValues.map((threat) => (
+                    <div key={threat.id} className="p-3 border rounded-lg">
+                      <p className="font-medium text-sm">{threat.displayName}</p>
+                      <p className="text-xl font-bold text-red-600">{formatCurrency(threat.averageCostUsd)}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Range: {formatCurrency(threat.minimumCostUsd)} - {formatCurrency(threat.maximumCostUsd)}
+                      </p>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Recovery: ~{threat.recoveryTimeHours}h
+                      </p>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground mt-4 text-center">
+                  Sources: IBM Cost of Data Breach Report 2024, Verizon DBIR 2024, Ponemon Institute
+                </p>
+              </CardContent>
+            </Card>
+          </div>
         </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

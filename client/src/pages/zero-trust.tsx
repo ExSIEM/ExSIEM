@@ -1,4 +1,5 @@
 // INTEGRATION: import ZeroTrust from "@/pages/zero-trust"; <Route path="/zero-trust" component={ZeroTrust} />
+import { RoleGuard } from "@/components/RoleGuard";
 
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -318,403 +319,185 @@ export default function ZeroTrustPage() {
   }
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation title="Zero Trust Posture Score" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation title="Zero Trust Posture Score" />
 
-      <div className="flex-1 overflow-auto">
-        <div className="p-6 space-y-6 max-w-7xl mx-auto">
-          {/* Header */}
-          <div className="flex items-start justify-between">
-            <div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                <Shield className="h-7 w-7 text-blue-500" />
-                Zero Trust Posture Score
-              </h1>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                NIST SP 800-207 — Six-pillar Zero Trust evaluation from your log evidence
-              </p>
-            </div>
-            <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
-              <Clock className="h-4 w-4" />
-              <span>
-                Last assessed:{" "}
-                <span className="font-medium text-gray-700 dark:text-gray-300">
-                  {assessment.assessedAt && !isNaN(new Date(assessment.assessedAt).getTime()) ? new Date(assessment.assessedAt).toLocaleString() : "—"}
-                </span>
-              </span>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => assessMutation.mutate()}
-                disabled={assessMutation.isPending}
-                className="gap-1.5 ml-2"
-              >
-                {assessMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-4 w-4" />
-                )}
-                {assessMutation.isPending ? "Assessing…" : "Reassess Now"}
-              </Button>
-            </div>
-          </div>
-
-          {/* Hero: Score + Maturity */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Gauge */}
-            <Card className="flex flex-col items-center justify-center py-4">
-              <ScoreGauge score={assessment.overallScore} />
-              <div className="mt-2 text-center px-4 pb-4">
-                <div
-                  className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${maturity?.bgColor} ${maturity?.color}`}
-                >
-                  {maturity?.label} Maturity
-                </div>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 leading-relaxed">
-                  {maturity?.description}
+        <div className="flex-1 overflow-auto">
+          <div className="p-6 space-y-6 max-w-7xl mx-auto">
+            {/* Header */}
+            <div className="flex items-start justify-between">
+              <div>
+                <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                  <Shield className="h-7 w-7 text-blue-500" />
+                  Zero Trust Posture Score
+                </h1>
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                  NIST SP 800-207 — Six-pillar Zero Trust evaluation from your log evidence
                 </p>
               </div>
-            </Card>
-
-            {/* Pillar Cards (2x3 grid in the remaining 2 cols) */}
-            <div className="lg:col-span-2 grid grid-cols-2 md:grid-cols-3 gap-3">
-              {pillars.map((pillar) => {
-                const Icon = PILLAR_ICONS[pillar];
-                const score = assessment.pillarScores[pillar] ?? 0;
-                const max = PILLAR_MAX[pillar];
-                const status = getPillarStatus(score, max);
-                const pct = Math.round((score / max) * 100);
-
-                return (
-                  <Card key={pillar} className="p-4 flex flex-col gap-2.5">
-                    <div className="flex items-center gap-2">
-                      <div className="h-8 w-8 rounded-lg bg-blue-50 dark:bg-blue-900/20 flex items-center justify-center flex-shrink-0">
-                        <Icon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-semibold text-gray-700 dark:text-gray-300 leading-tight">
-                          {PILLAR_LABELS[pillar]}
-                        </p>
-                        <p className={`text-sm font-bold leading-tight ${getScoreColor(score, max)}`}>
-                          {score}
-                          <span className="text-xs font-normal text-gray-500 dark:text-gray-400">/{max}</span>
-                        </p>
-                      </div>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <Badge className={`text-xs border-0 px-1.5 py-0.5 ${status.class}`}>
-                          {status.label}
-                        </Badge>
-                        <span className="text-xs text-gray-500 dark:text-gray-400">{pct}%</span>
-                      </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
-                        <div
-                          className={`h-1.5 rounded-full transition-all ${getScoreBarColor(score, max)}`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 leading-tight line-clamp-2">
-                        {PILLAR_DESCRIPTIONS[pillar]}
-                      </p>
-                    </div>
-                  </Card>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Tabs: Gaps, Roadmap, History */}
-          <Tabs defaultValue="gaps">
-            <TabsList>
-              <TabsTrigger value="gaps">
-                Gaps & Recommendations
-                {(assessment.gaps?.length ?? 0) > 0 && (
-                  <span className="ml-1.5 bg-orange-500 text-white text-xs rounded-full px-1.5 py-0.5">
-                    {assessment.gaps.length}
+              <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
+                <Clock className="h-4 w-4" />
+                <span>
+                  Last assessed:{" "}
+                  <span className="font-medium text-gray-700 dark:text-gray-300">
+                    {assessment.assessedAt && !isNaN(new Date(assessment.assessedAt).getTime()) ? new Date(assessment.assessedAt).toLocaleString() : "—"}
                   </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="roadmap">Improvement Roadmap</TabsTrigger>
-              <TabsTrigger value="history">Assessment History</TabsTrigger>
-            </TabsList>
-
-            {/* Gaps Tab */}
-            <TabsContent value="gaps">
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-sm font-semibold">
-                    Security Gaps &amp; Recommendations
-                  </CardTitle>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Gaps identified from evidence in your log data, sorted by impact severity.
-                  </p>
-                </CardHeader>
-                <CardContent className="p-0">
-                  {!assessment.gaps?.length ? (
-                    <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
-                      <CheckCircle className="h-10 w-10 text-green-400" />
-                      <p className="font-medium">No significant gaps identified</p>
-                      <p className="text-sm">Your Zero Trust posture looks strong across all pillars.</p>
-                    </div>
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => assessMutation.mutate()}
+                  disabled={assessMutation.isPending}
+                  className="gap-1.5 ml-2"
+                >
+                  {assessMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="text-xs w-28">Pillar</TableHead>
-                          <TableHead className="text-xs">Issue</TableHead>
-                          <TableHead className="text-xs">Recommendation</TableHead>
-                          <TableHead className="text-xs w-24">Impact</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {(assessment.gaps as Gap[]).map((gap, i) => {
-                          const Icon = PILLAR_ICONS[gap.pillar];
-                          return (
-                            <TableRow key={`gap-${gap.pillar}-${i}`}>
-                              <TableCell>
-                                <div className="flex items-center gap-1.5">
-                                  <Icon className="h-3.5 w-3.5 text-blue-500 flex-shrink-0" />
-                                  <span className="text-xs font-medium capitalize">
-                                    {gap.pillar}
-                                  </span>
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-xs text-gray-700 dark:text-gray-300 max-w-xs">
-                                <div className="flex items-start gap-1.5">
-                                  <AlertTriangle className="h-3.5 w-3.5 text-orange-400 flex-shrink-0 mt-0.5" />
-                                  {gap.issue}
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-xs text-gray-500 dark:text-gray-400 max-w-sm">
-                                <div className="flex items-start gap-1.5">
-                                  <ChevronRight className="h-3.5 w-3.5 text-blue-400 flex-shrink-0 mt-0.5" />
-                                  {gap.recommendation}
-                                </div>
-                              </TableCell>
-                              <TableCell>
-                                <Badge className={`text-xs border-0 uppercase font-semibold ${IMPACT_COLORS[gap.impact]}`}>
-                                  {gap.impact}
-                                </Badge>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
+                    <RefreshCw className="h-4 w-4" />
                   )}
-                </CardContent>
-              </Card>
-            </TabsContent>
+                  {assessMutation.isPending ? "Assessing…" : "Reassess Now"}
+                </Button>
+              </div>
+            </div>
 
-            {/* Roadmap Tab */}
-            <TabsContent value="roadmap">
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-sm font-semibold">Improvement Roadmap</CardTitle>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Prioritized actions to improve your Zero Trust score, sorted by estimated impact.
+            {/* Hero: Score + Maturity */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              {/* Gauge */}
+              <Card className="flex flex-col items-center justify-center py-4">
+                <ScoreGauge score={assessment.overallScore} />
+                <div className="mt-2 text-center px-4 pb-4">
+                  <div
+                    className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold ${maturity?.bgColor} ${maturity?.color}`}
+                  >
+                    {maturity?.label} Maturity
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 leading-relaxed">
+                    {maturity?.description}
                   </p>
-                </CardHeader>
-                <CardContent>
-                  {!assessment.improvements?.length ? (
-                    <div className="flex flex-col items-center justify-center py-12 gap-2 text-gray-500 dark:text-gray-400">
-                      <TrendingUp className="h-10 w-10 text-green-400" />
-                      <p className="font-medium">Excellent posture!</p>
-                      <p className="text-sm">No significant improvements identified.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {(assessment.improvements as Improvement[]).map((item, i) => {
-                        const Icon = PILLAR_ICONS[item.pillar];
-                        return (
-                          <div
-                            key={`${item.pillar}-${item.action?.slice(0, 20) ?? i}`}
-                            className="flex items-start gap-4 p-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
-                          >
-                            {/* Priority number */}
-                            <div className="flex-shrink-0 w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
-                              <span className="text-xs font-bold text-blue-600 dark:text-blue-400">
-                                {i + 1}
-                              </span>
-                            </div>
-
-                            {/* Content */}
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap mb-1">
-                                <div className="flex items-center gap-1.5">
-                                  <Icon className="h-3.5 w-3.5 text-blue-500 flex-shrink-0" />
-                                  <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
-                                    {item.pillar}
-                                  </span>
-                                </div>
-                                <span className="text-sm font-semibold text-gray-900 dark:text-white">
-                                  {item.action}
-                                </span>
-                              </div>
-                              <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                                {item.description}
-                              </p>
-                            </div>
-
-                            {/* Badges */}
-                            <div className="flex-shrink-0 flex flex-col items-end gap-2">
-                              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800">
-                                <Zap className="h-3 w-3 text-green-500" />
-                                <span className="text-xs font-bold text-green-600 dark:text-green-400">
-                                  +{item.estimatedScoreGain} pts
-                                </span>
-                              </div>
-                              <Badge className={`text-xs border-0 ${EFFORT_COLORS[item.effort]}`}>
-                                {item.effort} effort
-                              </Badge>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </CardContent>
+                </div>
               </Card>
-            </TabsContent>
 
-            {/* History Tab */}
-            <TabsContent value="history">
-              <div className="space-y-4">
-                {/* Line chart */}
-                <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-sm font-semibold">Score Trend Over Time</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    {historicalChartData.length < 2 ? (
-                      <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
-                        Need at least 2 assessments to show a trend. Click "Reassess Now" periodically.
+              {/* Pillar Cards (2x3 grid in the remaining 2 cols) */}
+              <div className="lg:col-span-2 grid grid-cols-2 md:grid-cols-3 gap-3">
+                {pillars.map((pillar) => {
+                  const Icon = PILLAR_ICONS[pillar];
+                  const score = assessment.pillarScores[pillar] ?? 0;
+                  const max = PILLAR_MAX[pillar];
+                  const status = getPillarStatus(score, max);
+                  const pct = Math.round((score / max) * 100);
+
+                  return (
+                    <Card key={pillar} className="p-4 flex flex-col gap-2.5">
+                      <div className="flex items-center gap-2">
+                        <div className="h-8 w-8 rounded-lg bg-blue-50 dark:bg-blue-900/20 flex items-center justify-center flex-shrink-0">
+                          <Icon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-semibold text-gray-700 dark:text-gray-300 leading-tight">
+                            {PILLAR_LABELS[pillar]}
+                          </p>
+                          <p className={`text-sm font-bold leading-tight ${getScoreColor(score, max)}`}>
+                            {score}
+                            <span className="text-xs font-normal text-gray-500 dark:text-gray-400">/{max}</span>
+                          </p>
+                        </div>
                       </div>
-                    ) : (
-                      <ResponsiveContainer width="100%" height={220}>
-                        <LineChart data={historicalChartData}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.1} />
-                          <XAxis
-                            dataKey="date"
-                            tick={{ fontSize: 11 }}
-                            stroke="currentColor"
-                            strokeOpacity={0.3}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <Badge className={`text-xs border-0 px-1.5 py-0.5 ${status.class}`}>
+                            {status.label}
+                          </Badge>
+                          <span className="text-xs text-gray-500 dark:text-gray-400">{pct}%</span>
+                        </div>
+                        <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
+                          <div
+                            className={`h-1.5 rounded-full transition-all ${getScoreBarColor(score, max)}`}
+                            style={{ width: `${pct}%` }}
                           />
-                          <YAxis
-                            domain={[0, 100]}
-                            tick={{ fontSize: 11 }}
-                            stroke="currentColor"
-                            strokeOpacity={0.3}
-                          />
-                          <Tooltip
-                            contentStyle={{
-                              backgroundColor: "var(--background, #fff)",
-                              border: "1px solid var(--border, #e5e7eb)",
-                              borderRadius: "8px",
-                              fontSize: "12px",
-                            }}
-                          />
-                          <Legend iconType="circle" iconSize={8} />
-                          <Line
-                            type="monotone"
-                            dataKey="score"
-                            stroke="#3b82f6"
-                            strokeWidth={2.5}
-                            dot={{ fill: "#3b82f6", strokeWidth: 2 }}
-                            name="Overall Score"
-                          />
-                          <Line
-                            type="monotone"
-                            dataKey="identity"
-                            stroke="#8b5cf6"
-                            strokeWidth={1.5}
-                            dot={false}
-                            strokeDasharray="4 4"
-                            name="Identity %"
-                          />
-                          <Line
-                            type="monotone"
-                            dataKey="network"
-                            stroke="#06b6d4"
-                            strokeWidth={1.5}
-                            dot={false}
-                            strokeDasharray="4 4"
-                            name="Network %"
-                          />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    )}
-                  </CardContent>
-                </Card>
+                        </div>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 leading-tight line-clamp-2">
+                          {PILLAR_DESCRIPTIONS[pillar]}
+                        </p>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </div>
 
-                {/* History table */}
+            {/* Tabs: Gaps, Roadmap, History */}
+            <Tabs defaultValue="gaps">
+              <TabsList>
+                <TabsTrigger value="gaps">
+                  Gaps & Recommendations
+                  {(assessment.gaps?.length ?? 0) > 0 && (
+                    <span className="ml-1.5 bg-orange-500 text-white text-xs rounded-full px-1.5 py-0.5">
+                      {assessment.gaps.length}
+                    </span>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="roadmap">Improvement Roadmap</TabsTrigger>
+                <TabsTrigger value="history">Assessment History</TabsTrigger>
+              </TabsList>
+
+              {/* Gaps Tab */}
+              <TabsContent value="gaps">
                 <Card>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-sm font-semibold">All Assessments</CardTitle>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-sm font-semibold">
+                      Security Gaps &amp; Recommendations
+                    </CardTitle>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Gaps identified from evidence in your log data, sorted by impact severity.
+                    </p>
                   </CardHeader>
                   <CardContent className="p-0">
-                    {history.length === 0 ? (
-                      <div className="py-12 text-center text-gray-500 dark:text-gray-400 text-sm">
-                        No assessments yet.
+                    {!assessment.gaps?.length ? (
+                      <div className="flex flex-col items-center justify-center py-16 gap-2 text-gray-500 dark:text-gray-400">
+                        <CheckCircle className="h-10 w-10 text-green-400" />
+                        <p className="font-medium">No significant gaps identified</p>
+                        <p className="text-sm">Your Zero Trust posture looks strong across all pillars.</p>
                       </div>
                     ) : (
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead className="text-xs">Assessed At</TableHead>
-                            <TableHead className="text-xs w-24">Score</TableHead>
-                            <TableHead className="text-xs w-28">Maturity</TableHead>
-                            <TableHead className="text-xs w-24">Identity</TableHead>
-                            <TableHead className="text-xs w-24">Device</TableHead>
-                            <TableHead className="text-xs w-24">Network</TableHead>
-                            <TableHead className="text-xs w-28">Application</TableHead>
-                            <TableHead className="text-xs w-20">Data</TableHead>
-                            <TableHead className="text-xs w-24">Visibility</TableHead>
-                            <TableHead className="text-xs w-20">Gaps</TableHead>
+                            <TableHead className="text-xs w-28">Pillar</TableHead>
+                            <TableHead className="text-xs">Issue</TableHead>
+                            <TableHead className="text-xs">Recommendation</TableHead>
+                            <TableHead className="text-xs w-24">Impact</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {history.map((a) => {
-                            const m = MATURITY_CONFIG[a.maturityLevel];
+                          {(assessment.gaps as Gap[]).map((gap, i) => {
+                            const Icon = PILLAR_ICONS[gap.pillar];
                             return (
-                              <TableRow key={a.id}>
-                                <TableCell className="text-xs">
-                                  {a.assessedAt && !isNaN(new Date(a.assessedAt).getTime()) ? new Date(a.assessedAt).toLocaleString() : "—"}
+                              <TableRow key={`gap-${gap.pillar}-${i}`}>
+                                <TableCell>
+                                  <div className="flex items-center gap-1.5">
+                                    <Icon className="h-3.5 w-3.5 text-blue-500 flex-shrink-0" />
+                                    <span className="text-xs font-medium capitalize">
+                                      {gap.pillar}
+                                    </span>
+                                  </div>
+                                </TableCell>
+                                <TableCell className="text-xs text-gray-700 dark:text-gray-300 max-w-xs">
+                                  <div className="flex items-start gap-1.5">
+                                    <AlertTriangle className="h-3.5 w-3.5 text-orange-400 flex-shrink-0 mt-0.5" />
+                                    {gap.issue}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="text-xs text-gray-500 dark:text-gray-400 max-w-sm">
+                                  <div className="flex items-start gap-1.5">
+                                    <ChevronRight className="h-3.5 w-3.5 text-blue-400 flex-shrink-0 mt-0.5" />
+                                    {gap.recommendation}
+                                  </div>
                                 </TableCell>
                                 <TableCell>
-                                  <span
-                                    className="text-sm font-bold"
-                                    style={{ color: getGaugeColor(a.overallScore) }}
-                                  >
-                                    {Math.round(a.overallScore)}
-                                  </span>
-                                </TableCell>
-                                <TableCell>
-                                  <Badge className={`text-xs border-0 ${m.bgColor} ${m.color}`}>
-                                    {m.label}
+                                  <Badge className={`text-xs border-0 uppercase font-semibold ${IMPACT_COLORS[gap.impact]}`}>
+                                    {gap.impact}
                                   </Badge>
-                                </TableCell>
-                                <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.identity, 25)}`}>
-                                  {a.pillarScores.identity}/25
-                                </TableCell>
-                                <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.device, 20)}`}>
-                                  {a.pillarScores.device}/20
-                                </TableCell>
-                                <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.network, 20)}`}>
-                                  {a.pillarScores.network}/20
-                                </TableCell>
-                                <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.application, 15)}`}>
-                                  {a.pillarScores.application}/15
-                                </TableCell>
-                                <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.data, 10)}`}>
-                                  {a.pillarScores.data}/10
-                                </TableCell>
-                                <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.visibility, 10)}`}>
-                                  {a.pillarScores.visibility}/10
-                                </TableCell>
-                                <TableCell className="text-xs text-gray-500">
-                                  {Array.isArray(a.gaps) ? a.gaps.length : 0}
                                 </TableCell>
                               </TableRow>
                             );
@@ -724,11 +507,231 @@ export default function ZeroTrustPage() {
                     )}
                   </CardContent>
                 </Card>
-              </div>
-            </TabsContent>
-          </Tabs>
+              </TabsContent>
+
+              {/* Roadmap Tab */}
+              <TabsContent value="roadmap">
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-sm font-semibold">Improvement Roadmap</CardTitle>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Prioritized actions to improve your Zero Trust score, sorted by estimated impact.
+                    </p>
+                  </CardHeader>
+                  <CardContent>
+                    {!assessment.improvements?.length ? (
+                      <div className="flex flex-col items-center justify-center py-12 gap-2 text-gray-500 dark:text-gray-400">
+                        <TrendingUp className="h-10 w-10 text-green-400" />
+                        <p className="font-medium">Excellent posture!</p>
+                        <p className="text-sm">No significant improvements identified.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {(assessment.improvements as Improvement[]).map((item, i) => {
+                          const Icon = PILLAR_ICONS[item.pillar];
+                          return (
+                            <div
+                              key={`${item.pillar}-${item.action?.slice(0, 20) ?? i}`}
+                              className="flex items-start gap-4 p-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                            >
+                              {/* Priority number */}
+                              <div className="flex-shrink-0 w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
+                                <span className="text-xs font-bold text-blue-600 dark:text-blue-400">
+                                  {i + 1}
+                                </span>
+                              </div>
+
+                              {/* Content */}
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap mb-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <Icon className="h-3.5 w-3.5 text-blue-500 flex-shrink-0" />
+                                    <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">
+                                      {item.pillar}
+                                    </span>
+                                  </div>
+                                  <span className="text-sm font-semibold text-gray-900 dark:text-white">
+                                    {item.action}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                                  {item.description}
+                                </p>
+                              </div>
+
+                              {/* Badges */}
+                              <div className="flex-shrink-0 flex flex-col items-end gap-2">
+                                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800">
+                                  <Zap className="h-3 w-3 text-green-500" />
+                                  <span className="text-xs font-bold text-green-600 dark:text-green-400">
+                                    +{item.estimatedScoreGain} pts
+                                  </span>
+                                </div>
+                                <Badge className={`text-xs border-0 ${EFFORT_COLORS[item.effort]}`}>
+                                  {item.effort} effort
+                                </Badge>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              </TabsContent>
+
+              {/* History Tab */}
+              <TabsContent value="history">
+                <div className="space-y-4">
+                  {/* Line chart */}
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm font-semibold">Score Trend Over Time</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      {historicalChartData.length < 2 ? (
+                        <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">
+                          Need at least 2 assessments to show a trend. Click "Reassess Now" periodically.
+                        </div>
+                      ) : (
+                        <ResponsiveContainer width="100%" height={220}>
+                          <LineChart data={historicalChartData}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="currentColor" strokeOpacity={0.1} />
+                            <XAxis
+                              dataKey="date"
+                              tick={{ fontSize: 11 }}
+                              stroke="currentColor"
+                              strokeOpacity={0.3}
+                            />
+                            <YAxis
+                              domain={[0, 100]}
+                              tick={{ fontSize: 11 }}
+                              stroke="currentColor"
+                              strokeOpacity={0.3}
+                            />
+                            <Tooltip
+                              contentStyle={{
+                                backgroundColor: "var(--background, #fff)",
+                                border: "1px solid var(--border, #e5e7eb)",
+                                borderRadius: "8px",
+                                fontSize: "12px",
+                              }}
+                            />
+                            <Legend iconType="circle" iconSize={8} />
+                            <Line
+                              type="monotone"
+                              dataKey="score"
+                              stroke="#3b82f6"
+                              strokeWidth={2.5}
+                              dot={{ fill: "#3b82f6", strokeWidth: 2 }}
+                              name="Overall Score"
+                            />
+                            <Line
+                              type="monotone"
+                              dataKey="identity"
+                              stroke="#8b5cf6"
+                              strokeWidth={1.5}
+                              dot={false}
+                              strokeDasharray="4 4"
+                              name="Identity %"
+                            />
+                            <Line
+                              type="monotone"
+                              dataKey="network"
+                              stroke="#06b6d4"
+                              strokeWidth={1.5}
+                              dot={false}
+                              strokeDasharray="4 4"
+                              name="Network %"
+                            />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* History table */}
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm font-semibold">All Assessments</CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      {history.length === 0 ? (
+                        <div className="py-12 text-center text-gray-500 dark:text-gray-400 text-sm">
+                          No assessments yet.
+                        </div>
+                      ) : (
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead className="text-xs">Assessed At</TableHead>
+                              <TableHead className="text-xs w-24">Score</TableHead>
+                              <TableHead className="text-xs w-28">Maturity</TableHead>
+                              <TableHead className="text-xs w-24">Identity</TableHead>
+                              <TableHead className="text-xs w-24">Device</TableHead>
+                              <TableHead className="text-xs w-24">Network</TableHead>
+                              <TableHead className="text-xs w-28">Application</TableHead>
+                              <TableHead className="text-xs w-20">Data</TableHead>
+                              <TableHead className="text-xs w-24">Visibility</TableHead>
+                              <TableHead className="text-xs w-20">Gaps</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {history.map((a) => {
+                              const m = MATURITY_CONFIG[a.maturityLevel];
+                              return (
+                                <TableRow key={a.id}>
+                                  <TableCell className="text-xs">
+                                    {a.assessedAt && !isNaN(new Date(a.assessedAt).getTime()) ? new Date(a.assessedAt).toLocaleString() : "—"}
+                                  </TableCell>
+                                  <TableCell>
+                                    <span
+                                      className="text-sm font-bold"
+                                      style={{ color: getGaugeColor(a.overallScore) }}
+                                    >
+                                      {Math.round(a.overallScore)}
+                                    </span>
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge className={`text-xs border-0 ${m.bgColor} ${m.color}`}>
+                                      {m.label}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.identity, 25)}`}>
+                                    {a.pillarScores.identity}/25
+                                  </TableCell>
+                                  <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.device, 20)}`}>
+                                    {a.pillarScores.device}/20
+                                  </TableCell>
+                                  <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.network, 20)}`}>
+                                    {a.pillarScores.network}/20
+                                  </TableCell>
+                                  <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.application, 15)}`}>
+                                    {a.pillarScores.application}/15
+                                  </TableCell>
+                                  <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.data, 10)}`}>
+                                    {a.pillarScores.data}/10
+                                  </TableCell>
+                                  <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.visibility, 10)}`}>
+                                    {a.pillarScores.visibility}/10
+                                  </TableCell>
+                                  <TableCell className="text-xs text-gray-500">
+                                    {Array.isArray(a.gaps) ? a.gaps.length : 0}
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      )}
+                    </CardContent>
+                  </Card>
+                </div>
+              </TabsContent>
+            </Tabs>
+          </div>
         </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

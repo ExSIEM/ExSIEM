@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -810,225 +811,227 @@ export default function BreachCalculator() {
   }, [selectedId, selectedAssessment]);
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
-      <SIEMNavigation title="Regulatory Breach Impact Calculator" />
-      <div className="max-w-[1600px] mx-auto px-4 py-6">
-        {/* Header */}
-        <div className="mb-6">
-          <div className="flex items-center gap-3 mb-1">
-            <div className="p-2 rounded-lg bg-red-500/20 border border-red-500/30">
-              <DollarSign className="w-5 h-5 text-red-400" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
+        <SIEMNavigation title="Regulatory Breach Impact Calculator" />
+        <div className="max-w-[1600px] mx-auto px-4 py-6">
+          {/* Header */}
+          <div className="mb-6">
+            <div className="flex items-center gap-3 mb-1">
+              <div className="p-2 rounded-lg bg-red-500/20 border border-red-500/30">
+                <DollarSign className="w-5 h-5 text-red-400" />
+              </div>
+              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Regulatory Breach Impact Calculator</h1>
             </div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Regulatory Breach Impact Calculator</h1>
-          </div>
-          <p className="text-gray-500 dark:text-gray-400 ml-12">Estimate your regulatory fine exposure when a breach is detected</p>
-        </div>
-
-        <div className="flex gap-4">
-          {/* Left panel — assessments list */}
-          <div className="w-[300px] shrink-0 bg-gray-900 rounded-xl p-3">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider">Assessments</h2>
-              <Button
-                size="sm"
-                onClick={startNewAssessment}
-                className="bg-red-600 hover:bg-red-700 gap-1 h-7 text-xs"
-              >
-                <Plus className="w-3 h-3" />
-                New
-              </Button>
-            </div>
-
-            {assessmentsError ? (
-              <div className="flex items-center justify-center h-32 text-red-400">
-                <AlertTriangle className="w-5 h-5 mr-2" />
-                Failed to load assessments.
-              </div>
-            ) : isLoading ? (
-              <div className="flex items-center justify-center h-32 text-gray-400">
-                <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                Loading...
-              </div>
-            ) : (assessments as BreachAssessment[]).length === 0 ? (
-              <div className="text-center py-8 text-gray-500">
-                <Shield className="w-8 h-8 mx-auto mb-2 opacity-30" />
-                <p className="text-sm">No assessments yet</p>
-                <p className="text-xs mt-1">Click "New" to get started</p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {(assessments as BreachAssessment[]).map(a => (
-                  <button
-                    key={a.id}
-                    onClick={() => selectAssessment(a)}
-                    className={`w-full text-left p-3 rounded-lg border transition-colors ${
-                      selectedId === a.id
-                        ? "border-blue-500 bg-blue-500/10"
-                        : "border-gray-700 bg-gray-800/50 hover:border-gray-600"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2 mb-1.5">
-                      <p className="text-sm font-medium text-white leading-tight">{a.assessmentName}</p>
-                      <Badge className={`text-xs shrink-0 border ${getStatusColor(a.status)}`}>
-                        {a.status}
-                      </Badge>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs text-gray-400 capitalize">{a.breachType.replace(/_/g, " ")}</span>
-                      <span className="text-xs font-bold text-red-400">
-                        {formatCurrency(parseInt(a.totalLikelyFine || "0"))}
-                      </span>
-                    </div>
-                    <p className="text-xs text-gray-500 mt-1">
-                      {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleDateString() : "—"}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            )}
+            <p className="text-gray-500 dark:text-gray-400 ml-12">Estimate your regulatory fine exposure when a breach is detected</p>
           </div>
 
-          {/* Right panel — workspace */}
-          <div className="flex-1 min-w-0">
-            {(isCreating || selectedId) ? (
-              <Card className="bg-gray-900 border-gray-700">
-                <CardHeader className="pb-4">
-                  {/* Step progress */}
-                  <div className="flex items-center gap-0">
-                    {STEPS.map((step, i) => {
-                      const Icon = step.icon;
-                      const isActive = currentStep === step.id;
-                      const isDone = currentStep > step.id;
-                      return (
-                        <div key={step.id} className="flex items-center">
-                          <button
-                            onClick={() => setCurrentStep(step.id)}
-                            className={`flex items-center gap-2 px-3 py-2 rounded-lg transition-colors ${
-                              isActive
-                                ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
-                                : isDone
-                                ? "text-green-400 hover:bg-gray-800"
-                                : "text-gray-500 hover:bg-gray-800 hover:text-gray-300"
-                            }`}
-                          >
-                            {isDone ? (
-                              <CheckCircle className="w-4 h-4 text-green-400" />
-                            ) : (
-                              <div className={`w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold border ${
-                                isActive ? "border-blue-400 text-blue-300" : "border-gray-600 text-gray-500"
-                              }`}>
-                                {step.id}
-                              </div>
-                            )}
-                            <span className="text-xs font-medium hidden sm:block">{step.label}</span>
-                          </button>
-                          {i < STEPS.length - 1 && (
-                            <ChevronRight className="w-4 h-4 text-gray-600 mx-1" />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </CardHeader>
-
-                <CardContent>
-                  <div className="mb-6">
-                    <h3 className="text-lg font-semibold text-white mb-1">
-                      {STEPS[currentStep - 1]?.label}
-                    </h3>
-                    <div className="h-1 bg-gray-800 rounded-full">
-                      <div
-                        className="h-full bg-gradient-to-r from-blue-500 to-red-500 rounded-full transition-all"
-                        style={{ width: `${(currentStep / STEPS.length) * 100}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Step content */}
-                  {currentStep === 1 && (
-                    <StepIncidentDetails form={form} onChange={handleFormChange} />
-                  )}
-                  {currentStep === 2 && (
-                    <StepDataExposure form={form} onChange={handleFormChange} />
-                  )}
-                  {currentStep === 3 && (
-                    <StepOrgProfile form={form} onChange={handleFormChange} />
-                  )}
-                  {currentStep === 4 && (
-                    selectedLoading ? (
-                      <div className="flex items-center justify-center h-40">
-                        <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
-                        <span className="ml-3 text-gray-400">Loading assessment...</span>
-                      </div>
-                    ) : (
-                      <StepExposureReport assessment={(displayAssessment || { ...form }) as BreachAssessment & { exposure?: CalculatedExposure }} />
-                    )
-                  )}
-
-                  {/* Navigation */}
-                  <div className="flex items-center justify-between mt-8 pt-4 border-t border-gray-700">
-                    <Button
-                      variant="outline"
-                      onClick={() => setCurrentStep(prev => Math.max(1, prev - 1))}
-                      disabled={currentStep === 1}
-                      className="border-gray-600 text-gray-300 hover:bg-gray-700 gap-2"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                      Back
-                    </Button>
-
-                    {currentStep < 4 ? (
-                      <Button
-                        onClick={handleSubmitStep}
-                        className="bg-blue-600 hover:bg-blue-700 gap-2"
-                      >
-                        Next
-                        <ChevronRight className="w-4 h-4" />
-                      </Button>
-                    ) : (
-                      <Button
-                        onClick={() => {
-                          if (isCreating || !selectedId) {
-                            createMutation.mutate(form);
-                          } else {
-                            updateMutation.mutate({ id: selectedId!, data: form });
-                          }
-                        }}
-                        disabled={isSubmitting}
-                        className="bg-red-600 hover:bg-red-700 gap-2"
-                      >
-                        {isSubmitting ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <RefreshCw className="w-4 h-4" />
-                        )}
-                        {isCreating ? "Save & Calculate" : "Recalculate"}
-                      </Button>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-full min-h-[400px] text-center">
-                <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 mb-4">
-                  <DollarSign className="w-12 h-12 text-red-400" />
-                </div>
-                <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">No Assessment Selected</h3>
-                <p className="text-gray-500 dark:text-gray-400 mb-6 max-w-sm">
-                  Select an existing breach assessment from the left, or create a new one to calculate your regulatory fine exposure.
-                </p>
+          <div className="flex gap-4">
+            {/* Left panel — assessments list */}
+            <div className="w-[300px] shrink-0 bg-gray-900 rounded-xl p-3">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider">Assessments</h2>
                 <Button
+                  size="sm"
                   onClick={startNewAssessment}
-                  className="bg-red-600 hover:bg-red-700 gap-2"
+                  className="bg-red-600 hover:bg-red-700 gap-1 h-7 text-xs"
                 >
-                  <Plus className="w-4 h-4" />
-                  New Breach Assessment
+                  <Plus className="w-3 h-3" />
+                  New
                 </Button>
               </div>
-            )}
+
+              {assessmentsError ? (
+                <div className="flex items-center justify-center h-32 text-red-400">
+                  <AlertTriangle className="w-5 h-5 mr-2" />
+                  Failed to load assessments.
+                </div>
+              ) : isLoading ? (
+                <div className="flex items-center justify-center h-32 text-gray-400">
+                  <Loader2 className="w-5 h-5 animate-spin mr-2" />
+                  Loading...
+                </div>
+              ) : (assessments as BreachAssessment[]).length === 0 ? (
+                <div className="text-center py-8 text-gray-500">
+                  <Shield className="w-8 h-8 mx-auto mb-2 opacity-30" />
+                  <p className="text-sm">No assessments yet</p>
+                  <p className="text-xs mt-1">Click "New" to get started</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {(assessments as BreachAssessment[]).map(a => (
+                    <button
+                      key={a.id}
+                      onClick={() => selectAssessment(a)}
+                      className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                        selectedId === a.id
+                          ? "border-blue-500 bg-blue-500/10"
+                          : "border-gray-700 bg-gray-800/50 hover:border-gray-600"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-1.5">
+                        <p className="text-sm font-medium text-white leading-tight">{a.assessmentName}</p>
+                        <Badge className={`text-xs shrink-0 border ${getStatusColor(a.status)}`}>
+                          {a.status}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-gray-400 capitalize">{a.breachType.replace(/_/g, " ")}</span>
+                        <span className="text-xs font-bold text-red-400">
+                          {formatCurrency(parseInt(a.totalLikelyFine || "0"))}
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-500 mt-1">
+                        {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleDateString() : "—"}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Right panel — workspace */}
+            <div className="flex-1 min-w-0">
+              {(isCreating || selectedId) ? (
+                <Card className="bg-gray-900 border-gray-700">
+                  <CardHeader className="pb-4">
+                    {/* Step progress */}
+                    <div className="flex items-center gap-0">
+                      {STEPS.map((step, i) => {
+                        const Icon = step.icon;
+                        const isActive = currentStep === step.id;
+                        const isDone = currentStep > step.id;
+                        return (
+                          <div key={step.id} className="flex items-center">
+                            <button
+                              onClick={() => setCurrentStep(step.id)}
+                              className={`flex items-center gap-2 px-3 py-2 rounded-lg transition-colors ${
+                                isActive
+                                  ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
+                                  : isDone
+                                  ? "text-green-400 hover:bg-gray-800"
+                                  : "text-gray-500 hover:bg-gray-800 hover:text-gray-300"
+                              }`}
+                            >
+                              {isDone ? (
+                                <CheckCircle className="w-4 h-4 text-green-400" />
+                              ) : (
+                                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold border ${
+                                  isActive ? "border-blue-400 text-blue-300" : "border-gray-600 text-gray-500"
+                                }`}>
+                                  {step.id}
+                                </div>
+                              )}
+                              <span className="text-xs font-medium hidden sm:block">{step.label}</span>
+                            </button>
+                            {i < STEPS.length - 1 && (
+                              <ChevronRight className="w-4 h-4 text-gray-600 mx-1" />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </CardHeader>
+
+                  <CardContent>
+                    <div className="mb-6">
+                      <h3 className="text-lg font-semibold text-white mb-1">
+                        {STEPS[currentStep - 1]?.label}
+                      </h3>
+                      <div className="h-1 bg-gray-800 rounded-full">
+                        <div
+                          className="h-full bg-gradient-to-r from-blue-500 to-red-500 rounded-full transition-all"
+                          style={{ width: `${(currentStep / STEPS.length) * 100}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Step content */}
+                    {currentStep === 1 && (
+                      <StepIncidentDetails form={form} onChange={handleFormChange} />
+                    )}
+                    {currentStep === 2 && (
+                      <StepDataExposure form={form} onChange={handleFormChange} />
+                    )}
+                    {currentStep === 3 && (
+                      <StepOrgProfile form={form} onChange={handleFormChange} />
+                    )}
+                    {currentStep === 4 && (
+                      selectedLoading ? (
+                        <div className="flex items-center justify-center h-40">
+                          <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
+                          <span className="ml-3 text-gray-400">Loading assessment...</span>
+                        </div>
+                      ) : (
+                        <StepExposureReport assessment={(displayAssessment || { ...form }) as BreachAssessment & { exposure?: CalculatedExposure }} />
+                      )
+                    )}
+
+                    {/* Navigation */}
+                    <div className="flex items-center justify-between mt-8 pt-4 border-t border-gray-700">
+                      <Button
+                        variant="outline"
+                        onClick={() => setCurrentStep(prev => Math.max(1, prev - 1))}
+                        disabled={currentStep === 1}
+                        className="border-gray-600 text-gray-300 hover:bg-gray-700 gap-2"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                        Back
+                      </Button>
+
+                      {currentStep < 4 ? (
+                        <Button
+                          onClick={handleSubmitStep}
+                          className="bg-blue-600 hover:bg-blue-700 gap-2"
+                        >
+                          Next
+                          <ChevronRight className="w-4 h-4" />
+                        </Button>
+                      ) : (
+                        <Button
+                          onClick={() => {
+                            if (isCreating || !selectedId) {
+                              createMutation.mutate(form);
+                            } else {
+                              updateMutation.mutate({ id: selectedId!, data: form });
+                            }
+                          }}
+                          disabled={isSubmitting}
+                          className="bg-red-600 hover:bg-red-700 gap-2"
+                        >
+                          {isSubmitting ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-4 h-4" />
+                          )}
+                          {isCreating ? "Save & Calculate" : "Recalculate"}
+                        </Button>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              ) : (
+                <div className="flex flex-col items-center justify-center h-full min-h-[400px] text-center">
+                  <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 mb-4">
+                    <DollarSign className="w-12 h-12 text-red-400" />
+                  </div>
+                  <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">No Assessment Selected</h3>
+                  <p className="text-gray-500 dark:text-gray-400 mb-6 max-w-sm">
+                    Select an existing breach assessment from the left, or create a new one to calculate your regulatory fine exposure.
+                  </p>
+                  <Button
+                    onClick={startNewAssessment}
+                    className="bg-red-600 hover:bg-red-700 gap-2"
+                  >
+                    <Plus className="w-4 h-4" />
+                    New Breach Assessment
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

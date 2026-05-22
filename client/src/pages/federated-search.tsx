@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -439,356 +440,358 @@ export default function FederatedSearchPage() {
   }, {});
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-    <SIEMNavigation title="Federated Search" icon={Globe} />
-      <div className="space-y-6 p-6 max-w-7xl mx-auto">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold flex items-center gap-2">
-              <Globe className="h-6 w-6 text-cyan-400" />
-              Federated Search
-            </h1>
-            <p className="text-muted-foreground text-sm mt-1">
-              Query multiple ExSIEM instances simultaneously
-            </p>
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation title="Federated Search" icon={Globe} />
+        <div className="space-y-6 p-6 max-w-7xl mx-auto">
+          {/* Header */}
+          <div className="flex items-center justify-between">
+            <div>
+              <h1 className="text-2xl font-bold flex items-center gap-2">
+                <Globe className="h-6 w-6 text-cyan-400" />
+                Federated Search
+              </h1>
+              <p className="text-muted-foreground text-sm mt-1">
+                Query multiple ExSIEM instances simultaneously
+              </p>
+            </div>
+            <Button onClick={() => setAddDialogOpen(true)} size="sm">
+              <Plus className="h-4 w-4 mr-1" /> Add Instance
+            </Button>
           </div>
-          <Button onClick={() => setAddDialogOpen(true)} size="sm">
-            <Plus className="h-4 w-4 mr-1" /> Add Instance
-          </Button>
-        </div>
 
-        {/* Instance status cards */}
-        <div>
-          <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
-            <Server className="h-4 w-4" /> Connected Instances
-          </h2>
-          {instancesError ? (
-            <div className="flex items-center gap-2 text-destructive text-sm">
-              <XCircle className="h-4 w-4" /> Failed to load instances.
-            </div>
-          ) : loadingInstances ? (
-            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-              <Loader2 className="h-4 w-4 animate-spin" /> Loading instances...
-            </div>
-          ) : instances.length === 0 ? (
-            <Card className="border-dashed bg-muted/30">
-              <CardContent className="flex flex-col items-center justify-center py-10 gap-3">
-                <Globe className="h-10 w-10 text-muted-foreground/40" />
-                <p className="text-muted-foreground text-sm">No instances configured.</p>
-                <Button size="sm" onClick={() => setAddDialogOpen(true)}>
-                  <Plus className="h-4 w-4 mr-1" /> Add First Instance
-                </Button>
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-              {instances.map((inst) => (
-                <InstanceCard
-                  key={inst.id}
-                  instance={inst}
-                  onPing={handlePing}
-                  onDelete={(id) => deleteMutation.mutate(id)}
-                  pinging={pingingId === inst.id}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-
-        <Separator />
-
-        {/* Search section */}
-        <div className="space-y-4">
-          <form onSubmit={handleSearch} className="space-y-4">
-            {/* Main search row */}
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  className="pl-9 text-sm h-10"
-                  placeholder="Search across all instances... (e.g. failed login, 192.168.1.1)"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
+          {/* Instance status cards */}
+          <div>
+            <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
+              <Server className="h-4 w-4" /> Connected Instances
+            </h2>
+            {instancesError ? (
+              <div className="flex items-center gap-2 text-destructive text-sm">
+                <XCircle className="h-4 w-4" /> Failed to load instances.
               </div>
-              <Select value={resultType} onValueChange={(v) => setResultType(v as ResultType)}>
-                <SelectTrigger className="w-36 h-10">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Types</SelectItem>
-                  <SelectItem value="logs">Logs</SelectItem>
-                  <SelectItem value="alerts">Alerts</SelectItem>
-                  <SelectItem value="offenses">Offenses</SelectItem>
-                  <SelectItem value="iocs">IOCs</SelectItem>
-                </SelectContent>
-              </Select>
-              <Button type="submit" disabled={searching || !searchQuery.trim()} className="h-10 px-5">
-                {searching ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Search className="h-4 w-4 mr-1" />}
-                Search
-              </Button>
-            </div>
-
-            {/* Instance selector */}
-            {instances.length > 0 && (
-              <div className="bg-muted/30 rounded-lg p-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-medium text-muted-foreground">Search in:</span>
-                  <div className="flex gap-2">
-                    <button type="button" className="text-xs text-primary hover:underline" onClick={selectAll}>All</button>
-                    <span className="text-muted-foreground text-xs">|</span>
-                    <button type="button" className="text-xs text-primary hover:underline" onClick={deselectAll}>None</button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-3">
-                  {instances.map((inst) => {
-                    const checked =
-                      selectedInstances.size === 0 || selectedInstances.has(inst.id);
-                    return (
-                      <label key={inst.id} className="flex items-center gap-1.5 cursor-pointer text-sm">
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={() => toggleInstance(inst.id)}
-                        />
-                        <span className="flex items-center gap-1">
-                          {inst.isActive ? (
-                            <Wifi className="h-3 w-3 text-green-400" />
-                          ) : (
-                            <WifiOff className="h-3 w-3 text-red-400" />
-                          )}
-                          {inst.name}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
+            ) : loadingInstances ? (
+              <div className="flex items-center gap-2 text-muted-foreground text-sm">
+                <Loader2 className="h-4 w-4 animate-spin" /> Loading instances...
+              </div>
+            ) : instances.length === 0 ? (
+              <Card className="border-dashed bg-muted/30">
+                <CardContent className="flex flex-col items-center justify-center py-10 gap-3">
+                  <Globe className="h-10 w-10 text-muted-foreground/40" />
+                  <p className="text-muted-foreground text-sm">No instances configured.</p>
+                  <Button size="sm" onClick={() => setAddDialogOpen(true)}>
+                    <Plus className="h-4 w-4 mr-1" /> Add First Instance
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                {instances.map((inst) => (
+                  <InstanceCard
+                    key={inst.id}
+                    instance={inst}
+                    onPing={handlePing}
+                    onDelete={(id) => deleteMutation.mutate(id)}
+                    pinging={pingingId === inst.id}
+                  />
+                ))}
               </div>
             )}
-          </form>
+          </div>
 
-          {/* Search results */}
-          {searching && (
-            <div className="space-y-4">
-              {(selectedInstances.size > 0 ? Array.from(selectedInstances) : instances.map((i) => i.id)).map((id) => {
-                const inst = instances.find((i) => i.id === id);
-                return (
-                  <Card key={id} className="border-border animate-pulse">
-                    <CardHeader className="pb-2">
-                      <div className="flex items-center gap-2">
-                        <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
-                        <span className="text-sm font-medium">{inst?.name || id}</span>
-                        <Badge variant="outline" className="text-xs">Searching...</Badge>
-                      </div>
-                    </CardHeader>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
+          <Separator />
 
-          {!searching && searchResults !== null && (
-            <>
-              {Object.keys(resultsByInstance).length === 0 ? (
-                <Card className="border-dashed bg-muted/20">
-                  <CardContent className="flex items-center justify-center py-10">
-                    <p className="text-muted-foreground text-sm">No results found for "{searchQuery}"</p>
-                  </CardContent>
-                </Card>
-              ) : (
-                <div className="space-y-4">
-                  {Object.entries(resultsByInstance).map(([instanceName, results]) => {
-                    const errors = results.filter((r) => r.error);
-                    const hits = results.filter((r) => !r.error);
-
-                    return (
-                      <Card key={instanceName} className="border-border">
-                        <CardHeader className="pb-2">
-                          <div className="flex items-center gap-2">
-                            <Badge variant="outline" className="font-mono text-xs px-2 py-0.5 flex items-center gap-1">
-                              <Globe className="h-3 w-3" />
-                              {instanceName}
-                            </Badge>
-                            {errors.length > 0 && (
-                              <Badge variant="destructive" className="text-xs">
-                                <XCircle className="h-3 w-3 mr-1" />
-                                Error: {errors[0].error}
-                              </Badge>
-                            )}
-                            {hits.length > 0 && (
-                              <Badge className="text-xs bg-green-600/20 text-green-400 border-green-600/30">
-                                {hits.length} result{hits.length !== 1 ? "s" : ""}
-                              </Badge>
-                            )}
-                          </div>
-                        </CardHeader>
-                        {hits.length > 0 && (
-                          <CardContent className="pt-0">
-                            <div className="space-y-2">
-                              {hits.map((result) => (
-                                <div
-                                  key={result.id}
-                                  className="flex items-start gap-3 py-2 px-3 rounded-md bg-muted/30 hover:bg-muted/50 transition-colors"
-                                >
-                                  <div className="mt-0.5 shrink-0">
-                                    {resultTypeIcon(result.resultType)}
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <p className="text-sm truncate">{resultSummary(result)}</p>
-                                    <div className="flex items-center gap-2 mt-1">
-                                      <span className="text-xs text-muted-foreground">{resultTimestamp(result)}</span>
-                                      <Badge
-                                        variant="outline"
-                                        className="text-[10px] px-1 py-0 capitalize"
-                                      >
-                                        {result.resultType}
-                                      </Badge>
-                                      <Badge
-                                        variant="outline"
-                                        className="text-[10px] px-1 py-0"
-                                      >
-                                        {instanceName}
-                                      </Badge>
-                                      <span className="text-xs text-muted-foreground ml-auto">
-                                        score: {(result.relevanceScore * 100).toFixed(0)}%
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </CardContent>
-                        )}
-                      </Card>
-                    );
-                  })}
+          {/* Search section */}
+          <div className="space-y-4">
+            <form onSubmit={handleSearch} className="space-y-4">
+              {/* Main search row */}
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    className="pl-9 text-sm h-10"
+                    placeholder="Search across all instances... (e.g. failed login, 192.168.1.1)"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
                 </div>
-              )}
-            </>
-          )}
-        </div>
+                <Select value={resultType} onValueChange={(v) => setResultType(v as ResultType)}>
+                  <SelectTrigger className="w-36 h-10">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Types</SelectItem>
+                    <SelectItem value="logs">Logs</SelectItem>
+                    <SelectItem value="alerts">Alerts</SelectItem>
+                    <SelectItem value="offenses">Offenses</SelectItem>
+                    <SelectItem value="iocs">IOCs</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button type="submit" disabled={searching || !searchQuery.trim()} className="h-10 px-5">
+                  {searching ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Search className="h-4 w-4 mr-1" />}
+                  Search
+                </Button>
+              </div>
 
-        {/* Instance Management collapsible */}
-        <Collapsible open={mgmtOpen} onOpenChange={setMgmtOpen}>
-          <CollapsibleTrigger asChild>
-            <Button variant="ghost" className="w-full justify-between border border-border h-9 px-4">
-              <span className="flex items-center gap-2 text-sm font-medium">
-                <Database className="h-4 w-4" />
-                Instance Management
-              </span>
-              {mgmtOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <Card className="mt-2 border-border">
-              <CardContent className="pt-4">
-                {instances.length === 0 ? (
-                  <p className="text-muted-foreground text-sm text-center py-4">
-                    No instances configured. Click "Add Instance" to connect a remote ExSIEM.
-                  </p>
-                ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead>URL</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Latency</TableHead>
-                        <TableHead>Last Seen</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {instances.map((inst) => {
-                        const isRecent =
-                          inst.lastSeenAt
-                            ? Date.now() - new Date(inst.lastSeenAt).getTime() < 10 * 60 * 1000
-                            : false;
-                        return (
-                          <TableRow key={inst.id}>
-                            <TableCell className="font-medium text-sm">{inst.name}</TableCell>
-                            <TableCell className="font-mono text-xs text-muted-foreground">{inst.baseUrl}</TableCell>
-                            <TableCell>
-                              {inst.isActive ? (
-                                isRecent ? (
-                                  <Badge className="bg-green-600/20 text-green-400 border-green-600/30 text-xs">Online</Badge>
-                                ) : (
-                                  <Badge variant="outline" className="text-xs">Unknown</Badge>
-                                )
-                              ) : (
-                                <Badge variant="destructive" className="text-xs">Inactive</Badge>
-                              )}
-                            </TableCell>
-                            <TableCell className="text-sm text-muted-foreground">
-                              {inst.lastPingMs != null ? `${inst.lastPingMs}ms` : "—"}
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              {inst.lastSeenAt ? formatTs(inst.lastSeenAt) : "Never"}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex items-center justify-end gap-1">
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 px-2"
-                                  onClick={() => handlePing(inst.id)}
-                                  disabled={pingingId === inst.id}
-                                >
-                                  {pingingId === inst.id
-                                    ? <Loader2 className="h-3 w-3 animate-spin" />
-                                    : <RefreshCw className="h-3 w-3" />}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 px-2 text-destructive hover:text-destructive"
-                                  onClick={() => deleteMutation.mutate(inst.id)}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                )}
-
-                {/* Search history */}
-                {history.length > 0 && (
-                  <div className="mt-4">
-                    <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">
-                      <Clock className="h-3 w-3" /> Recent Searches
-                    </h3>
-                    <div className="space-y-1">
-                      {history.slice(0, 10).map((h: any, i: number) => (
-                        <div
-                          key={h.query_id ?? `hist-${i}`}
-                          className="flex items-center justify-between text-xs px-2 py-1 rounded hover:bg-muted/30"
-                        >
-                          <span className="text-muted-foreground font-mono truncate max-w-xs">
-                            {h.query_id?.slice(0, 8)}...
-                          </span>
-                          <span className="text-muted-foreground">{h.instance_name}</span>
-                          <Badge variant="outline" className="text-[10px]">{h.result_count} results</Badge>
-                          <span className="text-muted-foreground">{formatTs(h.searched_at)}</span>
-                        </div>
-                      ))}
+              {/* Instance selector */}
+              {instances.length > 0 && (
+                <div className="bg-muted/30 rounded-lg p-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-medium text-muted-foreground">Search in:</span>
+                    <div className="flex gap-2">
+                      <button type="button" className="text-xs text-primary hover:underline" onClick={selectAll}>All</button>
+                      <span className="text-muted-foreground text-xs">|</span>
+                      <button type="button" className="text-xs text-primary hover:underline" onClick={deselectAll}>None</button>
                     </div>
                   </div>
-                )}
-              </CardContent>
-            </Card>
-          </CollapsibleContent>
-        </Collapsible>
+                  <div className="flex flex-wrap gap-3">
+                    {instances.map((inst) => {
+                      const checked =
+                        selectedInstances.size === 0 || selectedInstances.has(inst.id);
+                      return (
+                        <label key={inst.id} className="flex items-center gap-1.5 cursor-pointer text-sm">
+                          <Checkbox
+                            checked={checked}
+                            onCheckedChange={() => toggleInstance(inst.id)}
+                          />
+                          <span className="flex items-center gap-1">
+                            {inst.isActive ? (
+                              <Wifi className="h-3 w-3 text-green-400" />
+                            ) : (
+                              <WifiOff className="h-3 w-3 text-red-400" />
+                            )}
+                            {inst.name}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </form>
 
-        <AddInstanceDialog
-          open={addDialogOpen}
-          onOpenChange={setAddDialogOpen}
-          onSaved={() => queryClient.invalidateQueries({ queryKey: ["/api/federated/instances"] })}
-        />
+            {/* Search results */}
+            {searching && (
+              <div className="space-y-4">
+                {(selectedInstances.size > 0 ? Array.from(selectedInstances) : instances.map((i) => i.id)).map((id) => {
+                  const inst = instances.find((i) => i.id === id);
+                  return (
+                    <Card key={id} className="border-border animate-pulse">
+                      <CardHeader className="pb-2">
+                        <div className="flex items-center gap-2">
+                          <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                          <span className="text-sm font-medium">{inst?.name || id}</span>
+                          <Badge variant="outline" className="text-xs">Searching...</Badge>
+                        </div>
+                      </CardHeader>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+
+            {!searching && searchResults !== null && (
+              <>
+                {Object.keys(resultsByInstance).length === 0 ? (
+                  <Card className="border-dashed bg-muted/20">
+                    <CardContent className="flex items-center justify-center py-10">
+                      <p className="text-muted-foreground text-sm">No results found for "{searchQuery}"</p>
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <div className="space-y-4">
+                    {Object.entries(resultsByInstance).map(([instanceName, results]) => {
+                      const errors = results.filter((r) => r.error);
+                      const hits = results.filter((r) => !r.error);
+
+                      return (
+                        <Card key={instanceName} className="border-border">
+                          <CardHeader className="pb-2">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline" className="font-mono text-xs px-2 py-0.5 flex items-center gap-1">
+                                <Globe className="h-3 w-3" />
+                                {instanceName}
+                              </Badge>
+                              {errors.length > 0 && (
+                                <Badge variant="destructive" className="text-xs">
+                                  <XCircle className="h-3 w-3 mr-1" />
+                                  Error: {errors[0].error}
+                                </Badge>
+                              )}
+                              {hits.length > 0 && (
+                                <Badge className="text-xs bg-green-600/20 text-green-400 border-green-600/30">
+                                  {hits.length} result{hits.length !== 1 ? "s" : ""}
+                                </Badge>
+                              )}
+                            </div>
+                          </CardHeader>
+                          {hits.length > 0 && (
+                            <CardContent className="pt-0">
+                              <div className="space-y-2">
+                                {hits.map((result) => (
+                                  <div
+                                    key={result.id}
+                                    className="flex items-start gap-3 py-2 px-3 rounded-md bg-muted/30 hover:bg-muted/50 transition-colors"
+                                  >
+                                    <div className="mt-0.5 shrink-0">
+                                      {resultTypeIcon(result.resultType)}
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                      <p className="text-sm truncate">{resultSummary(result)}</p>
+                                      <div className="flex items-center gap-2 mt-1">
+                                        <span className="text-xs text-muted-foreground">{resultTimestamp(result)}</span>
+                                        <Badge
+                                          variant="outline"
+                                          className="text-[10px] px-1 py-0 capitalize"
+                                        >
+                                          {result.resultType}
+                                        </Badge>
+                                        <Badge
+                                          variant="outline"
+                                          className="text-[10px] px-1 py-0"
+                                        >
+                                          {instanceName}
+                                        </Badge>
+                                        <span className="text-xs text-muted-foreground ml-auto">
+                                          score: {(result.relevanceScore * 100).toFixed(0)}%
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </CardContent>
+                          )}
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Instance Management collapsible */}
+          <Collapsible open={mgmtOpen} onOpenChange={setMgmtOpen}>
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" className="w-full justify-between border border-border h-9 px-4">
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  <Database className="h-4 w-4" />
+                  Instance Management
+                </span>
+                {mgmtOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <Card className="mt-2 border-border">
+                <CardContent className="pt-4">
+                  {instances.length === 0 ? (
+                    <p className="text-muted-foreground text-sm text-center py-4">
+                      No instances configured. Click "Add Instance" to connect a remote ExSIEM.
+                    </p>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Name</TableHead>
+                          <TableHead>URL</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead>Latency</TableHead>
+                          <TableHead>Last Seen</TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {instances.map((inst) => {
+                          const isRecent =
+                            inst.lastSeenAt
+                              ? Date.now() - new Date(inst.lastSeenAt).getTime() < 10 * 60 * 1000
+                              : false;
+                          return (
+                            <TableRow key={inst.id}>
+                              <TableCell className="font-medium text-sm">{inst.name}</TableCell>
+                              <TableCell className="font-mono text-xs text-muted-foreground">{inst.baseUrl}</TableCell>
+                              <TableCell>
+                                {inst.isActive ? (
+                                  isRecent ? (
+                                    <Badge className="bg-green-600/20 text-green-400 border-green-600/30 text-xs">Online</Badge>
+                                  ) : (
+                                    <Badge variant="outline" className="text-xs">Unknown</Badge>
+                                  )
+                                ) : (
+                                  <Badge variant="destructive" className="text-xs">Inactive</Badge>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-sm text-muted-foreground">
+                                {inst.lastPingMs != null ? `${inst.lastPingMs}ms` : "—"}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">
+                                {inst.lastSeenAt ? formatTs(inst.lastSeenAt) : "Never"}
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <div className="flex items-center justify-end gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2"
+                                    onClick={() => handlePing(inst.id)}
+                                    disabled={pingingId === inst.id}
+                                  >
+                                    {pingingId === inst.id
+                                      ? <Loader2 className="h-3 w-3 animate-spin" />
+                                      : <RefreshCw className="h-3 w-3" />}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-destructive hover:text-destructive"
+                                    onClick={() => deleteMutation.mutate(inst.id)}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  )}
+
+                  {/* Search history */}
+                  {history.length > 0 && (
+                    <div className="mt-4">
+                      <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">
+                        <Clock className="h-3 w-3" /> Recent Searches
+                      </h3>
+                      <div className="space-y-1">
+                        {history.slice(0, 10).map((h: any, i: number) => (
+                          <div
+                            key={h.query_id ?? `hist-${i}`}
+                            className="flex items-center justify-between text-xs px-2 py-1 rounded hover:bg-muted/30"
+                          >
+                            <span className="text-muted-foreground font-mono truncate max-w-xs">
+                              {h.query_id?.slice(0, 8)}...
+                            </span>
+                            <span className="text-muted-foreground">{h.instance_name}</span>
+                            <Badge variant="outline" className="text-[10px]">{h.result_count} results</Badge>
+                            <span className="text-muted-foreground">{formatTs(h.searched_at)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </CollapsibleContent>
+          </Collapsible>
+
+          <AddInstanceDialog
+            open={addDialogOpen}
+            onOpenChange={setAddDialogOpen}
+            onSaved={() => queryClient.invalidateQueries({ queryKey: ["/api/federated/instances"] })}
+          />
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

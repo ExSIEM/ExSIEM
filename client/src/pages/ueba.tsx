@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -1158,76 +1159,78 @@ function BladeNaturalLanguageSearch() {
   };
 
   return (
-    <Card className="border-purple-500/40 bg-purple-50/30 dark:bg-purple-900/10">
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base flex items-center gap-2">
-          <Search className="h-4 w-4 text-purple-600" />
-          Ask BLADE in natural language
-        </CardTitle>
-        <CardDescription className="text-xs">
-          No syntax required. Uses ExQL engine under the hood.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="flex gap-2">
-          <Input
-            placeholder='e.g. "lateral movement attempts last hour"'
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && runSearch(query)}
-            className="flex-1"
-            data-testid="blade-nl-search"
-          />
-          <Button
-            onClick={() => runSearch(query)}
-            disabled={isSearching || !query.trim()}
-            data-testid="btn-blade-search"
-          >
-            {isSearching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-          </Button>
-        </div>
-
-        {!results && (
-          <div className="flex flex-wrap gap-1.5">
-            {suggestions.map((s) => (
-              <button
-                key={s}
-                onClick={() => { setQuery(s); runSearch(s); }}
-                className="text-[11px] px-2 py-1 rounded-full bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 hover:bg-purple-200 dark:hover:bg-purple-900/50"
-              >
-                {s}
-              </button>
-            ))}
+    <RoleGuard minimum="analyst" fallback="page">
+      <Card className="border-purple-500/40 bg-purple-50/30 dark:bg-purple-900/10">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Search className="h-4 w-4 text-purple-600" />
+            Ask BLADE in natural language
+          </CardTitle>
+          <CardDescription className="text-xs">
+            No syntax required. Uses ExQL engine under the hood.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex gap-2">
+            <Input
+              placeholder='e.g. "lateral movement attempts last hour"'
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && runSearch(query)}
+              className="flex-1"
+              data-testid="blade-nl-search"
+            />
+            <Button
+              onClick={() => runSearch(query)}
+              disabled={isSearching || !query.trim()}
+              data-testid="btn-blade-search"
+            >
+              {isSearching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+            </Button>
           </div>
-        )}
 
-        {results && (
-          <div className="border-t pt-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm">
-                <Badge>{results.resultCount || 0} results</Badge>
-                {results.exqlQuery && (
-                  <code className="text-[10px] bg-muted px-2 py-0.5 rounded font-mono">{results.exqlQuery}</code>
-                )}
-              </div>
-              <Button variant="ghost" size="sm" onClick={() => { setResults(null); setQuery(""); }}>
-                Clear
-              </Button>
+          {!results && (
+            <div className="flex flex-wrap gap-1.5">
+              {suggestions.map((s) => (
+                <button
+                  key={s}
+                  onClick={() => { setQuery(s); runSearch(s); }}
+                  className="text-[11px] px-2 py-1 rounded-full bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 hover:bg-purple-200 dark:hover:bg-purple-900/50"
+                >
+                  {s}
+                </button>
+              ))}
             </div>
-            {Array.isArray(results.rows) && results.rows.length > 0 ? (
-              <div className="max-h-64 overflow-y-auto space-y-1">
-                {results.rows.slice(0, 25).map((row: any, i: number) => (
-                  <div key={row.id ?? i} className="text-xs p-2 bg-background rounded border">
-                    <pre className="font-mono whitespace-pre-wrap">{JSON.stringify(row, null, 2).substring(0, 300)}</pre>
-                  </div>
-                ))}
+          )}
+
+          {results && (
+            <div className="border-t pt-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm">
+                  <Badge>{results.resultCount || 0} results</Badge>
+                  {results.exqlQuery && (
+                    <code className="text-[10px] bg-muted px-2 py-0.5 rounded font-mono">{results.exqlQuery}</code>
+                  )}
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => { setResults(null); setQuery(""); }}>
+                  Clear
+                </Button>
               </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">No matching anomalies.</p>
-            )}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+              {Array.isArray(results.rows) && results.rows.length > 0 ? (
+                <div className="max-h-64 overflow-y-auto space-y-1">
+                  {results.rows.slice(0, 25).map((row: any, i: number) => (
+                    <div key={row.id ?? i} className="text-xs p-2 bg-background rounded border">
+                      <pre className="font-mono whitespace-pre-wrap">{JSON.stringify(row, null, 2).substring(0, 300)}</pre>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">No matching anomalies.</p>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </RoleGuard>
   );
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -493,257 +494,259 @@ export default function Cases() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation title="Case Management" icon={FolderOpen} backTo="/" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation title="Case Management" icon={FolderOpen} backTo="/" />
 
-      <main className="container mx-auto px-4 py-6 space-y-6">
-        {/* Stats bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          <Card>
-            <CardContent className="p-4 flex items-center gap-3">
-              <FolderOpen className="h-8 w-8 text-blue-500" />
-              <div>
-                <p className="text-xs text-muted-foreground">Total Cases</p>
-                <p className="text-2xl font-bold">{stats?.total ?? 0}</p>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4 flex items-center gap-3">
-              <AlertTriangle className="h-8 w-8 text-blue-400" />
-              <div>
-                <p className="text-xs text-muted-foreground">Open</p>
-                <p className="text-2xl font-bold">{stats?.byStatus?.open ?? 0}</p>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4 flex items-center gap-3">
-              <Loader2 className="h-8 w-8 text-purple-500" />
-              <div>
-                <p className="text-xs text-muted-foreground">In Progress</p>
-                <p className="text-2xl font-bold">{stats?.byStatus?.in_progress ?? 0}</p>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4 flex items-center gap-3">
-              <Clock className="h-8 w-8 text-red-500" />
-              <div>
-                <p className="text-xs text-muted-foreground">SLA Breached</p>
-                <p className="text-2xl font-bold text-red-600">{stats?.slaBreached ?? 0}</p>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <main className="container mx-auto px-4 py-6 space-y-6">
+          {/* Stats bar */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <Card>
+              <CardContent className="p-4 flex items-center gap-3">
+                <FolderOpen className="h-8 w-8 text-blue-500" />
+                <div>
+                  <p className="text-xs text-muted-foreground">Total Cases</p>
+                  <p className="text-2xl font-bold">{stats?.total ?? 0}</p>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 flex items-center gap-3">
+                <AlertTriangle className="h-8 w-8 text-blue-400" />
+                <div>
+                  <p className="text-xs text-muted-foreground">Open</p>
+                  <p className="text-2xl font-bold">{stats?.byStatus?.open ?? 0}</p>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 flex items-center gap-3">
+                <Loader2 className="h-8 w-8 text-purple-500" />
+                <div>
+                  <p className="text-xs text-muted-foreground">In Progress</p>
+                  <p className="text-2xl font-bold">{stats?.byStatus?.in_progress ?? 0}</p>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 flex items-center gap-3">
+                <Clock className="h-8 w-8 text-red-500" />
+                <div>
+                  <p className="text-xs text-muted-foreground">SLA Breached</p>
+                  <p className="text-2xl font-bold text-red-600">{stats?.slaBreached ?? 0}</p>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
 
-        {/* Filter bar + Create */}
-        <Card>
-          <CardHeader className="pb-3">
-            <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
-              <CardTitle className="text-lg">Cases</CardTitle>
-              <div className="flex items-center gap-2 flex-wrap">
-                {selected.size > 0 && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setBulkOpen(true)}
-                  >
-                    <UserCheck className="mr-1 h-4 w-4" />
-                    Bulk Actions ({selected.size})
+          {/* Filter bar + Create */}
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
+                <CardTitle className="text-lg">Cases</CardTitle>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {selected.size > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setBulkOpen(true)}
+                    >
+                      <UserCheck className="mr-1 h-4 w-4" />
+                      Bulk Actions ({selected.size})
+                    </Button>
+                  )}
+                  <Button size="sm" onClick={() => setCreateOpen(true)}>
+                    <Plus className="mr-1 h-4 w-4" />
+                    New Case
                   </Button>
-                )}
-                <Button size="sm" onClick={() => setCreateOpen(true)}>
-                  <Plus className="mr-1 h-4 w-4" />
-                  New Case
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2 mt-2">
-              <div className="relative flex-1">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Search cases…"
-                  className="pl-8"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
+                </div>
               </div>
 
-              <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="w-[150px]">
-                  <Filter className="mr-1 h-4 w-4 text-muted-foreground" />
-                  <SelectValue placeholder="Status" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Statuses</SelectItem>
-                  <SelectItem value="open">Open</SelectItem>
-                  <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="pending">Pending</SelectItem>
-                  <SelectItem value="resolved">Resolved</SelectItem>
-                  <SelectItem value="closed">Closed</SelectItem>
-                </SelectContent>
-              </Select>
+              <div className="flex flex-col sm:flex-row gap-2 mt-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    placeholder="Search cases…"
+                    className="pl-8"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
 
-              <Select value={priorityFilter} onValueChange={setPriorityFilter}>
-                <SelectTrigger className="w-[150px]">
-                  <SelectValue placeholder="Priority" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Priorities</SelectItem>
-                  <SelectItem value="critical">Critical</SelectItem>
-                  <SelectItem value="high">High</SelectItem>
-                  <SelectItem value="medium">Medium</SelectItem>
-                  <SelectItem value="low">Low</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </CardHeader>
+                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                  <SelectTrigger className="w-[150px]">
+                    <Filter className="mr-1 h-4 w-4 text-muted-foreground" />
+                    <SelectValue placeholder="Status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Statuses</SelectItem>
+                    <SelectItem value="open">Open</SelectItem>
+                    <SelectItem value="in_progress">In Progress</SelectItem>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="resolved">Resolved</SelectItem>
+                    <SelectItem value="closed">Closed</SelectItem>
+                  </SelectContent>
+                </Select>
 
-          <CardContent className="p-0">
-            {casesError ? (
-              <div className="text-center py-8 text-red-500">
-                <p>Failed to load cases. Please refresh the page.</p>
+                <Select value={priorityFilter} onValueChange={setPriorityFilter}>
+                  <SelectTrigger className="w-[150px]">
+                    <SelectValue placeholder="Priority" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Priorities</SelectItem>
+                    <SelectItem value="critical">Critical</SelectItem>
+                    <SelectItem value="high">High</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="low">Low</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-            ) : isLoading ? (
-              <div className="flex justify-center py-12">
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-              </div>
-            ) : casesData.length === 0 ? (
-              <div className="text-center py-12 text-muted-foreground space-y-2">
-                <FolderOpen className="h-10 w-10 mx-auto opacity-40" />
-                <p>No cases found.</p>
-                <p className="text-sm">Create your first case to get started.</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-10">
-                        <Checkbox
-                          checked={selected.size === casesData.length && casesData.length > 0}
-                          onCheckedChange={toggleAll}
-                        />
-                      </TableHead>
-                      <TableHead className="w-28">ID</TableHead>
-                      <TableHead>Title</TableHead>
-                      <TableHead className="w-24">Priority</TableHead>
-                      <TableHead className="w-28">Status</TableHead>
-                      <TableHead className="w-32">Assigned To</TableHead>
-                      <TableHead className="w-28">SLA</TableHead>
-                      <TableHead className="w-24">Offense</TableHead>
-                      <TableHead className="w-32">Created</TableHead>
-                      <TableHead className="w-20">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {casesData.map((c) => (
-                      <TableRow
-                        key={c.id}
-                        className="cursor-pointer hover:bg-muted/50"
-                        onClick={() => setLocation(`/cases/${c.id}`)}
-                      >
-                        <TableCell onClick={(e) => e.stopPropagation()}>
+            </CardHeader>
+
+            <CardContent className="p-0">
+              {casesError ? (
+                <div className="text-center py-8 text-red-500">
+                  <p>Failed to load cases. Please refresh the page.</p>
+                </div>
+              ) : isLoading ? (
+                <div className="flex justify-center py-12">
+                  <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+                </div>
+              ) : casesData.length === 0 ? (
+                <div className="text-center py-12 text-muted-foreground space-y-2">
+                  <FolderOpen className="h-10 w-10 mx-auto opacity-40" />
+                  <p>No cases found.</p>
+                  <p className="text-sm">Create your first case to get started.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-10">
                           <Checkbox
-                            checked={selected.has(c.id)}
-                            onCheckedChange={() => toggleSelect(c.id)}
+                            checked={selected.size === casesData.length && casesData.length > 0}
+                            onCheckedChange={toggleAll}
                           />
-                        </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {c.id.slice(0, 8)}…
-                        </TableCell>
-                        <TableCell>
-                          <div className="font-medium">{c.title}</div>
-                          {c.category && (
-                            <div className="text-xs text-muted-foreground capitalize">
-                              {c.category.replace(/_/g, " ")}
-                            </div>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <PriorityBadge priority={c.priority} />
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge status={c.status} />
-                        </TableCell>
-                        <TableCell className="text-sm">
-                          {userLabel(c.assignedTo)}
-                        </TableCell>
-                        <TableCell>
-                          {c.slaDeadline ? (
-                            <div className="flex items-center gap-1">
-                              {c.slaBreached && (
-                                <Clock className="h-3.5 w-3.5 text-red-500 shrink-0" />
-                              )}
+                        </TableHead>
+                        <TableHead className="w-28">ID</TableHead>
+                        <TableHead>Title</TableHead>
+                        <TableHead className="w-24">Priority</TableHead>
+                        <TableHead className="w-28">Status</TableHead>
+                        <TableHead className="w-32">Assigned To</TableHead>
+                        <TableHead className="w-28">SLA</TableHead>
+                        <TableHead className="w-24">Offense</TableHead>
+                        <TableHead className="w-32">Created</TableHead>
+                        <TableHead className="w-20">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {casesData.map((c) => (
+                        <TableRow
+                          key={c.id}
+                          className="cursor-pointer hover:bg-muted/50"
+                          onClick={() => setLocation(`/cases/${c.id}`)}
+                        >
+                          <TableCell onClick={(e) => e.stopPropagation()}>
+                            <Checkbox
+                              checked={selected.has(c.id)}
+                              onCheckedChange={() => toggleSelect(c.id)}
+                            />
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {c.id.slice(0, 8)}…
+                          </TableCell>
+                          <TableCell>
+                            <div className="font-medium">{c.title}</div>
+                            {c.category && (
+                              <div className="text-xs text-muted-foreground capitalize">
+                                {c.category.replace(/_/g, " ")}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <PriorityBadge priority={c.priority} />
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge status={c.status} />
+                          </TableCell>
+                          <TableCell className="text-sm">
+                            {userLabel(c.assignedTo)}
+                          </TableCell>
+                          <TableCell>
+                            {c.slaDeadline ? (
+                              <div className="flex items-center gap-1">
+                                {c.slaBreached && (
+                                  <Clock className="h-3.5 w-3.5 text-red-500 shrink-0" />
+                                )}
+                                <span
+                                  className={`text-xs ${c.slaBreached ? "text-red-600 font-medium" : "text-muted-foreground"}`}
+                                >
+                                  {c.slaDeadline && !isNaN(new Date(c.slaDeadline).getTime()) ? new Date(c.slaDeadline).toLocaleDateString() : "—"}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            {c.offenseId ? (
                               <span
-                                className={`text-xs ${c.slaBreached ? "text-red-600 font-medium" : "text-muted-foreground"}`}
+                                className="font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLocation(`/offenses`);
+                                }}
                               >
-                                {c.slaDeadline && !isNaN(new Date(c.slaDeadline).getTime()) ? new Date(c.slaDeadline).toLocaleDateString() : "—"}
+                                <ExternalLink className="inline h-3 w-3 mr-0.5" />
+                                {c.offenseId.slice(0, 6)}…
                               </span>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">—</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          {c.offenseId ? (
-                            <span
-                              className="font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setLocation(`/offenses`);
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {c.createdAt && !isNaN(new Date(c.createdAt).getTime()) ? new Date(c.createdAt).toLocaleDateString() : "—"}
+                          </TableCell>
+                          <TableCell onClick={(e) => e.stopPropagation()}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-red-500 hover:text-red-700 h-7 px-2"
+                              onClick={() => {
+                                if (confirm(`Delete case "${c.title}"?`)) {
+                                  deleteMutation.mutate(c.id);
+                                }
                               }}
                             >
-                              <ExternalLink className="inline h-3 w-3 mr-0.5" />
-                              {c.offenseId.slice(0, 6)}…
-                            </span>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">—</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {c.createdAt && !isNaN(new Date(c.createdAt).getTime()) ? new Date(c.createdAt).toLocaleDateString() : "—"}
-                        </TableCell>
-                        <TableCell onClick={(e) => e.stopPropagation()}>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-red-500 hover:text-red-700 h-7 px-2"
-                            onClick={() => {
-                              if (confirm(`Delete case "${c.title}"?`)) {
-                                deleteMutation.mutate(c.id);
-                              }
-                            }}
-                          >
-                            <XCircle className="h-4 w-4" />
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      </main>
+                              <XCircle className="h-4 w-4" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </main>
 
-      <CreateCaseDialog
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        users={usersData}
-        onCreated={() => setSelected(new Set())}
-      />
+        <CreateCaseDialog
+          open={createOpen}
+          onClose={() => setCreateOpen(false)}
+          users={usersData}
+          onCreated={() => setSelected(new Set())}
+        />
 
-      <BulkActionsDialog
-        open={bulkOpen}
-        onClose={() => setBulkOpen(false)}
-        selectedIds={Array.from(selected)}
-        users={usersData}
-        onDone={() => setSelected(new Set())}
-      />
-    </div>
+        <BulkActionsDialog
+          open={bulkOpen}
+          onClose={() => setBulkOpen(false)}
+          selectedIds={Array.from(selected)}
+          users={usersData}
+          onDone={() => setSelected(new Set())}
+        />
+      </div>
+    </RoleGuard>
   );
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
   LineChart,
@@ -701,124 +702,126 @@ export default function FleetDashboard() {
   const deploymentMode = nodes[0]?.nodeType === "manager" ? "MANAGER" : "MANAGER";
 
   return (
-    <div className="flex h-screen bg-gray-900 text-white">
-      <SIEMNavigation title="Fleet Management" icon={Globe} />
-      <div className="flex-1 overflow-auto">
-        <div className="p-6 space-y-6 max-w-screen-2xl mx-auto">
+    <RoleGuard minimum="admin" fallback="page">
+      <div className="flex h-screen bg-gray-900 text-white">
+        <SIEMNavigation title="Fleet Management" icon={Globe} />
+        <div className="flex-1 overflow-auto">
+          <div className="p-6 space-y-6 max-w-screen-2xl mx-auto">
 
-          {/* ── Header ───────────────────────────────────────────── */}
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-bold text-white">Fleet Management</h1>
-              <p className="text-gray-400 text-sm mt-0.5">Central pane of glass for all ExSIEM nodes</p>
+            {/* ── Header ───────────────────────────────────────────── */}
+            <div className="flex items-center justify-between">
+              <div>
+                <h1 className="text-2xl font-bold text-white">Fleet Management</h1>
+                <p className="text-gray-400 text-sm mt-0.5">Central pane of glass for all ExSIEM nodes</p>
+              </div>
+              <Badge className="bg-blue-500/20 text-blue-300 border border-blue-500/30 text-xs font-semibold px-3 py-1">
+                {deploymentMode}
+              </Badge>
             </div>
-            <Badge className="bg-blue-500/20 text-blue-300 border border-blue-500/30 text-xs font-semibold px-3 py-1">
-              {deploymentMode}
-            </Badge>
-          </div>
 
-          {/* ── Stats Bar ────────────────────────────────────────── */}
-          <StatsBar overview={overview} />
+            {/* ── Stats Bar ────────────────────────────────────────── */}
+            <StatsBar overview={overview} />
 
-          {/* ── EPS Trend ────────────────────────────────────────── */}
-          <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold text-gray-300 flex items-center gap-2">
-                <Activity className="w-4 h-4 text-cyan-400" />
-                EPS Trend — Last 24 Hours
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <EpsTrendChart trend={epsTrend} />
-            </CardContent>
-          </Card>
+            {/* ── EPS Trend ────────────────────────────────────────── */}
+            <Card className="bg-[#0d1b2a] border-[#1e3a5f]">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-semibold text-gray-300 flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-cyan-400" />
+                  EPS Trend — Last 24 Hours
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <EpsTrendChart trend={epsTrend} />
+              </CardContent>
+            </Card>
 
-          {/* ── Node Cards Grid ──────────────────────────────────── */}
-          <div>
-            <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4 flex items-center gap-2">
-              <Server className="w-4 h-4 text-gray-400" />
-              Connected Nodes
-              {!overviewLoading && (
-                <span className="text-gray-500 font-normal normal-case tracking-normal">
-                  ({nodes.length} registered)
-                </span>
+            {/* ── Node Cards Grid ──────────────────────────────────── */}
+            <div>
+              <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4 flex items-center gap-2">
+                <Server className="w-4 h-4 text-gray-400" />
+                Connected Nodes
+                {!overviewLoading && (
+                  <span className="text-gray-500 font-normal normal-case tracking-normal">
+                    ({nodes.length} registered)
+                  </span>
+                )}
+              </h2>
+
+              {overviewError ? (
+                <div className="flex items-center gap-2 py-8 text-red-400 text-sm">
+                  <AlertTriangle className="w-5 h-5" />
+                  Failed to load fleet overview.
+                </div>
+              ) : overviewLoading ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="rounded-xl border border-gray-700 bg-gray-800/50 p-5 animate-pulse">
+                      <div className="flex items-center gap-3 mb-4">
+                        <div className="w-8 h-8 rounded-lg bg-gray-700" />
+                        <div className="h-4 w-32 bg-gray-700 rounded" />
+                      </div>
+                      <div className="space-y-2">
+                        <div className="h-3 w-24 bg-gray-700 rounded" />
+                        <div className="h-3 w-16 bg-gray-700 rounded" />
+                        <div className="h-3 w-20 bg-gray-700 rounded" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : nodes.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-16 gap-3 border border-dashed border-gray-700 rounded-xl text-center">
+                  <WifiOff className="w-10 h-10 text-gray-600" />
+                  <p className="text-gray-400 font-medium">No nodes registered yet</p>
+                  <p className="text-gray-500 text-sm max-w-md">
+                    Install ExSIEM on additional servers using &apos;Ingest Node&apos; mode to see them here.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {nodes.map((node) => (
+                    <NodeCard key={node.nodeId} node={node} />
+                  ))}
+                </div>
               )}
-            </h2>
+            </div>
 
-            {overviewError ? (
-              <div className="flex items-center gap-2 py-8 text-red-400 text-sm">
-                <AlertTriangle className="w-5 h-5" />
-                Failed to load fleet overview.
-              </div>
-            ) : overviewLoading ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {[0, 1, 2].map((i) => (
-                  <div key={i} className="rounded-xl border border-gray-700 bg-gray-800/50 p-5 animate-pulse">
-                    <div className="flex items-center gap-3 mb-4">
-                      <div className="w-8 h-8 rounded-lg bg-gray-700" />
-                      <div className="h-4 w-32 bg-gray-700 rounded" />
-                    </div>
-                    <div className="space-y-2">
-                      <div className="h-3 w-24 bg-gray-700 rounded" />
-                      <div className="h-3 w-16 bg-gray-700 rounded" />
-                      <div className="h-3 w-20 bg-gray-700 rounded" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : nodes.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 gap-3 border border-dashed border-gray-700 rounded-xl text-center">
-                <WifiOff className="w-10 h-10 text-gray-600" />
-                <p className="text-gray-400 font-medium">No nodes registered yet</p>
-                <p className="text-gray-500 text-sm max-w-md">
-                  Install ExSIEM on additional servers using &apos;Ingest Node&apos; mode to see them here.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {nodes.map((node) => (
-                  <NodeCard key={node.nodeId} node={node} />
-                ))}
-              </div>
-            )}
+            {/* ── Alert Feed + Storage (side by side on lg+) ───────── */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Alert Feed */}
+              <Card className="bg-gray-800/50 border-gray-700">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-orange-400" />
+                    Unified Alert Feed
+                    {alerts && alerts.length > 0 && (
+                      <span className="ml-auto text-xs font-normal text-gray-400">
+                        {alerts.length} alert{alerts.length !== 1 ? "s" : ""}
+                      </span>
+                    )}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <AlertFeed alerts={alerts} />
+                </CardContent>
+              </Card>
+
+              {/* Storage Overview */}
+              <Card className="bg-gray-800/50 border-gray-700">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <HardDrive className="w-4 h-4 text-blue-400" />
+                    Storage Overview
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <StorageOverview storage={storage} />
+                </CardContent>
+              </Card>
+            </div>
+
           </div>
-
-          {/* ── Alert Feed + Storage (side by side on lg+) ───────── */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Alert Feed */}
-            <Card className="bg-gray-800/50 border-gray-700">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-orange-400" />
-                  Unified Alert Feed
-                  {alerts && alerts.length > 0 && (
-                    <span className="ml-auto text-xs font-normal text-gray-400">
-                      {alerts.length} alert{alerts.length !== 1 ? "s" : ""}
-                    </span>
-                  )}
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <AlertFeed alerts={alerts} />
-              </CardContent>
-            </Card>
-
-            {/* Storage Overview */}
-            <Card className="bg-gray-800/50 border-gray-700">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                  <HardDrive className="w-4 h-4 text-blue-400" />
-                  Storage Overview
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <StorageOverview storage={storage} />
-              </CardContent>
-            </Card>
-          </div>
-
         </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

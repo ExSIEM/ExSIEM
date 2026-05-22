@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -597,31 +598,33 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
 
 export default function EntityProfilingPage() {
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
-      <SIEMNavigation title="ML Entity Profiling" icon={Brain} backTo="/" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+        <SIEMNavigation title="ML Entity Profiling" icon={Brain} backTo="/" />
 
-      <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <Tabs defaultValue="profiles" className="space-y-4">
-          <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
-            <TabsTrigger value="profiles" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
-              <Shield className="h-4 w-4 mr-2" />
-              Entity Profiles
-            </TabsTrigger>
-            <TabsTrigger value="configuration" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
-              <Settings className="h-4 w-4 mr-2" />
-              Configuration
-            </TabsTrigger>
-          </TabsList>
+        <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <Tabs defaultValue="profiles" className="space-y-4">
+            <TabsList className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+              <TabsTrigger value="profiles" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
+                <Shield className="h-4 w-4 mr-2" />
+                Entity Profiles
+              </TabsTrigger>
+              <TabsTrigger value="configuration" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
+                <Settings className="h-4 w-4 mr-2" />
+                Configuration
+              </TabsTrigger>
+            </TabsList>
 
-          <TabsContent value="profiles">
-            <EntityProfilesTab />
-          </TabsContent>
+            <TabsContent value="profiles">
+              <EntityProfilesTab />
+            </TabsContent>
 
-          <TabsContent value="configuration">
-            <ConfigurationTab />
-          </TabsContent>
-        </Tabs>
+            <TabsContent value="configuration">
+              <ConfigurationTab />
+            </TabsContent>
+          </Tabs>
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

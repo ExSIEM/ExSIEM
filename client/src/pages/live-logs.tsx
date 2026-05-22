@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -150,211 +151,213 @@ export default function LiveLogs() {
   };
 
   return (
-    <div className="space-y-4 p-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className={`h-2.5 w-2.5 rounded-full ${isConnected ? "bg-green-500 animate-pulse" : "bg-red-500"}`} />
-          <h2 className="text-2xl font-bold">Live Log Stream</h2>
-          {isConnected && (
-            <Badge variant="outline" className="text-green-400 border-green-700">
-              <Radio className="h-3 w-3 mr-1" />
-              LIVE
-            </Badge>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setIsPaused(p => !p)}
-            className={isPaused ? "border-yellow-600 text-yellow-400" : ""}
-          >
-            {isPaused ? <Play className="h-4 w-4 mr-1" /> : <Pause className="h-4 w-4 mr-1" />}
-            {isPaused ? "Resume" : "Pause"}
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleClear}>
-            <Trash2 className="h-4 w-4 mr-1" /> Clear
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleExport} disabled={logs.length === 0}>
-            <Download className="h-4 w-4 mr-1" /> Export
-          </Button>
-        </div>
-      </div>
-
-      {/* Stats row */}
-      <div className="grid grid-cols-4 gap-3">
-        <Card className="bg-card/50">
-          <CardContent className="p-3">
-            <div className="flex items-center gap-2">
-              <Activity className="h-4 w-4 text-blue-400" />
-              <div>
-                <div className="text-xs text-muted-foreground">Events Received</div>
-                <div className="text-lg font-bold">{stats.total.toLocaleString()}</div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="bg-card/50">
-          <CardContent className="p-3">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-red-400" />
-              <div>
-                <div className="text-xs text-muted-foreground">Errors</div>
-                <div className="text-lg font-bold text-red-400">{stats.errors.toLocaleString()}</div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="bg-card/50">
-          <CardContent className="p-3">
-            <div className="flex items-center gap-2">
-              <Zap className="h-4 w-4 text-yellow-400" />
-              <div>
-                <div className="text-xs text-muted-foreground">Warnings</div>
-                <div className="text-lg font-bold text-yellow-400">{stats.warnings.toLocaleString()}</div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="bg-card/50">
-          <CardContent className="p-3">
-            <div className="flex items-center gap-2">
-              <Filter className="h-4 w-4 text-purple-400" />
-              <div>
-                <div className="text-xs text-muted-foreground">Displayed</div>
-                <div className="text-lg font-bold">{logs.length.toLocaleString()}</div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Filters */}
-      <Card>
-        <CardContent className="p-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Filter className="h-4 w-4 text-muted-foreground" />
-              <span className="text-sm font-medium">Filters</span>
-            </div>
-            <Select value={levelFilter} onValueChange={setLevelFilter}>
-              <SelectTrigger className="w-32 h-8">
-                <SelectValue placeholder="Level" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Levels</SelectItem>
-                <SelectItem value="error">Error</SelectItem>
-                <SelectItem value="warn">Warning</SelectItem>
-                <SelectItem value="info">Info</SelectItem>
-                <SelectItem value="debug">Debug</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-              <SelectTrigger className="w-36 h-8">
-                <SelectValue placeholder="Category" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Categories</SelectItem>
-                <SelectItem value="Authentication">Authentication</SelectItem>
-                <SelectItem value="Network">Network</SelectItem>
-                <SelectItem value="Endpoint">Endpoint</SelectItem>
-                <SelectItem value="Application">Application</SelectItem>
-                <SelectItem value="Database">Database</SelectItem>
-                <SelectItem value="Firewall">Firewall</SelectItem>
-              </SelectContent>
-            </Select>
-            <Input
-              placeholder="Search messages..."
-              value={searchFilter}
-              onChange={e => setSearchFilter(e.target.value)}
-              className="h-8 w-48"
-            />
-            <Separator orientation="vertical" className="h-6" />
-            <div className="flex items-center gap-2">
-              <Switch
-                id="auto-scroll"
-                checked={autoScroll}
-                onCheckedChange={setAutoScroll}
-              />
-              <Label htmlFor="auto-scroll" className="text-sm">Auto-scroll</Label>
-            </div>
-            <div className="flex items-center gap-2">
-              <Label className="text-sm text-muted-foreground">Buffer:</Label>
-              <Select value={String(maxLogs)} onValueChange={v => setMaxLogs(Number(v))}>
-                <SelectTrigger className="w-24 h-8">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="100">100</SelectItem>
-                  <SelectItem value="500">500</SelectItem>
-                  <SelectItem value="1000">1000</SelectItem>
-                  <SelectItem value="5000">5000</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Log output */}
-      <Card className="flex-1">
-        <CardContent className="p-0">
-          <div
-            ref={scrollRef}
-            className="h-[calc(100vh-420px)] overflow-y-auto font-mono text-xs bg-gray-950 rounded-lg"
-          >
-            {logs.length === 0 ? (
-              <div className="flex flex-col items-center justify-center h-40 text-muted-foreground gap-2">
-                <Radio className="h-8 w-8 animate-pulse" />
-                <span>Waiting for log events...</span>
-                {!isConnected && <span className="text-red-400 text-xs">Not connected — check server</span>}
-              </div>
-            ) : (
-              <div>
-                {logs.map((log) => {
-                  const isExpanded = expandedId === log.id;
-                  return (
-                    <div
-                      key={log.id}
-                      className={`border-b border-gray-900 px-3 py-1 cursor-pointer hover:bg-gray-900/50 transition-colors ${isExpanded ? "bg-gray-900/70" : ""}`}
-                      onClick={() => setExpandedId(isExpanded ? null : (log.id ?? null))}
-                    >
-                      <div className="flex items-start gap-2 min-w-0">
-                        <span className="text-gray-600 shrink-0 w-20 text-right">
-                          {log.timestamp && !isNaN(new Date(log.timestamp).getTime()) ? new Date(log.timestamp).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"}
-                        </span>
-                        <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
-                          <LevelIcon level={log.level} />
-                          {log.level}
-                        </span>
-                        <span className="shrink-0 text-purple-400 w-20 truncate">{log.category}</span>
-                        <span className="shrink-0 text-cyan-400 w-24 truncate">{log.source}</span>
-                        {log.sourceIp && (
-                          <span className="shrink-0 text-gray-500 w-20 truncate">{log.sourceIp}</span>
-                        )}
-                        <span className={`flex-1 truncate ${isExpanded ? "whitespace-normal break-all" : ""}`}>
-                          {log.message}
-                        </span>
-                        <ChevronRight className={`h-3 w-3 shrink-0 text-gray-600 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
-                      </div>
-                      {isExpanded && (
-                        <div className="mt-2 ml-24 p-2 rounded bg-gray-900 text-gray-300 space-y-1">
-                          <div><span className="text-gray-500">Timestamp: </span>{log.timestamp}</div>
-                          <div><span className="text-gray-500">Level: </span>{log.level}</div>
-                          <div><span className="text-gray-500">Category: </span>{log.category}</div>
-                          <div><span className="text-gray-500">Source: </span>{log.source}</div>
-                          {log.sourceIp && <div><span className="text-gray-500">Source IP: </span>{log.sourceIp}</div>}
-                          <div className="mt-1"><span className="text-gray-500">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="space-y-4 p-6">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className={`h-2.5 w-2.5 rounded-full ${isConnected ? "bg-green-500 animate-pulse" : "bg-red-500"}`} />
+            <h2 className="text-2xl font-bold">Live Log Stream</h2>
+            {isConnected && (
+              <Badge variant="outline" className="text-green-400 border-green-700">
+                <Radio className="h-3 w-3 mr-1" />
+                LIVE
+              </Badge>
             )}
           </div>
-        </CardContent>
-      </Card>
-    </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsPaused(p => !p)}
+              className={isPaused ? "border-yellow-600 text-yellow-400" : ""}
+            >
+              {isPaused ? <Play className="h-4 w-4 mr-1" /> : <Pause className="h-4 w-4 mr-1" />}
+              {isPaused ? "Resume" : "Pause"}
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleClear}>
+              <Trash2 className="h-4 w-4 mr-1" /> Clear
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleExport} disabled={logs.length === 0}>
+              <Download className="h-4 w-4 mr-1" /> Export
+            </Button>
+          </div>
+        </div>
+
+        {/* Stats row */}
+        <div className="grid grid-cols-4 gap-3">
+          <Card className="bg-card/50">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-blue-400" />
+                <div>
+                  <div className="text-xs text-muted-foreground">Events Received</div>
+                  <div className="text-lg font-bold">{stats.total.toLocaleString()}</div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card className="bg-card/50">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-red-400" />
+                <div>
+                  <div className="text-xs text-muted-foreground">Errors</div>
+                  <div className="text-lg font-bold text-red-400">{stats.errors.toLocaleString()}</div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card className="bg-card/50">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-2">
+                <Zap className="h-4 w-4 text-yellow-400" />
+                <div>
+                  <div className="text-xs text-muted-foreground">Warnings</div>
+                  <div className="text-lg font-bold text-yellow-400">{stats.warnings.toLocaleString()}</div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card className="bg-card/50">
+            <CardContent className="p-3">
+              <div className="flex items-center gap-2">
+                <Filter className="h-4 w-4 text-purple-400" />
+                <div>
+                  <div className="text-xs text-muted-foreground">Displayed</div>
+                  <div className="text-lg font-bold">{logs.length.toLocaleString()}</div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Filters */}
+        <Card>
+          <CardContent className="p-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Filter className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm font-medium">Filters</span>
+              </div>
+              <Select value={levelFilter} onValueChange={setLevelFilter}>
+                <SelectTrigger className="w-32 h-8">
+                  <SelectValue placeholder="Level" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Levels</SelectItem>
+                  <SelectItem value="error">Error</SelectItem>
+                  <SelectItem value="warn">Warning</SelectItem>
+                  <SelectItem value="info">Info</SelectItem>
+                  <SelectItem value="debug">Debug</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                <SelectTrigger className="w-36 h-8">
+                  <SelectValue placeholder="Category" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Categories</SelectItem>
+                  <SelectItem value="Authentication">Authentication</SelectItem>
+                  <SelectItem value="Network">Network</SelectItem>
+                  <SelectItem value="Endpoint">Endpoint</SelectItem>
+                  <SelectItem value="Application">Application</SelectItem>
+                  <SelectItem value="Database">Database</SelectItem>
+                  <SelectItem value="Firewall">Firewall</SelectItem>
+                </SelectContent>
+              </Select>
+              <Input
+                placeholder="Search messages..."
+                value={searchFilter}
+                onChange={e => setSearchFilter(e.target.value)}
+                className="h-8 w-48"
+              />
+              <Separator orientation="vertical" className="h-6" />
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="auto-scroll"
+                  checked={autoScroll}
+                  onCheckedChange={setAutoScroll}
+                />
+                <Label htmlFor="auto-scroll" className="text-sm">Auto-scroll</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Label className="text-sm text-muted-foreground">Buffer:</Label>
+                <Select value={String(maxLogs)} onValueChange={v => setMaxLogs(Number(v))}>
+                  <SelectTrigger className="w-24 h-8">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="100">100</SelectItem>
+                    <SelectItem value="500">500</SelectItem>
+                    <SelectItem value="1000">1000</SelectItem>
+                    <SelectItem value="5000">5000</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Log output */}
+        <Card className="flex-1">
+          <CardContent className="p-0">
+            <div
+              ref={scrollRef}
+              className="h-[calc(100vh-420px)] overflow-y-auto font-mono text-xs bg-gray-950 rounded-lg"
+            >
+              {logs.length === 0 ? (
+                <div className="flex flex-col items-center justify-center h-40 text-muted-foreground gap-2">
+                  <Radio className="h-8 w-8 animate-pulse" />
+                  <span>Waiting for log events...</span>
+                  {!isConnected && <span className="text-red-400 text-xs">Not connected — check server</span>}
+                </div>
+              ) : (
+                <div>
+                  {logs.map((log) => {
+                    const isExpanded = expandedId === log.id;
+                    return (
+                      <div
+                        key={log.id}
+                        className={`border-b border-gray-900 px-3 py-1 cursor-pointer hover:bg-gray-900/50 transition-colors ${isExpanded ? "bg-gray-900/70" : ""}`}
+                        onClick={() => setExpandedId(isExpanded ? null : (log.id ?? null))}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <span className="text-gray-600 shrink-0 w-20 text-right">
+                            {log.timestamp && !isNaN(new Date(log.timestamp).getTime()) ? new Date(log.timestamp).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"}
+                          </span>
+                          <span className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${LEVEL_BADGE[log.level] || LEVEL_BADGE.info}`}>
+                            <LevelIcon level={log.level} />
+                            {log.level}
+                          </span>
+                          <span className="shrink-0 text-purple-400 w-20 truncate">{log.category}</span>
+                          <span className="shrink-0 text-cyan-400 w-24 truncate">{log.source}</span>
+                          {log.sourceIp && (
+                            <span className="shrink-0 text-gray-500 w-20 truncate">{log.sourceIp}</span>
+                          )}
+                          <span className={`flex-1 truncate ${isExpanded ? "whitespace-normal break-all" : ""}`}>
+                            {log.message}
+                          </span>
+                          <ChevronRight className={`h-3 w-3 shrink-0 text-gray-600 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
+                        </div>
+                        {isExpanded && (
+                          <div className="mt-2 ml-24 p-2 rounded bg-gray-900 text-gray-300 space-y-1">
+                            <div><span className="text-gray-500">Timestamp: </span>{log.timestamp}</div>
+                            <div><span className="text-gray-500">Level: </span>{log.level}</div>
+                            <div><span className="text-gray-500">Category: </span>{log.category}</div>
+                            <div><span className="text-gray-500">Source: </span>{log.source}</div>
+                            {log.sourceIp && <div><span className="text-gray-500">Source IP: </span>{log.sourceIp}</div>}
+                            <div className="mt-1"><span className="text-gray-500">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </RoleGuard>
   );
 }

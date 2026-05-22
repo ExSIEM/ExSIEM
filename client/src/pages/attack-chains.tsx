@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -533,157 +534,135 @@ export default function AttackChains() {
   const totalPredictions = activeChains.reduce((s, c) => s + (c.predictedNextTactics?.length ?? 0), 0);
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
-      <SIEMNavigation title="Attack Chain Predictor" />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
+        <SIEMNavigation title="Attack Chain Predictor" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="border-b px-6 py-4 flex items-center justify-between shrink-0">
-          <div>
-            <h1 className="text-xl font-bold flex items-center gap-2">
-              <Brain className="h-6 w-6 text-red-500" />
-              Attack Chain Predictor
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              MITRE ATT&amp;CK kill chain analysis with predictive next-move modeling
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => refetch()}
-              className="gap-1"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => analyzeMutation.mutate()}
-              disabled={analyzeMutation.isPending}
-              className="gap-1 bg-red-600 hover:bg-red-700"
-            >
-              {analyzeMutation.isPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Search className="h-3.5 w-3.5" />
-              )}
-              Run Analysis
-            </Button>
-          </div>
-        </div>
-
-        {/* Stats Bar */}
-        <div className="grid grid-cols-4 gap-4 px-6 py-4 border-b shrink-0">
-          <Card>
-            <CardContent className="pt-4 pb-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-2xl font-bold text-red-600">{activeChains.length}</div>
-                  <div className="text-xs text-muted-foreground">Active Chains</div>
-                </div>
-                <Activity className="h-8 w-8 text-red-400 opacity-60" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-4 pb-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-2xl font-bold text-orange-600">{criticalChains.length}</div>
-                  <div className="text-xs text-muted-foreground">Critical Chains (&ge;50%)</div>
-                </div>
-                <AlertTriangle className="h-8 w-8 text-orange-400 opacity-60" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-4 pb-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-2xl font-bold">{avgProgress}%</div>
-                  <div className="text-xs text-muted-foreground">Avg Kill Chain Progress</div>
-                </div>
-                <TrendingUp className="h-8 w-8 text-blue-400 opacity-60" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-4 pb-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-2xl font-bold text-yellow-600">{totalPredictions}</div>
-                  <div className="text-xs text-muted-foreground">Predicted Next Actions</div>
-                </div>
-                <Zap className="h-8 w-8 text-yellow-400 opacity-60" />
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Chains Content */}
-        <div className="flex-1 overflow-auto px-6 py-4 space-y-6">
-          {isLoading ? (
-            <div className="flex items-center justify-center py-20">
-              <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        <div className="flex-1 flex flex-col overflow-hidden">
+          {/* Header */}
+          <div className="border-b px-6 py-4 flex items-center justify-between shrink-0">
+            <div>
+              <h1 className="text-xl font-bold flex items-center gap-2">
+                <Brain className="h-6 w-6 text-red-500" />
+                Attack Chain Predictor
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                MITRE ATT&amp;CK kill chain analysis with predictive next-move modeling
+              </p>
             </div>
-          ) : chainsError ? (
-            <div className="flex items-center justify-center py-20 text-red-500">
-              <p>Failed to load attack chains. Please refresh the page.</p>
-            </div>
-          ) : (
-            <>
-              {/* Active Chains */}
-              <div>
-                <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">
-                  Active & Monitoring ({activeChains.length + monitoringChains.length})
-                </h2>
-                {activeChains.length + monitoringChains.length === 0 ? (
-                  <Card>
-                    <CardContent className="py-12 text-center text-muted-foreground">
-                      <Shield className="h-10 w-10 mx-auto mb-3 opacity-30" />
-                      <div className="font-medium">No active attack chains detected</div>
-                      <div className="text-sm mt-1">Run an analysis to discover attack patterns from recent alerts.</div>
-                      <Button
-                        size="sm"
-                        className="mt-4 bg-red-600 hover:bg-red-700"
-                        onClick={() => analyzeMutation.mutate()}
-                        disabled={analyzeMutation.isPending}
-                      >
-                        Run Analysis Now
-                      </Button>
-                    </CardContent>
-                  </Card>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => refetch()}
+                className="gap-1"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => analyzeMutation.mutate()}
+                disabled={analyzeMutation.isPending}
+                className="gap-1 bg-red-600 hover:bg-red-700"
+              >
+                {analyzeMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-                    {[...activeChains, ...monitoringChains].map((chain) => (
-                      <ChainCard
-                        key={chain.id}
-                        chain={chain}
-                        onViewDetails={setSelectedChain}
-                      />
-                    ))}
-                  </div>
+                  <Search className="h-3.5 w-3.5" />
                 )}
-              </div>
+                Run Analysis
+              </Button>
+            </div>
+          </div>
 
-              {/* Resolved Chains (collapsible) */}
-              {resolvedChains.length > 0 && (
+          {/* Stats Bar */}
+          <div className="grid grid-cols-4 gap-4 px-6 py-4 border-b shrink-0">
+            <Card>
+              <CardContent className="pt-4 pb-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-2xl font-bold text-red-600">{activeChains.length}</div>
+                    <div className="text-xs text-muted-foreground">Active Chains</div>
+                  </div>
+                  <Activity className="h-8 w-8 text-red-400 opacity-60" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4 pb-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-2xl font-bold text-orange-600">{criticalChains.length}</div>
+                    <div className="text-xs text-muted-foreground">Critical Chains (&ge;50%)</div>
+                  </div>
+                  <AlertTriangle className="h-8 w-8 text-orange-400 opacity-60" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4 pb-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-2xl font-bold">{avgProgress}%</div>
+                    <div className="text-xs text-muted-foreground">Avg Kill Chain Progress</div>
+                  </div>
+                  <TrendingUp className="h-8 w-8 text-blue-400 opacity-60" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-4 pb-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-2xl font-bold text-yellow-600">{totalPredictions}</div>
+                    <div className="text-xs text-muted-foreground">Predicted Next Actions</div>
+                  </div>
+                  <Zap className="h-8 w-8 text-yellow-400 opacity-60" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Chains Content */}
+          <div className="flex-1 overflow-auto px-6 py-4 space-y-6">
+            {isLoading ? (
+              <div className="flex items-center justify-center py-20">
+                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+              </div>
+            ) : chainsError ? (
+              <div className="flex items-center justify-center py-20 text-red-500">
+                <p>Failed to load attack chains. Please refresh the page.</p>
+              </div>
+            ) : (
+              <>
+                {/* Active Chains */}
                 <div>
-                  <button
-                    className="flex items-center gap-2 text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3 hover:text-foreground transition-colors"
-                    onClick={() => setShowResolved(!showResolved)}
-                  >
-                    {showResolved ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                    Resolved Chains ({resolvedChains.length})
-                  </button>
-                  {showResolved && (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4 opacity-60">
-                      {resolvedChains.map((chain) => (
+                  <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">
+                    Active & Monitoring ({activeChains.length + monitoringChains.length})
+                  </h2>
+                  {activeChains.length + monitoringChains.length === 0 ? (
+                    <Card>
+                      <CardContent className="py-12 text-center text-muted-foreground">
+                        <Shield className="h-10 w-10 mx-auto mb-3 opacity-30" />
+                        <div className="font-medium">No active attack chains detected</div>
+                        <div className="text-sm mt-1">Run an analysis to discover attack patterns from recent alerts.</div>
+                        <Button
+                          size="sm"
+                          className="mt-4 bg-red-600 hover:bg-red-700"
+                          onClick={() => analyzeMutation.mutate()}
+                          disabled={analyzeMutation.isPending}
+                        >
+                          Run Analysis Now
+                        </Button>
+                      </CardContent>
+                    </Card>
+                  ) : (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {[...activeChains, ...monitoringChains].map((chain) => (
                         <ChainCard
                           key={chain.id}
                           chain={chain}
@@ -693,18 +672,42 @@ export default function AttackChains() {
                     </div>
                   )}
                 </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
 
-      {/* Detail Dialog */}
-      <ChainDetailDialog
-        chain={selectedChain}
-        open={!!selectedChain}
-        onClose={() => setSelectedChain(null)}
-      />
-    </div>
+                {/* Resolved Chains (collapsible) */}
+                {resolvedChains.length > 0 && (
+                  <div>
+                    <button
+                      className="flex items-center gap-2 text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3 hover:text-foreground transition-colors"
+                      onClick={() => setShowResolved(!showResolved)}
+                    >
+                      {showResolved ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                      Resolved Chains ({resolvedChains.length})
+                    </button>
+                    {showResolved && (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4 opacity-60">
+                        {resolvedChains.map((chain) => (
+                          <ChainCard
+                            key={chain.id}
+                            chain={chain}
+                            onViewDetails={setSelectedChain}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Detail Dialog */}
+        <ChainDetailDialog
+          chain={selectedChain}
+          open={!!selectedChain}
+          onClose={() => setSelectedChain(null)}
+        />
+      </div>
+    </RoleGuard>
   );
 }

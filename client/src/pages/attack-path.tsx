@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -242,233 +243,235 @@ export default function AttackPathPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation 
-        title="Attack Path Visualization" 
-        icon={GitBranch}
-        backTo="/"
-      />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation 
+          title="Attack Path Visualization" 
+          icon={GitBranch}
+          backTo="/"
+        />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <h2 className="text-2xl font-bold">Attack Path Analysis</h2>
-            <p className="text-muted-foreground">Visualize attack progression and lateral movement within your network</p>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h2 className="text-2xl font-bold">Attack Path Analysis</h2>
+              <p className="text-muted-foreground">Visualize attack progression and lateral movement within your network</p>
+            </div>
+            <div className="flex items-center gap-4">
+              <Select value={selectedOffense} onValueChange={setSelectedOffense}>
+                <SelectTrigger className="w-64">
+                  <SelectValue placeholder="Filter by offense" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Offenses</SelectItem>
+                  {offenses.map((offense) => (
+                    <SelectItem key={offense.id} value={offense.id}>
+                      {offense.title}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
-          <div className="flex items-center gap-4">
-            <Select value={selectedOffense} onValueChange={setSelectedOffense}>
-              <SelectTrigger className="w-64">
-                <SelectValue placeholder="Filter by offense" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Offenses</SelectItem>
-                {offenses.map((offense) => (
-                  <SelectItem key={offense.id} value={offense.id}>
-                    {offense.title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <GitBranch className="h-5 w-5 text-blue-600" />
-                <div>
-                  <p className="text-2xl font-bold">{attackPaths.length}</p>
-                  <p className="text-sm text-muted-foreground">Attack Paths</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5 text-red-600" />
-                <div>
-                  <p className="text-2xl font-bold">
-                    {attackPaths.filter(p => p.severity === "critical" || p.severity === "high").length}
-                  </p>
-                  <p className="text-sm text-muted-foreground">High Severity</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <Server className="h-5 w-5 text-orange-600" />
-                <div>
-                  <p className="text-2xl font-bold">
-                    {attackPaths.reduce((sum, p) => sum + (p.totalNodes || 0), 0)}
-                  </p>
-                  <p className="text-sm text-muted-foreground">Affected Nodes</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <Shield className="h-5 w-5 text-green-600" />
-                <div>
-                  <p className="text-2xl font-bold">
-                    {attackPaths.filter(p => p.isActive).length}
-                  </p>
-                  <p className="text-sm text-muted-foreground">Active Threats</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-1 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
             <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
+              <CardContent className="p-4">
+                <div className="flex items-center gap-2">
+                  <GitBranch className="h-5 w-5 text-blue-600" />
                   <div>
-                    <CardTitle>Attack Paths</CardTitle>
-                    <CardDescription>Select a path to visualize</CardDescription>
+                    <p className="text-2xl font-bold">{attackPaths.length}</p>
+                    <p className="text-sm text-muted-foreground">Attack Paths</p>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => analyzeMutation.mutate()}
-                    disabled={analyzeMutation.isPending}
-                  >
-                    {analyzeMutation.isPending ? (
-                      <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Analyzing...</>
-                    ) : (
-                      <><GitBranch className="h-4 w-4 mr-1" /> Discover Chains</>
-                    )}
-                  </Button>
                 </div>
-              </CardHeader>
-              <CardContent>
-                {attackPathsError ? (
-                  <div className="flex items-center justify-center py-8 text-red-500">
-                    <AlertTriangle className="h-6 w-6 mr-2" />
-                    Failed to load attack paths.
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-5 w-5 text-red-600" />
+                  <div>
+                    <p className="text-2xl font-bold">
+                      {attackPaths.filter(p => p.severity === "critical" || p.severity === "high").length}
+                    </p>
+                    <p className="text-sm text-muted-foreground">High Severity</p>
                   </div>
-                ) : isLoading ? (
-                  <div className="flex items-center justify-center py-8">
-                    <Loader2 className="h-6 w-6 animate-spin" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-2">
+                  <Server className="h-5 w-5 text-orange-600" />
+                  <div>
+                    <p className="text-2xl font-bold">
+                      {attackPaths.reduce((sum, p) => sum + (p.totalNodes || 0), 0)}
+                    </p>
+                    <p className="text-sm text-muted-foreground">Affected Nodes</p>
                   </div>
-                ) : attackPaths.length === 0 ? (
-                  <div className="text-center py-8 text-muted-foreground">
-                    <GitBranch className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                    <p>No attack paths found</p>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-5 w-5 text-green-600" />
+                  <div>
+                    <p className="text-2xl font-bold">
+                      {attackPaths.filter(p => p.isActive).length}
+                    </p>
+                    <p className="text-sm text-muted-foreground">Active Threats</p>
                   </div>
-                ) : (
-                  <div className="space-y-3">
-                    {attackPaths.map((path) => (
-                      <div
-                        key={path.id}
-                        className={`p-3 rounded-lg border cursor-pointer transition-colors ${
-                          selectedPath?.id === path.id 
-                            ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20" 
-                            : "hover:bg-gray-50 dark:hover:bg-gray-800"
-                        }`}
-                        onClick={() => setSelectedPath(path)}
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="font-medium">{path.name}</span>
-                          <Badge className={getSeverityColor(path.severity)}>
-                            {path.severity}
-                          </Badge>
-                        </div>
-                        <p className="text-sm text-muted-foreground line-clamp-2">{path.description}</p>
-                        <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
-                          <span>{path.totalNodes} nodes</span>
-                          <span>{path.totalEdges} edges</span>
-                          {path.isActive && (
-                            <Badge variant="destructive" className="text-xs">Active</Badge>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                </div>
               </CardContent>
             </Card>
           </div>
 
-          <div className="lg:col-span-2 space-y-4">
-            {selectedPath ? (
-              <>
-                <Card>
-                  <CardHeader>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <CardTitle>{selectedPath.name}</CardTitle>
-                        <CardDescription>{selectedPath.description}</CardDescription>
-                      </div>
-                      <Badge className={getSeverityColor(selectedPath.severity)}>
-                        {selectedPath.severity}
-                      </Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    {renderAttackGraph()}
-                  </CardContent>
-                </Card>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="text-base">Kill Chain Coverage</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <div className="space-y-2">
-                        {killChainPhases.map((phase, idx) => {
-                          const isActive = selectedPath.killChainPhases?.includes(phase.toLowerCase().replace(/ & /g, "_").replace(/ /g, "_"));
-                          return (
-                            <div key={phase ?? idx} className="flex items-center gap-2">
-                              <div className={`w-3 h-3 rounded-full ${isActive ? "bg-red-500" : "bg-gray-300"}`} />
-                              <span className={`text-sm ${isActive ? "font-medium" : "text-muted-foreground"}`}>
-                                {phase}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="text-base">MITRE ATT&CK Techniques</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <div className="flex flex-wrap gap-2">
-                        {pathDetails?.nodes?.flatMap(n => n.mitreTechniques || []).filter((v, i, a) => a.indexOf(v) === i).slice(0, 8).map((technique, idx) => (
-                          <Badge key={technique ?? idx} variant="outline" className="text-xs">
-                            {technique}
-                          </Badge>
-                        )) || (
-                          <p className="text-sm text-muted-foreground">No techniques identified</p>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                </div>
-              </>
-            ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-1 space-y-4">
               <Card>
-                <CardContent className="p-12 text-center">
-                  <GitBranch className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                  <h3 className="text-lg font-medium mb-2">Select an Attack Path</h3>
-                  <p className="text-muted-foreground">Choose an attack path from the list to visualize the attack progression</p>
+                <CardHeader>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <CardTitle>Attack Paths</CardTitle>
+                      <CardDescription>Select a path to visualize</CardDescription>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => analyzeMutation.mutate()}
+                      disabled={analyzeMutation.isPending}
+                    >
+                      {analyzeMutation.isPending ? (
+                        <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Analyzing...</>
+                      ) : (
+                        <><GitBranch className="h-4 w-4 mr-1" /> Discover Chains</>
+                      )}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  {attackPathsError ? (
+                    <div className="flex items-center justify-center py-8 text-red-500">
+                      <AlertTriangle className="h-6 w-6 mr-2" />
+                      Failed to load attack paths.
+                    </div>
+                  ) : isLoading ? (
+                    <div className="flex items-center justify-center py-8">
+                      <Loader2 className="h-6 w-6 animate-spin" />
+                    </div>
+                  ) : attackPaths.length === 0 ? (
+                    <div className="text-center py-8 text-muted-foreground">
+                      <GitBranch className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                      <p>No attack paths found</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {attackPaths.map((path) => (
+                        <div
+                          key={path.id}
+                          className={`p-3 rounded-lg border cursor-pointer transition-colors ${
+                            selectedPath?.id === path.id 
+                              ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20" 
+                              : "hover:bg-gray-50 dark:hover:bg-gray-800"
+                          }`}
+                          onClick={() => setSelectedPath(path)}
+                        >
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="font-medium">{path.name}</span>
+                            <Badge className={getSeverityColor(path.severity)}>
+                              {path.severity}
+                            </Badge>
+                          </div>
+                          <p className="text-sm text-muted-foreground line-clamp-2">{path.description}</p>
+                          <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+                            <span>{path.totalNodes} nodes</span>
+                            <span>{path.totalEdges} edges</span>
+                            {path.isActive && (
+                              <Badge variant="destructive" className="text-xs">Active</Badge>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
-            )}
+            </div>
+
+            <div className="lg:col-span-2 space-y-4">
+              {selectedPath ? (
+                <>
+                  <Card>
+                    <CardHeader>
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <CardTitle>{selectedPath.name}</CardTitle>
+                          <CardDescription>{selectedPath.description}</CardDescription>
+                        </div>
+                        <Badge className={getSeverityColor(selectedPath.severity)}>
+                          {selectedPath.severity}
+                        </Badge>
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      {renderAttackGraph()}
+                    </CardContent>
+                  </Card>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <Card>
+                      <CardHeader>
+                        <CardTitle className="text-base">Kill Chain Coverage</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="space-y-2">
+                          {killChainPhases.map((phase, idx) => {
+                            const isActive = selectedPath.killChainPhases?.includes(phase.toLowerCase().replace(/ & /g, "_").replace(/ /g, "_"));
+                            return (
+                              <div key={phase ?? idx} className="flex items-center gap-2">
+                                <div className={`w-3 h-3 rounded-full ${isActive ? "bg-red-500" : "bg-gray-300"}`} />
+                                <span className={`text-sm ${isActive ? "font-medium" : "text-muted-foreground"}`}>
+                                  {phase}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </CardContent>
+                    </Card>
+
+                    <Card>
+                      <CardHeader>
+                        <CardTitle className="text-base">MITRE ATT&CK Techniques</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="flex flex-wrap gap-2">
+                          {pathDetails?.nodes?.flatMap(n => n.mitreTechniques || []).filter((v, i, a) => a.indexOf(v) === i).slice(0, 8).map((technique, idx) => (
+                            <Badge key={technique ?? idx} variant="outline" className="text-xs">
+                              {technique}
+                            </Badge>
+                          )) || (
+                            <p className="text-sm text-muted-foreground">No techniques identified</p>
+                          )}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  </div>
+                </>
+              ) : (
+                <Card>
+                  <CardContent className="p-12 text-center">
+                    <GitBranch className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+                    <h3 className="text-lg font-medium mb-2">Select an Attack Path</h3>
+                    <p className="text-muted-foreground">Choose an attack path from the list to visualize the attack progression</p>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

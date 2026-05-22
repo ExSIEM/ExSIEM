@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -311,830 +312,832 @@ export default function LogSearchPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation 
-        title="AI Log Search" 
-        icon={Search}
-        backTo="/"
-      />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+        <SIEMNavigation 
+          title="AI Log Search" 
+          icon={Search}
+          backTo="/"
+        />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {tenantsError && (
-          <div className="mb-4 bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-            Failed to load tenant list. Please refresh the page.
-          </div>
-        )}
-        {/* Search Interface */}
-        <Card className="mb-8">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Brain className="h-5 w-5" />
-              Natural Language Security Log Search
-            </CardTitle>
-            <CardDescription>
-              Search your security logs using natural language. Ask questions like "Show me failed logins" or "Find suspicious network activity"
-            </CardDescription>
-          </CardHeader>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {tenantsError && (
+            <div className="mb-4 bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+              Failed to load tenant list. Please refresh the page.
+            </div>
+          )}
+          {/* Search Interface */}
+          <Card className="mb-8">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Brain className="h-5 w-5" />
+                Natural Language Security Log Search
+              </CardTitle>
+              <CardDescription>
+                Search your security logs using natural language. Ask questions like "Show me failed logins" or "Find suspicious network activity"
+              </CardDescription>
+            </CardHeader>
           
-          <CardContent className="space-y-6">
-            {/* Search Query with Suggestions */}
-            <div className="space-y-2 relative">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-medium">Search Query</label>
-                <div className="flex gap-2">
-                  <Button 
-                    variant="ghost" 
-                    size="sm" 
-                    onClick={() => setShowSuggestions(!showSuggestions)}
-                    className="text-xs"
-                  >
-                    <Brain className="h-3 w-3 mr-1" />
-                    {showSuggestions ? "Hide" : "Show"} Suggestions
-                  </Button>
-                  {searchQuery && (
-                    <Dialog>
-                      <DialogTrigger asChild>
-                        <Button variant="ghost" size="sm" className="text-xs">
-                          <Plus className="h-3 w-3 mr-1" />
-                          Save Search
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Save Search</DialogTitle>
-                        </DialogHeader>
-                        <div className="space-y-4">
-                          <Input 
-                            id="save-name"
-                            placeholder="Enter a name for this search" 
-                          />
-                          <Button 
-                            onClick={() => {
-                              const input = document.getElementById('save-name') as HTMLInputElement;
-                              if (input?.value) saveSearch(input.value);
-                            }}
-                          >
-                            Save
+            <CardContent className="space-y-6">
+              {/* Search Query with Suggestions */}
+              <div className="space-y-2 relative">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-medium">Search Query</label>
+                  <div className="flex gap-2">
+                    <Button 
+                      variant="ghost" 
+                      size="sm" 
+                      onClick={() => setShowSuggestions(!showSuggestions)}
+                      className="text-xs"
+                    >
+                      <Brain className="h-3 w-3 mr-1" />
+                      {showSuggestions ? "Hide" : "Show"} Suggestions
+                    </Button>
+                    {searchQuery && (
+                      <Dialog>
+                        <DialogTrigger asChild>
+                          <Button variant="ghost" size="sm" className="text-xs">
+                            <Plus className="h-3 w-3 mr-1" />
+                            Save Search
                           </Button>
-                        </div>
-                      </DialogContent>
-                    </Dialog>
-                  )}
+                        </DialogTrigger>
+                        <DialogContent>
+                          <DialogHeader>
+                            <DialogTitle>Save Search</DialogTitle>
+                          </DialogHeader>
+                          <div className="space-y-4">
+                            <Input 
+                              id="save-name"
+                              placeholder="Enter a name for this search" 
+                            />
+                            <Button 
+                              onClick={() => {
+                                const input = document.getElementById('save-name') as HTMLInputElement;
+                                if (input?.value) saveSearch(input.value);
+                              }}
+                            >
+                              Save
+                            </Button>
+                          </div>
+                        </DialogContent>
+                      </Dialog>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <Textarea
-                placeholder="e.g., Show me failed login attempts from external IPs in the last hour"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onFocus={() => !searchQuery && setShowSuggestions(true)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && e.metaKey) {
-                    handleSearch();
-                  }
-                }}
-                maxLength={8000}
-                className="min-h-[80px]"
-              />
+                <Textarea
+                  placeholder="e.g., Show me failed login attempts from external IPs in the last hour"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onFocus={() => !searchQuery && setShowSuggestions(true)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && e.metaKey) {
+                      handleSearch();
+                    }
+                  }}
+                  maxLength={8000}
+                  className="min-h-[80px]"
+                />
               
-              {/* Query Suggestions Panel */}
-              {showSuggestions && (
-                <Card className="absolute top-full left-0 right-0 z-50 mt-1 max-h-[400px] overflow-y-auto shadow-lg">
-                  <CardContent className="p-4">
-                    {/* Recent Searches */}
-                    {queryHistory.length > 0 && (
-                      <div className="mb-4">
-                        <p className="text-xs font-medium text-muted-foreground mb-2">Recent Searches</p>
-                        <div className="flex flex-wrap gap-2">
-                          {queryHistory.slice(0, 5).map((query, idx) => (
-                            <Badge
-                              key={`hist-${idx}-${query.slice(0, 20)}`}
-                              variant="outline"
-                              className="cursor-pointer hover:bg-primary/10"
-                              onClick={() => {
-                                setSearchQuery(query);
-                                setShowSuggestions(false);
-                              }}
-                            >
-                              <Clock className="h-3 w-3 mr-1" />
-                              {query.substring(0, 40)}{query.length > 40 ? "..." : ""}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    
-                    {/* Saved Searches */}
-                    {savedSearches.length > 0 && (
-                      <div className="mb-4">
-                        <p className="text-xs font-medium text-muted-foreground mb-2">Saved Searches</p>
-                        <div className="flex flex-wrap gap-2">
-                          {savedSearches.map((saved, idx) => (
-                            <Badge
-                              key={saved.name ?? idx}
-                              variant="secondary"
-                              className="cursor-pointer hover:bg-primary/20"
-                              onClick={() => {
-                                loadSavedSearch(saved);
-                                setShowSuggestions(false);
-                              }}
-                            >
-                              <FileText className="h-3 w-3 mr-1" />
-                              {saved.name}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    
-                    {/* Category Suggestions */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {querySuggestions.map((category, idx) => (
-                        <div key={category.category ?? idx}>
-                          <p className="text-xs font-medium text-muted-foreground mb-2">{category.category}</p>
-                          <div className="space-y-1">
-                            {category.queries.map((query, qIdx) => (
-                              <button
-                                key={qIdx}
-                                className="w-full text-left text-sm p-2 rounded hover:bg-primary/10 transition-colors"
+                {/* Query Suggestions Panel */}
+                {showSuggestions && (
+                  <Card className="absolute top-full left-0 right-0 z-50 mt-1 max-h-[400px] overflow-y-auto shadow-lg">
+                    <CardContent className="p-4">
+                      {/* Recent Searches */}
+                      {queryHistory.length > 0 && (
+                        <div className="mb-4">
+                          <p className="text-xs font-medium text-muted-foreground mb-2">Recent Searches</p>
+                          <div className="flex flex-wrap gap-2">
+                            {queryHistory.slice(0, 5).map((query, idx) => (
+                              <Badge
+                                key={`hist-${idx}-${query.slice(0, 20)}`}
+                                variant="outline"
+                                className="cursor-pointer hover:bg-primary/10"
                                 onClick={() => {
                                   setSearchQuery(query);
                                   setShowSuggestions(false);
                                 }}
                               >
-                                {query}
-                              </button>
+                                <Clock className="h-3 w-3 mr-1" />
+                                {query.substring(0, 40)}{query.length > 40 ? "..." : ""}
+                              </Badge>
                             ))}
                           </div>
                         </div>
-                      ))}
-                    </div>
-                  </CardContent>
-                </Card>
-              )}
-            </div>
-
-            {/* Filters */}
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Time Range</label>
-                <Select value={timeRange} onValueChange={setTimeRange}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="1h">Last Hour</SelectItem>
-                    <SelectItem value="24h">Last 24 Hours</SelectItem>
-                    <SelectItem value="7d">Last 7 Days</SelectItem>
-                    <SelectItem value="30d">Last 30 Days</SelectItem>
-                    <SelectItem value="90d">Last 90 Days</SelectItem>
-                    <SelectItem value="custom">Custom Range</SelectItem>
-                  </SelectContent>
-                </Select>
-                {timeRange === "custom" && (
-                  <div className="flex flex-col gap-1 mt-1">
-                    <div className="flex items-center gap-1">
-                      <label className="text-xs text-muted-foreground w-8">From</label>
-                      <input
-                        type="datetime-local"
-                        className="flex-1 text-xs border rounded px-2 py-1 bg-background"
-                        value={customStartDate}
-                        onChange={e => setCustomStartDate(e.target.value)}
-                      />
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <label className="text-xs text-muted-foreground w-8">To</label>
-                      <input
-                        type="datetime-local"
-                        className="flex-1 text-xs border rounded px-2 py-1 bg-background"
-                        value={customEndDate}
-                        onChange={e => setCustomEndDate(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Log Level</label>
-                <Select value={logLevel} onValueChange={setLogLevel}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Levels</SelectItem>
-                    <SelectItem value="error">Error</SelectItem>
-                    <SelectItem value="warn">Warning</SelectItem>
-                    <SelectItem value="info">Info</SelectItem>
-                    <SelectItem value="debug">Debug</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Category</label>
-                <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Categories</SelectItem>
-                    <SelectItem value="authentication">Authentication</SelectItem>
-                    <SelectItem value="network">Network</SelectItem>
-                    <SelectItem value="malware">Malware</SelectItem>
-                    <SelectItem value="web">Web Security</SelectItem>
-                    <SelectItem value="system">System</SelectItem>
-                    <SelectItem value="firewall">Firewall</SelectItem>
-                    <SelectItem value="endpoint">Endpoint</SelectItem>
-                    <SelectItem value="cloud">Cloud</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Source</label>
-                <Select value={sourceFilter} onValueChange={setSourceFilter}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Sources</SelectItem>
-                    <SelectItem value="firewall">Firewall</SelectItem>
-                    <SelectItem value="ids">IDS/IPS</SelectItem>
-                    <SelectItem value="endpoint">Endpoint</SelectItem>
-                    <SelectItem value="active-directory">Active Directory</SelectItem>
-                    <SelectItem value="proxy">Proxy</SelectItem>
-                    <SelectItem value="email">Email Gateway</SelectItem>
-                    <SelectItem value="cloud">Cloud Services</SelectItem>
-                    <SelectItem value="database">Database</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Tenant</label>
-                <Select value={tenantFilter} onValueChange={setTenantFilter}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="current">Current Tenant</SelectItem>
-                    {Array.isArray(tenants) && tenants.map((tenant: any) => (
-                      <SelectItem key={tenant.id} value={tenant.id}>
-                        {tenant.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            {/* Search Button */}
-            <div className="flex items-center justify-between">
-              <Button 
-                onClick={handleSearch} 
-                disabled={searchMutation.isPending}
-                className="flex items-center gap-2"
-              >
-                {searchMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Search className="h-4 w-4" />
-                )}
-                {searchMutation.isPending ? "Searching..." : "Search Logs"}
-              </Button>
-              
-              <div className="text-sm text-muted-foreground">
-                Press ⌘+Enter to search
-              </div>
-            </div>
-
-            {/* Sample Queries */}
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Sample Queries</label>
-              <div className="flex flex-wrap gap-2">
-                {sampleQueries.map((query, index) => (
-                  <Button
-                    key={index}
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setSearchQuery(query)}
-                    className="text-xs"
-                  >
-                    {query}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Search Results */}
-        {searchResults && (
-          <div className="space-y-6">
-            {/* AI Analysis Summary */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Shield className="h-5 w-5" />
-                  AI Analysis Summary
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="prose max-w-none">
-                  <p className="text-gray-700 dark:text-gray-300">
-                    {searchResults.aiSummary}
-                  </p>
-                </div>
-                
-                {/* Threat Analysis */}
-                <div className="border-t pt-4">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <h4 className="font-medium mb-2">Risk Level</h4>
-                      <Badge 
-                        variant="outline" 
-                        className={getThreatLevelColor(searchResults.threatAnalysis?.riskLevel ?? "")}
-                      >
-                        {searchResults.threatAnalysis?.riskLevel ?? "unknown"}
-                      </Badge>
-                    </div>
-
-                    <div>
-                      <h4 className="font-medium mb-2">Suspicious Activities</h4>
-                      <div className="space-y-1">
-                        {(searchResults.threatAnalysis?.suspiciousActivities ?? []).map((activity, index) => (
-                          <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
-                            • {activity}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div>
-                      <h4 className="font-medium mb-2">Recommendations</h4>
-                      <div className="space-y-1">
-                        {(searchResults.threatAnalysis?.recommendations ?? []).map((rec, index) => (
-                          <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
-                            • {rec}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Results Statistics */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <Card>
-                <CardContent className="p-4">
-                  <div className="flex items-center gap-2">
-                    <Database className="h-4 w-4 text-blue-600" />
-                    <div>
-                      <p className="text-2xl font-bold">{searchResults.totalCount}</p>
-                      <p className="text-sm text-muted-foreground">Total Logs</p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-              
-              <Card>
-                <CardContent className="p-4">
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-4 w-4 text-green-600" />
-                    <div>
-                      <p className="text-2xl font-bold">{searchResults.executionTime}ms</p>
-                      <p className="text-sm text-muted-foreground">Query Time</p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-              
-              <Card>
-                <CardContent className="p-4">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="h-4 w-4 text-orange-600" />
-                    <div>
-                      <p className="text-2xl font-bold">
-                        {searchResults.logs.filter(log => log.threatScore && log.threatScore > 70).length}
-                      </p>
-                      <p className="text-sm text-muted-foreground">High Risk</p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-              
-              <Card>
-                <CardContent className="p-4">
-                  <div className="flex items-center gap-2">
-                    <Filter className="h-4 w-4 text-purple-600" />
-                    <div>
-                      <p className="text-2xl font-bold">
-                        {new Set(searchResults.logs.map(log => log.source)).size}
-                      </p>
-                      <p className="text-sm text-muted-foreground">Sources</p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Log Entries */}
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <CardTitle>Log Entries ({searchResults.logs.length})</CardTitle>
-                  <Button variant="outline" size="sm" onClick={() => {
-                    const rows = searchResults!.logs.map(log =>
-                      [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message)].join("\t")
-                    );
-                    const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage", ...rows].join("\n");
-                    const blob = new Blob([tsv], { type: "text/tab-separated-values" });
-                    const a = document.createElement("a");
-                    a.href = URL.createObjectURL(blob);
-                    a.download = `exsiem-logs-${Date.now()}.tsv`;
-                    a.click();
-                    URL.revokeObjectURL(a.href);
-                  }}>
-                    <Download className="h-4 w-4 mr-2" />
-                    Export Results
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {searchResults.logs.map((log) => (
-                    <div 
-                      key={log.id} 
-                      className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer group"
-                      onClick={() => {
-                        setSelectedLog(log);
-                        setIsLogDetailOpen(true);
-                      }}
-                    >
-                      <div className="flex items-start justify-between mb-2">
-                        <div className="flex items-center gap-3">
-                          <Badge variant="outline" className={getLogLevelColor(log.level)}>
-                            {(log.level || 'info').toUpperCase()}
-                          </Badge>
-                          <Badge variant="secondary">{log.category}</Badge>
-                          {log.offenseId && (
-                            <Badge variant="destructive" className="text-xs">
-                              <AlertTriangle className="h-3 w-3 mr-1" />
-                              Offense: {log.offenseTitle}
-                            </Badge>
-                          )}
-                          <span className="text-sm text-muted-foreground">
-                            {formatTimestamp(log.timestamp)}
-                          </span>
-                          <div className="opacity-0 group-hover:opacity-100 transition-opacity">
-                            <Eye className="h-4 w-4 text-blue-500" />
+                      )}
+                    
+                      {/* Saved Searches */}
+                      {savedSearches.length > 0 && (
+                        <div className="mb-4">
+                          <p className="text-xs font-medium text-muted-foreground mb-2">Saved Searches</p>
+                          <div className="flex flex-wrap gap-2">
+                            {savedSearches.map((saved, idx) => (
+                              <Badge
+                                key={saved.name ?? idx}
+                                variant="secondary"
+                                className="cursor-pointer hover:bg-primary/20"
+                                onClick={() => {
+                                  loadSavedSearch(saved);
+                                  setShowSuggestions(false);
+                                }}
+                              >
+                                <FileText className="h-3 w-3 mr-1" />
+                                {saved.name}
+                              </Badge>
+                            ))}
                           </div>
                         </div>
-                        
-                        {log.threatScore && (
-                          <Badge 
-                            variant="outline"
-                            className={log.threatScore > 70 ? "text-red-600" : log.threatScore > 40 ? "text-yellow-600" : "text-green-600"}
-                          >
-                            Threat: {log.threatScore}%
-                          </Badge>
-                        )}
-                      </div>
-                      
-                      <div className="space-y-2">
-                        <p className="text-sm font-mono bg-gray-100 dark:bg-gray-700 p-2 rounded">
-                          {log.message}
-                        </p>
-                        
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                          <div>
-                            <span className="font-medium">Source:</span> {log.source}
-                          </div>
-                          {log.sourceIp && (
-                            <div>
-                              <span className="font-medium">Source IP:</span> {log.sourceIp}
-                            </div>
-                          )}
-                          {log.destinationIp && (
-                            <div>
-                              <span className="font-medium">Dest IP:</span> {log.destinationIp}
-                            </div>
-                          )}
-                          {log.user && (
-                            <div>
-                              <span className="font-medium">User:</span> {log.user}
-                            </div>
-                          )}
-                        </div>
-                        
-                        {log.iocs && log.iocs.length > 0 && (
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium">IOCs:</span>
-                            <div className="flex flex-wrap gap-1">
-                              {log.iocs.map((ioc, index) => (
-                                <Badge key={ioc ?? index} variant="destructive" className="text-xs">
-                                  {ioc}
-                                </Badge>
+                      )}
+                    
+                      {/* Category Suggestions */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {querySuggestions.map((category, idx) => (
+                          <div key={category.category ?? idx}>
+                            <p className="text-xs font-medium text-muted-foreground mb-2">{category.category}</p>
+                            <div className="space-y-1">
+                              {category.queries.map((query, qIdx) => (
+                                <button
+                                  key={qIdx}
+                                  className="w-full text-left text-sm p-2 rounded hover:bg-primary/10 transition-colors"
+                                  onClick={() => {
+                                    setSearchQuery(query);
+                                    setShowSuggestions(false);
+                                  }}
+                                >
+                                  {query}
+                                </button>
                               ))}
                             </div>
                           </div>
-                        )}
-                        
-                        <div className="flex items-center justify-between mt-2">
-                          <div className="text-xs text-muted-foreground">
-                            Click to view detailed log information and offense associations
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {log.offenseId && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  // Load offense details
-                                  loadOffenseDetails(log.offenseId!);
-                                }}
-                              >
-                                <ExternalLink className="h-3 w-3 mr-1" />
-                                View Offense
-                              </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                // Create new offense
-                                createOffenseFromLog(log);
-                              }}
-                            >
-                              <Plus className="h-3 w-3 mr-1" />
-                              Create Offense
-                            </Button>
-                          </div>
-                        </div>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+
+              {/* Filters */}
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Time Range</label>
+                  <Select value={timeRange} onValueChange={setTimeRange}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="1h">Last Hour</SelectItem>
+                      <SelectItem value="24h">Last 24 Hours</SelectItem>
+                      <SelectItem value="7d">Last 7 Days</SelectItem>
+                      <SelectItem value="30d">Last 30 Days</SelectItem>
+                      <SelectItem value="90d">Last 90 Days</SelectItem>
+                      <SelectItem value="custom">Custom Range</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {timeRange === "custom" && (
+                    <div className="flex flex-col gap-1 mt-1">
+                      <div className="flex items-center gap-1">
+                        <label className="text-xs text-muted-foreground w-8">From</label>
+                        <input
+                          type="datetime-local"
+                          className="flex-1 text-xs border rounded px-2 py-1 bg-background"
+                          value={customStartDate}
+                          onChange={e => setCustomStartDate(e.target.value)}
+                        />
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <label className="text-xs text-muted-foreground w-8">To</label>
+                        <input
+                          type="datetime-local"
+                          className="flex-1 text-xs border rounded px-2 py-1 bg-background"
+                          value={customEndDate}
+                          onChange={e => setCustomEndDate(e.target.value)}
+                        />
                       </div>
                     </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Log Level</label>
+                  <Select value={logLevel} onValueChange={setLogLevel}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Levels</SelectItem>
+                      <SelectItem value="error">Error</SelectItem>
+                      <SelectItem value="warn">Warning</SelectItem>
+                      <SelectItem value="info">Info</SelectItem>
+                      <SelectItem value="debug">Debug</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Category</label>
+                  <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Categories</SelectItem>
+                      <SelectItem value="authentication">Authentication</SelectItem>
+                      <SelectItem value="network">Network</SelectItem>
+                      <SelectItem value="malware">Malware</SelectItem>
+                      <SelectItem value="web">Web Security</SelectItem>
+                      <SelectItem value="system">System</SelectItem>
+                      <SelectItem value="firewall">Firewall</SelectItem>
+                      <SelectItem value="endpoint">Endpoint</SelectItem>
+                      <SelectItem value="cloud">Cloud</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Source</label>
+                  <Select value={sourceFilter} onValueChange={setSourceFilter}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Sources</SelectItem>
+                      <SelectItem value="firewall">Firewall</SelectItem>
+                      <SelectItem value="ids">IDS/IPS</SelectItem>
+                      <SelectItem value="endpoint">Endpoint</SelectItem>
+                      <SelectItem value="active-directory">Active Directory</SelectItem>
+                      <SelectItem value="proxy">Proxy</SelectItem>
+                      <SelectItem value="email">Email Gateway</SelectItem>
+                      <SelectItem value="cloud">Cloud Services</SelectItem>
+                      <SelectItem value="database">Database</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Tenant</label>
+                  <Select value={tenantFilter} onValueChange={setTenantFilter}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="current">Current Tenant</SelectItem>
+                      {Array.isArray(tenants) && tenants.map((tenant: any) => (
+                        <SelectItem key={tenant.id} value={tenant.id}>
+                          {tenant.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {/* Search Button */}
+              <div className="flex items-center justify-between">
+                <Button 
+                  onClick={handleSearch} 
+                  disabled={searchMutation.isPending}
+                  className="flex items-center gap-2"
+                >
+                  {searchMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Search className="h-4 w-4" />
+                  )}
+                  {searchMutation.isPending ? "Searching..." : "Search Logs"}
+                </Button>
+              
+                <div className="text-sm text-muted-foreground">
+                  Press ⌘+Enter to search
+                </div>
+              </div>
+
+              {/* Sample Queries */}
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Sample Queries</label>
+                <div className="flex flex-wrap gap-2">
+                  {sampleQueries.map((query, index) => (
+                    <Button
+                      key={index}
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSearchQuery(query)}
+                      className="text-xs"
+                    >
+                      {query}
+                    </Button>
                   ))}
                 </div>
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-        {/* Empty State */}
-        {!searchResults && !searchMutation.isPending && (
-          <Card className="text-center py-12">
-            <CardContent>
-              <Search className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
-              <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
-                AI-Powered Log Search
-              </h3>
-              <p className="text-gray-600 dark:text-gray-300 mb-6">
-                Use natural language to search through your security logs. The AI will understand your intent and find relevant events.
-              </p>
-              <div className="max-w-2xl mx-auto">
-                <Input
-                  placeholder="Try: 'Show me failed login attempts from the last hour'"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      handleSearch();
-                    }
-                  }}
-                />
               </div>
             </CardContent>
           </Card>
-        )}
 
-        {/* Log Detail Modal */}
-        <Dialog open={isLogDetailOpen} onOpenChange={setIsLogDetailOpen}>
-          <DialogContent className="max-w-4xl">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <FileText className="h-5 w-5" />
-                Log Entry Details
-              </DialogTitle>
-            </DialogHeader>
-            {selectedLog && (
-              <div className="space-y-6">
-                {/* Basic Info */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-sm font-medium">Timestamp</label>
-                    <p className="text-sm text-muted-foreground">{formatTimestamp(selectedLog.timestamp)}</p>
+          {/* Search Results */}
+          {searchResults && (
+            <div className="space-y-6">
+              {/* AI Analysis Summary */}
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Shield className="h-5 w-5" />
+                    AI Analysis Summary
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="prose max-w-none">
+                    <p className="text-gray-700 dark:text-gray-300">
+                      {searchResults.aiSummary}
+                    </p>
                   </div>
-                  <div>
-                    <label className="text-sm font-medium">Source</label>
-                    <p className="text-sm text-muted-foreground">{selectedLog.source}</p>
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Level</label>
-                    <Badge variant="outline" className={getLogLevelColor(selectedLog.level)}>
-                      {(selectedLog.level || 'info').toUpperCase()}
-                    </Badge>
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Category</label>
-                    <Badge variant="secondary">{selectedLog.category}</Badge>
-                  </div>
-                </div>
-
-                {/* Message */}
-                <div>
-                  <label className="text-sm font-medium">Message</label>
-                  <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg mt-1">
-                    <p className="text-sm font-mono">{selectedLog.message}</p>
-                  </div>
-                </div>
-
-                {/* Network Info */}
-                {(selectedLog.sourceIp || selectedLog.destinationIp || selectedLog.port) && (
-                  <div>
-                    <label className="text-sm font-medium mb-2 block">Network Information</label>
-                    <div className="grid grid-cols-3 gap-4">
-                      {selectedLog.sourceIp && (
-                        <div>
-                          <span className="text-xs text-muted-foreground">Source IP</span>
-                          <p className="text-sm font-mono">{selectedLog.sourceIp}</p>
-                        </div>
-                      )}
-                      {selectedLog.destinationIp && (
-                        <div>
-                          <span className="text-xs text-muted-foreground">Destination IP</span>
-                          <p className="text-sm font-mono">{selectedLog.destinationIp}</p>
-                        </div>
-                      )}
-                      {selectedLog.port && (
-                        <div>
-                          <span className="text-xs text-muted-foreground">Port</span>
-                          <p className="text-sm font-mono">{selectedLog.port}</p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Threat Analysis */}
-                <div className="border-t pt-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    {selectedLog.threatScore && (
+                
+                  {/* Threat Analysis */}
+                  <div className="border-t pt-4">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div>
-                        <label className="text-sm font-medium">Threat Score</label>
-                        <div className="flex items-center gap-2">
-                          <Badge 
-                            variant="outline"
-                            className={selectedLog.threatScore > 70 ? "text-red-600" : 
-                                     selectedLog.threatScore > 40 ? "text-yellow-600" : "text-green-600"}
-                          >
-                            {selectedLog.threatScore}%
-                          </Badge>
-                        </div>
-                      </div>
-                    )}
-                    {selectedLog.offenseId && (
-                      <div>
-                        <label className="text-sm font-medium">Associated Offense</label>
-                        <div className="flex items-center gap-2">
-                          <Badge variant="destructive">{selectedLog.offenseTitle}</Badge>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => loadOffenseDetails(selectedLog.offenseId!)}
-                          >
-                            <ExternalLink className="h-3 w-3 mr-1" />
-                            View Details
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* IOCs */}
-                {selectedLog.iocs && selectedLog.iocs.length > 0 && (
-                  <div>
-                    <label className="text-sm font-medium mb-2 block">Indicators of Compromise</label>
-                    <div className="flex flex-wrap gap-2">
-                      {selectedLog.iocs.map((ioc: string) => (
-                        <Badge key={ioc} variant="destructive" className="text-xs">
-                          {ioc}
+                        <h4 className="font-medium mb-2">Risk Level</h4>
+                        <Badge 
+                          variant="outline" 
+                          className={getThreatLevelColor(searchResults.threatAnalysis?.riskLevel ?? "")}
+                        >
+                          {searchResults.threatAnalysis?.riskLevel ?? "unknown"}
                         </Badge>
-                      ))}
+                      </div>
+
+                      <div>
+                        <h4 className="font-medium mb-2">Suspicious Activities</h4>
+                        <div className="space-y-1">
+                          {(searchResults.threatAnalysis?.suspiciousActivities ?? []).map((activity, index) => (
+                            <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
+                              • {activity}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <h4 className="font-medium mb-2">Recommendations</h4>
+                        <div className="space-y-1">
+                          {(searchResults.threatAnalysis?.recommendations ?? []).map((rec, index) => (
+                            <div key={index} className="text-sm text-gray-600 dark:text-gray-400">
+                              • {rec}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   </div>
-                )}
+                </CardContent>
+              </Card>
 
-                {/* Actions */}
-                <div className="border-t pt-4">
-                  <div className="flex items-center gap-2">
-                    {!selectedLog.offenseId && (
-                      <Button
-                        onClick={() => createOffenseFromLog(selectedLog)}
-                        disabled={createOffenseMutation.isPending}
+              {/* Results Statistics */}
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <Card>
+                  <CardContent className="p-4">
+                    <div className="flex items-center gap-2">
+                      <Database className="h-4 w-4 text-blue-600" />
+                      <div>
+                        <p className="text-2xl font-bold">{searchResults.totalCount}</p>
+                        <p className="text-sm text-muted-foreground">Total Logs</p>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              
+                <Card>
+                  <CardContent className="p-4">
+                    <div className="flex items-center gap-2">
+                      <Clock className="h-4 w-4 text-green-600" />
+                      <div>
+                        <p className="text-2xl font-bold">{searchResults.executionTime}ms</p>
+                        <p className="text-sm text-muted-foreground">Query Time</p>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              
+                <Card>
+                  <CardContent className="p-4">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 text-orange-600" />
+                      <div>
+                        <p className="text-2xl font-bold">
+                          {searchResults.logs.filter(log => log.threatScore && log.threatScore > 70).length}
+                        </p>
+                        <p className="text-sm text-muted-foreground">High Risk</p>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              
+                <Card>
+                  <CardContent className="p-4">
+                    <div className="flex items-center gap-2">
+                      <Filter className="h-4 w-4 text-purple-600" />
+                      <div>
+                        <p className="text-2xl font-bold">
+                          {new Set(searchResults.logs.map(log => log.source)).size}
+                        </p>
+                        <p className="text-sm text-muted-foreground">Sources</p>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Log Entries */}
+              <Card>
+                <CardHeader>
+                  <div className="flex items-center justify-between">
+                    <CardTitle>Log Entries ({searchResults.logs.length})</CardTitle>
+                    <Button variant="outline" size="sm" onClick={() => {
+                      const rows = searchResults!.logs.map(log =>
+                        [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message)].join("\t")
+                      );
+                      const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage", ...rows].join("\n");
+                      const blob = new Blob([tsv], { type: "text/tab-separated-values" });
+                      const a = document.createElement("a");
+                      a.href = URL.createObjectURL(blob);
+                      a.download = `exsiem-logs-${Date.now()}.tsv`;
+                      a.click();
+                      URL.revokeObjectURL(a.href);
+                    }}>
+                      <Download className="h-4 w-4 mr-2" />
+                      Export Results
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-4">
+                    {searchResults.logs.map((log) => (
+                      <div 
+                        key={log.id} 
+                        className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer group"
+                        onClick={() => {
+                          setSelectedLog(log);
+                          setIsLogDetailOpen(true);
+                        }}
                       >
-                        <Plus className="h-4 w-4 mr-2" />
-                        Create Offense
+                        <div className="flex items-start justify-between mb-2">
+                          <div className="flex items-center gap-3">
+                            <Badge variant="outline" className={getLogLevelColor(log.level)}>
+                              {(log.level || 'info').toUpperCase()}
+                            </Badge>
+                            <Badge variant="secondary">{log.category}</Badge>
+                            {log.offenseId && (
+                              <Badge variant="destructive" className="text-xs">
+                                <AlertTriangle className="h-3 w-3 mr-1" />
+                                Offense: {log.offenseTitle}
+                              </Badge>
+                            )}
+                            <span className="text-sm text-muted-foreground">
+                              {formatTimestamp(log.timestamp)}
+                            </span>
+                            <div className="opacity-0 group-hover:opacity-100 transition-opacity">
+                              <Eye className="h-4 w-4 text-blue-500" />
+                            </div>
+                          </div>
+                        
+                          {log.threatScore && (
+                            <Badge 
+                              variant="outline"
+                              className={log.threatScore > 70 ? "text-red-600" : log.threatScore > 40 ? "text-yellow-600" : "text-green-600"}
+                            >
+                              Threat: {log.threatScore}%
+                            </Badge>
+                          )}
+                        </div>
+                      
+                        <div className="space-y-2">
+                          <p className="text-sm font-mono bg-gray-100 dark:bg-gray-700 p-2 rounded">
+                            {log.message}
+                          </p>
+                        
+                          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                            <div>
+                              <span className="font-medium">Source:</span> {log.source}
+                            </div>
+                            {log.sourceIp && (
+                              <div>
+                                <span className="font-medium">Source IP:</span> {log.sourceIp}
+                              </div>
+                            )}
+                            {log.destinationIp && (
+                              <div>
+                                <span className="font-medium">Dest IP:</span> {log.destinationIp}
+                              </div>
+                            )}
+                            {log.user && (
+                              <div>
+                                <span className="font-medium">User:</span> {log.user}
+                              </div>
+                            )}
+                          </div>
+                        
+                          {log.iocs && log.iocs.length > 0 && (
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium">IOCs:</span>
+                              <div className="flex flex-wrap gap-1">
+                                {log.iocs.map((ioc, index) => (
+                                  <Badge key={ioc ?? index} variant="destructive" className="text-xs">
+                                    {ioc}
+                                  </Badge>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        
+                          <div className="flex items-center justify-between mt-2">
+                            <div className="text-xs text-muted-foreground">
+                              Click to view detailed log information and offense associations
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {log.offenseId && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    // Load offense details
+                                    loadOffenseDetails(log.offenseId!);
+                                  }}
+                                >
+                                  <ExternalLink className="h-3 w-3 mr-1" />
+                                  View Offense
+                                </Button>
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  // Create new offense
+                                  createOffenseFromLog(log);
+                                }}
+                              >
+                                <Plus className="h-3 w-3 mr-1" />
+                                Create Offense
+                              </Button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          {/* Empty State */}
+          {!searchResults && !searchMutation.isPending && (
+            <Card className="text-center py-12">
+              <CardContent>
+                <Search className="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400 mb-4" />
+                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+                  AI-Powered Log Search
+                </h3>
+                <p className="text-gray-600 dark:text-gray-300 mb-6">
+                  Use natural language to search through your security logs. The AI will understand your intent and find relevant events.
+                </p>
+                <div className="max-w-2xl mx-auto">
+                  <Input
+                    placeholder="Try: 'Show me failed login attempts from the last hour'"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        handleSearch();
+                      }
+                    }}
+                  />
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Log Detail Modal */}
+          <Dialog open={isLogDetailOpen} onOpenChange={setIsLogDetailOpen}>
+            <DialogContent className="max-w-4xl">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <FileText className="h-5 w-5" />
+                  Log Entry Details
+                </DialogTitle>
+              </DialogHeader>
+              {selectedLog && (
+                <div className="space-y-6">
+                  {/* Basic Info */}
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-sm font-medium">Timestamp</label>
+                      <p className="text-sm text-muted-foreground">{formatTimestamp(selectedLog.timestamp)}</p>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Source</label>
+                      <p className="text-sm text-muted-foreground">{selectedLog.source}</p>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Level</label>
+                      <Badge variant="outline" className={getLogLevelColor(selectedLog.level)}>
+                        {(selectedLog.level || 'info').toUpperCase()}
+                      </Badge>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Category</label>
+                      <Badge variant="secondary">{selectedLog.category}</Badge>
+                    </div>
+                  </div>
+
+                  {/* Message */}
+                  <div>
+                    <label className="text-sm font-medium">Message</label>
+                    <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg mt-1">
+                      <p className="text-sm font-mono">{selectedLog.message}</p>
+                    </div>
+                  </div>
+
+                  {/* Network Info */}
+                  {(selectedLog.sourceIp || selectedLog.destinationIp || selectedLog.port) && (
+                    <div>
+                      <label className="text-sm font-medium mb-2 block">Network Information</label>
+                      <div className="grid grid-cols-3 gap-4">
+                        {selectedLog.sourceIp && (
+                          <div>
+                            <span className="text-xs text-muted-foreground">Source IP</span>
+                            <p className="text-sm font-mono">{selectedLog.sourceIp}</p>
+                          </div>
+                        )}
+                        {selectedLog.destinationIp && (
+                          <div>
+                            <span className="text-xs text-muted-foreground">Destination IP</span>
+                            <p className="text-sm font-mono">{selectedLog.destinationIp}</p>
+                          </div>
+                        )}
+                        {selectedLog.port && (
+                          <div>
+                            <span className="text-xs text-muted-foreground">Port</span>
+                            <p className="text-sm font-mono">{selectedLog.port}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Threat Analysis */}
+                  <div className="border-t pt-4">
+                    <div className="grid grid-cols-2 gap-4">
+                      {selectedLog.threatScore && (
+                        <div>
+                          <label className="text-sm font-medium">Threat Score</label>
+                          <div className="flex items-center gap-2">
+                            <Badge 
+                              variant="outline"
+                              className={selectedLog.threatScore > 70 ? "text-red-600" : 
+                                       selectedLog.threatScore > 40 ? "text-yellow-600" : "text-green-600"}
+                            >
+                              {selectedLog.threatScore}%
+                            </Badge>
+                          </div>
+                        </div>
+                      )}
+                      {selectedLog.offenseId && (
+                        <div>
+                          <label className="text-sm font-medium">Associated Offense</label>
+                          <div className="flex items-center gap-2">
+                            <Badge variant="destructive">{selectedLog.offenseTitle}</Badge>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => loadOffenseDetails(selectedLog.offenseId!)}
+                            >
+                              <ExternalLink className="h-3 w-3 mr-1" />
+                              View Details
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* IOCs */}
+                  {selectedLog.iocs && selectedLog.iocs.length > 0 && (
+                    <div>
+                      <label className="text-sm font-medium mb-2 block">Indicators of Compromise</label>
+                      <div className="flex flex-wrap gap-2">
+                        {selectedLog.iocs.map((ioc: string) => (
+                          <Badge key={ioc} variant="destructive" className="text-xs">
+                            {ioc}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Actions */}
+                  <div className="border-t pt-4">
+                    <div className="flex items-center gap-2">
+                      {!selectedLog.offenseId && (
+                        <Button
+                          onClick={() => createOffenseFromLog(selectedLog)}
+                          disabled={createOffenseMutation.isPending}
+                        >
+                          <Plus className="h-4 w-4 mr-2" />
+                          Create Offense
+                        </Button>
+                      )}
+                      <Button variant="outline">
+                        <Link2 className="h-4 w-4 mr-2" />
+                        Link to Existing Offense
                       </Button>
-                    )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </DialogContent>
+          </Dialog>
+
+          {/* Offense Detail Modal */}
+          <Dialog open={isOffenseDetailOpen} onOpenChange={setIsOffenseDetailOpen}>
+            <DialogContent className="max-w-4xl">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <AlertTriangle className="h-5 w-5" />
+                  Offense Details
+                </DialogTitle>
+              </DialogHeader>
+              {selectedOffense && (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-sm font-medium">Title</label>
+                      <p className="text-lg font-semibold">{selectedOffense.title}</p>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Status</label>
+                      <Badge 
+                        variant={selectedOffense.status === "open" ? "destructive" : 
+                                selectedOffense.status === "resolved" ? "default" : "secondary"}
+                      >
+                        {(selectedOffense.status || 'unknown').toUpperCase()}
+                      </Badge>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Severity</label>
+                      <Badge
+                        variant="outline"
+                        className={getThreatLevelColor(selectedOffense.severity)}
+                      >
+                        {(selectedOffense.severity || 'unknown').toUpperCase()}
+                      </Badge>
+                    </div>
+                    <div>
+                      <label className="text-sm font-medium">Risk Score</label>
+                      <p className="text-2xl font-bold">{selectedOffense.riskScore}</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-sm font-medium">Description</label>
+                    <p className="text-sm text-muted-foreground mt-1">{selectedOffense.description}</p>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-4">
+                    <Card>
+                      <CardContent className="p-4 text-center">
+                        <p className="text-2xl font-bold">{selectedOffense.logCount}</p>
+                        <p className="text-sm text-muted-foreground">Associated Logs</p>
+                      </CardContent>
+                    </Card>
+                    <Card>
+                      <CardContent className="p-4 text-center">
+                        <p className="text-2xl font-bold">{selectedOffense.artifactCount}</p>
+                        <p className="text-sm text-muted-foreground">Digital Artifacts</p>
+                      </CardContent>
+                    </Card>
+                    <Card>
+                      <CardContent className="p-4 text-center">
+                        <p className="text-2xl font-bold">
+                          {Math.floor((new Date().getTime() - new Date(selectedOffense.createdAt).getTime()) / (1000 * 60 * 60 * 24))}
+                        </p>
+                        <p className="text-sm text-muted-foreground">Days Open</p>
+                      </CardContent>
+                    </Card>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Button>
+                      <ExternalLink className="h-4 w-4 mr-2" />
+                      View Full Offense
+                    </Button>
                     <Button variant="outline">
-                      <Link2 className="h-4 w-4 mr-2" />
-                      Link to Existing Offense
+                      <FileText className="h-4 w-4 mr-2" />
+                      View Timeline
                     </Button>
                   </div>
                 </div>
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
-
-        {/* Offense Detail Modal */}
-        <Dialog open={isOffenseDetailOpen} onOpenChange={setIsOffenseDetailOpen}>
-          <DialogContent className="max-w-4xl">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5" />
-                Offense Details
-              </DialogTitle>
-            </DialogHeader>
-            {selectedOffense && (
-              <div className="space-y-6">
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-sm font-medium">Title</label>
-                    <p className="text-lg font-semibold">{selectedOffense.title}</p>
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Status</label>
-                    <Badge 
-                      variant={selectedOffense.status === "open" ? "destructive" : 
-                              selectedOffense.status === "resolved" ? "default" : "secondary"}
-                    >
-                      {(selectedOffense.status || 'unknown').toUpperCase()}
-                    </Badge>
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Severity</label>
-                    <Badge
-                      variant="outline"
-                      className={getThreatLevelColor(selectedOffense.severity)}
-                    >
-                      {(selectedOffense.severity || 'unknown').toUpperCase()}
-                    </Badge>
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Risk Score</label>
-                    <p className="text-2xl font-bold">{selectedOffense.riskScore}</p>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-sm font-medium">Description</label>
-                  <p className="text-sm text-muted-foreground mt-1">{selectedOffense.description}</p>
-                </div>
-
-                <div className="grid grid-cols-3 gap-4">
-                  <Card>
-                    <CardContent className="p-4 text-center">
-                      <p className="text-2xl font-bold">{selectedOffense.logCount}</p>
-                      <p className="text-sm text-muted-foreground">Associated Logs</p>
-                    </CardContent>
-                  </Card>
-                  <Card>
-                    <CardContent className="p-4 text-center">
-                      <p className="text-2xl font-bold">{selectedOffense.artifactCount}</p>
-                      <p className="text-sm text-muted-foreground">Digital Artifacts</p>
-                    </CardContent>
-                  </Card>
-                  <Card>
-                    <CardContent className="p-4 text-center">
-                      <p className="text-2xl font-bold">
-                        {Math.floor((new Date().getTime() - new Date(selectedOffense.createdAt).getTime()) / (1000 * 60 * 60 * 24))}
-                      </p>
-                      <p className="text-sm text-muted-foreground">Days Open</p>
-                    </CardContent>
-                  </Card>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <Button>
-                    <ExternalLink className="h-4 w-4 mr-2" />
-                    View Full Offense
-                  </Button>
-                  <Button variant="outline">
-                    <FileText className="h-4 w-4 mr-2" />
-                    View Timeline
-                  </Button>
-                </div>
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
+              )}
+            </DialogContent>
+          </Dialog>
+        </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }

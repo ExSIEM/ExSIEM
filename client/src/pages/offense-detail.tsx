@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -1640,271 +1641,273 @@ export default function OffenseDetail() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
-      {/* ── Navigation ──────────────────────────────────────────────────── */}
-      <SIEMNavigation title="Offense Investigation" backTo="/offenses" showRefresh={false} />
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
+        {/* ── Navigation ──────────────────────────────────────────────────── */}
+        <SIEMNavigation title="Offense Investigation" backTo="/offenses" showRefresh={false} />
 
-      {/* ── Sticky Header Bar ────────────────────────────────────────────── */}
-      <div className="sticky top-0 z-30 bg-gray-900/95 backdrop-blur-sm border-b border-gray-800 shadow-xl">
-        <div className="max-w-screen-2xl mx-auto px-4 py-3">
-          <div className="flex items-center gap-3 flex-wrap">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setLocation("/offenses")}
-              className="text-gray-400 hover:text-white hover:bg-gray-800 shrink-0"
-            >
-              <ArrowLeft className="h-4 w-4 mr-1" />
-              Offenses
-            </Button>
-            <Separator orientation="vertical" className="h-5 bg-gray-700 shrink-0" />
+        {/* ── Sticky Header Bar ────────────────────────────────────────────── */}
+        <div className="sticky top-0 z-30 bg-gray-900/95 backdrop-blur-sm border-b border-gray-800 shadow-xl">
+          <div className="max-w-screen-2xl mx-auto px-4 py-3">
+            <div className="flex items-center gap-3 flex-wrap">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setLocation("/offenses")}
+                className="text-gray-400 hover:text-white hover:bg-gray-800 shrink-0"
+              >
+                <ArrowLeft className="h-4 w-4 mr-1" />
+                Offenses
+              </Button>
+              <Separator orientation="vertical" className="h-5 bg-gray-700 shrink-0" />
 
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <h1 className="font-bold text-white truncate text-base leading-tight">
-                {offense.title}
-              </h1>
-              <Badge className={`flex-shrink-0 text-xs ${getSeverityBadge(offense.severity)}`}>
-                {offense.severity?.toUpperCase()}
-              </Badge>
-              <Badge variant="outline" className={`flex-shrink-0 text-xs ${getStatusBadge(offense.status)}`}>
-                {offense.status?.replace("_", " ")}
-              </Badge>
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <h1 className="font-bold text-white truncate text-base leading-tight">
+                  {offense.title}
+                </h1>
+                <Badge className={`flex-shrink-0 text-xs ${getSeverityBadge(offense.severity)}`}>
+                  {offense.severity?.toUpperCase()}
+                </Badge>
+                <Badge variant="outline" className={`flex-shrink-0 text-xs ${getStatusBadge(offense.status)}`}>
+                  {offense.status?.replace("_", " ")}
+                </Badge>
+              </div>
+
+              <div className="flex items-center gap-3 ml-auto shrink-0">
+                <RiskGauge score={offense.riskScore} />
+                <SLACountdown offense={offense} />
+
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => exportForensic.mutate()}
+                    disabled={exportForensic.isPending}
+                    variant="outline"
+                    className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+                  >
+                    {exportForensic.isPending ? (
+                      <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                    ) : (
+                      <Download className="h-3 w-3 mr-1" />
+                    )}
+                    Export
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+                  >
+                    <UserPlus className="h-3 w-3 mr-1" />
+                    Assign
+                  </Button>
+                </div>
+              </div>
             </div>
 
-            <div className="flex items-center gap-3 ml-auto shrink-0">
-              <RiskGauge score={offense.riskScore} />
-              <SLACountdown offense={offense} />
-
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  onClick={() => exportForensic.mutate()}
-                  disabled={exportForensic.isPending}
-                  variant="outline"
-                  className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
-                >
-                  {exportForensic.isPending ? (
-                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
-                  ) : (
-                    <Download className="h-3 w-3 mr-1" />
-                  )}
-                  Export
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
-                >
-                  <UserPlus className="h-3 w-3 mr-1" />
-                  Assign
-                </Button>
+            {/* Meta row */}
+            <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
+              <span>ID: <span className="text-gray-400 font-mono">{offense.id}</span></span>
+              <span>Source: <span className="text-gray-400">{offense.source}</span></span>
+              {offense.assignedTo && <span>Assigned: <span className="text-gray-400">{offense.assignedTo}</span></span>}
+              <span>First Seen: <span className="text-gray-400">{offense.firstSeen && !isNaN(new Date(offense.firstSeen).getTime()) ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
+              <span>Updated: <span className="text-gray-400">{offense.lastUpdated && !isNaN(new Date(offense.lastUpdated).getTime()) ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
+              <div className="ml-auto flex gap-3">
+                <span className="flex items-center gap-1"><Target className="h-3 w-3 text-red-400" />{offense.iocCount} IOCs</span>
+                <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{offense.logCount} Logs</span>
+                <span className="flex items-center gap-1"><Shield className="h-3 w-3 text-green-400" />{offense.artifactCount} Artifacts</span>
               </div>
             </div>
           </div>
-
-          {/* Meta row */}
-          <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
-            <span>ID: <span className="text-gray-400 font-mono">{offense.id}</span></span>
-            <span>Source: <span className="text-gray-400">{offense.source}</span></span>
-            {offense.assignedTo && <span>Assigned: <span className="text-gray-400">{offense.assignedTo}</span></span>}
-            <span>First Seen: <span className="text-gray-400">{offense.firstSeen && !isNaN(new Date(offense.firstSeen).getTime()) ? new Date(offense.firstSeen).toLocaleString() : "—"}</span></span>
-            <span>Updated: <span className="text-gray-400">{offense.lastUpdated && !isNaN(new Date(offense.lastUpdated).getTime()) ? new Date(offense.lastUpdated).toLocaleString() : "—"}</span></span>
-            <div className="ml-auto flex gap-3">
-              <span className="flex items-center gap-1"><Target className="h-3 w-3 text-red-400" />{offense.iocCount} IOCs</span>
-              <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{offense.logCount} Logs</span>
-              <span className="flex items-center gap-1"><Shield className="h-3 w-3 text-green-400" />{offense.artifactCount} Artifacts</span>
-            </div>
-          </div>
         </div>
-      </div>
 
-      <div className="max-w-screen-2xl mx-auto px-4 py-5 space-y-4">
-        {/* ── Kill Chain Strip ─────────────────────────────────────────────── */}
-        <KillChainStrip offense={offense} />
+        <div className="max-w-screen-2xl mx-auto px-4 py-5 space-y-4">
+          {/* ── Kill Chain Strip ─────────────────────────────────────────────── */}
+          <KillChainStrip offense={offense} />
 
-        {/* ── AI Incident Narrative (high/critical only) ────────────────────── */}
-        {(offense.severity === "critical" || offense.severity === "high") && (
-          <AIIncidentNarrativeCard offenseId={id!} />
-        )}
+          {/* ── AI Incident Narrative (high/critical only) ────────────────────── */}
+          {(offense.severity === "critical" || offense.severity === "high") && (
+            <AIIncidentNarrativeCard offenseId={id!} />
+          )}
 
-        {/* ── MISP Tags ────────────────────────────────────────────────────── */}
-        {offense.mispTags && offense.mispTags.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs text-gray-500">MISP Tags:</span>
-            {offense.mispTags.map((tag) => (
-              <Badge key={tag} variant="outline" className="text-xs border-purple-800 text-purple-300 font-mono">
-                {tag}
-              </Badge>
-            ))}
-          </div>
-        )}
+          {/* ── MISP Tags ────────────────────────────────────────────────────── */}
+          {offense.mispTags && offense.mispTags.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs text-gray-500">MISP Tags:</span>
+              {offense.mispTags.map((tag) => (
+                <Badge key={tag} variant="outline" className="text-xs border-purple-800 text-purple-300 font-mono">
+                  {tag}
+                </Badge>
+              ))}
+            </div>
+          )}
 
-        {/* ── Main Content — 60/40 Grid ────────────────────────────────────── */}
-        <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
-          {/* Left column — 60% */}
-          <div className="xl:col-span-3 space-y-4">
-            {/* Attack Timeline */}
-            <Card className="bg-gray-900 border-gray-800">
-              <CardHeader className="pb-2 pt-4 px-4">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-blue-400" />
-                  Attack Timeline
-                  <span className="ml-auto text-xs font-normal text-gray-500">48 × 30-min buckets</span>
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="px-4 pb-4">
-                <AttackTimeline offense={offense} />
-                <div className="flex items-center gap-4 mt-2 justify-end">
-                  <div className="flex items-center gap-1.5 text-xs text-gray-500">
-                    <div className="w-3 h-1.5 rounded bg-red-500" />Critical
-                  </div>
-                  <div className="flex items-center gap-1.5 text-xs text-gray-500">
-                    <div className="w-3 h-1.5 rounded bg-orange-500" />High
-                  </div>
-                  <div className="flex items-center gap-1.5 text-xs text-gray-500">
-                    <div className="w-3 h-1.5 rounded bg-yellow-500" />Medium
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Attack Path Graph */}
-            <Card className="bg-gray-900 border-gray-800">
-              <CardHeader className="pb-2 pt-4 px-4">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                  <Network className="h-4 w-4 text-orange-400" />
-                  Attack Path Graph
-                  <span className="ml-auto text-xs font-normal text-gray-500">
-                    {artifacts.length > 0 ? `${artifacts.length} artifacts mapped` : "No artifacts yet"}
-                  </span>
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="px-4 pb-4">
-                <OffenseFlowGraph artifacts={artifacts} />
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Right column — 40% */}
-          <div className="xl:col-span-2 space-y-4">
-            {/* AI Investigation */}
-            <AIInvestigationPanel offenseId={id!} />
-
-            {/* Threat Breakdown */}
-            <Card className="bg-gray-900 border-gray-800">
-              <CardHeader className="pb-2 pt-4 px-4">
-                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                  <Target className="h-4 w-4 text-blue-400" />
-                  Threat Breakdown
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="px-4 pb-4">
-                <ThreatBreakdownPie artifacts={artifacts} />
-              </CardContent>
-            </Card>
-
-            {/* Offense Overview / description */}
-            {offense.description && (
+          {/* ── Main Content — 60/40 Grid ────────────────────────────────────── */}
+          <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
+            {/* Left column — 60% */}
+            <div className="xl:col-span-3 space-y-4">
+              {/* Attack Timeline */}
               <Card className="bg-gray-900 border-gray-800">
                 <CardHeader className="pb-2 pt-4 px-4">
                   <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                    <FileText className="h-4 w-4 text-gray-400" />
-                    Description
+                    <Activity className="h-4 w-4 text-blue-400" />
+                    Attack Timeline
+                    <span className="ml-auto text-xs font-normal text-gray-500">48 × 30-min buckets</span>
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="px-4 pb-4">
-                  <p className="text-sm text-gray-300 leading-relaxed">{offense.description}</p>
-                  {offense.impactAssessment && (
-                    <>
-                      <Separator className="my-3 bg-gray-800" />
-                      <p className="text-xs font-medium text-gray-500 mb-1">Impact Assessment</p>
-                      <p className="text-sm text-gray-300">{offense.impactAssessment}</p>
-                    </>
-                  )}
+                  <AttackTimeline offense={offense} />
+                  <div className="flex items-center gap-4 mt-2 justify-end">
+                    <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                      <div className="w-3 h-1.5 rounded bg-red-500" />Critical
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                      <div className="w-3 h-1.5 rounded bg-orange-500" />High
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                      <div className="w-3 h-1.5 rounded bg-yellow-500" />Medium
+                    </div>
+                  </div>
                 </CardContent>
               </Card>
-            )}
+
+              {/* Attack Path Graph */}
+              <Card className="bg-gray-900 border-gray-800">
+                <CardHeader className="pb-2 pt-4 px-4">
+                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <Network className="h-4 w-4 text-orange-400" />
+                    Attack Path Graph
+                    <span className="ml-auto text-xs font-normal text-gray-500">
+                      {artifacts.length > 0 ? `${artifacts.length} artifacts mapped` : "No artifacts yet"}
+                    </span>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="px-4 pb-4">
+                  <OffenseFlowGraph artifacts={artifacts} />
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Right column — 40% */}
+            <div className="xl:col-span-2 space-y-4">
+              {/* AI Investigation */}
+              <AIInvestigationPanel offenseId={id!} />
+
+              {/* Threat Breakdown */}
+              <Card className="bg-gray-900 border-gray-800">
+                <CardHeader className="pb-2 pt-4 px-4">
+                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <Target className="h-4 w-4 text-blue-400" />
+                    Threat Breakdown
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="px-4 pb-4">
+                  <ThreatBreakdownPie artifacts={artifacts} />
+                </CardContent>
+              </Card>
+
+              {/* Offense Overview / description */}
+              {offense.description && (
+                <Card className="bg-gray-900 border-gray-800">
+                  <CardHeader className="pb-2 pt-4 px-4">
+                    <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-gray-400" />
+                      Description
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-4 pb-4">
+                    <p className="text-sm text-gray-300 leading-relaxed">{offense.description}</p>
+                    {offense.impactAssessment && (
+                      <>
+                        <Separator className="my-3 bg-gray-800" />
+                        <p className="text-xs font-medium text-gray-500 mb-1">Impact Assessment</p>
+                        <p className="text-sm text-gray-300">{offense.impactAssessment}</p>
+                      </>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+            </div>
           </div>
-        </div>
 
-        {/* ── Three-column grid ────────────────────────────────────────────── */}
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-          {/* Contributing Alerts — 2 cols */}
-          <Card className="xl:col-span-2 bg-gray-900 border-gray-800">
-            <CardHeader className="pb-2 pt-4 px-4">
-              <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-yellow-400" />
-                Contributing Alerts
-                <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
-                  {logs.length}
-                </Badge>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="px-4 pb-4">
-              <ContributingAlerts logs={logs} />
-            </CardContent>
-          </Card>
+          {/* ── Three-column grid ────────────────────────────────────────────── */}
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            {/* Contributing Alerts — 2 cols */}
+            <Card className="xl:col-span-2 bg-gray-900 border-gray-800">
+              <CardHeader className="pb-2 pt-4 px-4">
+                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-yellow-400" />
+                  Contributing Alerts
+                  <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+                    {logs.length}
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-4 pb-4">
+                <ContributingAlerts logs={logs} />
+              </CardContent>
+            </Card>
 
-          {/* IOC Enrichment — 1 col */}
+            {/* IOC Enrichment — 1 col */}
+            <Card className="bg-gray-900 border-gray-800">
+              <CardHeader className="pb-2 pt-4 px-4">
+                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-green-400" />
+                  IOC Enrichment
+                  <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+                    {artifacts.length}
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-4 pb-4">
+                <IOCEnrichment artifacts={artifacts} />
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* ── Case Activity Feed ──────────────────────────────────────────── */}
           <Card className="bg-gray-900 border-gray-800">
             <CardHeader className="pb-2 pt-4 px-4">
               <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                <Shield className="h-4 w-4 text-green-400" />
-                IOC Enrichment
-                <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
-                  {artifacts.length}
-                </Badge>
+                <FileText className="h-4 w-4 text-purple-400" />
+                Case Activity Feed
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4">
-              <IOCEnrichment artifacts={artifacts} />
+              <CaseActivityFeed offenseId={id!} notes={notes} />
             </CardContent>
           </Card>
+
+          {/* ── Related Offenses ─────────────────────────────────────────────── */}
+          {offense.relatedOffenses && offense.relatedOffenses.length > 0 && (
+            <Card className="bg-gray-900 border-gray-800">
+              <CardHeader className="pb-2 pt-4 px-4">
+                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-amber-400" />
+                  Related Offenses
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-4 pb-4">
+                <div className="flex flex-wrap gap-2">
+                  {offense.relatedOffenses.map((relId) => (
+                    <Button
+                      key={relId}
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setLocation(`/offenses/${relId}`)}
+                      className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs font-mono"
+                    >
+                      {relId}
+                    </Button>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* ── Threat Actor Attribution ────────────────────────────────────── */}
+          <ThreatAttributionCard offenseId={id!} />
         </div>
-
-        {/* ── Case Activity Feed ──────────────────────────────────────────── */}
-        <Card className="bg-gray-900 border-gray-800">
-          <CardHeader className="pb-2 pt-4 px-4">
-            <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-              <FileText className="h-4 w-4 text-purple-400" />
-              Case Activity Feed
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="px-4 pb-4">
-            <CaseActivityFeed offenseId={id!} notes={notes} />
-          </CardContent>
-        </Card>
-
-        {/* ── Related Offenses ─────────────────────────────────────────────── */}
-        {offense.relatedOffenses && offense.relatedOffenses.length > 0 && (
-          <Card className="bg-gray-900 border-gray-800">
-            <CardHeader className="pb-2 pt-4 px-4">
-              <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
-                <Zap className="h-4 w-4 text-amber-400" />
-                Related Offenses
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="px-4 pb-4">
-              <div className="flex flex-wrap gap-2">
-                {offense.relatedOffenses.map((relId) => (
-                  <Button
-                    key={relId}
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setLocation(`/offenses/${relId}`)}
-                    className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs font-mono"
-                  >
-                    {relId}
-                  </Button>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* ── Threat Actor Attribution ────────────────────────────────────── */}
-        <ThreatAttributionCard offenseId={id!} />
       </div>
-    </div>
+    </RoleGuard>
   );
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery } from "@tanstack/react-query";
 import { apiJson } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -256,162 +257,164 @@ export default function NetworkBaselinePage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#060e1a] text-white">
-      <SIEMNavigation title="Network Baseline" />
-      <div className="p-6 space-y-6">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-white flex items-center gap-2">
-              <Activity className="h-6 w-6 text-cyan-400" />
-              Network Baseline
-            </h1>
-            <p className="text-sm text-slate-400 mt-1">
-              Traffic profiling and behavioral anomaly detection per IP address
-            </p>
+    <RoleGuard minimum="analyst" fallback="page">
+      <div className="min-h-screen bg-[#060e1a] text-white">
+        <SIEMNavigation title="Network Baseline" />
+        <div className="p-6 space-y-6">
+          {/* Header */}
+          <div className="flex items-center justify-between">
+            <div>
+              <h1 className="text-2xl font-bold text-white flex items-center gap-2">
+                <Activity className="h-6 w-6 text-cyan-400" />
+                Network Baseline
+              </h1>
+              <p className="text-sm text-slate-400 mt-1">
+                Traffic profiling and behavioral anomaly detection per IP address
+              </p>
+            </div>
+            <Button
+              onClick={handleRefresh}
+              variant="outline"
+              className="border-slate-600 text-slate-300 hover:bg-slate-800"
+            >
+              <RefreshCw className="h-4 w-4 mr-2" />
+              Refresh Baseline
+            </Button>
           </div>
-          <Button
-            onClick={handleRefresh}
-            variant="outline"
-            className="border-slate-600 text-slate-300 hover:bg-slate-800"
-          >
-            <RefreshCw className="h-4 w-4 mr-2" />
-            Refresh Baseline
-          </Button>
-        </div>
 
-        {/* Stats Cards */}
-        <div className="grid grid-cols-3 gap-4">
-          <Card className="bg-slate-900/60 border-slate-700">
-            <CardContent className="p-4 flex items-center gap-3">
-              <div className="p-2 bg-cyan-500/10 rounded-lg">
-                <Wifi className="h-5 w-5 text-cyan-400" />
-              </div>
-              <div>
-                <div className="text-xs text-slate-400">Monitored IPs</div>
-                <div className="text-2xl font-bold text-white">{totalIps}</div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="bg-slate-900/60 border-slate-700">
-            <CardContent className="p-4 flex items-center gap-3">
-              <div className="p-2 bg-orange-500/10 rounded-lg">
-                <AlertTriangle className="h-5 w-5 text-orange-400" />
-              </div>
-              <div>
-                <div className="text-xs text-slate-400">Selected IP Anomalies</div>
-                <div className="text-2xl font-bold text-white">
-                  {selectedIp ? "—" : "—"}
+          {/* Stats Cards */}
+          <div className="grid grid-cols-3 gap-4">
+            <Card className="bg-slate-900/60 border-slate-700">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="p-2 bg-cyan-500/10 rounded-lg">
+                  <Wifi className="h-5 w-5 text-cyan-400" />
                 </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="bg-slate-900/60 border-slate-700">
-            <CardContent className="p-4 flex items-center gap-3">
-              <div className="p-2 bg-purple-500/10 rounded-lg">
-                <TrendingUp className="h-5 w-5 text-purple-400" />
-              </div>
-              <div>
-                <div className="text-xs text-slate-400">Avg Events / IP (7d)</div>
-                <div className="text-2xl font-bold text-white">{avgEventsPerIp.toLocaleString()}</div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+                <div>
+                  <div className="text-xs text-slate-400">Monitored IPs</div>
+                  <div className="text-2xl font-bold text-white">{totalIps}</div>
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="bg-slate-900/60 border-slate-700">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="p-2 bg-orange-500/10 rounded-lg">
+                  <AlertTriangle className="h-5 w-5 text-orange-400" />
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">Selected IP Anomalies</div>
+                  <div className="text-2xl font-bold text-white">
+                    {selectedIp ? "—" : "—"}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="bg-slate-900/60 border-slate-700">
+              <CardContent className="p-4 flex items-center gap-3">
+                <div className="p-2 bg-purple-500/10 rounded-lg">
+                  <TrendingUp className="h-5 w-5 text-purple-400" />
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">Avg Events / IP (7d)</div>
+                  <div className="text-2xl font-bold text-white">{avgEventsPerIp.toLocaleString()}</div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
 
-        {/* Main Content: IP Table + Baseline Panel */}
-        <div className="grid grid-cols-2 gap-6">
-          {/* Top Active IPs Table */}
-          <Card className="bg-slate-900/60 border-slate-700">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium text-slate-300 flex items-center gap-2">
-                <Server className="h-4 w-4 text-cyan-400" />
-                Top Active IPs (Last 7 Days)
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-0">
-              {topIpsLoading ? (
-                <div className="flex items-center justify-center p-8 text-slate-400">
-                  <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                  Loading…
-                </div>
-              ) : ips.length === 0 ? (
-                <div className="p-8 text-center text-slate-500 text-sm">
-                  No IP activity found in the last 7 days
-                </div>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="border-slate-700 hover:bg-transparent">
-                      <TableHead className="text-slate-400 text-xs">IP Address</TableHead>
-                      <TableHead className="text-slate-400 text-xs text-right">Events</TableHead>
-                      <TableHead className="text-slate-400 text-xs">Last Seen</TableHead>
-                      <TableHead className="w-8" />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {ips.map((ip) => (
-                      <TableRow
-                        key={ip.ip}
-                        className={`border-slate-700/50 cursor-pointer transition-colors ${
-                          selectedIp === ip.ip
-                            ? "bg-cyan-500/10 hover:bg-cyan-500/15"
-                            : "hover:bg-slate-800/60"
-                        }`}
-                        onClick={() => setSelectedIp(ip.ip === selectedIp ? null : ip.ip)}
-                      >
-                        <TableCell className="font-mono text-xs text-cyan-300 py-2">
-                          {ip.ip}
-                        </TableCell>
-                        <TableCell className="text-right text-xs text-slate-300 py-2">
-                          {ip.events.toLocaleString()}
-                        </TableCell>
-                        <TableCell className="text-xs text-slate-400 py-2">
-                          {ip.lastSeen && !isNaN(new Date(ip.lastSeen).getTime()) ? new Date(ip.lastSeen).toLocaleDateString() : "—"}
-                        </TableCell>
-                        <TableCell className="py-2">
-                          <ChevronRight
-                            className={`h-3 w-3 transition-transform ${
-                              selectedIp === ip.ip ? "rotate-90 text-cyan-400" : "text-slate-600"
-                            }`}
-                          />
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Baseline Detail Panel */}
-          <Card className="bg-slate-900/60 border-slate-700">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-medium text-slate-300 flex items-center gap-2">
-                <Activity className="h-4 w-4 text-cyan-400" />
-                {selectedIp ? (
-                  <>
-                    Baseline:{" "}
-                    <span className="font-mono text-cyan-300">{selectedIp}</span>
-                  </>
+          {/* Main Content: IP Table + Baseline Panel */}
+          <div className="grid grid-cols-2 gap-6">
+            {/* Top Active IPs Table */}
+            <Card className="bg-slate-900/60 border-slate-700">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm font-medium text-slate-300 flex items-center gap-2">
+                  <Server className="h-4 w-4 text-cyan-400" />
+                  Top Active IPs (Last 7 Days)
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-0">
+                {topIpsLoading ? (
+                  <div className="flex items-center justify-center p-8 text-slate-400">
+                    <Loader2 className="h-5 w-5 animate-spin mr-2" />
+                    Loading…
+                  </div>
+                ) : ips.length === 0 ? (
+                  <div className="p-8 text-center text-slate-500 text-sm">
+                    No IP activity found in the last 7 days
+                  </div>
                 ) : (
-                  "Baseline Details"
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="border-slate-700 hover:bg-transparent">
+                        <TableHead className="text-slate-400 text-xs">IP Address</TableHead>
+                        <TableHead className="text-slate-400 text-xs text-right">Events</TableHead>
+                        <TableHead className="text-slate-400 text-xs">Last Seen</TableHead>
+                        <TableHead className="w-8" />
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {ips.map((ip) => (
+                        <TableRow
+                          key={ip.ip}
+                          className={`border-slate-700/50 cursor-pointer transition-colors ${
+                            selectedIp === ip.ip
+                              ? "bg-cyan-500/10 hover:bg-cyan-500/15"
+                              : "hover:bg-slate-800/60"
+                          }`}
+                          onClick={() => setSelectedIp(ip.ip === selectedIp ? null : ip.ip)}
+                        >
+                          <TableCell className="font-mono text-xs text-cyan-300 py-2">
+                            {ip.ip}
+                          </TableCell>
+                          <TableCell className="text-right text-xs text-slate-300 py-2">
+                            {ip.events.toLocaleString()}
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-400 py-2">
+                            {ip.lastSeen && !isNaN(new Date(ip.lastSeen).getTime()) ? new Date(ip.lastSeen).toLocaleDateString() : "—"}
+                          </TableCell>
+                          <TableCell className="py-2">
+                            <ChevronRight
+                              className={`h-3 w-3 transition-transform ${
+                                selectedIp === ip.ip ? "rotate-90 text-cyan-400" : "text-slate-600"
+                              }`}
+                            />
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-0">
-              {!selectedIp ? (
-                <div className="flex flex-col items-center justify-center p-12 text-slate-500">
-                  <Activity className="h-10 w-10 mb-3 opacity-30" />
-                  <p className="text-sm">Select an IP address to view its baseline</p>
-                </div>
-              ) : (
-                <BaselinePanel ip={selectedIp} />
-              )}
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+
+            {/* Baseline Detail Panel */}
+            <Card className="bg-slate-900/60 border-slate-700">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm font-medium text-slate-300 flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-cyan-400" />
+                  {selectedIp ? (
+                    <>
+                      Baseline:{" "}
+                      <span className="font-mono text-cyan-300">{selectedIp}</span>
+                    </>
+                  ) : (
+                    "Baseline Details"
+                  )}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-0">
+                {!selectedIp ? (
+                  <div className="flex flex-col items-center justify-center p-12 text-slate-500">
+                    <Activity className="h-10 w-10 mb-3 opacity-30" />
+                    <p className="text-sm">Select an IP address to view its baseline</p>
+                  </div>
+                ) : (
+                  <BaselinePanel ip={selectedIp} />
+                )}
+              </CardContent>
+            </Card>
+          </div>
         </div>
       </div>
-    </div>
+    </RoleGuard>
   );
 }
