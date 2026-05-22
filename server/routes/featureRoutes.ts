@@ -21,6 +21,26 @@ import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
 import { storage } from "../storage";
 import os from "os";
+import { investigate, getAvailableActions } from "../agenticAI";
+import { getStorageTierStats, runTieringCycle } from "../storageTieringEngine";
+import { getRelatedOffensesForArtifact } from "../artifactLifecycle";
+import { handleOllamaDiscovery } from "../ollamaDiscovery";
+import { getPipelineStats } from "../realtimePipeline";
+import { batchLogWriter } from "../batchLogWriter";
+import { PARSER_REGISTRY } from "../logParsers";
+import { customParsers } from "@shared/schema";
+import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
+import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
+import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
+import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
+import { getFeeds, addFeed, removeFeed, pollFeed, runThreatIntelCycle } from "../threatIntelHub";
+import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, getRunHistory } from "../savedSearches";
+import { aiTaskAssignments } from "@shared/schema";
+import {
+  aiTaskPolicies, aiInferenceEvents, aiFeedbackEvents,
+  aiImprovementRecommendations,
+} from "@shared/schema";
+import { gte, lt, avg, count, lte } from "drizzle-orm";
 
 const router = Router();
 
@@ -372,7 +392,6 @@ export default router;
 
 // ===== AGENTIC AI INVESTIGATION =====
 
-import { investigate, getAvailableActions } from "../agenticAI";
 
 router.post("/ai-analyst/investigate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -407,7 +426,6 @@ router.get("/ai-analyst/actions", isAuthenticated, async (req: Request, res: Res
 
 // ===== STORAGE TIERING =====
 
-import { getStorageTierStats, runTieringCycle } from "../storageTieringEngine";
 
 router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -440,7 +458,6 @@ router.post("/storage/tier-cycle", isAuthenticated, enforceTenantIsolation, asyn
 
 // ===== ARTIFACT CROSS-CASE CORRELATION =====
 
-import { getRelatedOffensesForArtifact } from "../artifactLifecycle";
 
 router.get("/artifacts/cross-case/:value", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -461,7 +478,6 @@ router.get("/artifacts/cross-case/:value", isAuthenticated, enforceTenantIsolati
 
 // ===== OLLAMA AUTO-DISCOVERY =====
 
-import { handleOllamaDiscovery } from "../ollamaDiscovery";
 
 router.post("/ai/ollama-discover", isAuthenticated, async (req: Request, res: Response) => {
   try {
@@ -474,8 +490,6 @@ router.post("/ai/ollama-discover", isAuthenticated, async (req: Request, res: Re
 
 // ===== LIVE DASHBOARD STATS (for WebSocket counters) =====
 
-import { getPipelineStats } from "../realtimePipeline";
-import { batchLogWriter } from "../batchLogWriter";
 
 router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -518,7 +532,6 @@ router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, asy
 
 // ===== LOG PARSER REGISTRY =====
 
-import { PARSER_REGISTRY } from "../logParsers";
 
 router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
   try {
@@ -534,8 +547,6 @@ router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
 
 // ===== CUSTOM PARSER EDITOR (QRadar DSM Editor equivalent) =====
 
-import { customParsers } from "@shared/schema";
-import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
 
 // List all custom parsers for this tenant
 router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -710,7 +721,6 @@ router.post("/custom-parsers/test", apiLimiter, isAuthenticated, async (req: Req
 
 // ===== ANALYTICS ENGINE STATS =====
 
-import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 
 router.get("/blade/detectors", isAuthenticated, async (req: Request, res: Response) => {
   try {
@@ -744,7 +754,6 @@ router.get("/blade/detectors", isAuthenticated, async (req: Request, res: Respon
 
 // ===== CAUSALITY ENGINE — Attack Chain Analysis =====
 
-import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 
 // Trigger causality analysis for a tenant
 router.post("/causality/analyze", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -791,7 +800,6 @@ router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsola
 
 // ===== ExQL — ExSIEM Query Language =====
 
-import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
 
 // Inject timeRange and limit body params into the ExQL query text if not already present
 function enrichExQLQuery(query: string, timeRange?: string, limit?: number): string {
@@ -854,7 +862,6 @@ router.get("/exql/syntax", isAuthenticated, async (req: Request, res: Response) 
 
 // ===== Threat Intelligence Hub =====
 
-import { getFeeds, addFeed, removeFeed, pollFeed, runThreatIntelCycle } from "../threatIntelHub";
 
 router.get("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Response) => {
   res.json(getFeeds());
@@ -896,7 +903,6 @@ router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async
 
 // ===== Saved Searches (Scheduled Queries) =====
 
-import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, getRunHistory } from "../savedSearches";
 
 router.get("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -984,11 +990,6 @@ router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolatio
 });
 
 // ===== AI HARNESS =====
-import {
-  aiTaskPolicies, aiInferenceEvents, aiFeedbackEvents,
-  aiImprovementRecommendations,
-} from "@shared/schema";
-import { gte, lt, avg, count, lte } from "drizzle-orm";
 
 // GET /api/ai/harness/hardware — system hardware profile
 router.get("/ai/harness/hardware", isAuthenticated, async (req: Request, res: Response) => {
@@ -1145,7 +1146,6 @@ router.get("/ai/harness/feedback/stats", isAuthenticated, enforceTenantIsolation
 });
 
 // ===== AI TASK ASSIGNMENTS (SIEM namespace) =====
-import { aiTaskAssignments } from "@shared/schema";
 
 // Static task type catalog (matches aiTaskAssignments.taskType enum)
 const AI_TASK_TYPES = [

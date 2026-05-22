@@ -55,7 +55,9 @@ function severityOrder(sev: string): number {
 
 function timeAgo(ts?: string): string {
   if (!ts) return "—";
-  const diff = Date.now() - new Date(ts).getTime();
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return "—";
+  const diff = Date.now() - d.getTime();
   const m = Math.floor(diff / 60000);
   if (m < 1) return "just now";
   if (m < 60) return `${m}m ago`;
