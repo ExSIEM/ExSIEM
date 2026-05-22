@@ -541,7 +541,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
           return;
         }
       }
-    } catch { /* non-blocking — proceed if check fails */ }
+    } catch (err: any) { plog.warn("Correlation suppression check failed", { error: err?.message }); }
 
     // ── Check alert-level suppression rules ──────────────────────────────────
     try {
@@ -565,7 +565,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
           return;
         }
       }
-    } catch { /* non-blocking — proceed if check fails */ }
+    } catch (err: any) { plog.warn("Alert-level suppression check failed", { error: err?.message }); }
 
     const fingerprint = alertFingerprint(rule, triggerLog);
 
@@ -768,7 +768,7 @@ async function analyzeLogWithAI(log: BatchLogEntry): Promise<void> {
     }
   } catch (err: any) {
     pipelineStats.aiErrors++;
-    // Non-fatal — log and continue
+    plog.warn("AI log analysis failed", { error: err?.message });
   }
 }
 
@@ -884,11 +884,11 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
 export function startRealtimePipeline(): void {
   // Load initial rules and IOC cache
   refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
-  refreshIocCache().catch(() => { /* non-critical on startup */ });
+  refreshIocCache().catch(err => plog.warn("IOC cache refresh failed on startup", { error: (err as any)?.message }));
 
   // Sub-second path: evaluate single-event rules synchronously before any batch delay
   batchLogWriter.onPreWrite((entry) => {
-    try { evaluateLogImmediate(entry); } catch { /* never let this crash enqueue() */ }
+    try { evaluateLogImmediate(entry); } catch (err: any) { plog.warn("evaluateLogImmediate failed", { error: err?.message }); }
   });
 
   // Hook into the batch writer's post-flush callback

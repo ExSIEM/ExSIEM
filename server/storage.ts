@@ -1360,7 +1360,7 @@ export class DatabaseStorage implements IStorage {
       ));
     }
     
-    return await query.orderBy(desc(offenseNotes.createdAt));
+    return await query.orderBy(desc(offenseNotes.createdAt)).limit(1000);
   }
 
   // Note Attachments operations (file uploads for case management notes)
@@ -1393,12 +1393,10 @@ export class DatabaseStorage implements IStorage {
   // Offense Artifact operations
   async createOffenseArtifact(artifact: InsertOffenseArtifact): Promise<OffenseArtifact> {
     const [result] = await db.insert(offenseArtifacts).values(artifact).returning();
-    // Update artifact count on offense
     if (artifact.offenseId) {
-      const artifacts = await this.getOffenseArtifacts(artifact.offenseId);
-      await db.update(offenses)
-        .set({ artifactCount: artifacts.length })
-        .where(eq(offenses.id, artifact.offenseId));
+      await db.execute(sql`
+        UPDATE offenses SET artifact_count = COALESCE(artifact_count, 0) + 1 WHERE id = ${artifact.offenseId}
+      `);
     }
     return result;
   }
@@ -1415,7 +1413,7 @@ export class DatabaseStorage implements IStorage {
         .where(eq(offenseArtifacts.tenantId, tenantId))
         .orderBy(desc(offenseArtifacts.createdAt));
     }
-    return await db.select().from(offenseArtifacts).orderBy(desc(offenseArtifacts.createdAt));
+    return await db.select().from(offenseArtifacts).orderBy(desc(offenseArtifacts.createdAt)).limit(2000);
   }
 
   async getOffenseArtifact(id: string): Promise<OffenseArtifact | undefined> {
@@ -1434,12 +1432,10 @@ export class DatabaseStorage implements IStorage {
   async deleteOffenseArtifact(id: string): Promise<void> {
     const artifact = await this.getOffenseArtifact(id);
     await db.delete(offenseArtifacts).where(eq(offenseArtifacts.id, id));
-    // Update artifact count on offense
     if (artifact?.offenseId) {
-      const artifacts = await this.getOffenseArtifacts(artifact.offenseId);
-      await db.update(offenses)
-        .set({ artifactCount: artifacts.length })
-        .where(eq(offenses.id, artifact.offenseId));
+      await db.execute(sql`
+        UPDATE offenses SET artifact_count = GREATEST(COALESCE(artifact_count, 0) - 1, 0) WHERE id = ${artifact.offenseId}
+      `);
     }
   }
 
@@ -1663,7 +1659,8 @@ export class DatabaseStorage implements IStorage {
     
     return await db.select().from(iocEntries)
       .where(condition)
-      .orderBy(desc(iocEntries.lastSeen));
+      .orderBy(desc(iocEntries.lastSeen))
+      .limit(2000);
   }
 
   // Reference set operations
@@ -2033,67 +2030,60 @@ export class DatabaseStorage implements IStorage {
   }
 
   async incrementFailedLogin(userId: string, tenantId?: string): Promise<AccountLockout> {
-    const existing = await this.getAccountLockout(userId);
-    if (existing) {
-      const newAttempts = (existing.failedAttempts || 0) + 1;
-      const MAX_ATTEMPTS = 5;
-      const LOCKOUT_MINUTES = 30;
-      const updates: Partial<AccountLockout> = {
-        failedAttempts: newAttempts,
-        lastFailedAt: new Date(),
-      };
-      if (newAttempts >= MAX_ATTEMPTS) {
-        updates.lockedUntil = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
-        updates.lockReason = `Account locked after ${newAttempts} failed login attempts`;
+    const MAX_ATTEMPTS = 5;
+    const LOCKOUT_MINUTES = 30;
+    return await db.transaction(async (tx: typeof db) => {
+      const rows = await tx.execute(sql`
+        SELECT * FROM account_lockouts WHERE user_id = ${userId} ORDER BY created_at DESC LIMIT 1 FOR UPDATE
+      `);
+      const existing = ((rows as any).rows ?? rows)[0] as AccountLockout | undefined;
+      if (existing) {
+        const newAttempts = (existing.failedAttempts || 0) + 1;
+        const updates: Partial<AccountLockout> = { failedAttempts: newAttempts, lastFailedAt: new Date() };
+        if (newAttempts >= MAX_ATTEMPTS) {
+          updates.lockedUntil = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
+          updates.lockReason = `Account locked after ${newAttempts} failed login attempts`;
+        }
+        const [result] = await tx.update(accountLockouts).set(updates).where(eq(accountLockouts.id, existing.id)).returning();
+        return result;
       }
-      const [result] = await db.update(accountLockouts).set(updates).where(eq(accountLockouts.id, existing.id)).returning();
+      const [result] = await tx.insert(accountLockouts).values({
+        userId, tenantId, failedAttempts: 1, lastFailedAt: new Date(),
+      }).returning();
       return result;
-    }
-    const [result] = await db.insert(accountLockouts).values({
-      userId,
-      tenantId,
-      failedAttempts: 1,
-      lastFailedAt: new Date(),
-    }).returning();
-    return result;
+    });
   }
 
   async lockAccount(userId: string, reason: string, durationMinutes: number = 30, tenantId?: string): Promise<AccountLockout> {
-    const existing = await this.getAccountLockout(userId);
-    if (existing) {
-      const [result] = await db.update(accountLockouts).set({
-        lockedUntil: new Date(Date.now() + durationMinutes * 60 * 1000),
-        lockReason: reason,
-      }).where(eq(accountLockouts.id, existing.id)).returning();
+    const lockedUntil = new Date(Date.now() + durationMinutes * 60 * 1000);
+    return await db.transaction(async (tx: typeof db) => {
+      const rows = await tx.execute(sql`
+        SELECT * FROM account_lockouts WHERE user_id = ${userId} ORDER BY created_at DESC LIMIT 1 FOR UPDATE
+      `);
+      const existing = ((rows as any).rows ?? rows)[0] as AccountLockout | undefined;
+      if (existing) {
+        const [result] = await tx.update(accountLockouts).set({ lockedUntil, lockReason: reason })
+          .where(eq(accountLockouts.id, existing.id)).returning();
+        return result;
+      }
+      const [result] = await tx.insert(accountLockouts).values({
+        userId, tenantId, lockedUntil, lockReason: reason, failedAttempts: 0,
+      }).returning();
       return result;
-    }
-    const [result] = await db.insert(accountLockouts).values({
-      userId,
-      tenantId,
-      lockedUntil: new Date(Date.now() + durationMinutes * 60 * 1000),
-      lockReason: reason,
-      failedAttempts: 0,
-    }).returning();
-    return result;
+    });
   }
 
   async unlockAccount(userId: string, unlockedBy: string): Promise<AccountLockout | undefined> {
-    const existing = await this.getAccountLockout(userId);
-    if (!existing) return undefined;
-    const [result] = await db.update(accountLockouts).set({
-      lockedUntil: null,
-      unlockedBy,
-      unlockedAt: new Date(),
-      failedAttempts: 0,
-    }).where(eq(accountLockouts.id, existing.id)).returning();
-    return result;
+    const rows = await db.execute(sql`
+      UPDATE account_lockouts SET locked_until = NULL, unlocked_by = ${unlockedBy},
+        unlocked_at = NOW(), failed_attempts = 0
+      WHERE user_id = ${userId} RETURNING *
+    `);
+    return ((rows as any).rows ?? rows)[0] as AccountLockout | undefined;
   }
 
   async resetFailedAttempts(userId: string): Promise<void> {
-    const existing = await this.getAccountLockout(userId);
-    if (existing) {
-      await db.update(accountLockouts).set({ failedAttempts: 0 }).where(eq(accountLockouts.id, existing.id));
-    }
+    await db.execute(sql`UPDATE account_lockouts SET failed_attempts = 0 WHERE user_id = ${userId}`);
   }
 
   async isAccountLocked(userId: string): Promise<boolean> {
@@ -2227,7 +2217,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async checkIpAccess(tenantId: string, ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }> {
-    const rules = await db.select().from(ipAccessRules).where(and(eq(ipAccessRules.tenantId, tenantId), eq(ipAccessRules.isActive, true)));
+    const rules = await db.select().from(ipAccessRules).where(and(eq(ipAccessRules.tenantId, tenantId), eq(ipAccessRules.isActive, true))).limit(1000);
 
     const allowRules = rules.filter((r: any) => r.ruleType === 'allow');
     const blockRules = rules.filter((r: any) => r.ruleType === 'block');
@@ -2350,7 +2340,8 @@ export class DatabaseStorage implements IStorage {
 
   async getEntityProfilingConfigs(tenantId: string): Promise<EntityProfilingConfig[]> {
     return await db.select().from(entityProfilingConfigs)
-      .where(eq(entityProfilingConfigs.tenantId, tenantId));
+      .where(eq(entityProfilingConfigs.tenantId, tenantId))
+      .limit(500);
   }
 
   async getEntityProfilingConfig(id: string): Promise<EntityProfilingConfig | undefined> {
@@ -2425,7 +2416,8 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(webhookLogs)
       .where(eq(webhookLogs.webhookId, webhookId))
-      .orderBy(desc(webhookLogs.createdAt));
+      .orderBy(desc(webhookLogs.createdAt))
+      .limit(200);
   }
 
   // Log Storage Config operations
@@ -4192,7 +4184,8 @@ export class MemStorage implements IStorage {
       .select()
       .from(webhookLogs)
       .where(eq(webhookLogs.webhookId, webhookId))
-      .orderBy(desc(webhookLogs.createdAt));
+      .orderBy(desc(webhookLogs.createdAt))
+      .limit(200);
   }
 
   // Log Storage Config operations
