@@ -99,7 +99,7 @@ async function checkAndSetSlaBreached(caseId: string, tenantId: string) {
       await db
         .update(cases)
         .set({ slaBreached: true, updatedAt: new Date() })
-        .where(eq(cases.id, caseId));
+        .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
     }
   }
 }
@@ -131,7 +131,7 @@ async function logActivity(
       activityCount: sql`${cases.activityCount} + 1`,
       updatedAt: new Date(),
     })
-    .where(eq(cases.id, caseId));
+    .where(and(eq(cases.id, caseId), eq(cases.tenantId, tenantId)));
 }
 
 // ─── Route registration ───────────────────────────────────────────────────────
@@ -224,31 +224,42 @@ export function registerCaseRoutes(app: any) {
   // Must be defined BEFORE /api/cases/:id to avoid "stats" being treated as an id
   app.get("/api/cases/stats/summary", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId = getEffectiveTenantId(req);
+      const tenantId: string | null = getEffectiveTenantId(req);
+      if (!tenantId) return res.status(400).json({ error: "tenantId required" });
 
-      const rows = await db
-        .select({ status: cases.status, priority: cases.priority, slaBreached: cases.slaBreached })
-        .from(cases)
-        .where(tenantId ? eq(cases.tenantId, tenantId) : undefined);
+      const [statusRows, priorityRows, slaRow, totalRow] = await Promise.all([
+        db.execute(sql`
+          SELECT status, COUNT(*)::int AS cnt FROM cases
+          WHERE tenant_id = ${tenantId} GROUP BY status
+        `),
+        db.execute(sql`
+          SELECT priority, COUNT(*)::int AS cnt FROM cases
+          WHERE tenant_id = ${tenantId} GROUP BY priority
+        `),
+        db.execute(sql`
+          SELECT COUNT(*)::int AS cnt FROM cases
+          WHERE tenant_id = ${tenantId} AND sla_breached = true
+        `),
+        db.execute(sql`
+          SELECT COUNT(*)::int AS cnt FROM cases WHERE tenant_id = ${tenantId}
+        `),
+      ]);
 
-      const stats = {
-        total: rows.length,
-        byStatus: {
-          open: 0, in_progress: 0, pending: 0, resolved: 0, closed: 0,
-        } as Record<string, number>,
-        byPriority: {
-          critical: 0, high: 0, medium: 0, low: 0,
-        } as Record<string, number>,
-        slaBreached: 0,
-      };
-
-      for (const r of rows) {
-        if (r.status && stats.byStatus[r.status] !== undefined) stats.byStatus[r.status]++;
-        if (r.priority && stats.byPriority[r.priority] !== undefined) stats.byPriority[r.priority]++;
-        if (r.slaBreached) stats.slaBreached++;
+      const byStatus: Record<string, number> = { open: 0, in_progress: 0, pending: 0, resolved: 0, closed: 0 };
+      for (const r of statusRows.rows as Array<{ status: string; cnt: number }>) {
+        if (r.status in byStatus) byStatus[r.status] = r.cnt;
+      }
+      const byPriority: Record<string, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+      for (const r of priorityRows.rows as Array<{ priority: string; cnt: number }>) {
+        if (r.priority in byPriority) byPriority[r.priority] = r.cnt;
       }
 
-      res.json(stats);
+      res.json({
+        total: (totalRow.rows[0] as any)?.cnt ?? 0,
+        byStatus,
+        byPriority,
+        slaBreached: (slaRow.rows[0] as any)?.cnt ?? 0,
+      });
     } catch (error: any) {
       caseLog.error("GET /api/cases/stats/summary failed", { error: error?.message });
       res.status(500).json({ error: "Failed to fetch case stats" });
@@ -259,9 +270,20 @@ export function registerCaseRoutes(app: any) {
   app.get("/api/cases", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = getEffectiveTenantId(req);
+      if (!tenantId) return res.status(400).json({ error: "tenantId required" });
       const { status, priority, assignedTo, search } = req.query as Record<string, string>;
 
-      const conditions: any[] = tenantId ? [eq(cases.tenantId, tenantId)] : [];
+      const VALID_STATUSES = new Set(["open", "in_progress", "pending", "resolved", "closed"]);
+      const VALID_PRIORITIES = new Set(["critical", "high", "medium", "low"]);
+      if (status && !VALID_STATUSES.has(status)) return res.status(400).json({ error: "Invalid status" });
+      if (priority && !VALID_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
+
+      const rawLimit = parseInt(req.query.limit ?? "100", 10);
+      const rawOffset = parseInt(req.query.offset ?? "0", 10);
+      const limit = Math.min(Math.max(rawLimit, 1), 200);
+      const offset = Math.max(rawOffset, 0);
+
+      const conditions: any[] = [eq(cases.tenantId, tenantId)];
       if (status) conditions.push(eq(cases.status, status as any));
       if (priority) conditions.push(eq(cases.priority, priority as any));
       if (assignedTo) conditions.push(eq(cases.assignedTo, assignedTo));
@@ -278,7 +300,9 @@ export function registerCaseRoutes(app: any) {
         .select()
         .from(cases)
         .where(and(...conditions))
-        .orderBy(desc(cases.createdAt));
+        .orderBy(desc(cases.createdAt))
+        .limit(limit)
+        .offset(offset);
 
       res.json(rows);
     } catch (error: any) {
@@ -347,16 +371,20 @@ export function registerCaseRoutes(app: any) {
         .select()
         .from(caseActivities)
         .where(eq(caseActivities.caseId, id))
-        .orderBy(desc(caseActivities.createdAt));
+        .orderBy(desc(caseActivities.createdAt))
+        .limit(200);
 
       const evidence = await db
         .select()
         .from(caseEvidence)
         .where(eq(caseEvidence.caseId, id))
-        .orderBy(desc(caseEvidence.createdAt));
+        .orderBy(desc(caseEvidence.createdAt))
+        .limit(200);
 
       // Re-fetch case after potential SLA update
-      const refreshed = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
+      const refreshed = await db.select().from(cases)
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
+        .limit(1);
 
       res.json({ ...refreshed[0], activities, evidence });
     } catch (error: any) {
@@ -419,9 +447,11 @@ export function registerCaseRoutes(app: any) {
         }
       }
 
-      await db.update(cases).set(updates).where(eq(cases.id, id));
+      await db.update(cases).set(updates).where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
-      const updated = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
+      const updated = await db.select().from(cases)
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
+        .limit(1);
       res.json(updated[0]);
     } catch (error: any) {
       caseLog.error("PATCH /api/cases/:id failed", { error: error?.message });
@@ -435,10 +465,11 @@ export function registerCaseRoutes(app: any) {
       const { id } = req.params;
       const c = await getCaseWithAccessCheck(req, res, id);
       if (!c) return;
+      const tenantId = c.tenantId;
 
-      await db.delete(caseEvidence).where(eq(caseEvidence.caseId, id));
-      await db.delete(caseActivities).where(eq(caseActivities.caseId, id));
-      await db.delete(cases).where(eq(cases.id, id));
+      await db.delete(caseEvidence).where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, tenantId)));
+      await db.delete(caseActivities).where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId)));
+      await db.delete(cases).where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
       res.json({ message: "Case deleted" });
     } catch (error: any) {
@@ -456,11 +487,15 @@ export function registerCaseRoutes(app: any) {
 
       if (!content) return res.status(400).json({ error: "content is required" });
 
+      const VALID_ACTIVITY_TYPES = new Set(["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note"]);
+      const resolvedType = activityType ?? "comment";
+      if (!VALID_ACTIVITY_TYPES.has(resolvedType)) return res.status(400).json({ error: "Invalid activityType" });
+
       const c = await getCaseWithAccessCheck(req, res, id);
       if (!c) return;
       const tenantId = c.tenantId;
 
-      await logActivity(id, tenantId, activityType ?? "comment", content, userId);
+      await logActivity(id, tenantId, resolvedType, content, userId);
 
       const activities = await db
         .select()
@@ -486,7 +521,8 @@ export function registerCaseRoutes(app: any) {
         .select()
         .from(caseActivities)
         .where(eq(caseActivities.caseId, id))
-        .orderBy(desc(caseActivities.createdAt));
+        .orderBy(desc(caseActivities.createdAt))
+        .limit(500);
 
       res.json(activities);
     } catch (error: any) {
@@ -527,7 +563,7 @@ export function registerCaseRoutes(app: any) {
       await db
         .update(cases)
         .set({ evidenceCount: sql`${cases.evidenceCount} + 1`, updatedAt: new Date() })
-        .where(eq(cases.id, id));
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
       await logActivity(id, tenantId, "evidence_added", `Evidence added: ${title}`, userId);
 
@@ -550,7 +586,8 @@ export function registerCaseRoutes(app: any) {
         .select()
         .from(caseEvidence)
         .where(eq(caseEvidence.caseId, id))
-        .orderBy(desc(caseEvidence.createdAt));
+        .orderBy(desc(caseEvidence.createdAt))
+        .limit(500);
 
       res.json(evidence);
     } catch (error: any) {
@@ -576,12 +613,12 @@ export function registerCaseRoutes(app: any) {
 
       if (!ev.length) return res.status(404).json({ error: "Evidence not found" });
 
-      await db.delete(caseEvidence).where(eq(caseEvidence.id, evidenceId));
+      await db.delete(caseEvidence).where(and(eq(caseEvidence.id, evidenceId), eq(caseEvidence.tenantId, tenantId)));
 
       await db
         .update(cases)
         .set({ evidenceCount: sql`GREATEST(${cases.evidenceCount} - 1, 0)`, updatedAt: new Date() })
-        .where(eq(cases.id, id));
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
       await logActivity(id, tenantId, "note", `Evidence removed: ${ev[0].title}`, userId);
 
@@ -601,13 +638,16 @@ export function registerCaseRoutes(app: any) {
       const prev = await getCaseWithAccessCheck(req, res, id);
       if (!prev) return;
       const tenantId = prev.tenantId;
-      await db.update(cases).set({ assignedTo: assignedTo ?? null, updatedAt: new Date() }).where(eq(cases.id, id));
+      await db.update(cases).set({ assignedTo: assignedTo ?? null, updatedAt: new Date() })
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
       await logActivity(id, tenantId, "assignment",
         `Case ${assignedTo ? `assigned to ${assignedTo}` : "unassigned"}`,
         userId, prev.assignedTo ?? "", assignedTo ?? "");
 
-      const updated = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
+      const updated = await db.select().from(cases)
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
+        .limit(1);
       res.json(updated[0]);
     } catch (error: any) {
       caseLog.error("POST /api/cases/:id/assign failed", { error: error?.message });
@@ -628,11 +668,14 @@ export function registerCaseRoutes(app: any) {
       if (!c) return;
       const tenantId = c.tenantId;
 
-      await db.update(cases).set({ offenseId, updatedAt: new Date() }).where(eq(cases.id, id));
+      await db.update(cases).set({ offenseId, updatedAt: new Date() })
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
       await logActivity(id, tenantId, "linked_offense", `Linked to offense ${offenseId}`, userId, "", offenseId);
 
-      const updated = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
+      const updated = await db.select().from(cases)
+        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
+        .limit(1);
       res.json(updated[0]);
     } catch (error: any) {
       caseLog.error("POST /api/cases/:id/link-offense failed", { error: error?.message });
@@ -669,11 +712,11 @@ export async function autoCreateCaseForOffense(
       return;
     }
 
-    // Fetch offense title
+    // Fetch offense title — scoped to same tenant
     const offenseRows = await db
       .select({ title: offenses.title })
       .from(offenses)
-      .where(eq(offenses.id, offenseId))
+      .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId)))
       .limit(1);
 
     const offenseTitle = offenseRows.length > 0 ? offenseRows[0].title : `Offense ${offenseId}`;

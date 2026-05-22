@@ -325,7 +325,8 @@ router.get('/playbooks', isAuthenticated, async (req: Request, res: Response) =>
     })
       .from(soarPlaybooks)
       .where(eq(soarPlaybooks.tenantId, tenantId))
-      .orderBy(desc(soarPlaybooks.lastExecutedAt));
+      .orderBy(desc(soarPlaybooks.lastExecutedAt))
+      .limit(200);
 
     return res.json({ data: results });
   } catch (error: any) {
@@ -339,6 +340,11 @@ router.post('/playbooks/:id/execute', isAuthenticated, async (req: Request, res:
     const user = getMobileUser(req);
     if (!user) {
       return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const userRole = (req as any).user?.role ?? (req as any).user?.claims?.role;
+    if (!["admin", "analyst", "superadmin"].includes(userRole)) {
+      return res.status(403).json({ error: "Insufficient permissions to execute playbooks" });
     }
 
     const tenantId = getTenantId(req);
@@ -359,11 +365,11 @@ router.post('/playbooks/:id/execute', isAuthenticated, async (req: Request, res:
     }
 
     await db.update(soarPlaybooks)
-      .set({ 
-        executionCount: (playbook[0].executionCount || 0) + 1,
+      .set({
+        executionCount: sql`${soarPlaybooks.executionCount} + 1`,
         lastExecutedAt: new Date(),
       })
-      .where(eq(soarPlaybooks.id, id));
+      .where(and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId)));
 
     return res.json({ 
       success: true, 
