@@ -15,6 +15,18 @@ import { workerId } from "./cluster";
 
 const log = createChildLogger("data-export");
 
+function isAllowedExportUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  const h = url.hostname.toLowerCase();
+  if (h === "localhost" || h === "::1" || h === "0.0.0.0") return false;
+  if (h.endsWith(".local") || h.endsWith(".internal")) return false;
+  if (/^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h)) return false;
+  if (h === "169.254.169.254" || h === "metadata.google.internal") return false;
+  return true;
+}
+
 /* ─── DB bootstrap ───────────────────────────────────────────── */
 
 async function ensureTables(): Promise<void> {
@@ -145,7 +157,7 @@ export function registerDataExportRoutes(app: Express): void {
   // GET /api/data-export/webhooks
   app.get("/api/data-export/webhooks", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const rows = await db.execute(
         sql`SELECT * FROM data_export_webhooks WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`,
       );
@@ -160,7 +172,7 @@ export function registerDataExportRoutes(app: Express): void {
   // POST /api/data-export/webhooks
   app.post("/api/data-export/webhooks", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const { name, url, secret, format = "json", events = [] } = req.body as {
         name?: string;
         url?: string;
@@ -171,6 +183,9 @@ export function registerDataExportRoutes(app: Express): void {
 
       if (!name || !url) {
         return res.status(400).json({ error: "name and url are required" });
+      }
+      if (!isAllowedExportUrl(url)) {
+        return res.status(400).json({ error: "url must be a public HTTPS/HTTP endpoint" });
       }
       if (!["json", "cef", "leef"].includes(format)) {
         return res.status(400).json({ error: "format must be json, cef, or leef" });
@@ -196,7 +211,7 @@ export function registerDataExportRoutes(app: Express): void {
   // PUT /api/data-export/webhooks/:id
   app.put("/api/data-export/webhooks/:id", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const { id } = req.params as { id: string };
       const { name, url, secret, format, events, enabled } = req.body as {
         name?: string;
@@ -206,6 +221,10 @@ export function registerDataExportRoutes(app: Express): void {
         events?: string[];
         enabled?: boolean;
       };
+
+      if (url !== undefined && !isAllowedExportUrl(url)) {
+        return res.status(400).json({ error: "url must be a public HTTPS/HTTP endpoint" });
+      }
 
       // Verify ownership
       const existing = await db.execute(
@@ -241,7 +260,7 @@ export function registerDataExportRoutes(app: Express): void {
   // DELETE /api/data-export/webhooks/:id
   app.delete("/api/data-export/webhooks/:id", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const { id } = req.params as { id: string };
 
       await db.execute(
@@ -258,7 +277,7 @@ export function registerDataExportRoutes(app: Express): void {
   // POST /api/data-export/webhooks/:id/test
   app.post("/api/data-export/webhooks/:id/test", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const { id } = req.params as { id: string };
 
       const existing = await db.execute(
@@ -283,7 +302,7 @@ export function registerDataExportRoutes(app: Express): void {
   // GET /api/data-export/hec/config
   app.get("/api/data-export/hec/config", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const rows = await db.execute(
         sql`SELECT id, tenant_id, splunk_url, index_name, source_type, enabled, created_at
             FROM data_export_hec WHERE tenant_id = ${tenantId}`,
@@ -300,7 +319,7 @@ export function registerDataExportRoutes(app: Express): void {
   // POST /api/data-export/hec/config
   app.post("/api/data-export/hec/config", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const { splunkUrl, token, index = "main", source = "exsiem" } = req.body as {
         splunkUrl?: string;
         token?: string;
@@ -310,6 +329,9 @@ export function registerDataExportRoutes(app: Express): void {
 
       if (!splunkUrl || !token) {
         return res.status(400).json({ error: "splunkUrl and token are required" });
+      }
+      if (!isAllowedExportUrl(splunkUrl)) {
+        return res.status(400).json({ error: "splunkUrl must be a public HTTPS/HTTP endpoint" });
       }
 
       const result = await db.execute(sql`
@@ -334,7 +356,7 @@ export function registerDataExportRoutes(app: Express): void {
   // POST /api/data-export/hec/test
   app.post("/api/data-export/hec/test", async (req: any, res: any) => {
     try {
-      const tenantId: string = req.user?.tenantId ?? req.tenantId;
+      const tenantId: string = (req as any).tenantId;
       const rows = await db.execute(
         sql`SELECT splunk_url, hec_token, index_name, source_type
             FROM data_export_hec WHERE tenant_id = ${tenantId}`,

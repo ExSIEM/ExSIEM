@@ -248,7 +248,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json(stats);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to fetch case stats", details: error?.message });
+      res.status(500).json({ error: "Failed to fetch case stats" });
     }
   });
 
@@ -279,7 +279,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json(rows);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to fetch cases", details: error?.message });
+      res.status(500).json({ error: "Failed to fetch cases" });
     }
   });
 
@@ -324,7 +324,7 @@ export function registerCaseRoutes(app: any) {
       const created = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       res.status(201).json(created[0]);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to create case", details: error?.message });
+      res.status(500).json({ error: "Failed to create case" });
     }
   });
 
@@ -355,7 +355,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json({ ...refreshed[0], activities, evidence });
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to fetch case", details: error?.message });
+      res.status(500).json({ error: "Failed to fetch case" });
     }
   });
 
@@ -418,7 +418,7 @@ export function registerCaseRoutes(app: any) {
       const updated = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       res.json(updated[0]);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to update case", details: error?.message });
+      res.status(500).json({ error: "Failed to update case" });
     }
   });
 
@@ -435,7 +435,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json({ message: "Case deleted" });
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to delete case", details: error?.message });
+      res.status(500).json({ error: "Failed to delete case" });
     }
   });
 
@@ -462,7 +462,7 @@ export function registerCaseRoutes(app: any) {
 
       res.status(201).json(activities[0]);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to add activity", details: error?.message });
+      res.status(500).json({ error: "Failed to add activity" });
     }
   });
 
@@ -481,7 +481,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json(activities);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to fetch activities", details: error?.message });
+      res.status(500).json({ error: "Failed to fetch activities" });
     }
   });
 
@@ -524,7 +524,7 @@ export function registerCaseRoutes(app: any) {
       const ev = await db.select().from(caseEvidence).where(eq(caseEvidence.id, evidenceId)).limit(1);
       res.status(201).json(ev[0]);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to add evidence", details: error?.message });
+      res.status(500).json({ error: "Failed to add evidence" });
     }
   });
 
@@ -543,7 +543,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json(evidence);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to fetch evidence", details: error?.message });
+      res.status(500).json({ error: "Failed to fetch evidence" });
     }
   });
 
@@ -575,7 +575,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json({ message: "Evidence removed" });
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to remove evidence", details: error?.message });
+      res.status(500).json({ error: "Failed to remove evidence" });
     }
   });
 
@@ -597,7 +597,7 @@ export function registerCaseRoutes(app: any) {
       const updated = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       res.json(updated[0]);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to assign case", details: error?.message });
+      res.status(500).json({ error: "Failed to assign case" });
     }
   });
 
@@ -621,7 +621,7 @@ export function registerCaseRoutes(app: any) {
       const updated = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       res.json(updated[0]);
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to link offense", details: error?.message });
+      res.status(500).json({ error: "Failed to link offense" });
     }
   });
 }
