@@ -392,61 +392,58 @@ export default function IOCManagement() {
     });
   };
 
-  const processBulkIOCs = () => {
+  const processBulkIOCs = async () => {
     if (!bulkIOCText.trim()) return;
 
-    const lines = bulkIOCText.trim().split('\n');
-    let addedCount = 0;
+    const lines = bulkIOCText.trim().split('\n').filter(l => l.trim());
+    if (lines.length === 0) return;
 
-    lines.forEach(line => {
+    setBulkIOCText("");
+    setShowImportModal(false);
+
+    let succeeded = 0;
+    const failed: string[] = [];
+
+    for (const line of lines) {
       const trimmedLine = line.trim();
-      if (!trimmedLine) return;
+      if (!trimmedLine) continue;
 
-      // Auto-detect IOC type based on pattern
       let type: IOCEntry['type'] = 'IP';
       if (trimmedLine.includes('@')) type = 'Email';
       else if (trimmedLine.includes('.') && !trimmedLine.match(/^\d+\.\d+\.\d+\.\d+$/)) type = 'Domain';
       else if (trimmedLine.startsWith('http')) type = 'URL';
       else if (trimmedLine.length === 32 || trimmedLine.length === 40 || trimmedLine.length === 64) type = 'Hash';
 
-      const ioc: IOCEntry = {
-        id: `ioc-bulk-${Date.now()}-${addedCount}`,
-        type,
-        value: trimmedLine,
-        confidence: 75,
-        source: "Bulk Import",
-        tags: ["bulk-import"],
-        description: "Imported via bulk upload",
-        firstSeen: new Date(),
-        lastSeen: new Date(),
-        threatLevel: "medium",
-        isActive: true,
-        tlp: "white",
-        detectionCount: 0,
-        falsePositiveCount: 0
-      };
+      try {
+        await createIocMutation.mutateAsync({
+          type,
+          value: trimmedLine,
+          confidence: 75,
+          source: "Bulk Import",
+          tags: ["bulk-import"],
+          description: "Imported via bulk upload",
+          threatLevel: "medium",
+          isActive: true,
+          tlp: "white",
+        });
+        succeeded++;
+      } catch {
+        failed.push(trimmedLine);
+      }
+    }
 
-      createIocMutation.mutate({
-        type: ioc.type,
-        value: ioc.value,
-        confidence: ioc.confidence,
-        source: ioc.source,
-        tags: ioc.tags,
-        description: ioc.description,
-        threatLevel: ioc.threatLevel,
-        isActive: ioc.isActive,
-        tlp: ioc.tlp,
+    if (failed.length === 0) {
+      toast({
+        title: "Bulk Import Complete",
+        description: `Successfully imported ${succeeded} IOC${succeeded !== 1 ? 's' : ''}.`,
       });
-      addedCount++;
-    });
-
-    setBulkIOCText("");
-    setShowImportModal(false);
-    
-    toast({
-      title: "Bulk Import Complete",
-      description: `Successfully imported ${addedCount} IOCs`,
-    });
+    } else {
+      toast({
+        title: `Imported ${succeeded} of ${lines.length} IOCs`,
+        description: `${failed.length} failed: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ` and ${failed.length - 3} more` : ''}`,
+        variant: "destructive",
+      });
+    }
   };
 
   const exportIOCs = () => {

@@ -509,21 +509,7 @@ function buildFlowGraph(artifacts: OffenseArtifact[]): { nodes: Node[]; edges: E
   const edges: Edge[] = [];
 
   if (pivotSlice.length === 0 && targetSlice.length === 0) {
-    // Default graph
-    nodes.push(
-      { id: "pivot1", type: "pivot", position: { x: 250, y: 60 }, data: { label: "10.0.1.15", ip: "Pivot Host" } },
-      { id: "pivot2", type: "pivot", position: { x: 250, y: 160 }, data: { label: "10.0.2.30", ip: "Lateral Move" } },
-      { id: "target1", type: "target", position: { x: 500, y: 0 }, data: { label: "DC01.corp", type: "domain" } },
-      { id: "target2", type: "target", position: { x: 500, y: 100 }, data: { label: "admin@corp", type: "user_account" } },
-      { id: "target3", type: "target", position: { x: 500, y: 200 }, data: { label: "fileserver", type: "hostname" } },
-    );
-    edges.push(
-      { id: "e1", source: "attacker", target: "pivot1", label: "Initial Access", type: "smoothstep", animated: true, style: { stroke: "#ef4444", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#ef4444" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
-      { id: "e2", source: "attacker", target: "pivot2", label: "Initial Access", type: "smoothstep", style: { stroke: "#f97316", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#f97316" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
-      { id: "e3", source: "pivot1", target: "target1", label: "Lateral Movement", type: "smoothstep", animated: true, style: { stroke: "#f97316", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#f97316" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
-      { id: "e4", source: "pivot1", target: "target2", label: "Data Access", type: "smoothstep", style: { stroke: "#3b82f6", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#3b82f6" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
-      { id: "e5", source: "pivot2", target: "target3", label: "Data Access", type: "smoothstep", style: { stroke: "#3b82f6", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#3b82f6" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
-    );
+    // No artifacts yet — return just the attacker node so the graph shows a meaningful empty state
     return { nodes, edges };
   }
 
@@ -555,6 +541,18 @@ function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
   const { nodes: initNodes, edges: initEdges } = useMemo(() => buildFlowGraph(artifacts), [artifacts]);
   const [nodes, , onNodesChange] = useNodesState(initNodes);
   const [edges, , onEdgesChange] = useEdgesState(initEdges);
+
+  if (artifacts.length === 0) {
+    return (
+      <div className="h-[350px] rounded-lg border border-gray-800 bg-gray-950 flex items-center justify-center">
+        <div className="text-center text-gray-500">
+          <Network className="h-10 w-10 mx-auto mb-2 opacity-30" />
+          <p className="text-sm">No artifacts mapped yet.</p>
+          <p className="text-xs mt-1">Add artifacts to visualize the attack path.</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-[350px] rounded-lg overflow-hidden border border-gray-800">
@@ -1776,7 +1774,7 @@ export default function OffenseDetail() {
                   <Network className="h-4 w-4 text-orange-400" />
                   Attack Path Graph
                   <span className="ml-auto text-xs font-normal text-gray-500">
-                    {artifacts.length > 0 ? `${artifacts.length} artifacts mapped` : "Default topology"}
+                    {artifacts.length > 0 ? `${artifacts.length} artifacts mapped` : "No artifacts yet"}
                   </span>
                 </CardTitle>
               </CardHeader>
