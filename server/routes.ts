@@ -10631,12 +10631,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ─── Alerts: Bulk Operations ──────────────────────────────────────────────
+  const ALLOWED_BULK_STATUSES = new Set(["acknowledged", "resolved", "dismissed"]);
   async function bulkUpdateAlerts(alertIds: string[], status: string, tenantId: string): Promise<number> {
     if (!alertIds?.length) return 0;
+    if (!ALLOWED_BULK_STATUSES.has(status)) throw new Error(`Invalid status: ${status}`);
     const result = await db.update(alertsTable)
       .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), ...(status === "resolved" ? { resolvedAt: new Date() } : {}) })
       .where(and(inArray(alertsTable.id, alertIds), eq(alertsTable.tenantId, tenantId)));
-    return alertIds.length;
+    return (result as any)?.rowCount ?? alertIds.length;
   }
 
   const BULK_ALERT_MAX = 500; // prevent excessively large IN clauses

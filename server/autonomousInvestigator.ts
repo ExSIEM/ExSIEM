@@ -61,9 +61,17 @@ export interface InvestigationReport {
   rawLogCount: number;
 }
 
-// ── In-memory report store (keyed by reportId) ────────────────────────────────
+// ── In-memory report store (keyed by reportId, LRU-capped at 500) ─────────────
 
+const MAX_REPORT_STORE = 500;
 const reportStore = new Map<string, InvestigationReport>();
+
+function storeReport(id: string, report: InvestigationReport): void {
+  if (reportStore.size >= MAX_REPORT_STORE) {
+    reportStore.delete(reportStore.keys().next().value!); // evict oldest
+  }
+  reportStore.set(id, report);
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -323,7 +331,7 @@ async function runInvestigation(
     durationMs: 0,
     rawLogCount: 0,
   };
-  reportStore.set(reportId, running);
+  storeReport(reportId, running);
 
   try {
     // ── Step 1: Gather entity context ─────────────────────────────────────
@@ -401,7 +409,7 @@ async function runInvestigation(
         .where(and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, since)))
         .orderBy(desc(securityLogs.timestamp))
         .limit(500 - rawLogs.length);
-      rawLogs = [...rawLogs, ...keywordLogs];
+      rawLogs = [...rawLogs, ...keywordLogs].slice(0, 500);
     }
 
     const sortedLogs = rawLogs.sort(
@@ -631,7 +639,7 @@ async function runInvestigation(
       // to keep humans in the loop for destructive response actions.
     }
 
-    reportStore.set(reportId, report);
+    storeReport(reportId, report);
 
     log.info("Investigation complete", {
       reportId,
@@ -653,7 +661,7 @@ async function runInvestigation(
       summary: `Investigation failed: ${err instanceof Error ? err.message : String(err)}`,
       durationMs: Date.now() - t0,
     };
-    reportStore.set(reportId, failed);
+    storeReport(reportId, failed);
     log.error("Investigation failed", { reportId, error: err instanceof Error ? err.message : String(err) });
     return failed;
   }

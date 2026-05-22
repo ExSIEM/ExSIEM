@@ -86,6 +86,7 @@ export class AILoadBalancer {
   // Request queue
   private requestQueue: QueuedRequest[] = [];
   private processing = false;
+  private readonly MAX_QUEUE_DEPTH = 1000;
   
   // Circuit breaker configuration
   private readonly circuitConfig = {
@@ -239,7 +240,13 @@ export class AILoadBalancer {
       throw new Error('Token budget exceeded for this billing period');
     }
     
+    if (this.requestQueue.length >= this.MAX_QUEUE_DEPTH) {
+      this.stats.failedRequests++;
+      throw new Error("AI request queue full — try again later");
+    }
+
     return new Promise((resolve, reject) => {
+      const timeoutMs = options?.timeout || 30000;
       const request: QueuedRequest = {
         id: this.generateRequestId(),
         tenantId,
@@ -250,9 +257,25 @@ export class AILoadBalancer {
         resolve,
         reject,
         enqueueTime: Date.now(),
-        timeout: options?.timeout || 30000
+        timeout: timeoutMs
       };
-      
+
+      // Per-request deadline timer so callers are never permanently blocked
+      const deadlineTimer = setTimeout(() => {
+        const idx = this.requestQueue.indexOf(request);
+        if (idx !== -1) {
+          this.requestQueue.splice(idx, 1);
+          this.stats.queueDepth = this.requestQueue.length;
+          this.stats.failedRequests++;
+        }
+        reject(new Error("AI request timed out waiting in queue"));
+      }, timeoutMs);
+
+      const origResolve = resolve;
+      const origReject = reject;
+      request.resolve = (v) => { clearTimeout(deadlineTimer); origResolve(v); };
+      request.reject = (e) => { clearTimeout(deadlineTimer); origReject(e); };
+
       // Insert by priority
       const insertIndex = this.requestQueue.findIndex(r => r.priority > request.priority);
       if (insertIndex === -1) {
@@ -260,7 +283,7 @@ export class AILoadBalancer {
       } else {
         this.requestQueue.splice(insertIndex, 0, request);
       }
-      
+
       this.stats.queueDepth = this.requestQueue.length;
     });
   }
@@ -343,16 +366,16 @@ export class AILoadBalancer {
     } catch (error: any) {
       this.stats.failedRequests++;
 
-      // Record failed job for historical reporting
-      const selectedModel = await this.selectModel(request.tenantId, request.taskType, {}).catch(() => null);
-      if (selectedModel) {
+      // Record failed job for historical reporting (use preferredModel if known, avoid extra selectModel call)
+      const failedModelId = request.options?.preferredModel;
+      if (failedModelId) {
         db.insert(inferenceJobs).values({
-          modelId: selectedModel.id,
+          modelId: failedModelId,
           jobType: request.taskType || 'inference',
           status: 'failed',
           actualTokens: 0,
           processingTimeMs: Date.now() - startTime,
-          errorMessage: error?.message?.slice(0, 500) ?? 'Unknown error',
+          errorMessage: this.sanitizeErrorMessage(error?.message ?? 'Unknown error'),
           tenantId: request.tenantId,
         } as any).catch(() => { /* non-critical */ });
       }
@@ -375,21 +398,31 @@ export class AILoadBalancer {
     options?: any
   ): Promise<{ content: string; tokensUsed: number }> {
     const OpenAI = (await import('openai')).default;
-    
+
     const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-    const client = new OpenAI({ apiKey: model.apiKey!, baseURL });
-    
+    const timeoutMs = options?.timeout ?? 30000;
+    const client = new OpenAI({ apiKey: model.apiKey!, baseURL, timeout: timeoutMs });
+
     const response = await client.chat.completions.create({
       model: model.name,
       messages: messages as any,
       max_tokens: options?.maxTokens || model.maxTokens || 4096,
       temperature: options?.temperature ?? model.temperature ?? 0.7
     });
-    
+
     return {
       content: response.choices[0]?.message?.content || '',
       tokensUsed: response.usage?.total_tokens || 0
     };
+  }
+
+  // Strip credential tokens from error messages before persistence
+  private sanitizeErrorMessage(msg: string): string {
+    return msg
+      .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+      .replace(/api[-_]?key\s*[:=]\s*\S+/gi, "api-key=[REDACTED]")
+      .replace(/authorization\s*[:=]\s*\S+/gi, "authorization=[REDACTED]")
+      .slice(0, 500);
   }
   
   private getBaseUrl(modelType: string, endpoint?: string | null): string {
