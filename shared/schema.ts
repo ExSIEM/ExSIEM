@@ -671,6 +671,8 @@ export const securityLogs = pgTable("security_logs", {
   index("idx_security_logs_source_ip").on(table.sourceIp),
   index("idx_security_logs_category").on(table.category),
   index("idx_security_logs_tenant_level_ts").on(table.tenantId, table.level, table.timestamp),
+  index("idx_security_logs_tenant_category_ts").on(table.tenantId, table.category, table.timestamp),
+  index("idx_security_logs_tenant_source_ts").on(table.tenantId, table.source, table.timestamp),
 ]);
 
 export const insertSecurityLogSchema = createInsertSchema(securityLogs).omit({
