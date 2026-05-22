@@ -282,7 +282,7 @@ router.post('/lockouts/:userId/unlock', securityMutationLimiter, isAuthenticated
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const result = await storage.unlockAccount(userId, req.user.claims.sub);
+    const result = await storage.unlockAccount(userId, req.user?.claims?.sub || req.user?.id);
 
     await storage.createSecurityAuditEvent({
       eventType: 'account_unlocked',
@@ -290,7 +290,7 @@ router.post('/lockouts/:userId/unlock', securityMutationLimiter, isAuthenticated
       source: 'admin_action',
       description: `Account ${userId} unlocked by admin`,
       details: { targetUserId: userId },
-      userId: req.user.claims.sub,
+      userId: req.user?.claims?.sub || req.user?.id,
       tenantId: req.tenantId,
       ipAddress: req.ip,
       userAgent: req.get?.('User-Agent'),

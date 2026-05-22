@@ -1371,7 +1371,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Security-enhanced auth routes
   const authUserHandler = async (req: any, res: any) => {
     try {
-      // Support both OIDC (req.user.claims.sub) and native session (req.user.id)
+      // Support both OIDC (req.user?.claims?.sub || req.user?.id) and native session (req.user.id)
       const userId = req.user?.claims?.sub || req.user?.id;
       if (!userId) return res.status(401).json({ message: "Not authenticated" });
       const user = await storage.getUser(userId);
@@ -1408,7 +1408,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // User management routes (admin only)
   app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -1426,7 +1426,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -1463,7 +1463,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -1485,7 +1485,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (isActive  !== undefined) updateData.isActive  = isActive;
 
       // Prevent self-demotion
-      if (id === req.user.claims.sub && updateData.role && updateData.role !== 'admin') {
+      if (id === req.user?.claims?.sub || req.user?.id && updateData.role && updateData.role !== 'admin') {
         return res.status(400).json({ message: "Cannot change your own admin role" });
       }
 
@@ -1502,7 +1502,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/users/:id/reset-password", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -1531,7 +1531,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -1547,12 +1547,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const isLockdownMode = systemSec?.isLocked && systemSec?.allowSelfDeletion;
       
       // Prevent self-deletion unless in lockdown mode with self-deletion enabled
-      if (id === req.user.claims.sub && !isLockdownMode) {
+      if (id === req.user?.claims?.sub || req.user?.id && !isLockdownMode) {
         return res.status(400).json({ message: "Cannot delete your own account" });
       }
       
       // If self-deletion in lockdown mode, require confirmation
-      if (id === req.user.claims.sub && isLockdownMode) {
+      if (id === req.user?.claims?.sub || req.user?.id && isLockdownMode) {
         const confirmLockdown = req.headers['x-confirm-lockdown-deletion'];
         if (confirmLockdown !== 'true') {
           return res.status(400).json({ 
@@ -1658,7 +1658,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // NOTE: must be registered BEFORE /api/tenants/:id to avoid "health" being parsed as an id
   app.get("/api/tenants/health", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const callerUser = await storage.getUser(req.user.claims.sub);
+      const callerUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(callerUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -3978,7 +3978,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Notification Channels API
   app.get('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const channels = await storage.getNotificationChannels(user?.tenantId ?? undefined);
       // Map field names to what the frontend expects
@@ -3996,7 +3996,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post('/api/notification-channels', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       // Client sends 'configuration', DB column is 'config'
       const { configuration, ...bodyRest } = req.body;
@@ -4129,7 +4129,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Network Segments API
   app.get('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const segments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
       const adapted = segments.map((s: any) => ({ ...s, cidr: s.networkRange, parentId: s.parentSegmentId }));
@@ -4142,7 +4142,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post('/api/network-segments', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const { cidr, parentId, ...rest } = req.body;
       const segmentData = insertNetworkSegmentSchema.parse({
@@ -4198,7 +4198,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Network Hierarchy CSV Import
   app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       
       if (!req.file) {
@@ -4334,7 +4334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Network Assets API
   async function handleGetNetworkAssets(req: any, res: any) {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const assets = await storage.getNetworkAssets(user?.tenantId ?? undefined);
       res.json(assets);
@@ -4350,7 +4350,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post('/api/network-assets', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const assetData = insertNetworkAssetSchema.parse({
         ...req.body,
@@ -4404,7 +4404,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Network Assets CSV Import
   app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       
       if (!req.file) {
@@ -4508,7 +4508,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "CSV URL and import type are required" });
       }
 
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       
       if (!user?.tenantId) {
@@ -5447,7 +5447,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Network hierarchy AI learning endpoint
   app.get("/api/ai/network-hierarchy", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const tenantId = user?.tenantId;
       
@@ -8000,7 +8000,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // System security and lockdown management endpoints
   app.get("/api/system-security", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8031,14 +8031,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/system-security/lockdown", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
       const { allowSelfDeletion = false, maintenanceMessage } = req.body;
       const tenantId = req.tenantId;
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
 
       const systemSec = await storage.enableSystemLockdown(tenantId, userId, allowSelfDeletion);
       
@@ -8066,7 +8066,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/system-security/unlock", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8094,7 +8094,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.patch("/api/system-security/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8164,7 +8164,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8194,7 +8194,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/logs/archive", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8237,7 +8237,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8285,7 +8285,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8321,7 +8321,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/branding", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const currentUser = await storage.getUser(req.user.claims.sub);
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
       if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
@@ -8439,7 +8439,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const ruleData = insertDetectionRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
       const rule = await storage.createDetectionRule(ruleData);
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
@@ -8650,7 +8650,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/report-templates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const templateData = insertReportTemplateSchema.parse({ ...req.body, tenantId, createdBy: userId });
       const template = await storage.createReportTemplate(templateData);
       res.json(template);
@@ -8708,7 +8708,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/playbooks", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const playbookData = insertAutomationPlaybookSchema.parse({ ...req.body, tenantId, createdBy: userId });
       const playbook = await (storage as any).createAutomationPlaybook(playbookData);
       res.json(playbook);
@@ -8724,7 +8724,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       const execution = await (storage as any).executePlaybook(req.params.id, userId, req.body.triggerEvent);
       res.json(execution);
     } catch (error: any) {
@@ -8791,7 +8791,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const userId = req.user.claims.sub;
+      const userId = req.user?.claims?.sub || req.user?.id;
       // Whitelist allowed fields — prevents tenantId/createdBy injection from req.body
       const { name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret } = req.body;
       if (!name || !url) {
