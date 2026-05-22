@@ -80,6 +80,7 @@ function parseSyslogMessage(raw: string): ParsedSyslog | null {
   let m = text.match(rfc5424);
   if (m) {
     const pri = parseInt(m[1], 10);
+    if (pri < 0 || pri > 191) return null; // RFC limits: 23 facilities × 8 severities
     return {
       priority: pri,
       facility: Math.floor(pri / 8),
@@ -97,6 +98,7 @@ function parseSyslogMessage(raw: string): ParsedSyslog | null {
   m = text.match(rfc3164);
   if (m) {
     const pri = parseInt(m[1], 10);
+    if (pri < 0 || pri > 191) return null; // RFC limits: 23 facilities × 8 severities
     const tsStr = `${m[2]} ${new Date().getFullYear()}`;
     return {
       priority: pri,
@@ -258,9 +260,9 @@ export function startSyslogServer(): void {
 
     socket.on("data", (chunk) => {
       buf += chunk.toString("utf8");
-      // Drop connection if a single "line" grows beyond the message cap —
-      // indicates a misbehaving client trying to exhaust server memory
-      if (buf.length > MAX_MSG_BYTES * 2) {
+      // Drop connection if incomplete buffer grows beyond one message cap —
+      // indicates a misbehaving client sending a giant line to exhaust memory
+      if (buf.length > MAX_MSG_BYTES) {
         socket.destroy();
         return;
       }

@@ -389,9 +389,12 @@ router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, as
 // Secured webhook endpoint for receiving logs
 router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Response) => {
   try {
+    if (!req.is('application/json') && !req.is('text/plain') && !req.is('application/x-ndjson')) {
+      return res.status(415).json({ error: "Unsupported Media Type — expected application/json or text/plain" });
+    }
     const sourceId = req.params.id;
     const token = req.headers['x-webhook-token'] || req.query.token;
-    
+
     if (!token) {
       return res.status(401).json({ error: "Authentication required" });
     }
