@@ -3325,75 +3325,6 @@ router.get("/metrics/performance", isAuthenticated, async (req: Request, res: Re
   }
 });
 
-// Operational dashboard summary
-router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    if (!tenantId) {
-      return res.status(400).json({ error: "Tenant context required" });
-    }
-    
-    const now = new Date();
-    const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-    const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    
-    // Get all relevant data
-    const [
-      allAlerts,
-      activeRules,
-      activeSources,
-      activeIntegrations,
-      slaConfigs,
-      complianceReportsData
-    ] = await Promise.all([
-      db.select().from(alerts).where(eq(alerts.tenantId, tenantId)),
-      db.select().from(correlationRules).where(and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))),
-      db.select().from(logIngestionSources).where(and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, 'active'))),
-      db.select().from(integrationConnectors).where(and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.status, 'active'))),
-      db.select().from(slaConfigurations).where(eq(slaConfigurations.tenantId, tenantId)),
-      db.select().from(complianceReports).where(eq(complianceReports.tenantId, tenantId))
-    ]);
-    
-    const todayAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneDayAgo);
-    const weekAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneWeekAgo);
-    const criticalAlerts = allAlerts.filter((a: any) => a.severity === 'critical' && a.status === 'new');
-    const openAlerts = allAlerts.filter((a: any) => !['resolved', 'closed', 'false_positive'].includes(a.status || ''));
-    
-    res.json({
-      timestamp: now.toISOString(),
-      cards: [
-        { id: 'critical_alerts', title: 'Critical Alerts', value: criticalAlerts.length, trend: 'up', icon: 'alert-triangle', color: 'red' },
-        { id: 'open_alerts', title: 'Open Alerts', value: openAlerts.length, trend: 'stable', icon: 'bell', color: 'orange' },
-        { id: 'alerts_today', title: 'Alerts Today', value: todayAlerts.length, trend: 'up', icon: 'activity', color: 'blue' },
-        { id: 'active_rules', title: 'Active Rules', value: activeRules.length, trend: 'stable', icon: 'git-branch', color: 'purple' },
-        { id: 'log_sources', title: 'Log Sources', value: activeSources.length, trend: 'stable', icon: 'server', color: 'green' },
-        { id: 'integrations', title: 'Integrations', value: activeIntegrations.length, trend: 'stable', icon: 'plug', color: 'indigo' }
-      ],
-      alerts: {
-        total: allAlerts.length,
-        today: todayAlerts.length,
-        thisWeek: weekAlerts.length,
-        critical: criticalAlerts.length,
-        open: openAlerts.length
-      },
-      infrastructure: {
-        correlationRules: activeRules.length,
-        logSources: activeSources.length,
-        integrations: activeIntegrations.length,
-        slaConfigs: slaConfigs.length,
-        complianceReports: complianceReportsData.length
-      },
-      health: {
-        status: 'healthy',
-        uptime: process.uptime()
-      }
-    });
-  } catch (error: any) {
-    siemLog.error("Error fetching dashboard summary:", { error: error?.message });
-    res.status(500).json({ error: "Failed to fetch summary" });
-  }
-});
-
 // ===== MITRE ATT&CK REFERENCE =====
 
 router.get("/mitre-techniques", isAuthenticated, async (req: Request, res: Response) => {
@@ -4251,43 +4182,6 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
   } catch (err: any) {
     siemLog.error("metrics/alert-trends error:", { error: err?.message });
     res.status(500).json({ message: "Failed to fetch alert trends" });
-  }
-});
-
-router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const sinceHour = new Date(Date.now() - 60 * 60 * 1000);
-
-    const sevRows = await db.select({
-      severity: alerts.severity,
-      n: count(),
-    }).from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, since24h)))
-      .groupBy(alerts.severity);
-
-    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 };
-    for (const r of sevRows) {
-      const sev = (r.severity || "low") as keyof typeof bySeverity;
-      if (sev in bySeverity) bySeverity[sev] += Number(r.n || 0);
-    }
-    const total24h = Object.values(bySeverity).reduce((a, b) => a + b, 0);
-
-    const [hourCount] = await db.select({ n: count() }).from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, sinceHour)));
-    const ratePerHour = Number(hourCount?.n || 0);
-
-    const bwStats = batchLogWriter.getStats();
-
-    res.json({
-      timestamp: new Date().toISOString(),
-      alerts: { bySeverity, total24h, ratePerHour },
-      events: { perSecond: bwStats.eventsPerSecond, totalToday: bwStats.totalWritten },
-    });
-  } catch (err: any) {
-    siemLog.error("metrics/realtime error:", { error: err?.message });
-    res.status(500).json({ message: "Failed to fetch realtime metrics" });
   }
 });
 

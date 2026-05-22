@@ -422,7 +422,7 @@ export default function AttackPathPage() {
                         {killChainPhases.map((phase, idx) => {
                           const isActive = selectedPath.killChainPhases?.includes(phase.toLowerCase().replace(/ & /g, "_").replace(/ /g, "_"));
                           return (
-                            <div key={idx} className="flex items-center gap-2">
+                            <div key={phase ?? idx} className="flex items-center gap-2">
                               <div className={`w-3 h-3 rounded-full ${isActive ? "bg-red-500" : "bg-gray-300"}`} />
                               <span className={`text-sm ${isActive ? "font-medium" : "text-muted-foreground"}`}>
                                 {phase}
