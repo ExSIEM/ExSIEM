@@ -176,7 +176,10 @@ export function registerDataExportRoutes(app: Express): void {
         return res.status(400).json({ error: "format must be json, cef, or leef" });
       }
 
-      const eventsArray = `{${(Array.isArray(events) ? events : []).join(",")}}`;
+      // Whitelist-validate event types to prevent SQL injection via sql.raw() array literal
+      const VALID_EVENTS = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all"]);
+      const safeEvents = (Array.isArray(events) ? events : []).filter(e => typeof e === "string" && VALID_EVENTS.has(e));
+      const eventsArray = `{${safeEvents.join(",")}}`;
       const result = await db.execute(sql`
         INSERT INTO data_export_webhooks (tenant_id, name, url, secret, format, events)
         VALUES (${tenantId}, ${name}, ${url}, ${secret ?? null}, ${format}, ${sql.raw(`'${eventsArray}'::text[]`)})
@@ -212,8 +215,9 @@ export function registerDataExportRoutes(app: Express): void {
         return res.status(404).json({ error: "Webhook not found" });
       }
 
-      const eventsArray =
-        events != null ? `{${(Array.isArray(events) ? events : []).join(",")}}` : undefined;
+      const VALID_EVENTS_PUT = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all"]);
+      const safeEventsPut = events != null ? (Array.isArray(events) ? events : []).filter(e => typeof e === "string" && VALID_EVENTS_PUT.has(e)) : null;
+      const eventsArray = safeEventsPut != null ? `{${safeEventsPut.join(",")}}` : undefined;
 
       const result = await db.execute(sql`
         UPDATE data_export_webhooks SET
