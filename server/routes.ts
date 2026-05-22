@@ -1371,16 +1371,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Security-enhanced auth routes
   const authUserHandler = async (req: any, res: any) => {
     try {
-      const userId = req.user.claims.sub;
+      // Support both OIDC (req.user.claims.sub) and native session (req.user.id)
+      const userId = req.user?.claims?.sub || req.user?.id;
+      if (!userId) return res.status(401).json({ message: "Not authenticated" });
       const user = await storage.getUser(userId);
-      if (!user) return res.status(404).json({ message: "User not found" });
+      if (!user) return res.status(401).json({ message: "User not found" });
 
       // Strip sensitive fields before sending to browser
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
-      auditLog(SecurityEvents.LOGIN_SUCCESS, { userId }, req);
       res.json(safeUser);
     } catch (error: any) {
-      auditLog(SecurityEvents.LOGIN_FAILURE, { error: error instanceof Error ? error.message : String(error) }, req);
       routeLog.error("Error fetching user:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch user" });
     }
