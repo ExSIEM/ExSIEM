@@ -28,7 +28,23 @@ export async function healthCheck(req: Request, res: Response) {
     // Get basic system metrics
     const memoryUsage = process.memoryUsage();
     const uptime = process.uptime();
-    
+
+    // Check module readiness by probing for key tables
+    const tableChecks = await Promise.allSettled([
+      db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='scheduled_reports'`),
+      db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='data_export_webhooks'`),
+      db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='threat_hunts'`),
+    ]);
+
+    const tableExists = (result: PromiseSettledResult<any>) =>
+      result.status === 'fulfilled' && (result.value?.rows?.length ?? result.value?.rowCount ?? 0) > 0;
+
+    const modules = {
+      reportScheduler: tableExists(tableChecks[0]) ? 'ready' : 'degraded',
+      dataExport:      tableExists(tableChecks[1]) ? 'ready' : 'degraded',
+      threatHunting:   tableExists(tableChecks[2]) ? 'ready' : 'degraded',
+    };
+
     const healthData = {
       status: dbStatus === 'healthy' ? 'healthy' : 'degraded',
       timestamp: new Date().toISOString(),
@@ -44,6 +60,7 @@ export async function healthCheck(req: Request, res: Response) {
         total: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
         external: Math.round(memoryUsage.external / 1024 / 1024) // MB
       },
+      modules,
       responseTime: Date.now() - startTime
     };
 

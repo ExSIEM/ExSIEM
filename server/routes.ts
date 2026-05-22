@@ -10808,9 +10808,6 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  // Initialize report scheduler (creates table + reschedules active jobs on startup)
-  initReportScheduler().catch(() => {});
-
   // GET /api/network/baseline/:ip — compute baseline for an IP
   app.get("/api/network/baseline/:ip", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

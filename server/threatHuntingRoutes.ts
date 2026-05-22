@@ -11,6 +11,7 @@ import { isAuthenticated } from "./auth";
 import { db } from "./db";
 import { tenants, users, offenses, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 
 const log = createChildLogger("threat-hunting");
 
@@ -277,8 +278,10 @@ async function executeHuntQuery(
 // ── Route Registration ────────────────────────────────────────────────────────
 
 export function registerThreatHuntingRoutes(app: any) {
-  // Ensure table exists on startup
-  ensureTableExists().catch((err) => log.error("Table init failed:", { error: (err as any)?.message }));
+  // Ensure table exists on startup (only worker 1 to avoid DDL races)
+  if (workerId() <= 1) {
+    ensureTableExists().catch((err) => log.warn("threat_hunts table init deferred to worker 1:", { error: (err as any)?.message }));
+  }
 
   // GET /api/threat-hunts
   app.get("/api/threat-hunts", isAuthenticated, async (req: any, res: any) => {

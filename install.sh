@@ -107,6 +107,17 @@ print_step()    { echo -e "\n${BOLD}── $1${NC}"; }
 # log() is an alias for print_status — used throughout install and update paths
 log()           { print_status "$*"; }
 
+# Ensure hostname resolves to prevent sudo warnings
+_ensure_hostname_resolves() {
+    local _hn
+    _hn=$(hostname 2>/dev/null || true)
+    if [ -n "$_hn" ] && ! grep -qF "$_hn" /etc/hosts 2>/dev/null; then
+        echo "127.0.0.1 $_hn" >> /etc/hosts
+        print_status "Added ${_hn} to /etc/hosts for clean sudo resolution"
+    fi
+}
+_ensure_hostname_resolves
+
 on_error() {
     echo ""
     print_error "Installation failed on line $1."
@@ -1360,6 +1371,22 @@ NGINX
     ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/exsiem"
     nginx -t 2>/dev/null || true
     svc_reload nginx
+
+    # Verify Nginx is actually listening on port 80
+    local _nginx_ok=false
+    for _i in 1 2 3 4 5; do
+        if curl -sf --max-time 3 "http://127.0.0.1/api/health" >/dev/null 2>&1 || \
+           curl -sf --max-time 3 "http://127.0.0.1/" >/dev/null 2>&1; then
+            _nginx_ok=true
+            break
+        fi
+        sleep 2
+    done
+    if [ "$_nginx_ok" = "true" ]; then
+        print_success "Nginx reverse proxy verified (port 80 responding)"
+    else
+        print_warning "Nginx configured but port 80 not responding — check: nginx -t && systemctl status nginx"
+    fi
     print_success "Nginx proxy configured"
 }
 
@@ -1760,6 +1787,8 @@ display_summary() {
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
     echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}"
+    echo "  Web UI (loopback) →  http://127.0.0.1:5000 (local only)"
+    echo "  Web UI (network)  →  http://${ip}:5000"
     echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
     echo ""
 
@@ -1840,6 +1869,13 @@ display_summary() {
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
     echo -e "${GREEN}${BOLD}└─────────────────────────────────────────────────────┘${NC}"
     echo ""
+
+    # Quick reachability check
+    if curl -sf --max-time 5 "http://127.0.0.1:5000/api/health" >/dev/null 2>&1; then
+        print_success "Backend health check: OK (http://127.0.0.1:5000/api/health)"
+    else
+        print_warning "Backend not yet responding on port 5000 — may still be starting up"
+    fi
 }
 
 # ── OS kernel tuning (network + file-descriptor limits for 500K+ EPS) ─────────

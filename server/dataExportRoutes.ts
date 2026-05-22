@@ -11,6 +11,7 @@ import { createHmac } from "crypto";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 
 const log = createChildLogger("data-export");
 
@@ -131,11 +132,13 @@ async function sendHecTest(
 /* ─── Route registration ─────────────────────────────────────── */
 
 export function registerDataExportRoutes(app: Express): void {
-  // Ensure tables exist at startup (non-blocking — errors are logged, not thrown)
-  ensureTables().catch((err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err);
-    log.error("Failed to create data_export tables", { error: message });
-  });
+  // Ensure tables exist at startup (non-blocking — only runs on worker 1 to avoid DDL races)
+  if (workerId() <= 1) {
+    ensureTables().catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn("data_export table init skipped", { error: message });
+    });
+  }
 
   /* ── Webhooks ── */
 
