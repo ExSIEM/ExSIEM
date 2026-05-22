@@ -843,6 +843,7 @@ router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: R
 });
 
 router.get("/exql/syntax", isAuthenticated, async (req: Request, res: Response) => {
+  res.set("Cache-Control", "private, max-age=3600, stale-while-revalidate=86400");
   res.json(EXQL_SYNTAX_HELP);
 });
 
