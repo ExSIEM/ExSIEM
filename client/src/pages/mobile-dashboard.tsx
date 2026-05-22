@@ -443,7 +443,7 @@ export default function MobileDashboard() {
   const { data: alertsData = [], isLoading: alertsLoading, refetch: refetchAlerts } = useQuery<Alert[]>({
     queryKey: ["/api/siem/alerts", { severity: "critical", limit: 10 }],
     queryFn: () => apiJson("/api/siem/alerts?severity=critical&limit=10", "GET"),
-    refetchInterval: 30000,
+    refetchInterval: 60_000,
     retry: 1,
   });
 

@@ -4604,7 +4604,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      const cache = CacheService.getInstance();
+      const cacheKey = `offenses:${tenantId}`;
+      const cached = cache.get<any[]>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        return res.json(cached);
+      }
       const offenses = await storage.getOffenses(tenantId);
+      cache.set('query', cacheKey, offenses);
+      res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
       res.json(offenses);
     } catch (error: any) {
       routeLog.error("Error fetching offenses:", { error: error?.message });
@@ -4660,6 +4669,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       auditLog(SecurityEvents.OFFENSE_CREATED, { offenseId: offense.id, title: offense.title }, req);
+      CacheService.getInstance().delete('query', `offenses:${(req as any).tenantId}`);
       res.status(201).json(offense);
     } catch (error: any) {
       routeLog.error("Error creating offense:", { error: error?.message });
@@ -5523,6 +5533,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         );
       }
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
+      CacheService.getInstance().delete('query', `offenses:${(existingOffense as any).tenantId}`);
       res.json(offense);
     } catch (error: any) {
       routeLog.error("Error updating offense:", { error: error?.message });

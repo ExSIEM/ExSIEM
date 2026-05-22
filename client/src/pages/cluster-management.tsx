@@ -483,7 +483,7 @@ export default function ClusterManagement() {
   } = useQuery<ClusterStatus>({
     queryKey: ["/api/cluster/status"],
     queryFn: () => apiJson<ClusterStatus>("/api/cluster/status"),
-    refetchInterval: 10000,
+    refetchInterval: 30_000,
   });
 
   const {
@@ -494,7 +494,7 @@ export default function ClusterManagement() {
   } = useQuery<ClusterNode[]>({
     queryKey: ["/api/cluster/nodes"],
     queryFn: () => apiJson<ClusterNode[]>("/api/cluster/nodes"),
-    refetchInterval: 5000,
+    refetchInterval: 15_000,
   });
 
   const {
@@ -505,7 +505,7 @@ export default function ClusterManagement() {
   } = useQuery<AiPool>({
     queryKey: ["/api/cluster/ai-pool"],
     queryFn: () => apiJson<AiPool>("/api/cluster/ai-pool"),
-    refetchInterval: 10000,
+    refetchInterval: 30_000,
   });
 
   return (
