@@ -102,6 +102,10 @@ router.get('/queue/dead-letter', requireAdmin, async (req, res) => {
 router.post('/queue/dead-letter/retry', requireAdmin, async (req, res) => {
   try {
     const { eventIds } = req.body;
+    // Validate: must be an array of strings (event IDs) if provided
+    if (eventIds !== undefined && (!Array.isArray(eventIds) || eventIds.some(id => typeof id !== 'string'))) {
+      return res.status(400).json({ error: 'eventIds must be an array of strings' });
+    }
     const retried = eventQueue.retryDeadLetter(eventIds);
     return res.json({ success: true, retried });
   } catch (error: any) {

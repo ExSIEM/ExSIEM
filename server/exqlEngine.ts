@@ -283,7 +283,13 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
 const _PARSE_CACHE_MAX = 256;
 const _parseCache = new Map<string, ParsedQuery>();
 
+const _MAX_QUERY_LENGTH = 8_000;
+
 function parseExQL(rawQuery: string): ParsedQuery {
+  // Hard cap — reject absurdly long inputs (ReDoS / memory exhaustion)
+  if (rawQuery.length > _MAX_QUERY_LENGTH) {
+    return { source: "logs", filters: [], pipes: [], limit: 1000, timeRange: undefined };
+  }
   const cached = _parseCache.get(rawQuery);
   if (cached) {
     // LRU: move to end by delete+re-insert

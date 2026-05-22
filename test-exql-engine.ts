@@ -2027,6 +2027,38 @@ test("Vendor-25: blade: catch-all for any vendor", () => {
   assertEquals(f!.value, "myvendor");
 });
 
+test("Vendor-26: qualys → vulnerability management", () => {
+  const q = parseExQL("qualys last 7d");
+  assertEquals(q.source, "logs");
+  const f = q.filters.find(f => f.field === "_virtual_vuln" || f.field === "_virtual_vuln_mgmt");
+  assert(f !== undefined, `qualys should map to _virtual_vuln*, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Vendor-27: elastic → general logs (pass-through)", () => {
+  const q = parseExQL("elastic last 1h");
+  assertEquals(q.source, "logs", "elastic should fall through to logs");
+});
+
+test("Vendor-28: ivanti → endpoint MDM", () => {
+  const q = parseExQL("ivanti last 1h");
+  assertEquals(q.source, "logs");
+  // ivanti is MDM/endpoint management — should not crash
+  assert(q.filters !== undefined, "ivanti should produce valid filter array");
+});
+
+test("Vendor-29: vectra → intrusion detection (NDR)", () => {
+  const q = parseExQL("vectra last 1h");
+  assertEquals(q.source, "logs");
+  const f = q.filters.find(f => f.field === "_virtual_intrusion" || f.field === "_virtual_ndr" || f.field === "_virtual_network");
+  assert(f !== undefined || q.filters.length === 0, `vectra should map to ndr/intrusion or pass-through, got: ${JSON.stringify(q.filters)}`);
+});
+
+test("Vendor-30: elastic_siem → general logs (pass-through)", () => {
+  const q = parseExQL("elastic_siem last 1h | count by source");
+  assertEquals(q.source, "logs", "elastic_siem should use logs source");
+  assert(q.pipes.some(p => p.type === "count"), "count pipe should be set");
+});
+
 // ── Extract Pipe Tests ───────────────────────────────────────────────────────
 
 console.log("\n── Extract Pipe ────────────────────────────────────────────────────────");

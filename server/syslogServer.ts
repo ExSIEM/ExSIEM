@@ -368,13 +368,12 @@ export function startSyslogServer(): void {
     let buf = "";
 
     socket.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      // Drop connection if incomplete buffer grows beyond one message cap —
-      // indicates a misbehaving client sending a giant line to exhaust memory
-      if (buf.length > MAX_MSG_BYTES) {
+      // Check size before appending to prevent unbounded buffer growth
+      if (buf.length + chunk.length > MAX_MSG_BYTES) {
         socket.destroy();
         return;
       }
+      buf += chunk.toString("utf8");
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       const batch: { parsed: ParsedSyslog; sourceIp: string }[] = [];

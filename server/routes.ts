@@ -4051,6 +4051,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
       }
 
+      // Validate date strings if provided
+      const validatedStartDate = typeof startDate === "string" && !isNaN(Date.parse(startDate)) ? startDate : undefined;
+      const validatedEndDate   = typeof endDate   === "string" && !isNaN(Date.parse(endDate))   ? endDate   : undefined;
+
       // Security audit for AI search
       auditLog(SecurityEvents.AI_SEARCH_QUERY, {
         query: query.substring(0, 100), // Only log first 100 chars for privacy
@@ -4060,8 +4064,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // AI-powered log search with tenant isolation
       const searchResult = await performAiLogSearch(query, {
         timeRange,
-        startDate: typeof startDate === "string" ? startDate : undefined,
-        endDate:   typeof endDate   === "string" ? endDate   : undefined,
+        startDate: validatedStartDate,
+        endDate:   validatedEndDate,
         logLevel,
         tenantId: (req as any).tenantId, // Use enforced tenant ID
       });
