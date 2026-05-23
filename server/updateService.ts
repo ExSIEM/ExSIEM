@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { EventEmitter } from "events";
 import { spawn } from "child_process";
+import { timingSafeEqual } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { db } from "./db";
@@ -398,8 +399,7 @@ export function initUpdateChecker(): void {
 export function registerUpdateRoutes(app: Express): void {
 
   // ── GET /api/system/version ────────────────────────────────────────────────
-  // No auth required
-  app.get("/api/system/version", async (_req: any, res) => {
+  app.get("/api/system/version", isAuthenticated, async (_req: any, res) => {
     try {
       const version = readCurrentVersion();
       const mode = process.env.EXSIEM_MODE ?? "standalone";
@@ -439,7 +439,10 @@ export function registerUpdateRoutes(app: Express): void {
     // Auth check: cluster key OR session
     const clusterKey = process.env.CLUSTER_KEY;
     const providedKey = req.headers["x-cluster-key"] as string | undefined;
-    const hasValidClusterKey = clusterKey && providedKey === clusterKey;
+    // Use constant-time comparison to prevent timing side-channel brute-force
+    const hasValidClusterKey = clusterKey && providedKey &&
+      providedKey.length === clusterKey.length &&
+      timingSafeEqual(Buffer.from(providedKey), Buffer.from(clusterKey));
 
     if (!hasValidClusterKey) {
       // Fall through to session auth

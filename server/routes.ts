@@ -3479,7 +3479,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, req.body.modelType)) {
         return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
-      routeLog.info("Creating AI model with data:", JSON.stringify(req.body, null, 2));
+      const { apiKey: _redacted, ...loggableBody } = req.body;
+      routeLog.info("Creating AI model", loggableBody);
       const modelData = insertAiModelSchema.parse({
         ...req.body,
         tenantId,
@@ -4238,7 +4239,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
               result = { success: resp.ok, message: resp.ok ? "Webhook delivered" : `HTTP ${resp.status}` };
             }
           } catch (e: any) {
-            result = { success: false, message: e.message };
+            routeLog.error("Webhook delivery error:", { error: e?.message });
+            result = { success: false, message: "Webhook delivery failed. Check server logs." };
           }
           break;
         default:
@@ -10711,7 +10713,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ─── Demo Data Seeder ─────────────────────────────────────────────────────
-  app.post("/api/demo/seed", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/demo/seed", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
@@ -10726,7 +10728,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ─── Full Integration Seeder ──────────────────────────────────────────────
-  app.post("/api/integration/full-seed", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/integration/full-seed", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
@@ -10802,7 +10804,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       ]);
       let geo: any = null;
       try {
-        const gr = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
+        const gr = await fetch(`https://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
         if (gr.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
       } catch { /* geo unavailable */ }
       const isPrivate = /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip === "127.0.0.1";

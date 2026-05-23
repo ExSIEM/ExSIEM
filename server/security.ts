@@ -197,13 +197,14 @@ export const setupSecurity = (app: Express) => {
   const isDevelopment = process.env.NODE_ENV === 'development';
   
   app.use(helmet({
-    contentSecurityPolicy: isDevelopment ? false : {
+    contentSecurityPolicy: {
+      reportOnly: isDevelopment,
       directives: {
         defaultSrc: ["'self'"],
         styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
         fontSrc: ["'self'", "https://fonts.gstatic.com"],
         imgSrc: ["'self'", "data:", "https:"],
-        scriptSrc: ["'self'", "'unsafe-inline'"],
+        scriptSrc: ["'self'"],
         connectSrc: ["'self'", "wss:", "ws:"],
         frameAncestors: ["'none'"],
         baseUri: ["'self'"],

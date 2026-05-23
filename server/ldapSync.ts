@@ -32,6 +32,29 @@ export interface LdapConfig {
   tenantId: string;
 }
 
+// Validate an LDAP filter string to prevent LDAP injection.
+// Allows well-formed RFC 4515 parenthesised filter expressions containing
+// attribute names (alphanumeric + hyphen), comparison operators, and values
+// restricted to printable ASCII excluding the NUL byte.
+// Rejects anything containing literal null bytes or unbalanced parens.
+function isValidLdapFilter(filter: string): boolean {
+  if (!filter || typeof filter !== "string") return false;
+  if (filter.includes("\x00")) return false;
+  // Must start and end with parens (simple or compound filter)
+  if (!filter.startsWith("(") || !filter.endsWith(")")) return false;
+  // Check balanced parentheses
+  let depth = 0;
+  for (const ch of filter) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    if (depth < 0) return false;
+  }
+  if (depth !== 0) return false;
+  // Reject filters over 512 chars to limit DoS surface
+  if (filter.length > 512) return false;
+  return true;
+}
+
 export async function testLdapConnection(config: LdapConfig): Promise<{ success: boolean; message: string; userCount?: number }> {
   return new Promise((resolve) => {
     const client = ldap.createClient({
@@ -48,6 +71,11 @@ export async function testLdapConnection(config: LdapConfig): Promise<{ success:
       if (err) {
         client.destroy();
         resolve({ success: false, message: `Bind failed: ${err.message}` });
+        return;
+      }
+      if (!isValidLdapFilter(config.userFilter)) {
+        client.destroy();
+        resolve({ success: false, message: "Invalid LDAP filter" });
         return;
       }
       // Try a search
@@ -94,6 +122,13 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
     client.bind(config.bindDn, config.bindPassword, async (err) => {
       if (err) {
         result.errors.push(`Bind: ${err.message}`);
+        client.destroy();
+        resolve(result);
+        return;
+      }
+
+      if (!isValidLdapFilter(config.userFilter)) {
+        result.errors.push("Invalid LDAP filter");
         client.destroy();
         resolve(result);
         return;

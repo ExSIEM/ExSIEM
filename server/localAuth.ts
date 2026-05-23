@@ -82,6 +82,7 @@ export function setupLocalAuth(app: Express) {
       if (!user) throw new Error('User creation failed');
 
       (req.session as any).nativeUserId = user.id;
+      (req.session as any).loginAt = Date.now();
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
       // Seed out-of-box correlation rules and SOAR playbooks for the new tenant
@@ -163,6 +164,7 @@ export function setupLocalAuth(app: Express) {
         req.session.regenerate((err) => err ? reject(err) : resolve())
       );
       (req.session as any).nativeUserId = user.id;
+      (req.session as any).loginAt = Date.now();
       await storage.updateUser(user.id, { lastLoginAt: new Date() });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
@@ -244,6 +246,7 @@ export function setupLocalAuth(app: Express) {
         req.session.regenerate((err) => err ? reject(err) : resolve())
       );
       (req.session as any).nativeUserId = user.id;
+      (req.session as any).loginAt = Date.now();
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0 });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 

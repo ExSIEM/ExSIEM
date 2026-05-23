@@ -426,6 +426,13 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   // Check native session auth first (username/password login)
   const nativeUserId = (req.session as any)?.nativeUserId;
   if (nativeUserId) {
+    // Absolute session expiry — 12 hours regardless of rolling cookie refresh
+    const MAX_NATIVE_SESSION_MS = 12 * 60 * 60 * 1000;
+    const loginAt = (req.session as any).loginAt as number | undefined;
+    if (loginAt && Date.now() - loginAt > MAX_NATIVE_SESSION_MS) {
+      req.session.destroy(() => {});
+      return res.status(401).json({ message: "Session expired, please log in again" });
+    }
     try {
       const dbUser = await storage.getUser(nativeUserId);
       if (dbUser) {
