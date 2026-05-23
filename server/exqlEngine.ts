@@ -726,8 +726,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // Multiple port: shortcuts (including a mix of range and single) are all collected and merged.
   const isValidPort = (s: string) => { const n = parseInt(s, 10); return n >= 1 && n <= 65535; };
   const portNegated = /\bNOT\s+port:/i.test(baseSegment);
-  const portRangeMatches = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bport:(\d+)-(\d+)/gi)];
-  const portSingleMatches = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bport:([\d,]+)(?!-\d)/gi)];
+  const portRangeMatches = [...baseSegment.matchAll(/\bport:(\d+)-(\d+)/gi)];
+  // (?![\d-]) prevents backtracking: ensures no partial digit match before a hyphen or another digit
+  const portSingleMatches = [...baseSegment.matchAll(/\bport:([\d,]+)(?![\d-])/gi)];
   if (portRangeMatches.length === 1 && portSingleMatches.length === 0) {
     // Single range only
     const [, lo, hi] = portRangeMatches[0];
@@ -5893,8 +5894,8 @@ function buildCondition(table: any, filter: Filter): any {
     case "not_between": {
       const nb_v2 = filter.value2 ?? filter.value;
       const nb_n1 = Number(filter.value), nb_n2 = Number(nb_v2);
-      if (!isNaN(nb_n1) && !isNaN(nb_n2)) return sql`${col}::numeric < ${nb_n1} OR ${col}::numeric > ${nb_n2}`;
-      return sql`${col}::numeric < ${filter.value} OR ${col}::numeric > ${nb_v2}`;
+      if (!isNaN(nb_n1) && !isNaN(nb_n2)) return sql`(${col}::numeric < ${nb_n1} OR ${col}::numeric > ${nb_n2})`;
+      return sql`(${col}::numeric < ${filter.value} OR ${col}::numeric > ${nb_v2})`;
     }
     case "regex": {
       if (!safeRegex(filter.value)) return sql`1=0`;
