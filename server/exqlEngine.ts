@@ -1256,6 +1256,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s]+)/g, "")
       .replace(/\blast\s+\d+\s*\w+/gi, "")
       .replace(/\b(today|yesterday|this\s+week|this\s+month)\b/gi, "")
+      .replace(/\b(AND|OR|NOT)\b/gi, "")
       .replace(/[()]/g, "")
       // Strip source-routing keywords (same set as keywordPart below)
       .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?)\b/gi, "")
