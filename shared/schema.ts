@@ -13,6 +13,7 @@ export const tenants = pgTable("tenants", {
   alertThreshold: text("alert_threshold").notNull().default("high"), // critical, high, medium, low
   emailEnabled: boolean("email_enabled").default(true),
   autoOffenseThreshold: real("auto_offense_threshold").notNull().default(8.0), // 1-10 scale for automatic offense creation
+  mfaRequired: boolean("mfa_required").default(false),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
@@ -21,7 +22,9 @@ import {
   ArrowLeft,
   AlertTriangle,
   QrCode,
-  X
+  X,
+  Users,
+  ShieldAlert
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -221,6 +224,32 @@ export default function MFASetup() {
     };
     configureEnterpriseMfaMutation.mutate(config);
   };
+
+  const userRole = (user as any)?.role;
+  const isAdmin = userRole === "admin" || userRole === "superadmin";
+
+  const { data: mfaPolicy } = useQuery<{ mfaRequired: boolean }>({
+    queryKey: ["/api/admin/mfa-policy"],
+    queryFn: () => apiJson("/api/admin/mfa-policy"),
+    enabled: isAdmin,
+    retry: false,
+  });
+
+  const mfaPolicyMutation = useMutation({
+    mutationFn: (mfaRequired: boolean) => apiJson("/api/admin/mfa-policy", "POST", { mfaRequired }),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/mfa-policy"] });
+      toast({
+        title: data.mfaRequired ? "MFA Enforcement Enabled" : "MFA Enforcement Disabled",
+        description: data.mfaRequired
+          ? "All users in your organization must set up 2FA before accessing ExSIEM."
+          : "MFA is now optional for users in your organization.",
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Failed to update policy", description: error?.message, variant: "destructive" });
+    },
+  });
 
   const copyBackupCodes = () => {
     if (backupCodes) {
@@ -848,6 +877,43 @@ export default function MFASetup() {
                     ))}
                   </div>
                 </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+        {/* Admin MFA Enforcement Policy */}
+        {isAdmin && (
+          <Card className="border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-amber-800 dark:text-amber-200">
+                <Users className="h-5 w-5" />
+                Organization MFA Policy
+              </CardTitle>
+              <CardDescription className="text-amber-700 dark:text-amber-400">
+                Require all users in your organization to set up two-factor authentication before accessing ExSIEM.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-center justify-between">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className={`h-4 w-4 ${mfaPolicy?.mfaRequired ? "text-green-600 dark:text-green-400" : "text-gray-400"}`} />
+                    <span className="font-medium text-amber-900 dark:text-amber-100">
+                      {mfaPolicy?.mfaRequired ? "MFA enforcement is ON" : "MFA enforcement is OFF"}
+                    </span>
+                  </div>
+                  <p className="text-sm text-amber-700 dark:text-amber-400">
+                    {mfaPolicy?.mfaRequired
+                      ? "Users without 2FA will be blocked from the platform until they set it up."
+                      : "2FA is optional. Users can choose to enable it themselves."}
+                  </p>
+                </div>
+                <Switch
+                  checked={mfaPolicy?.mfaRequired ?? false}
+                  onCheckedChange={(checked) => mfaPolicyMutation.mutate(checked)}
+                  disabled={mfaPolicyMutation.isPending}
+                  className="data-[state=checked]:bg-amber-600"
+                />
               </div>
             </CardContent>
           </Card>

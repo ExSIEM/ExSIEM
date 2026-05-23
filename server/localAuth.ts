@@ -6,7 +6,7 @@ import * as OTPAuth from 'otpauth';
 import { createHash, timingSafeEqual } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
-import { users } from '../shared/schema';
+import { users, tenants } from '../shared/schema';
 import { eq, count, sql } from 'drizzle-orm';
 import { authLimiter as authRateLimiter } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
@@ -165,6 +165,14 @@ export function setupLocalAuth(app: Express) {
       );
       (req.session as any).nativeUserId = user.id;
       (req.session as any).loginAt = Date.now();
+
+      // Cache tenant MFA requirement in session so isAuthenticated can check without a DB round-trip
+      const userTenantId = (user as any).tenantId;
+      if (userTenantId) {
+        const [tenantRow] = await db.select({ mfaRequired: tenants.mfaRequired }).from(tenants).where(eq(tenants.id, userTenantId)).limit(1);
+        (req.session as any).tenantMfaRequired = (tenantRow as any)?.mfaRequired || false;
+      }
+
       await storage.updateUser(user.id, { lastLoginAt: new Date() });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
@@ -247,6 +255,11 @@ export function setupLocalAuth(app: Express) {
       );
       (req.session as any).nativeUserId = user.id;
       (req.session as any).loginAt = Date.now();
+      const mfaTenantId = (user as any).tenantId;
+      if (mfaTenantId) {
+        const [mfaTenantRow] = await db.select({ mfaRequired: tenants.mfaRequired }).from(tenants).where(eq(tenants.id, mfaTenantId)).limit(1);
+        (req.session as any).tenantMfaRequired = (mfaTenantRow as any)?.mfaRequired || false;
+      }
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0 });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 

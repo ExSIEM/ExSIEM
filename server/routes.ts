@@ -6581,6 +6581,35 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
+  // MFA enforcement policy (admin-only)
+  app.get('/api/admin/mfa-policy', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId || req.user?.tenantId;
+      if (!tenantId) return res.status(400).json({ error: "No tenant context" });
+      const [tenant] = await db.select().from(tenantsTable).where(eq(tenantsTable.id, tenantId)).limit(1);
+      if (!tenant) return res.status(404).json({ error: "Tenant not found" });
+      res.json({ mfaRequired: (tenant as any).mfaRequired || false });
+    } catch (e: any) {
+      routeLog.error("MFA policy GET error", { error: e?.message });
+      res.status(500).json({ error: "Failed to get MFA policy" });
+    }
+  });
+
+  app.post('/api/admin/mfa-policy', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId || req.user?.tenantId;
+      if (!tenantId) return res.status(400).json({ error: "No tenant context" });
+      const { mfaRequired } = req.body;
+      if (typeof mfaRequired !== 'boolean') return res.status(400).json({ error: "mfaRequired must be a boolean" });
+      await db.update(tenantsTable).set({ mfaRequired } as any).where(eq(tenantsTable.id, tenantId));
+      auditLog(SecurityEvents.CONFIG_CHANGED, { setting: "mfaRequired", value: mfaRequired, tenantId });
+      res.json({ success: true, mfaRequired });
+    } catch (e: any) {
+      routeLog.error("MFA policy POST error", { error: e?.message });
+      res.status(500).json({ error: "Failed to update MFA policy" });
+    }
+  });
+
   // MFA API endpoints
   app.get('/api/auth/mfa-status', apiLimiter, isAuthenticated, async (req: any, res) => {
     try {

@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plug, RefreshCw, Play, Trash2, Settings, CheckCircle2, XCircle, Clock, Shield, Activity } from "lucide-react";
 
-type Platform = "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub" | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra" | "gcp_audit" | "palo_alto";
+type Platform = "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub" | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra" | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic" | "qradar";
 
 interface EdrCollector {
   id: string;
@@ -43,6 +43,10 @@ const PLATFORM_META: Record<Platform, {
   azure_entra:     { label: "Azure Entra ID",          color: "text-blue-300",    fields: [{ key: "clientId", label: "App Client ID", placeholder: "Azure App (client) ID" }, { key: "clientSecret", label: "App Client Secret", type: "password" }, { key: "azureTenantId", label: "Azure Tenant ID", placeholder: "Azure tenant ID", extra: true }] },
   gcp_audit:       { label: "GCP Cloud Audit Logs",    color: "text-cyan-400",    fields: [{ key: "apiToken", label: "Bearer Access Token", type: "password", placeholder: "ya29...." }, { key: "gcpProjectId", label: "Project ID", placeholder: "my-project-id", extra: true }] },
   palo_alto:       { label: "Palo Alto Cortex XDR",   color: "text-orange-300",  fields: [{ key: "baseUrl", label: "API URL", placeholder: "https://api.xdr.us.paloaltonetworks.com" }, { key: "clientId", label: "API Key ID", placeholder: "Numeric key ID" }, { key: "apiToken", label: "API Key", type: "password", placeholder: "Cortex XDR API key" }] },
+  splunk:          { label: "Splunk Enterprise/Cloud", color: "text-green-300",   fields: [{ key: "baseUrl", label: "Splunk URL", placeholder: "https://splunk.example.com:8089" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "Splunk REST API token" }, { key: "splunkSearch", label: "Search Query", placeholder: "search index=main earliest=-5m | head 200", extra: true }] },
+  carbon_black:    { label: "VMware Carbon Black",     color: "text-teal-400",    fields: [{ key: "baseUrl", label: "CB Cloud URL", placeholder: "https://defense.conferdeploy.net" }, { key: "clientId", label: "Org Key", placeholder: "CB organization key" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "Carbon Black API token" }] },
+  elastic:         { label: "Elasticsearch / Elastic", color: "text-yellow-300",  fields: [{ key: "baseUrl", label: "Elasticsearch URL", placeholder: "https://elastic.example.com:9200" }, { key: "apiToken", label: "API Key", type: "password", placeholder: "Elasticsearch API key" }, { key: "elasticIndex", label: "Index Pattern", placeholder: "logs-* or security-*", extra: true }] },
+  qradar:          { label: "IBM QRadar",              color: "text-indigo-400",  fields: [{ key: "baseUrl", label: "QRadar URL", placeholder: "https://qradar.example.com" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "QRadar SEC token" }] },
 };
 
 const ALL_PLATFORMS = Object.keys(PLATFORM_META) as Platform[];
@@ -138,7 +142,7 @@ export default function EdrIntegrations() {
           <h1 className="text-2xl font-bold text-white flex items-center gap-2">
             <Plug className="h-6 w-6 text-cyan-400" /> EDR &amp; Cloud Integrations
           </h1>
-          <p className="text-sm text-gray-400 mt-1">Pull events directly from CrowdStrike, SentinelOne, Defender, AWS, Okta, GitHub, Cloudflare, Duo, Azure Entra ID, GCP, and Palo Alto Cortex XDR</p>
+          <p className="text-sm text-gray-400 mt-1">Pull events directly from CrowdStrike, SentinelOne, Defender, AWS, Okta, GitHub, Cloudflare, Duo, Azure Entra ID, GCP, Palo Alto, Splunk, Carbon Black, Elasticsearch, and QRadar</p>
         </div>
         <Button onClick={() => openCreate()} className="bg-cyan-700 hover:bg-cyan-600 text-white">
           <Plug className="h-4 w-4 mr-2" /> Add Integration

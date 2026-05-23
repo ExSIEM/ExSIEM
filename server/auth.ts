@@ -453,6 +453,20 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           expires_at: Math.floor(Date.now() / 1000) + 3600,
         };
         performanceLog('auth_check', 0, { userId: dbUser.id, method: 'native_session' });
+
+        // Enforce tenant-wide MFA requirement — exempt MFA setup and logout paths
+        const mfaExemptPaths = ['/api/auth/mfa-', '/api/auth/logout', '/api/auth/user'];
+        const pathExempt = mfaExemptPaths.some(p => req.path.startsWith(p));
+        if (!pathExempt) {
+          const tenantMfaRequired = (req.session as any).tenantMfaRequired;
+          if (tenantMfaRequired && !dbUser.mfaEnabled) {
+            return res.status(403).json({
+              mfaSetupRequired: true,
+              message: "Two-factor authentication is required by your organization. Please set up 2FA to continue.",
+            });
+          }
+        }
+
         return next();
       }
     } catch (err) {

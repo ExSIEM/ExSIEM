@@ -60,7 +60,11 @@ export type EdrPlatform =
   | "duo"
   | "azure_entra"
   | "gcp_audit"
-  | "palo_alto";
+  | "palo_alto"
+  | "splunk"
+  | "carbon_black"
+  | "elastic"
+  | "qradar";
 
 export interface EdrCollector {
   id: string;
@@ -935,6 +939,216 @@ async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogEntry[];
   return { events, cursor: newCursor };
 }
 
+/** Splunk — REST Search API (saved search or real-time search) */
+async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl  = c.baseUrl ?? "https://localhost:8089";
+  const token    = c.apiToken ?? "";
+  const search   = c.extraConfig?.splunkSearch ?? "search index=main earliest=-5m | head 200";
+  const cur      = cursor(c);
+
+  // Create a one-shot search job
+  const jobRes = await fetch(`${baseUrl}/services/search/jobs`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      search,
+      output_mode: "json",
+      earliest_time: cur,
+      latest_time: "now",
+      exec_mode: "oneshot",
+      count: "200",
+    }).toString(),
+    signal: AbortSignal.timeout(20000),
+  });
+  checkApiResponse(jobRes, "Splunk search");
+  const jobData = await jobRes.json() as { results?: Record<string, unknown>[] };
+  const results = jobData.results ?? [];
+  if (results.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = results.map((hit) => {
+    const ts = (hit._time as string | undefined) ?? new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const rawLevel = (hit.severity ?? hit.log_level ?? "info") as string;
+    const level = rawLevel === "ERROR" || rawLevel === "CRITICAL" ? "error"
+                : rawLevel === "WARN"  || rawLevel === "WARNING"  ? "warn"
+                : "info";
+    return toNormalizedLog(c.tenantId, {
+      source:    "splunk",
+      category:  (hit.sourcetype as string | undefined) ?? "Security",
+      level,
+      message:   (hit._raw as string | undefined) ?? JSON.stringify(hit),
+      sourceIp:  (hit.src_ip ?? hit.src) as string | undefined,
+      timestamp: new Date(ts),
+    });
+  });
+  return { events, cursor: newCursor };
+}
+
+/** VMware Carbon Black — Alerts API v6 */
+async function pollCarbonBlack(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl  = c.baseUrl ?? "https://defense.conferdeploy.net";
+  const token    = c.apiToken ?? "";
+  const connectorId = c.clientId ?? "";
+  const cur      = cursor(c);
+
+  const res = await fetch(`${baseUrl}/appservices/v6/orgs/${connectorId}/alerts/_search`, {
+    method: "POST",
+    headers: {
+      "X-Auth-Token":  `${token}/${connectorId}`,
+      "Content-Type":  "application/json",
+    },
+    body: JSON.stringify({
+      criteria:   { create_time: { start: cur } },
+      rows:       200,
+      sort:       [{ field: "create_time", order: "ASC" }],
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  checkApiResponse(res, "Carbon Black");
+  const data = await res.json() as { results?: Record<string, unknown>[] };
+  const alerts = data.results ?? [];
+  if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = alerts.map((alert) => {
+    const ts = (alert.create_time as string | undefined) ?? new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const sev = (alert.severity ?? 0) as number;
+    const level = sev >= 8 ? "error" : sev >= 5 ? "warn" : "info";
+    return toNormalizedLog(c.tenantId, {
+      source:    "carbon_black",
+      category:  "Endpoint",
+      level,
+      message:   (alert.reason as string | undefined) ?? `CB alert: ${alert.type ?? "unknown"}`,
+      sourceIp:  (alert.device_external_ip ?? alert.device_internal_ip) as string | undefined,
+      timestamp: new Date(ts),
+    });
+  });
+  return { events, cursor: newCursor };
+}
+
+/** Elasticsearch — Search API */
+async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl = c.baseUrl ?? "https://localhost:9200";
+  const token   = c.apiToken ?? "";
+  const index   = c.extraConfig?.elasticIndex ?? "logs-*";
+  const cur     = cursor(c);
+
+  const res = await fetch(`${baseUrl}/${index}/_search`, {
+    method: "POST",
+    headers: {
+      Authorization: `ApiKey ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      size: 200,
+      sort: [{ "@timestamp": "asc" }],
+      query: {
+        bool: {
+          filter: [{ range: { "@timestamp": { gt: cur } } }],
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  checkApiResponse(res, "Elasticsearch");
+  const data = await res.json() as { hits?: { hits?: { _source: Record<string, unknown> }[] } };
+  const hits = data.hits?.hits ?? [];
+  if (hits.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = hits.map(({ _source: src }) => {
+    const ts = (src["@timestamp"] as string | undefined) ?? new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const logObj   = src.log   as Record<string, unknown> | undefined;
+    const eventObj = src.event as Record<string, unknown> | undefined;
+    const srcObj   = src.source as Record<string, unknown> | undefined;
+    const rawLevel = ((logObj?.level ?? src.severity ?? src.level ?? "info") as string);
+    const level = /error|crit/i.test(rawLevel) ? "error" : /warn/i.test(rawLevel) ? "warn" : "info";
+    return toNormalizedLog(c.tenantId, {
+      source:    "elastic",
+      category:  ((src["event.category"] ?? eventObj?.category ?? "Security") as string),
+      level,
+      message:   ((src.message ?? src["event.original"]) as string | undefined) ?? JSON.stringify(src),
+      sourceIp:  ((src["source.ip"] ?? srcObj?.ip) as string | undefined),
+      timestamp: new Date(ts),
+    });
+  });
+  return { events, cursor: newCursor };
+}
+
+/** IBM QRadar — Ariel REST API */
+async function pollQRadar(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const baseUrl = c.baseUrl ?? "https://qradar.example.com";
+  const token   = c.apiToken ?? "";
+  const cur     = cursor(c);
+  const since   = Math.floor(new Date(cur).getTime() / 1000);
+
+  // 1. Start an Ariel search
+  const startRes = await fetch(`${baseUrl}/api/ariel/searches`, {
+    method: "POST",
+    headers: {
+      SEC: token,
+      "Content-Type": "application/json",
+      Version: "12.0",
+    },
+    body: JSON.stringify({
+      query_expression: `SELECT * FROM events WHERE StartTime > ${since} LIMIT 200 LAST 5 MINUTES`,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+  checkApiResponse(startRes, "QRadar search start");
+  const searchData = await startRes.json() as { search_id?: string };
+  const searchId = searchData.search_id;
+  if (!searchId) return { events: [], cursor: new Date().toISOString() };
+
+  // 2. Poll until complete (max 5 attempts, 2s apart)
+  let complete = false;
+  for (let i = 0; i < 5 && !complete; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    const statusRes = await fetch(`${baseUrl}/api/ariel/searches/${searchId}`, {
+      headers: { SEC: token, Version: "12.0" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!statusRes.ok) break;
+    const status = await statusRes.json() as { status?: string };
+    if (status.status === "COMPLETED") { complete = true; break; }
+  }
+  if (!complete) return { events: [], cursor: new Date().toISOString() };
+
+  // 3. Retrieve results
+  const resultsRes = await fetch(`${baseUrl}/api/ariel/searches/${searchId}/results`, {
+    headers: { SEC: token, Version: "12.0" },
+    signal: AbortSignal.timeout(15000),
+  });
+  checkApiResponse(resultsRes, "QRadar results");
+  const results = await resultsRes.json() as { events?: Record<string, unknown>[] };
+  const events_list = results.events ?? [];
+  if (events_list.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = events_list.map((ev) => {
+    const tsMs = Number(ev.starttime ?? ev.StartTime ?? 0);
+    const ts = tsMs ? new Date(tsMs).toISOString() : new Date().toISOString();
+    if (ts > newCursor) newCursor = ts;
+    const sev = Number(ev.severity ?? 0);
+    const level = sev >= 7 ? "error" : sev >= 4 ? "warn" : "info";
+    return toNormalizedLog(c.tenantId, {
+      source:    "qradar",
+      category:  (ev.category ?? ev.Category ?? "Security") as string,
+      level,
+      message:   (ev.UTF8_MESSAGE ?? ev.Message ?? ev.message) as string ?? `QRadar event ${ev.eventid ?? ""}`,
+      sourceIp:  (ev.sourceip ?? ev.sourceIP) as string | undefined,
+      timestamp: new Date(ts),
+    });
+  });
+  return { events, cursor: newCursor };
+}
+
 // ── Platform dispatcher ────────────────────────────────────────────────────────
 
 export async function runCollectorPoll(
@@ -954,6 +1168,10 @@ export async function runCollectorPoll(
     case "azure_entra":    result = await pollAzureEntra(c);     break;
     case "gcp_audit":      result = await pollGcpAudit(c);       break;
     case "palo_alto":      result = await pollPaloAlto(c);       break;
+    case "splunk":         result = await pollSplunk(c);         break;
+    case "carbon_black":   result = await pollCarbonBlack(c);    break;
+    case "elastic":        result = await pollElastic(c);        break;
+    case "qradar":         result = await pollQRadar(c);         break;
     default: {
       const _exhaustive: never = c.platform;
       throw new Error(`Unknown EDR platform: ${String(_exhaustive)}`);
@@ -1133,6 +1351,49 @@ export async function testCollectorConnectivity(
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ request_data: { filters: [], search_from: 0, search_to: 1 } }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "splunk": {
+        const res = await fetch(
+          `${c.baseUrl ?? "https://localhost:8089"}/services/server/info?output_mode=json`,
+          {
+            headers: { Authorization: `Bearer ${c.apiToken ?? ""}` },
+            signal: AbortSignal.timeout(10000),
+          }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "carbon_black": {
+        const res = await fetch(
+          `${c.baseUrl ?? "https://defense.conferdeploy.net"}/appservices/v6/orgs/${c.clientId ?? ""}/alerts/_search`,
+          {
+            method: "POST",
+            headers: {
+              "X-Auth-Token": `${c.apiToken ?? ""}/${c.clientId ?? ""}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ rows: 0 }),
+            signal: AbortSignal.timeout(10000),
+          }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "elastic": {
+        const res = await fetch(`${c.baseUrl ?? "https://localhost:9200"}/_cluster/health`, {
+          headers: { Authorization: `ApiKey ${c.apiToken ?? ""}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "qradar": {
+        const res = await fetch(`${c.baseUrl ?? "https://qradar.example.com"}/api/help/versions`, {
+          headers: { SEC: c.apiToken ?? "", Version: "12.0" },
           signal: AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

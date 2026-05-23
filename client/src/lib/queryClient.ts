@@ -96,6 +96,18 @@ export const getQueryFn: <T>(options: {
       return null;
     }
 
+    // Handle tenant-enforced MFA requirement — redirect to setup page
+    if (res.status === 403) {
+      try {
+        const cloned = res.clone();
+        const json = await cloned.json();
+        if (json?.mfaSetupRequired) {
+          window.location.href = "/mfa-setup";
+          return null;
+        }
+      } catch { /* not JSON or no mfaSetupRequired field */ }
+    }
+
     await throwIfResNotOk(res);
     // Guard against non-JSON responses (e.g., HTML 404 from SPA fallback)
     const contentType = res.headers.get("content-type");

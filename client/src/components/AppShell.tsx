@@ -397,6 +397,14 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
             </div>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
+              <Link href="/mfa-setup">
+                <a className="flex items-center gap-2 cursor-pointer w-full">
+                  <Shield className="h-3.5 w-3.5" />
+                  Two-Factor Auth
+                </a>
+              </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
               <Link href="/settings">
                 <a className="flex items-center gap-2 cursor-pointer w-full">
                   <Settings className="h-3.5 w-3.5" />

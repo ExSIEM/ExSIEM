@@ -103,6 +103,10 @@ async function startServer(): Promise<void> {
   const { enforceStartupSecurity } = await import("./securityHardening");
   enforceStartupSecurity();
 
+  // Apply lightweight schema migrations that add columns to existing tables
+  db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT false"))
+    .catch((e: any) => startLog.warn("tenants mfa_required column migration skipped", { error: e?.message }));
+
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {
     clickhouse.initSchema().catch((err: any) => startLog.warn("ClickHouse schema init failed", { error: err?.message }));
