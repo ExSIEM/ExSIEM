@@ -130,8 +130,8 @@ interface ParsedQuery {
 interface Filter {
   field: string;
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
-  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "regex"
-          | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
+  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "not_in_numeric" | "regex"
+          | "not_regex" | "between" | "not_between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
           | "startswith" | "endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
   value: string;
   value2?: string; // used by "between"
@@ -725,13 +725,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
   // Multiple port: shortcuts (including a mix of range and single) are all collected and merged.
   const isValidPort = (s: string) => { const n = parseInt(s, 10); return n >= 1 && n <= 65535; };
-  const portRangeMatches = [...baseSegment.matchAll(/\bport:(\d+)-(\d+)/gi)];
-  const portSingleMatches = [...baseSegment.matchAll(/\bport:([\d,]+)(?!-\d)/gi)];
+  const portNegated = /\bNOT\s+port:/i.test(baseSegment);
+  const portRangeMatches = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bport:(\d+)-(\d+)/gi)];
+  const portSingleMatches = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bport:([\d,]+)(?!-\d)/gi)];
   if (portRangeMatches.length === 1 && portSingleMatches.length === 0) {
     // Single range only
     const [, lo, hi] = portRangeMatches[0];
     if (isValidPort(lo) && isValidPort(hi)) {
-      filters.push({ field: "port", operator: "between", value: lo, value2: hi });
+      filters.push({ field: "port", operator: portNegated ? "not_between" : "between", value: lo, value2: hi });
     }
   } else if (portRangeMatches.length === 0) {
     // No range — collect individual ports
@@ -739,9 +740,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       portSingleMatches.flatMap(m => m[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p) && isValidPort(p)))
     )];
     if (allPorts.length > 1) {
-      filters.push({ field: "port", operator: "in_numeric", value: allPorts.join(",") });
+      filters.push({ field: "port", operator: portNegated ? "not_in_numeric" : "in_numeric", value: allPorts.join(",") });
     } else if (allPorts.length === 1) {
-      filters.push({ field: "port", operator: "=", value: allPorts[0] });
+      filters.push({ field: "port", operator: portNegated ? "!=" : "=", value: allPorts[0] });
     }
   } else if (portRangeMatches.length > 0) {
     // Mix of range(s) and/or individual ports — collect all individual ports from ranges and singles,
@@ -789,16 +790,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // proto:tcp/udp/http/dns — supports proto:tcp,udp (comma list) or multiple proto: entries
-  const protoShortcutAll = [...baseSegment.matchAll(/\bproto(?:col)?:([^\s()]+)/gi)];
+  const protoShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bproto(?:col)?:([^\s()]+)/gi)];
   if (protoShortcutAll.length >= 1) {
+    const protoNegated = /\bNOT\s+proto(?:col)?:/i.test(baseSegment);
     // Flatten all captured values; each may be comma-separated (e.g. proto:tcp,udp)
     const protoVals = [...new Set(
       protoShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim().toLowerCase())).filter(Boolean)
     )];
     if (protoVals.length === 1) {
-      filters.push({ field: "protocol", operator: "=", value: protoVals[0] });
+      filters.push({ field: "protocol", operator: protoNegated ? "!=" : "=", value: protoVals[0] });
     } else if (protoVals.length > 1) {
-      filters.push({ field: "protocol", operator: "in", value: protoVals.join(",") });
+      filters.push({ field: "protocol", operator: protoNegated ? "not_in" : "in", value: protoVals.join(",") });
     }
   }
 
@@ -5888,6 +5890,12 @@ function buildCondition(table: any, filter: Filter): any {
       if (!isNaN(n1) && !isNaN(n2)) return sql`${col}::numeric >= ${n1} AND ${col}::numeric <= ${n2}`;
       return sql`${col}::numeric >= ${filter.value} AND ${col}::numeric <= ${v2}`;
     }
+    case "not_between": {
+      const nb_v2 = filter.value2 ?? filter.value;
+      const nb_n1 = Number(filter.value), nb_n2 = Number(nb_v2);
+      if (!isNaN(nb_n1) && !isNaN(nb_n2)) return sql`${col}::numeric < ${nb_n1} OR ${col}::numeric > ${nb_n2}`;
+      return sql`${col}::numeric < ${filter.value} OR ${col}::numeric > ${nb_v2}`;
+    }
     case "regex": {
       if (!safeRegex(filter.value)) return sql`1=0`;
       return sql`${col} ~* ${filter.value}`;
@@ -5928,6 +5936,13 @@ function buildCondition(table: any, filter: Filter): any {
       const nums = vals.map(v => Number(v)).filter(n => !isNaN(n));
       if (nums.length === 0) return sql`1=1`;
       return inArray(col as any, nums);
+    }
+    case "not_in_numeric": {
+      const ni_vals = filter.value.split(",").map(t => t.trim()).filter(Boolean);
+      if (ni_vals.length === 0) return sql`1=1`;
+      const ni_nums = ni_vals.map(v => Number(v)).filter(n => !isNaN(n));
+      if (ni_nums.length === 0) return sql`1=1`;
+      return not(inArray(col as any, ni_nums));
     }
     default: return eq(col, filter.value);
   }
