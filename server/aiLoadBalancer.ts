@@ -390,25 +390,55 @@ export class AILoadBalancer {
   }
 
   /**
-   * Call the model API (placeholder - actual implementation in aiModelProvider)
+   * Call the model API, routing Anthropic models through the Anthropic SDK
+   * and all others through the OpenAI-compatible SDK.
    */
   private async callModelAPI(
     model: AiModel,
     messages: Array<{ role: string; content: string }>,
     options?: any
   ): Promise<{ content: string; tokensUsed: number }> {
-    const OpenAI = (await import('openai')).default;
-
-    const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
     const timeoutMs = options?.timeout ?? 30000;
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()
+    );
+
+    if (model.modelType === 'anthropic' && !model.endpoint) {
+      const { default: Anthropic } = await import('@anthropic-ai/sdk');
+      const client = new Anthropic({ apiKey: model.apiKey! });
+      const systemContent = messages.find(m => m.role === 'system')?.content;
+      const nonSystemMessages = messages.filter(m => m.role !== 'system');
+
+      const response = await Promise.race([
+        client.messages.create({
+          model: model.name,
+          messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
+          max_tokens: options?.maxTokens || model.maxTokens || 4096,
+          ...(systemContent ? { system: systemContent } : {}),
+        }),
+        timeout,
+      ]);
+
+      return {
+        content: response.content[0]?.type === 'text' ? response.content[0].text : '',
+        tokensUsed: response.usage.input_tokens + response.usage.output_tokens,
+      };
+    }
+
+    // OpenAI and OpenAI-compatible providers (Google, custom endpoints)
+    const { default: OpenAI } = await import('openai');
+    const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
     const client = new OpenAI({ apiKey: model.apiKey!, baseURL, timeout: timeoutMs });
 
-    const response = await client.chat.completions.create({
-      model: model.name,
-      messages: messages as any,
-      max_tokens: options?.maxTokens || model.maxTokens || 4096,
-      temperature: options?.temperature ?? model.temperature ?? 0.7
-    });
+    const response = await Promise.race([
+      client.chat.completions.create({
+        model: model.name,
+        messages: messages as any,
+        max_tokens: options?.maxTokens || model.maxTokens || 4096,
+        temperature: options?.temperature ?? model.temperature ?? 0.7
+      }),
+      timeout,
+    ]);
 
     return {
       content: response.choices[0]?.message?.content || '',

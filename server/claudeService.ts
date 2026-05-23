@@ -277,7 +277,7 @@ OUTPUT FORMAT (JSON only):
                  threat.category === 'malware' ? 'incident_response' : 'vulnerability_assessment',
         severity: threat.severity,
         confidence: (threat.confidence * 100).toFixed(2),
-        aiModel: 'claude-sonnet-4.5',
+        aiModel: 'claude-sonnet-4-6',
         threatScore: threat.threatScore.toFixed(1),
         iocCount: threat.iocs.length,
         mispTags: this.generateMispTags(threat.category, threat.severity)

@@ -2829,6 +2829,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%threatconnect%"), ilike(securityLogs.source, "%anomali%"),
                 ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%virustotal%"),
                 ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%shodan%"),
+                ilike(securityLogs.category, "%threat_intel%"), ilike(securityLogs.category, "%ioc%"),
               )); break;
             case "_virtual_anomalies":
               _pushVCond(or(
@@ -3059,14 +3060,6 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%aruba%"), ilike(securityLogs.category, "%network%"),
                 ilike(securityLogs.source, "%extreme%"), ilike(securityLogs.source, "%juniper%"),
                 ilike(securityLogs.source, "%cisco_ios%"), ilike(securityLogs.source, "%velocloud%"),
-              )); break;
-            case "_virtual_threats":
-              _pushVCond(or(
-                ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
-                ilike(securityLogs.source, "%virustotal%"), ilike(securityLogs.source, "%shodan%"),
-                ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%threatconnect%"),
-                ilike(securityLogs.category, "%threat_intel%"), ilike(securityLogs.category, "%ioc%"),
-                ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%anomali%"),
               )); break;
           }
         }

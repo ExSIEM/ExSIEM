@@ -633,7 +633,7 @@ async function testExQL() {
   assert(hasFilter("sha1:aabbccddee" + "ff".repeat(15) + " last 1h", "np.process.hash.sha1", "=", "aabbccddee" + "ff".repeat(15)), "sha1: shortcut");
   assert(hasFilter("md5:aabbccddeeff00112233445566778899 last 1h", "np.process.hash.md5", "=", "aabbccddeeff00112233445566778899"), "md5: shortcut");
   // Process, file, url
-  assert(hasFilter("process:cmd.exe last 1h", "np.process.name", "contains", "cmd.exe"), "process: shortcut");
+  assert(hasFilter("process:cmd.exe last 1h", "_process", "contains", "cmd.exe"), "process: shortcut");
   assert(hasFilter("file:malware.exe last 1h", "message", "contains", "malware.exe"), "file: shortcut");
   // User
   assert(hasFilter("user:root last 1h", "user", "=", "root"), "user: shortcut");
