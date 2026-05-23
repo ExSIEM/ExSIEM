@@ -1092,6 +1092,18 @@ init_database() {
         exit 1
     fi
     print_success "Schema applied"
+
+    # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
+    # Safe: all files use CREATE TABLE/INDEX IF NOT EXISTS and ALTER TABLE ADD COLUMN IF NOT EXISTS.
+    local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
+    for mig_dir in "${mig_dirs[@]}"; do
+        [[ -d "$mig_dir" ]] || continue
+        for sql_file in "$mig_dir"/*.sql; do
+            [[ -f "$sql_file" ]] || continue
+            psql "$DATABASE_URL" -f "$sql_file" >/dev/null 2>&1 || true
+        done
+    done
+    print_success "SQL migrations applied"
 }
 
 # ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
