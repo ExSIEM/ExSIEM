@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plug, RefreshCw, Play, Trash2, Settings, CheckCircle2, XCircle, Clock, Shield, Activity } from "lucide-react";
 
-type Platform = "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub" | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra" | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic" | "qradar";
+type Platform = "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub" | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra" | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic";
 
 interface EdrCollector {
   id: string;
@@ -46,7 +46,6 @@ const PLATFORM_META: Record<Platform, {
   splunk:          { label: "Splunk Enterprise/Cloud", color: "text-green-300",   fields: [{ key: "baseUrl", label: "Splunk URL", placeholder: "https://splunk.example.com:8089" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "Splunk REST API token" }, { key: "splunkSearch", label: "Search Query", placeholder: "search index=main earliest=-5m | head 200", extra: true }] },
   carbon_black:    { label: "VMware Carbon Black",     color: "text-teal-400",    fields: [{ key: "baseUrl", label: "CB Cloud URL", placeholder: "https://defense.conferdeploy.net" }, { key: "clientId", label: "Org Key", placeholder: "CB organization key" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "Carbon Black API token" }] },
   elastic:         { label: "Elasticsearch / Elastic", color: "text-yellow-300",  fields: [{ key: "baseUrl", label: "Elasticsearch URL", placeholder: "https://elastic.example.com:9200" }, { key: "apiToken", label: "API Key", type: "password", placeholder: "Elasticsearch API key" }, { key: "elasticIndex", label: "Index Pattern", placeholder: "logs-* or security-*", extra: true }] },
-  qradar:          { label: "IBM QRadar",              color: "text-indigo-400",  fields: [{ key: "baseUrl", label: "QRadar URL", placeholder: "https://qradar.example.com" }, { key: "apiToken", label: "API Token", type: "password", placeholder: "QRadar SEC token" }] },
 };
 
 const ALL_PLATFORMS = Object.keys(PLATFORM_META) as Platform[];
@@ -142,7 +141,7 @@ export default function EdrIntegrations() {
           <h1 className="text-2xl font-bold text-white flex items-center gap-2">
             <Plug className="h-6 w-6 text-cyan-400" /> EDR &amp; Cloud Integrations
           </h1>
-          <p className="text-sm text-gray-400 mt-1">Pull events directly from CrowdStrike, SentinelOne, Defender, AWS, Okta, GitHub, Cloudflare, Duo, Azure Entra ID, GCP, Palo Alto, Splunk, Carbon Black, Elasticsearch, and QRadar</p>
+          <p className="text-sm text-gray-400 mt-1">Pull events directly from CrowdStrike, SentinelOne, Defender, AWS, Okta, GitHub, Cloudflare, Duo, Azure Entra ID, GCP, Palo Alto, Splunk, Carbon Black, and Elasticsearch</p>
         </div>
         <Button onClick={() => openCreate()} className="bg-cyan-700 hover:bg-cyan-600 text-white">
           <Plug className="h-4 w-4 mr-2" /> Add Integration

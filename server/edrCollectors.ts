@@ -63,8 +63,7 @@ export type EdrPlatform =
   | "palo_alto"
   | "splunk"
   | "carbon_black"
-  | "elastic"
-  | "qradar";
+  | "elastic";
 
 export interface EdrCollector {
   id: string;
@@ -1081,74 +1080,6 @@ async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEntry[]; 
   return { events, cursor: newCursor };
 }
 
-/** IBM QRadar — Ariel REST API */
-async function pollQRadar(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const baseUrl = c.baseUrl ?? "https://qradar.example.com";
-  const token   = c.apiToken ?? "";
-  const cur     = cursor(c);
-  const since   = Math.floor(new Date(cur).getTime() / 1000);
-
-  // 1. Start an Ariel search
-  const startRes = await fetch(`${baseUrl}/api/ariel/searches`, {
-    method: "POST",
-    headers: {
-      SEC: token,
-      "Content-Type": "application/json",
-      Version: "12.0",
-    },
-    body: JSON.stringify({
-      query_expression: `SELECT * FROM events WHERE StartTime > ${since} LIMIT 200 LAST 5 MINUTES`,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
-  checkApiResponse(startRes, "QRadar search start");
-  const searchData = await startRes.json() as { search_id?: string };
-  const searchId = searchData.search_id;
-  if (!searchId) return { events: [], cursor: new Date().toISOString() };
-
-  // 2. Poll until complete (max 5 attempts, 2s apart)
-  let complete = false;
-  for (let i = 0; i < 5 && !complete; i++) {
-    await new Promise(r => setTimeout(r, 2000));
-    const statusRes = await fetch(`${baseUrl}/api/ariel/searches/${searchId}`, {
-      headers: { SEC: token, Version: "12.0" },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!statusRes.ok) break;
-    const status = await statusRes.json() as { status?: string };
-    if (status.status === "COMPLETED") { complete = true; break; }
-  }
-  if (!complete) return { events: [], cursor: new Date().toISOString() };
-
-  // 3. Retrieve results
-  const resultsRes = await fetch(`${baseUrl}/api/ariel/searches/${searchId}/results`, {
-    headers: { SEC: token, Version: "12.0" },
-    signal: AbortSignal.timeout(15000),
-  });
-  checkApiResponse(resultsRes, "QRadar results");
-  const results = await resultsRes.json() as { events?: Record<string, unknown>[] };
-  const events_list = results.events ?? [];
-  if (events_list.length === 0) return { events: [], cursor: new Date().toISOString() };
-
-  let newCursor = cur;
-  const events: BatchLogEntry[] = events_list.map((ev) => {
-    const tsMs = Number(ev.starttime ?? ev.StartTime ?? 0);
-    const ts = tsMs ? new Date(tsMs).toISOString() : new Date().toISOString();
-    if (ts > newCursor) newCursor = ts;
-    const sev = Number(ev.severity ?? 0);
-    const level = sev >= 7 ? "error" : sev >= 4 ? "warn" : "info";
-    return toNormalizedLog(c.tenantId, {
-      source:    "qradar",
-      category:  (ev.category ?? ev.Category ?? "Security") as string,
-      level,
-      message:   (ev.UTF8_MESSAGE ?? ev.Message ?? ev.message) as string ?? `QRadar event ${ev.eventid ?? ""}`,
-      sourceIp:  (ev.sourceip ?? ev.sourceIP) as string | undefined,
-      timestamp: new Date(ts),
-    });
-  });
-  return { events, cursor: newCursor };
-}
-
 // ── Platform dispatcher ────────────────────────────────────────────────────────
 
 export async function runCollectorPoll(
@@ -1171,7 +1102,6 @@ export async function runCollectorPoll(
     case "splunk":         result = await pollSplunk(c);         break;
     case "carbon_black":   result = await pollCarbonBlack(c);    break;
     case "elastic":        result = await pollElastic(c);        break;
-    case "qradar":         result = await pollQRadar(c);         break;
     default: {
       const _exhaustive: never = c.platform;
       throw new Error(`Unknown EDR platform: ${String(_exhaustive)}`);
@@ -1386,14 +1316,6 @@ export async function testCollectorConnectivity(
       case "elastic": {
         const res = await fetch(`${c.baseUrl ?? "https://localhost:9200"}/_cluster/health`, {
           headers: { Authorization: `ApiKey ${c.apiToken ?? ""}` },
-          signal: AbortSignal.timeout(10000),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        break;
-      }
-      case "qradar": {
-        const res = await fetch(`${c.baseUrl ?? "https://qradar.example.com"}/api/help/versions`, {
-          headers: { SEC: c.apiToken ?? "", Version: "12.0" },
           signal: AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
