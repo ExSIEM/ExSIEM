@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 import { createChildLogger } from "./logger";
 const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
@@ -9,7 +10,7 @@ export type { AiTaskType as AITaskType };
 
 export const AI_TASK_TYPES: AiTaskType[] = [
   'log_ingestion',
-  'log_search', 
+  'log_search',
   'threat_analysis_low',
   'threat_analysis_medium',
   'threat_analysis_high',
@@ -24,8 +25,13 @@ export const AI_TASK_TYPES: AiTaskType[] = [
   'forensic_analysis'
 ];
 
+// Discriminated union so callers never accidentally use the wrong SDK path
+type AIClient =
+  | { kind: 'openai'; sdk: OpenAI }
+  | { kind: 'anthropic'; sdk: Anthropic };
+
 interface AIClientConfig {
-  client: OpenAI;
+  client: AIClient;
   model: string;
   maxTokens: number;
   temperature: number;
@@ -34,7 +40,8 @@ interface AIClientConfig {
   systemPrompt?: string;
 }
 
-const clientCache = new Map<string, { client: OpenAI; expiry: number }>();
+const openaiClientCache = new Map<string, { client: OpenAI; expiry: number }>();
+const anthropicClientCache = new Map<string, { client: Anthropic; expiry: number }>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
 export class AIModelProvider {
@@ -75,8 +82,6 @@ export class AIModelProvider {
     }
 
     switch (modelType) {
-      case 'anthropic':
-        return 'https://api.anthropic.com/v1/';
       case 'openai':
         return 'https://api.openai.com/v1';
       case 'google':
@@ -99,17 +104,31 @@ export class AIModelProvider {
     }
   }
 
-  private createClient(apiKey: string, baseURL: string): OpenAI {
+  private createOpenAIClient(apiKey: string, baseURL: string): OpenAI {
     const cacheKey = `${apiKey.substring(0, 8)}-${baseURL}`;
-    const cached = clientCache.get(cacheKey);
-    
-    if (cached && cached.expiry > Date.now()) {
-      return cached.client;
-    }
-
+    const cached = openaiClientCache.get(cacheKey);
+    if (cached && cached.expiry > Date.now()) return cached.client;
     const client = new OpenAI({ apiKey, baseURL });
-    clientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
+    openaiClientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
     return client;
+  }
+
+  private createAnthropicClient(apiKey: string): Anthropic {
+    const cacheKey = apiKey.substring(0, 8);
+    const cached = anthropicClientCache.get(cacheKey);
+    if (cached && cached.expiry > Date.now()) return cached.client;
+    const client = new Anthropic({ apiKey });
+    anthropicClientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
+    return client;
+  }
+
+  /** Build the right SDK client for a given model type and API key. */
+  private buildClient(apiKey: string, modelType: string, endpoint?: string | null): AIClient {
+    if (modelType === 'anthropic' && !endpoint) {
+      return { kind: 'anthropic', sdk: this.createAnthropicClient(apiKey) };
+    }
+    const baseURL = this.getBaseUrl(modelType, endpoint);
+    return { kind: 'openai', sdk: this.createOpenAIClient(apiKey, baseURL) };
   }
 
   private getThreatAnalysisTask(threatScore?: number): AiTaskType {
@@ -126,22 +145,19 @@ export class AIModelProvider {
     options?: { threatScore?: number }
   ): Promise<AIClientConfig | null> {
     try {
-      const actualTask = taskType.startsWith('threat_analysis') 
+      const actualTask = taskType.startsWith('threat_analysis')
         ? this.getThreatAnalysisTask(options?.threatScore)
         : taskType;
 
       const assignments = await storage.getAiTaskAssignments(tenantId, actualTask);
-      
+
       if (assignments.length > 0) {
         const assignment = assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))[0];
         const model = await storage.getAiModel(assignment.modelId);
-        
+
         if (model && model.isEnabled && model.apiKey) {
-          const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-          const client = this.createClient(model.apiKey, baseURL);
-          
           return {
-            client,
+            client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
             model: model.name,
             maxTokens: assignment.maxTokens || model.maxTokens || 4096,
             temperature: assignment.temperature ?? model.temperature ?? 0.7,
@@ -167,11 +183,8 @@ export class AIModelProvider {
 
       if (enabledModels.length > 0) {
         const model = enabledModels[0];
-        const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-        const client = this.createClient(model.apiKey!, baseURL);
-        
         return {
-          client,
+          client: this.buildClient(model.apiKey!, model.modelType, model.endpoint),
           model: model.name,
           maxTokens: model.maxTokens || 4096,
           temperature: model.temperature || 0.7,
@@ -182,13 +195,12 @@ export class AIModelProvider {
 
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
-        const baseURL = process.env.CLAUDE_BASE_URL || 'https://api.anthropic.com/v1/';
         return {
-          client: this.createClient(anthropicKey, baseURL),
+          client: { kind: 'anthropic', sdk: this.createAnthropicClient(anthropicKey) },
           model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-6',
           maxTokens: 2000,
           temperature: 0.1,
-          modelName: 'Claude Sonnet 4.5 (Environment)',
+          modelName: 'Claude Sonnet 4.6 (Environment)',
           modelType: 'anthropic'
         };
       }
@@ -196,7 +208,7 @@ export class AIModelProvider {
       const openaiKey = process.env.OPENAI_API_KEY;
       if (openaiKey) {
         return {
-          client: this.createClient(openaiKey, 'https://api.openai.com/v1'),
+          client: { kind: 'openai', sdk: this.createOpenAIClient(openaiKey, 'https://api.openai.com/v1') },
           model: 'gpt-4o',
           maxTokens: 2000,
           temperature: 0.1,
@@ -208,61 +220,68 @@ export class AIModelProvider {
       return null;
     } catch (error) {
       aiLog.error("Error getting fallback AI client:", { error: (error as any)?.message || error });
-      
+
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
-        const baseURL = process.env.CLAUDE_BASE_URL || 'https://api.anthropic.com/v1/';
         return {
-          client: this.createClient(anthropicKey, baseURL),
+          client: { kind: 'anthropic', sdk: this.createAnthropicClient(anthropicKey) },
           model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-6',
           maxTokens: 2000,
           temperature: 0.1,
-          modelName: 'Claude Sonnet 4.5 (Fallback)',
+          modelName: 'Claude Sonnet 4.6 (Fallback)',
           modelType: 'anthropic'
         };
       }
-      
+
       return null;
     }
   }
 
   async testModel(model: AiModel): Promise<{ success: boolean; latency: number; error?: string }> {
     const startTime = Date.now();
-    
+
     try {
       if (!model.apiKey) {
         return { success: false, latency: 0, error: 'No API key configured' };
       }
 
-      const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-      const client = new OpenAI({ apiKey: model.apiKey, baseURL });
-      
       const modelName = model.name || this.getDefaultModel(model.modelType);
-      
-      await client.chat.completions.create({
-        model: modelName,
-        messages: [{ role: 'user', content: 'Hello' }],
-        max_tokens: 10
-      });
+
+      if (model.modelType === 'anthropic' && !model.endpoint) {
+        const client = new Anthropic({ apiKey: model.apiKey });
+        await client.messages.create({
+          model: modelName,
+          messages: [{ role: 'user', content: 'Hello' }],
+          max_tokens: 10
+        });
+      } else {
+        const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
+        const client = new OpenAI({ apiKey: model.apiKey, baseURL });
+        await client.chat.completions.create({
+          model: modelName,
+          messages: [{ role: 'user', content: 'Hello' }],
+          max_tokens: 10
+        });
+      }
 
       return { success: true, latency: Date.now() - startTime };
     } catch (error: any) {
-      return { 
-        success: false, 
-        latency: Date.now() - startTime, 
-        error: error.message || 'Connection failed' 
+      return {
+        success: false,
+        latency: Date.now() - startTime,
+        error: error.message || 'Connection failed'
       };
     }
   }
 
   async chat(
     messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
-    options?: { 
-      tenantId?: string; 
+    options?: {
+      tenantId?: string;
       taskType?: AiTaskType;
       threatScore?: number;
-      maxTokens?: number; 
-      temperature?: number 
+      maxTokens?: number;
+      temperature?: number
     }
   ): Promise<{ content: string; modelUsed: string } | null> {
     let config: AIClientConfig | null = null;
@@ -274,14 +293,14 @@ export class AIModelProvider {
     } else {
       config = await this.getFallbackClient(options?.tenantId);
     }
-    
+
     if (!config) {
       throw new Error('No AI model available. Please configure an AI model or set ANTHROPIC_API_KEY environment variable.');
     }
 
     try {
       const finalMessages = [...messages];
-      
+
       if (config.systemPrompt && finalMessages[0]?.role === 'system') {
         finalMessages[0] = {
           role: 'system',
@@ -291,17 +310,33 @@ export class AIModelProvider {
         finalMessages.unshift({ role: 'system', content: config.systemPrompt });
       }
 
-      const response = await config.client.chat.completions.create({
-        model: config.model,
-        messages: finalMessages,
-        max_tokens: options?.maxTokens || config.maxTokens,
-        temperature: options?.temperature ?? config.temperature
-      });
+      if (config.client.kind === 'anthropic') {
+        // Anthropic SDK: system message is a top-level field, not in messages array
+        const systemContent = finalMessages.find(m => m.role === 'system')?.content;
+        const nonSystemMessages = finalMessages.filter(m => m.role !== 'system');
 
-      return {
-        content: response.choices[0]?.message?.content || '',
-        modelUsed: config.modelName
-      };
+        const response = await config.client.sdk.messages.create({
+          model: config.model,
+          messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
+          max_tokens: options?.maxTokens || config.maxTokens,
+          ...(systemContent ? { system: systemContent } : {}),
+        });
+
+        const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
+        return { content, modelUsed: config.modelName };
+      } else {
+        const response = await config.client.sdk.chat.completions.create({
+          model: config.model,
+          messages: finalMessages,
+          max_tokens: options?.maxTokens || config.maxTokens,
+          temperature: options?.temperature ?? config.temperature
+        });
+
+        return {
+          content: response.choices[0]?.message?.content || '',
+          modelUsed: config.modelName
+        };
+      }
     } catch (error: any) {
       if (error.status === 401) {
         throw new Error(`Invalid API key for ${config.modelName}`);
@@ -352,10 +387,37 @@ export class AIModelProvider {
     options?: { maxTokens?: number; temperature?: number; timeoutMs?: number }
   ): Promise<{ content: string; modelUsed: string }> {
     if (!model.apiKey) throw new Error(`Model ${model.name} has no API key`);
-    const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-    const client = this.createClient(model.apiKey, baseURL);
 
     const timeoutMs = options?.timeoutMs ?? 60_000;
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()
+    );
+
+    if (model.modelType === 'anthropic' && !model.endpoint) {
+      const client = this.createAnthropicClient(model.apiKey);
+      const systemContent = messages.find(m => m.role === 'system')?.content;
+      const nonSystemMessages = messages.filter(m => m.role !== 'system');
+
+      const response = await Promise.race([
+        client.messages.create({
+          model: model.name,
+          messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
+          max_tokens: options?.maxTokens ?? model.maxTokens ?? 2048,
+          ...(systemContent ? { system: systemContent } : {}),
+        }),
+        timeout,
+      ]);
+
+      return {
+        content: response.content[0]?.type === 'text' ? response.content[0].text : '',
+        modelUsed: model.displayName ?? model.name,
+      };
+    }
+
+    // OpenAI and OpenAI-compatible providers (Google, custom endpoints)
+    const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
+    const client = this.createOpenAIClient(model.apiKey, baseURL);
+
     const response = await Promise.race([
       client.chat.completions.create({
         model: model.name,
@@ -364,9 +426,7 @@ export class AIModelProvider {
         temperature: options?.temperature ?? model.temperature ?? 0.3,
         stream: false,
       }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()
-      ),
+      timeout,
     ]);
 
     return {
