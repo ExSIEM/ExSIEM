@@ -345,7 +345,85 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // ── Determine source table ──
   let source: ExQLSource = "logs";
 
-  if (/^logs?\b/i.test(baseSegment))                { source = "logs"; /* explicit "logs" keyword — already default */ }
+  // Pre-check: handle OR chains of pure virtual-source keywords (e.g. "blocked OR failed",
+  // "auth OR firewall", "scanning OR lateral"). When ALL OR terms are recognized virtual source
+  // keywords, add ALL matching _virtual_* filters now so the execution phase can OR them together.
+  // Without this, only the FIRST term matches (via the ^-anchored routing below) and the rest
+  // are silently dropped, causing wrong result counts.
+  if (/\bOR\b/i.test(baseSegment) && !/source:/i.test(baseSegment)) {
+    const _orTerms = baseSegment.split(/\s+OR\s+/i).map(t => t.trim());
+    const _virtualPatterns: { re: RegExp; field: string; value: string }[] = [
+      { re: /^(?:blocked|denied|denials?|drop(?:ped|s)?)\b/i, field: "_virtual_blocked",   value: "blocked" },
+      { re: /^(?:fail(?:ed|ures?)|errors?)\b/i,               field: "_virtual_failed",    value: "failed" },
+      { re: /^auth\b/i,                                        field: "_virtual_auth",      value: "auth" },
+      { re: /^firewall\b/i,                                    field: "_virtual_firewall",  value: "firewall" },
+      { re: /^(?:web|proxy)\b/i,                               field: "_virtual_web",       value: "web" },
+      { re: /^dns\b/i,                                         field: "_virtual_dns",       value: "dns" },
+      { re: /^(?:endpoint|edr)\b/i,                            field: "_virtual_endpoint",  value: "endpoint" },
+      { re: /^cloud\b/i,                                       field: "_virtual_cloud",     value: "cloud" },
+      { re: /^(?:email_logs?|email)\b/i,                       field: "_virtual_email",     value: "email" },
+      { re: /^vpn\b/i,                                         field: "_virtual_vpn",       value: "vpn" },
+      { re: /^(?:database|db)\b/i,                             field: "_virtual_database",  value: "database" },
+      { re: /^malware\b/i,                                     field: "_virtual_malware",   value: "malware" },
+      { re: /^(?:intrusion|ids|ips)\b/i,                       field: "_virtual_intrusion", value: "intrusion" },
+      { re: /^phishing\b/i,                                    field: "_virtual_phishing",  value: "phishing" },
+      { re: /^waf\b/i,                                         field: "_virtual_waf",       value: "waf" },
+      { re: /^dlp\b/i,                                         field: "_virtual_dlp",       value: "dlp" },
+      { re: /^(?:vuln|vulnerability|scanner)\b/i,              field: "_virtual_vuln",      value: "vuln" },
+      { re: /^(?:container|k8s|kubernetes|docker)\b/i,         field: "_virtual_container", value: "container" },
+      { re: /^(?:winlog|windows|winevent)\b/i,                 field: "_virtual_winlog",    value: "winlog" },
+      { re: /^sysmon\b/i,                                      field: "_virtual_sysmon",    value: "sysmon" },
+      { re: /^(?:linux|syslog)\b/i,                            field: "_virtual_linux",     value: "linux" },
+      { re: /^(?:network_flow|netflow|flow)\b/i,               field: "_virtual_netflow",   value: "netflow" },
+      { re: /^iam\b/i,                                         field: "_virtual_iam",       value: "iam" },
+      { re: /^audit\b/i,                                       field: "_virtual_audit",     value: "audit" },
+      { re: /^(?:ssh|sftp)\b/i,                                field: "_virtual_ssh",       value: "ssh" },
+      { re: /^rdp\b/i,                                         field: "_virtual_rdp",       value: "rdp" },
+      { re: /^smb\b/i,                                         field: "_virtual_smb",       value: "smb" },
+      { re: /^(?:ldap|activedirectory|ad_logs?)\b/i,           field: "_virtual_ldap",      value: "ldap" },
+      { re: /^kerberos\b/i,                                    field: "_virtual_kerberos",  value: "kerberos" },
+      { re: /^(?:aws|cloudtrail)\b/i,                          field: "_virtual_aws",       value: "aws" },
+      { re: /^(?:azure|azuread|entra)\b/i,                     field: "_virtual_azure",     value: "azure" },
+      { re: /^(?:gcp|googlecloud|bigquery)\b/i,                field: "_virtual_gcp",       value: "gcp" },
+      { re: /^ransomware\b/i,                                   field: "_virtual_ransomware",value: "ransomware" },
+      { re: /^(?:exploit(?:ation)?|shellcode)\b/i,              field: "_virtual_exploit",   value: "exploit" },
+      { re: /^(?:c2|c2traffic|beacon(?:ing)?|command_control)\b/i, field: "_virtual_c2",    value: "c2" },
+      { re: /^(?:scanning?|recon(?:naissance)?|nmap)\b/i,      field: "_virtual_scanning",  value: "scanning" },
+      { re: /^(?:bruteforce|brute_force|spray)\b/i,             field: "_virtual_bruteforce",value: "bruteforce" },
+      { re: /^(?:lateral|lateral_movement|pivot(?:ing)?)\b/i,  field: "_virtual_lateral",   value: "lateral" },
+      { re: /^(?:exfil(?:tration)?|data_theft)\b/i,            field: "_virtual_exfil",     value: "exfil" },
+      { re: /^(?:honeypot|canary|deception)\b/i,               field: "_virtual_honeypot",  value: "honeypot" },
+      { re: /^(?:threats?|high_threat)\b/i,                    field: "_virtual_threats",   value: "threats" },
+      { re: /^(?:anomal(?:y|ies)|ueba)\b/i,                    field: "_virtual_anomalies", value: "anomalies" },
+      { re: /^(?:privileged|elevated|sudo)\b/i,                field: "_virtual_privileged",value: "privileged" },
+      { re: /^(?:admin(?:istrator)?)\b/i,                      field: "_virtual_admin",     value: "admin" },
+      { re: /^(?:insider|insider_threat)\b/i,                  field: "_virtual_insider",   value: "insider" },
+      { re: /^(?:supply_chain|thirdparty|third_party|vendor)\b/i, field: "_virtual_supply_chain", value: "supply_chain" },
+      { re: /^(?:backup|restore|snapshot|dr)\b/i,              field: "_virtual_backup",    value: "backup" },
+      { re: /^spam\b/i,                                         field: "_virtual_spam",      value: "spam" },
+    ];
+    const _matchedVirtuals: { field: string; value: string }[] = [];
+    let _allVirtual = true;
+    for (const term of _orTerms) {
+      let _termMatched = false;
+      for (const vp of _virtualPatterns) {
+        if (vp.re.test(term)) { _matchedVirtuals.push({ field: vp.field, value: vp.value }); _termMatched = true; break; }
+      }
+      if (!_termMatched) { _allVirtual = false; break; }
+    }
+    if (_allVirtual && _matchedVirtuals.length > 1) {
+      // Deduplicate (same virtual source named twice)
+      const _seen = new Set<string>();
+      source = "logs";
+      for (const mv of _matchedVirtuals) {
+        if (!_seen.has(mv.field)) { _seen.add(mv.field); filters.push({ field: mv.field, operator: "=", value: mv.value }); }
+      }
+    }
+  }
+  const _skipSingleVirtualRouting = filters.some(f => f.field.startsWith("_virtual_"));
+
+  if (_skipSingleVirtualRouting) { /* OR-chain of virtual sources already handled above */ }
+  else if (/^logs?\b/i.test(baseSegment))                { source = "logs"; /* explicit "logs" keyword — already default */ }
   else if (/^alerts?\b/i.test(baseSegment))         { source = "alerts"; }
   else if (/^offenses?\b/i.test(baseSegment))        { source = "offenses"; }
   else if (/^blade:anomal/i.test(baseSegment))       { source = "anomalies"; }
@@ -2411,37 +2489,41 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const regularFilters = parsed.filters.filter(f => !specialFields.has(f.field) && f.field !== "sourceIp" && f.field !== "destinationIp");
 
         // Virtual source category matching
+        // When multiple _virtual_* filters exist (OR chain of virtual source keywords),
+        // combine their SQL conditions with OR. Single filters use AND as before.
+        const _virtualSqlConds: any[] = [];
+        const _pushVCond = (c: any) => { _virtualSqlConds.push(c); };
         for (const vf of virtualFilters) {
           switch (vf.field) {
             case "_virtual_auth":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%auth%"), ilike(securityLogs.category, "%auth%"),
                 ilike(securityLogs.source, "%login%"), ilike(securityLogs.source, "%ldap%"),
                 ilike(securityLogs.source, "%sso%"), ilike(securityLogs.source, "%kerberos%"),
                 ilike(securityLogs.category, "%authentication%"), ilike(securityLogs.source, "%pam%"),
               )); break;
             case "_virtual_firewall":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%firewall%"), ilike(securityLogs.category, "%firewall%"),
                 ilike(securityLogs.source, "%iptables%"), ilike(securityLogs.source, "%pf%"),
                 ilike(securityLogs.source, "%nftables%"), ilike(securityLogs.source, "%fortinet%"),
                 ilike(securityLogs.source, "%palo%"), ilike(securityLogs.source, "%cisco%"),
               )); break;
             case "_virtual_web":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%proxy%"), ilike(securityLogs.category, "%web%"),
                 ilike(securityLogs.source, "%nginx%"), ilike(securityLogs.source, "%apache%"),
                 ilike(securityLogs.source, "%squid%"), ilike(securityLogs.source, "%bluecoat%"),
                 ilike(securityLogs.protocol, "%http%"), ilike(securityLogs.category, "%proxy%"),
               )); break;
             case "_virtual_dns":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "dns"), ilike(securityLogs.source, "%dns%"),
                 ilike(securityLogs.category, "%dns%"), ilike(securityLogs.source, "%bind%"),
                 ilike(securityLogs.source, "%named%"), ilike(securityLogs.source, "%dnsmasq%"),
               )); break;
             case "_virtual_endpoint":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%endpoint%"), ilike(securityLogs.category, "%endpoint%"),
                 ilike(securityLogs.source, "%edr%"), ilike(securityLogs.source, "%crowdstrike%"),
                 ilike(securityLogs.source, "%defender%"), ilike(securityLogs.source, "%carbon%"),
@@ -2452,14 +2534,14 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%trellix%"), ilike(securityLogs.source, "%cbr%"),
               )); break;
             case "_virtual_cloud":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%cloud%"), ilike(securityLogs.category, "%cloud%"),
                 ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%azure%"),
                 ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%cloudtrail%"),
                 ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%okta%"),
               )); break;
             case "_virtual_email":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%mail%"), ilike(securityLogs.category, "%email%"),
                 ilike(securityLogs.source, "%smtp%"), ilike(securityLogs.source, "%exchange%"),
                 ilike(securityLogs.source, "%postfix%"), ilike(securityLogs.source, "%sendmail%"),
@@ -2469,27 +2551,27 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%ironport%"), ilike(securityLogs.source, "%mdo%"),
               )); break;
             case "_virtual_vpn":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%vpn%"), ilike(securityLogs.category, "%vpn%"),
                 ilike(securityLogs.source, "%openvpn%"), ilike(securityLogs.source, "%wireguard%"),
                 ilike(securityLogs.source, "%anyconnect%"), ilike(securityLogs.protocol, "ipsec"),
               )); break;
             case "_virtual_database":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%database%"), ilike(securityLogs.category, "%database%"),
                 ilike(securityLogs.source, "%mysql%"), ilike(securityLogs.source, "%postgres%"),
                 ilike(securityLogs.source, "%oracle%"), ilike(securityLogs.source, "%mssql%"),
                 ilike(securityLogs.source, "%mongodb%"), ilike(securityLogs.category, "%sql%"),
               )); break;
             case "_virtual_malware":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%malware%"), ilike(securityLogs.category, "%virus%"),
                 ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.category, "%trojan%"),
                 ilike(securityLogs.source, "%antivirus%"), ilike(securityLogs.source, "%av%"),
                 ilike(securityLogs.category, "%threat%"), ilike(securityLogs.category, "%infection%"),
               )); break;
             case "_virtual_intrusion":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%ids%"), ilike(securityLogs.source, "%ips%"),
                 ilike(securityLogs.category, "%intrusion%"), ilike(securityLogs.source, "%snort%"),
                 ilike(securityLogs.source, "%suricata%"), ilike(securityLogs.source, "%zeek%"),
@@ -2499,33 +2581,33 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%sourcefire%"), ilike(securityLogs.source, "%stealthwatch%"),
               )); break;
             case "_virtual_phishing":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%phishing%"), ilike(securityLogs.category, "%phish%"),
                 ilike(securityLogs.message, "%phishing%"), ilike(securityLogs.source, "%proofpoint%"),
                 ilike(securityLogs.category, "%spear%"), ilike(securityLogs.category, "%social%"),
               )); break;
             case "_virtual_waf":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%waf%"), ilike(securityLogs.category, "%waf%"),
                 ilike(securityLogs.source, "%modsecurity%"), ilike(securityLogs.source, "%cloudflare%"),
                 ilike(securityLogs.source, "%imperva%"), ilike(securityLogs.source, "%f5%"),
                 ilike(securityLogs.category, "%web.application%"), ilike(securityLogs.source, "%akamai%"),
               )); break;
             case "_virtual_dlp":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.category, "%dlp%"),
                 ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.source, "%symantec%"),
                 ilike(securityLogs.category, "%data.leak%"), ilike(securityLogs.source, "%forcepoint%"),
               )); break;
             case "_virtual_vuln":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%nessus%"), ilike(securityLogs.source, "%qualys%"),
                 ilike(securityLogs.source, "%openvas%"), ilike(securityLogs.source, "%rapid7%"),
                 ilike(securityLogs.category, "%vulnerability%"), ilike(securityLogs.source, "%tenable%"),
                 ilike(securityLogs.category, "%vuln%"), ilike(securityLogs.source, "%nexpose%"),
               )); break;
             case "_virtual_container":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%docker%"), ilike(securityLogs.source, "%kubernetes%"),
                 ilike(securityLogs.source, "%k8s%"), ilike(securityLogs.source, "%container%"),
                 ilike(securityLogs.category, "%container%"), ilike(securityLogs.source, "%kubelet%"),
@@ -2536,207 +2618,207 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%envoy%"), ilike(securityLogs.source, "%cilium%"),
               )); break;
             case "_virtual_winlog":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%windows%"), ilike(securityLogs.source, "%winlog%"),
                 ilike(securityLogs.source, "%eventlog%"), ilike(securityLogs.source, "%winevent%"),
                 ilike(securityLogs.source, "%Security%"), ilike(securityLogs.source, "%System%"),
                 ilike(securityLogs.source, "%Application%"), ilike(securityLogs.source, "%powershell%"),
               )); break;
             case "_virtual_sysmon":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.source, "%Microsoft-Windows-Sysmon%"),
                 ilike(securityLogs.category, "%sysmon%"), ilike(securityLogs.message, "%ProcessCreate%"),
               )); break;
             case "_virtual_linux":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%syslog%"), ilike(securityLogs.source, "%linux%"),
                 ilike(securityLogs.source, "%journald%"), ilike(securityLogs.source, "%rsyslog%"),
                 ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.source, "%kern%"),
                 ilike(securityLogs.source, "%systemd%"), ilike(securityLogs.source, "%dmesg%"),
               )); break;
             case "_virtual_netflow":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%netflow%"), ilike(securityLogs.category, "%netflow%"),
                 ilike(securityLogs.source, "%ipfix%"), ilike(securityLogs.source, "%sflow%"),
                 ilike(securityLogs.category, "%flow%"), ilike(securityLogs.source, "%flow%"),
                 eq(securityLogs.protocol, "netflow"),
               )); break;
             case "_virtual_application":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%application%"), ilike(securityLogs.category, "%application%"),
                 ilike(securityLogs.source, "%app%"), ilike(securityLogs.source, "%tomcat%"),
                 ilike(securityLogs.source, "%jboss%"), ilike(securityLogs.source, "%iis%"),
               )); break;
             case "_virtual_iam":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%iam%"), ilike(securityLogs.category, "%iam%"),
                 ilike(securityLogs.source, "%identity%"), ilike(securityLogs.source, "%activedirectory%"),
                 ilike(securityLogs.source, "%azuread%"), ilike(securityLogs.category, "%privilege%"),
                 ilike(securityLogs.source, "%group.policy%"), ilike(securityLogs.source, "%okta%"),
               )); break;
             case "_virtual_audit":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%audit%"), ilike(securityLogs.category, "%audit%"),
                 ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.category, "%compliance%"),
                 ilike(securityLogs.source, "%compliance%"), ilike(securityLogs.category, "%change%"),
               )); break;
             case "_virtual_cdn":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%cdn%"), ilike(securityLogs.category, "%cdn%"),
                 ilike(securityLogs.source, "%cloudfront%"), ilike(securityLogs.source, "%fastly%"),
                 ilike(securityLogs.source, "%akamai%"), ilike(securityLogs.source, "%cloudflare%"),
               )); break;
             case "_virtual_api":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%api%"), ilike(securityLogs.category, "%api%"),
                 ilike(securityLogs.source, "%api.gateway%"), ilike(securityLogs.source, "%kong%"),
                 ilike(securityLogs.source, "%apigee%"), ilike(securityLogs.source, "%aws.api%"),
               )); break;
             case "_virtual_osquery":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%osquery%"), ilike(securityLogs.category, "%osquery%"),
                 ilike(securityLogs.source, "%kolide%"), ilike(securityLogs.source, "%fleet%"),
               )); break;
             case "_virtual_ssh":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "ssh"), ilike(securityLogs.source, "%ssh%"),
                 ilike(securityLogs.source, "%sftp%"), ilike(securityLogs.source, "%openssh%"),
                 ilike(securityLogs.category, "%ssh%"), ilike(securityLogs.message, "%ssh%"),
               )); break;
             case "_virtual_rdp":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "rdp"), ilike(securityLogs.source, "%rdp%"),
                 ilike(securityLogs.source, "%remote%desktop%"), ilike(securityLogs.category, "%rdp%"),
                 ilike(securityLogs.message, "%rdp%"), ilike(securityLogs.source, "%termserv%"),
               )); break;
             case "_virtual_smb":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "smb"), ilike(securityLogs.source, "%smb%"),
                 ilike(securityLogs.source, "%cifs%"), ilike(securityLogs.category, "%smb%"),
                 ilike(securityLogs.message, "%smb%"), ilike(securityLogs.source, "%samba%"),
               )); break;
             case "_virtual_ftp":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "ftp"), ilike(securityLogs.source, "%ftp%"),
                 ilike(securityLogs.source, "%vsftpd%"), ilike(securityLogs.category, "%ftp%"),
                 ilike(securityLogs.message, "%ftp%"), ilike(securityLogs.source, "%proftpd%"),
               )); break;
             case "_virtual_telnet":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "telnet"), ilike(securityLogs.source, "%telnet%"),
                 ilike(securityLogs.category, "%telnet%"), ilike(securityLogs.message, "%telnet%"),
               )); break;
             case "_virtual_ldap":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "ldap"), ilike(securityLogs.source, "%ldap%"),
                 ilike(securityLogs.source, "%activedirectory%"), ilike(securityLogs.source, "%ad.%"),
                 ilike(securityLogs.category, "%ldap%"), ilike(securityLogs.category, "%directory%"),
                 ilike(securityLogs.source, "%dc.%"), ilike(securityLogs.message, "%ldap%"),
               )); break;
             case "_virtual_kerberos":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "kerberos"), ilike(securityLogs.source, "%kerberos%"),
                 ilike(securityLogs.category, "%kerberos%"), ilike(securityLogs.message, "%kerberos%"),
                 ilike(securityLogs.message, "%ticket%"), ilike(securityLogs.message, "%krb5%"),
               )); break;
             case "_virtual_saml":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%saml%"), ilike(securityLogs.category, "%saml%"),
                 ilike(securityLogs.source, "%sso%"), ilike(securityLogs.category, "%sso%"),
                 ilike(securityLogs.source, "%adfs%"), ilike(securityLogs.message, "%saml%"),
                 ilike(securityLogs.source, "%shibboleth%"), ilike(securityLogs.source, "%onelogin%"),
               )); break;
             case "_virtual_oauth":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%oauth%"), ilike(securityLogs.category, "%oauth%"),
                 ilike(securityLogs.source, "%oidc%"), ilike(securityLogs.message, "%oauth%"),
                 ilike(securityLogs.message, "%access_token%"), ilike(securityLogs.message, "%refresh_token%"),
               )); break;
             case "_virtual_aws":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%cloudtrail%"),
                 ilike(securityLogs.category, "%aws%"), ilike(securityLogs.source, "%amazon%"),
                 ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%ec2%"),
                 ilike(securityLogs.source, "%iam%aws%"), ilike(securityLogs.message, "%amazonaws%"),
               )); break;
             case "_virtual_azure":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%azure%"), ilike(securityLogs.source, "%azuread%"),
                 ilike(securityLogs.category, "%azure%"), ilike(securityLogs.source, "%microsoft%"),
                 ilike(securityLogs.source, "%entra%"), ilike(securityLogs.source, "%defender%"),
                 ilike(securityLogs.message, "%azure%"), ilike(securityLogs.source, "%sentinel%"),
               )); break;
             case "_virtual_gcp":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%googlecloud%"),
                 ilike(securityLogs.category, "%gcp%"), ilike(securityLogs.source, "%bigquery%"),
                 ilike(securityLogs.message, "%googleapis%"), ilike(securityLogs.source, "%gke%"),
               )); break;
             case "_virtual_o365":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%office365%"),
                 ilike(securityLogs.source, "%microsoft365%"), ilike(securityLogs.category, "%o365%"),
                 ilike(securityLogs.source, "%exchange%"), ilike(securityLogs.source, "%sharepoint%"),
                 ilike(securityLogs.source, "%teams%"), ilike(securityLogs.message, "%office365%"),
               )); break;
             case "_virtual_gsuite":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%gsuite%"), ilike(securityLogs.source, "%google_workspace%"),
                 ilike(securityLogs.source, "%workspace%"), ilike(securityLogs.category, "%gsuite%"),
                 ilike(securityLogs.message, "%google.com%"), ilike(securityLogs.source, "%gmail%"),
               )); break;
             case "_virtual_powershell":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%powershell%"), ilike(securityLogs.category, "%powershell%"),
                 ilike(securityLogs.source, "%pwsh%"), ilike(securityLogs.message, "%powershell%"),
                 ilike(securityLogs.message, "%ps1%"), ilike(securityLogs.message, "%ScriptBlock%"),
               )); break;
             case "_virtual_registry":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%registry%"), ilike(securityLogs.category, "%registry%"),
                 ilike(securityLogs.message, "%registry%"), ilike(securityLogs.message, "%HKEY%"),
                 ilike(securityLogs.message, "%HKLM%"), ilike(securityLogs.message, "%HKCU%"),
                 ilike(securityLogs.source, "%regedit%"),
               )); break;
             case "_virtual_wmi":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%wmi%"), ilike(securityLogs.category, "%wmi%"),
                 ilike(securityLogs.message, "%wmi%"), ilike(securityLogs.message, "%WMI%"),
                 ilike(securityLogs.message, "%CIMSession%"), ilike(securityLogs.source, "%winmgmt%"),
               )); break;
             case "_virtual_scheduler":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%scheduler%"), ilike(securityLogs.category, "%scheduled%"),
                 ilike(securityLogs.source, "%task%"), ilike(securityLogs.message, "%schtasks%"),
                 ilike(securityLogs.source, "%cron%"), ilike(securityLogs.message, "%crontab%"),
                 ilike(securityLogs.message, "%Task Scheduler%"),
               )); break;
             case "_virtual_dhcp":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "dhcp"), ilike(securityLogs.source, "%dhcp%"),
                 ilike(securityLogs.category, "%dhcp%"), ilike(securityLogs.message, "%dhcp%"),
                 ilike(securityLogs.message, "%DHCPACK%"), ilike(securityLogs.message, "%DHCPREQUEST%"),
               )); break;
             case "_virtual_ntp":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.protocol, "ntp"), ilike(securityLogs.source, "%ntp%"),
                 ilike(securityLogs.category, "%ntp%"), ilike(securityLogs.message, "%ntp%"),
               )); break;
             case "_virtual_tor":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%tor%"), ilike(securityLogs.category, "%tor%"),
                 ilike(securityLogs.message, "%tor%"), ilike(securityLogs.message, "%onion%"),
                 ilike(securityLogs.message, "%exit.node%"), ilike(securityLogs.category, "%anonymous%"),
               )); break;
             case "_virtual_honeypot":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.category, "%honeypot%"),
                 ilike(securityLogs.source, "%canary%"), ilike(securityLogs.source, "%deception%"),
                 ilike(securityLogs.source, "%canarytokens%"), ilike(securityLogs.source, "%thinkst%"),
                 ilike(securityLogs.message, "%honeypot%"),
               )); break;
             case "_virtual_threats":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%threat%"), ilike(securityLogs.level, "critical"),
                 ilike(securityLogs.level, "high"),
                 ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
@@ -2745,25 +2827,25 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%shodan%"),
               )); break;
             case "_virtual_anomalies":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%ueba%"), ilike(securityLogs.category, "%anomal%"),
                 ilike(securityLogs.source, "%anomal%"), ilike(securityLogs.category, "%behavioral%"),
                 ilike(securityLogs.source, "%behavioral%"), ilike(securityLogs.category, "%ueba%"),
               )); break;
             case "_virtual_blocked":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.action, "block"), eq(securityLogs.action, "deny"),
                 eq(securityLogs.action, "drop"), eq(securityLogs.action, "reject"),
                 ilike(securityLogs.message, "%blocked%"), ilike(securityLogs.message, "%denied%"),
               )); break;
             case "_virtual_failed":
-              conditions.push(or(
+              _pushVCond(or(
                 eq(securityLogs.action, "fail"), eq(securityLogs.level, "error"),
                 ilike(securityLogs.message, "%failed%"), ilike(securityLogs.message, "%failure%"),
                 ilike(securityLogs.message, "%error%"), eq(securityLogs.action, "reject"),
               )); break;
             case "_virtual_privileged":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.message, "%sudo%"), ilike(securityLogs.message, "%privilege%"),
                 ilike(securityLogs.message, "%elevated%"), ilike(securityLogs.message, "%runas%"),
                 ilike(securityLogs.category, "%privilege%"), ilike(securityLogs.message, "%UAC%"),
@@ -2771,164 +2853,164 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%privileged%"), ilike(securityLogs.source, "%pam%"),
               )); break;
             case "_virtual_admin":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.user, "%admin%"), ilike(securityLogs.user, "%administrator%"),
                 ilike(securityLogs.message, "%admin%"), ilike(securityLogs.category, "%admin%"),
                 ilike(securityLogs.user, "%root%"), ilike(securityLogs.user, "%superuser%"),
               )); break;
             case "_virtual_scanning":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%scan%"), ilike(securityLogs.category, "%recon%"),
                 ilike(securityLogs.message, "%nmap%"), ilike(securityLogs.message, "%scan%"),
                 ilike(securityLogs.source, "%nmap%"), ilike(securityLogs.category, "%discovery%"),
                 ilike(securityLogs.message, "%masscan%"), ilike(securityLogs.message, "%zmap%"),
               )); break;
             case "_virtual_bruteforce":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%brute%"), ilike(securityLogs.message, "%brute%"),
                 ilike(securityLogs.message, "%spray%"), ilike(securityLogs.category, "%spray%"),
                 ilike(securityLogs.message, "%multiple.*fail%"), ilike(securityLogs.category, "%bruteforce%"),
               )); break;
             case "_virtual_lateral":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%lateral%"), ilike(securityLogs.message, "%lateral%"),
                 ilike(securityLogs.category, "%pivot%"), ilike(securityLogs.message, "%pass.the%"),
                 ilike(securityLogs.message, "%pth%"), ilike(securityLogs.category, "%movement%"),
               )); break;
             case "_virtual_exfil":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%exfil%"), ilike(securityLogs.message, "%exfil%"),
                 ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.category, "%egress%"),
                 ilike(securityLogs.message, "%exfiltrat%"), ilike(securityLogs.category, "%theft%"),
               )); break;
             case "_virtual_c2":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%c2%"), ilike(securityLogs.category, "%beacon%"),
                 ilike(securityLogs.message, "%beacon%"), ilike(securityLogs.category, "%command.control%"),
                 ilike(securityLogs.message, "%c2%"), ilike(securityLogs.category, "%cobalt%"),
               )); break;
             case "_virtual_ransomware":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.message, "%ransomware%"),
                 ilike(securityLogs.message, "%encrypt%"), ilike(securityLogs.category, "%ransom%"),
                 ilike(securityLogs.message, "%bitcoin%"), ilike(securityLogs.message, "%decrypt%"),
               )); break;
             case "_virtual_exploit":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.message, "%exploit%"),
                 ilike(securityLogs.category, "%shellcode%"), ilike(securityLogs.message, "%shellcode%"),
                 ilike(securityLogs.category, "%overflow%"), ilike(securityLogs.message, "%overflow%"),
               )); break;
             case "_virtual_zeroday":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%zeroday%"), ilike(securityLogs.message, "%zero.day%"),
                 ilike(securityLogs.category, "%0day%"), ilike(securityLogs.message, "%unknown.vuln%"),
                 ilike(securityLogs.category, "%unpatched%"),
               )); break;
             case "_virtual_spam":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%spam%"), ilike(securityLogs.message, "%spam%"),
                 ilike(securityLogs.source, "%spam%"), ilike(securityLogs.category, "%bulk%"),
               )); break;
             case "_virtual_miner":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%miner%"), ilike(securityLogs.message, "%miner%"),
                 ilike(securityLogs.message, "%cryptominer%"), ilike(securityLogs.message, "%monero%"),
                 ilike(securityLogs.message, "%stratum%"), ilike(securityLogs.category, "%cryptojack%"),
               )); break;
             case "_virtual_backdoor":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%backdoor%"), ilike(securityLogs.message, "%backdoor%"),
                 ilike(securityLogs.category, "%rat%"), ilike(securityLogs.message, "%remote.access%"),
                 ilike(securityLogs.category, "%trojan%"), ilike(securityLogs.message, "%implant%"),
               )); break;
             case "_virtual_pentest":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%pentest%"), ilike(securityLogs.category, "%pentest%"),
                 ilike(securityLogs.message, "%red.team%"), ilike(securityLogs.source, "%metasploit%"),
                 ilike(securityLogs.message, "%cobalt.strike%"),
               )); break;
             case "_virtual_insider":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%insider%"), ilike(securityLogs.message, "%insider%"),
                 ilike(securityLogs.category, "%insider.threat%"), ilike(securityLogs.category, "%disgruntled%"),
               )); break;
             case "_virtual_supply_chain":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%supply.chain%"), ilike(securityLogs.message, "%supply.chain%"),
                 ilike(securityLogs.category, "%third.party%"), ilike(securityLogs.category, "%vendor%"),
                 ilike(securityLogs.message, "%vendor%"),
               )); break;
             case "_virtual_storage":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%blob%"),
                 ilike(securityLogs.source, "%gcs%"), ilike(securityLogs.category, "%storage%"),
                 ilike(securityLogs.source, "%storage%"), ilike(securityLogs.message, "%bucket%"),
               )); break;
             case "_virtual_serverless":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%lambda%"), ilike(securityLogs.source, "%function%"),
                 ilike(securityLogs.category, "%serverless%"), ilike(securityLogs.source, "%faas%"),
                 ilike(securityLogs.message, "%lambda%"), ilike(securityLogs.source, "%cloud.function%"),
               )); break;
             case "_virtual_secrets":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%vault%"), ilike(securityLogs.category, "%secret%"),
                 ilike(securityLogs.source, "%secret%"), ilike(securityLogs.message, "%secrets%"),
                 ilike(securityLogs.source, "%hsm%"), ilike(securityLogs.category, "%key.management%"),
               )); break;
             case "_virtual_compliance":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.category, "%compliance%"), ilike(securityLogs.source, "%compliance%"),
                 ilike(securityLogs.category, "%pci%"), ilike(securityLogs.category, "%hipaa%"),
                 ilike(securityLogs.category, "%gdpr%"), ilike(securityLogs.category, "%sox%"),
               )); break;
             case "_virtual_mobile":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%mdm%"), ilike(securityLogs.category, "%mobile%"),
                 ilike(securityLogs.source, "%mobile%"), ilike(securityLogs.category, "%byod%"),
                 ilike(securityLogs.source, "%jamf%"), ilike(securityLogs.source, "%intune%"),
               )); break;
             case "_virtual_printer":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%print%"), ilike(securityLogs.category, "%print%"),
                 ilike(securityLogs.source, "%cups%"), ilike(securityLogs.message, "%printer%"),
                 ilike(securityLogs.source, "%spoolsv%"),
               )); break;
             case "_virtual_ot":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%scada%"), ilike(securityLogs.category, "%ot%"),
                 ilike(securityLogs.source, "%ics%"), ilike(securityLogs.category, "%scada%"),
                 ilike(securityLogs.source, "%modbus%"), ilike(securityLogs.source, "%profinet%"),
                 ilike(securityLogs.category, "%industrial%"),
               )); break;
             case "_virtual_helpdesk":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%helpdesk%"), ilike(securityLogs.source, "%servicenow%"),
                 ilike(securityLogs.source, "%jira%"), ilike(securityLogs.category, "%ticket%"),
                 ilike(securityLogs.source, "%zendesk%"), ilike(securityLogs.source, "%freshservice%"),
               )); break;
             case "_virtual_devops":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
                 ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%cicd%"),
                 ilike(securityLogs.category, "%devops%"), ilike(securityLogs.source, "%bitbucket%"),
                 ilike(securityLogs.source, "%pipeline%"),
               )); break;
             case "_virtual_chat":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%slack%"), ilike(securityLogs.source, "%teams%"),
                 ilike(securityLogs.source, "%discord%"), ilike(securityLogs.category, "%chat%"),
                 ilike(securityLogs.source, "%mattermost%"), ilike(securityLogs.source, "%webex%"),
               )); break;
             case "_virtual_backup":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%backup%"), ilike(securityLogs.category, "%backup%"),
                 ilike(securityLogs.source, "%veeam%"), ilike(securityLogs.source, "%commvault%"),
                 ilike(securityLogs.message, "%snapshot%"), ilike(securityLogs.source, "%restore%"),
               )); break;
             case "_virtual_devsecops":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
                 ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%circleci%"),
                 ilike(securityLogs.source, "%azure_devops%"), ilike(securityLogs.source, "%bitbucket%"),
@@ -2938,14 +3020,14 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%jfrog%"), ilike(securityLogs.source, "%artifactory%"),
               )); break;
             case "_virtual_business":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%servicenow%"), ilike(securityLogs.source, "%workday%"),
                 ilike(securityLogs.source, "%salesforce%"), ilike(securityLogs.source, "%sap%"),
                 ilike(securityLogs.source, "%dynamics%"), ilike(securityLogs.source, "%oracle_hrms%"),
                 ilike(securityLogs.category, "%itsm%"), ilike(securityLogs.category, "%hrms%"),
               )); break;
             case "_virtual_data_protection":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.source, "%varonis%"),
                 ilike(securityLogs.source, "%symantec_dlp%"), ilike(securityLogs.source, "%forcepoint%"),
                 ilike(securityLogs.source, "%purview%"), ilike(securityLogs.source, "%digital_guardian%"),
@@ -2953,21 +3035,21 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.message, "%data_loss%"), ilike(securityLogs.message, "%exfiltration%"),
               )); break;
             case "_virtual_deception":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.source, "%honeytoken%"),
                 ilike(securityLogs.source, "%attivo%"), ilike(securityLogs.source, "%illusive%"),
                 ilike(securityLogs.source, "%canary%"), ilike(securityLogs.category, "%deception%"),
                 ilike(securityLogs.message, "%honeypot%"), ilike(securityLogs.message, "%decoy%"),
               )); break;
             case "_virtual_physical":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%lenel%"), ilike(securityLogs.source, "%genetec%"),
                 ilike(securityLogs.source, "%ccure%"), ilike(securityLogs.source, "%badge%"),
                 ilike(securityLogs.source, "%pacs%"), ilike(securityLogs.category, "%physical%"),
                 ilike(securityLogs.message, "%badge_access%"), ilike(securityLogs.message, "%door_access%"),
               )); break;
             case "_virtual_network":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%router%"), ilike(securityLogs.source, "%switch%"),
                 ilike(securityLogs.source, "%meraki%"), ilike(securityLogs.source, "%catalyst%"),
                 ilike(securityLogs.source, "%aruba%"), ilike(securityLogs.category, "%network%"),
@@ -2975,7 +3057,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%cisco_ios%"), ilike(securityLogs.source, "%velocloud%"),
               )); break;
             case "_virtual_threats":
-              conditions.push(or(
+              _pushVCond(or(
                 ilike(securityLogs.source, "%misp%"), ilike(securityLogs.source, "%opencti%"),
                 ilike(securityLogs.source, "%virustotal%"), ilike(securityLogs.source, "%shodan%"),
                 ilike(securityLogs.source, "%greynoise%"), ilike(securityLogs.source, "%threatconnect%"),
@@ -2983,6 +3065,12 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 ilike(securityLogs.source, "%recorded_future%"), ilike(securityLogs.source, "%anomali%"),
               )); break;
           }
+        }
+        // Combine virtual conditions: single → AND with rest; multiple → OR them together
+        if (_virtualSqlConds.length === 1) {
+          conditions.push(_virtualSqlConds[0]);
+        } else if (_virtualSqlConds.length > 1) {
+          conditions.push(or(..._virtualSqlConds)!);
         }
 
         // domain: shortcut — source or message
