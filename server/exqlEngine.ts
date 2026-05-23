@@ -435,7 +435,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   else if (/^(?:honeypot|canary|deception)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_honeypot", operator: "=", value: "honeypot" }); }
   else if (/^(?:threats?|high_threat)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" }); }
   else if (/^(?:anomal(?:y|ies)|ueba)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_anomalies", operator: "=", value: "anomalies" }); }
-  else if (/^(?:blocked|denied|denials?|drops?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_blocked", operator: "=", value: "blocked" }); }
+  else if (/^(?:blocked|denied|denials?|drop(?:ped|s)?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_blocked", operator: "=", value: "blocked" }); }
   else if (/^(?:fail(?:ed|ures?)|errors?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_failed", operator: "=", value: "failed" }); }
   else if (/^(?:privileged|elevated|sudo)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_privileged", operator: "=", value: "privileged" }); }
   else if (/^(?:admin(?:istrator)?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_admin", operator: "=", value: "admin" }); }
@@ -1185,7 +1185,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
       .replace(/\b(ssh|sftp|rdp|smb|ftp|telnet|ldap|activedirectory|ad_logs?|kerberos|saml|sso|oauth|oidc|aws|cloudtrail|azure|azuread|entra|gcp|googlecloud|bigquery)\b/gi, "")
       .replace(/\b(o365|office365|microsoft365|m365|gsuite|google_workspace|workspace|powershell|ps1|registry|regedit|wmi|scheduled_tasks?|cron|scheduler|dhcp|ntp)\b/gi, "")
-      .replace(/\b(tor|tor_exit|onion|honeypot|canary|deception|threats?|high_threat|anomal(?:y|ies)|ueba|blocked|denied|denials?|drops?|fail(?:ed|ures?)|errors?)\b/gi, "")
+      .replace(/\b(tor|tor_exit|onion|honeypot|canary|deception|threats?|high_threat|anomal(?:y|ies)|ueba|blocked|denied|denials?|drop(?:ped|s)?|fail(?:ed|ures?)|errors?)\b/gi, "")
       .replace(/\b(privileged|elevated|sudo|admin(?:istrator)?|scanning?|recon(?:naissance)?|nmap|bruteforce|brute_force|spray|lateral|lateral_movement|pivot(?:ing)?)\b/gi, "")
       .replace(/\b(exfil(?:tration)?|data_theft|c2|c2traffic|beacon(?:ing)?|command_control|ransomware|exploit(?:ation)?|shellcode|zeroday|zero_day|0day|spam)\b/gi, "")
       .replace(/\b(cryptominer|miner|mining|backdoor|rat|trojan_rat|pentest|red_team|offensive|insider(?:_threat)?|supply_chain|thirdparty|third_party|vendor)\b/gi, "")
@@ -1264,7 +1264,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
     .replace(/\b(ssh|sftp|rdp|smb|ftp|telnet|ldap|activedirectory|ad_logs?|kerberos|saml|sso|oauth|oidc|aws|cloudtrail|azure|azuread|entra|gcp|googlecloud|bigquery)\b/gi, "")
     .replace(/\b(o365|office365|microsoft365|m365|gsuite|google_workspace|workspace|powershell|ps1|registry|regedit|wmi|scheduled_tasks?|cron|scheduler|dhcp|ntp)\b/gi, "")
-    .replace(/\b(tor|tor_exit|onion|honeypot|canary|deception|threats?|high_threat|anomal(?:y|ies)|ueba|blocked|denied|denials?|drops?|fail(?:ed|ures?)|errors?)\b/gi, "")
+    .replace(/\b(tor|tor_exit|onion|honeypot|canary|deception|threats?|high_threat|anomal(?:y|ies)|ueba|blocked|denied|denials?|drop(?:ped|s)?|fail(?:ed|ures?)|errors?)\b/gi, "")
     .replace(/\b(privileged|elevated|sudo|admin(?:istrator)?|scanning?|recon(?:naissance)?|nmap|bruteforce|brute_force|spray|lateral|lateral_movement|pivot(?:ing)?)\b/gi, "")
     .replace(/\b(exfil(?:tration)?|data_theft|c2|c2traffic|beacon(?:ing)?|command_control|ransomware|exploit(?:ation)?|shellcode|zeroday|zero_day|0day|spam)\b/gi, "")
     .replace(/\b(cryptominer|miner|mining|backdoor|rat|trojan_rat|pentest|red_team|offensive|insider(?:_threat)?|supply_chain|thirdparty|third_party|vendor)\b/gi, "")
