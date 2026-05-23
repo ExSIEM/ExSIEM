@@ -1772,7 +1772,7 @@ test("Adv-11: file shortcut", () => {
 
 test("Adv-12: process shortcut", () => {
   const q = parseExQL("process:cmd.exe last 1h");
-  const f = q.filters.find(f => f.field === "process" || f.field === "processName" || f.field === "message");
+  const f = q.filters.find(f => f.field === "process" || f.field === "processName" || f.field === "_process" || f.field === "message");
   assert(f !== undefined, "process: should produce a filter");
 });
 
