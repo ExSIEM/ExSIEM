@@ -72,3 +72,23 @@ if (isNeon) {
 }
 
 export { pool, db };
+
+/**
+ * Warm up the connection pool by establishing POOL_MIN connections immediately
+ * on worker startup. Without this, the first burst of requests after a cold
+ * start saturates the pool with connection setup overhead.
+ */
+export async function warmupPool(): Promise<void> {
+  const warmCount = Math.max(1, POOL_MIN);
+  const clients: any[] = [];
+  try {
+    for (let i = 0; i < warmCount; i++) {
+      const client = await pool.connect();
+      clients.push(client);
+    }
+  } catch { /* ignore — pool may not be fully provisioned yet */ }
+  finally {
+    for (const c of clients) try { c.release(); } catch { /* ignore */ }
+  }
+  dbConnLog.info(`[DB] Pool warmed: ${warmCount} connections pre-established`);
+}

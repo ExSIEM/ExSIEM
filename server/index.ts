@@ -31,7 +31,7 @@ import { startCustomParserRefresh, tryCustomParsers, isBuiltInOverridden } from 
 import { setCustomParserHook } from "./logParsers";
 import { startCausalityEngine } from "./causalityEngine";
 import { startThreatIntelHub } from "./threatIntelHub";
-import { db } from "./db";
+import { db, warmupPool } from "./db";
 import { storage } from "./storage";
 import * as schema from "../shared/schema";
 import { sql } from "drizzle-orm";
@@ -102,6 +102,9 @@ async function startServer(): Promise<void> {
   // Security: validate environment before starting
   const { enforceStartupSecurity } = await import("./securityHardening");
   enforceStartupSecurity();
+
+  // Warm up connection pool to eliminate cold-start latency on first requests
+  warmupPool().catch(() => {});
 
   // Apply lightweight schema migrations that add columns to existing tables
   db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT false"))

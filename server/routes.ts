@@ -2116,6 +2116,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/dashboard/metrics", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
+      const cache = CacheService.getInstance();
+      const cacheKey = `dash-metrics:${tenantId}`;
+      const cached = cache.get<any>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        return res.json(cached);
+      }
       const offenses = await storage.getOffenses(tenantId);
       const active = offenses.filter((o: any) => ["open", "new", "investigating"].includes(o.status));
       const criticalAlerts = active.filter((o: any) => o.severity === "critical").length;
@@ -2129,8 +2136,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // System health: inverse of threat score, 100 = clean
       const systemHealth = Math.round(Math.max(0, 100 - threatScore * 9));
-
-      res.json({ criticalAlerts, activeOffenses, threatScore, systemHealth });
+      const result = { criticalAlerts, activeOffenses, threatScore, systemHealth };
+      cache.set('query', cacheKey, result);
+      res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+      res.json(result);
     } catch (error: any) {
       routeLog.error("Error fetching dashboard metrics:", { error: error?.message });
       res.status(500).json({ criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 });
