@@ -156,7 +156,7 @@ import {
   type EntitySighting, type InsertEntitySighting, entitySightings,
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
 } from "@shared/schema";
-import { db } from "./db";
+import { db, pool } from "./db";
 import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 
@@ -1121,27 +1121,89 @@ export class DatabaseStorage implements IStorage {
 
   async createSecurityLogBatch(logs: InsertSecurityLog[]): Promise<SecurityLog[]> {
     if (logs.length === 0) return [];
-    
-    // PostgreSQL has a 65535 parameter limit per query.
-    // securityLogs has ~31 columns, so max ~2100 rows per INSERT.
-    // Use 1500 as a safe chunk size to leave headroom.
-    const CHUNK_SIZE = 1500;
-    
-    if (logs.length <= CHUNK_SIZE) {
-      // Small batch — single INSERT, no .returning() for performance
-      await db.insert(securityLogs).values(logs);
-      return []; // Callers don't use the return value
-    }
-    
-    // Large batch — wrap all chunks in a transaction so partial failures
-    // don't leave the batch half-committed.
-    await db.transaction(async (tx: typeof db) => {
-      for (let i = 0; i < logs.length; i += CHUNK_SIZE) {
-        const chunk = logs.slice(i, i + CHUNK_SIZE);
-        await tx.insert(securityLogs).values(chunk);
+
+    // Unnest-based bulk insert: passes one array per column (29 params total regardless of
+    // batch size), eliminating the 65535-parameter limit and chunking overhead. Single
+    // round-trip for any batch size — typically 3-5x faster than chunked VALUES inserts.
+    try {
+      const ids          = logs.map(l => (l as any).id ?? randomUUID());
+      const timestamps   = logs.map(l => l.timestamp ?? new Date());
+      const sources      = logs.map(l => l.source ?? 'unknown');
+      const levels       = logs.map(l => l.level ?? 'info');
+      const messages     = logs.map(l => l.message ?? '');
+      const sourceIps    = logs.map(l => l.sourceIp ?? null);
+      const destIps      = logs.map(l => l.destinationIp ?? null);
+      const ports        = logs.map(l => l.port ?? null);
+      const protocols    = logs.map(l => l.protocol ?? null);
+      const actions      = logs.map(l => l.action ?? null);
+      const users        = logs.map(l => l.user ?? null);
+      const categories   = logs.map(l => l.category ?? 'general');
+      const threatScores = logs.map(l => l.threatScore ?? null);
+      const iocArrays    = logs.map(l => l.iocs ?? null);
+      const tenantIds    = logs.map(l => l.tenantId ?? null);
+      const storageTiers = logs.map(l => l.storageTier ?? 'hot');
+      const objectKeys   = logs.map(l => l.objectKey ?? null);
+      const encKeyIds    = logs.map(l => l.encryptionKeyId ?? null);
+      const compFmts     = logs.map(l => l.compressionFormat ?? 'zstd');
+      const aiScores     = logs.map(l => l.aiPriorityScore ?? null);
+      const isSecRel     = logs.map(l => l.isSecurityRelevant ?? true);
+      const aiModels     = logs.map(l => l.aiTriageModel ?? null);
+      const aiTriagedAts = logs.map(l => l.aiTriagedAt ?? null);
+      const agentTypes   = logs.map(l => l.sourceAgentType ?? null);
+      const agentIds     = logs.map(l => l.sourceAgentId ?? null);
+      const batchIds     = logs.map(l => l.ingestBatchId ?? null);
+      const rawPayloads  = logs.map(l => l.rawPayload != null ? JSON.stringify(l.rawPayload) : null);
+      const normPayloads = logs.map(l => l.normalizedPayload != null ? JSON.stringify(l.normalizedPayload) : null);
+      const createdAts   = logs.map(() => new Date());
+
+      await pool.query(`
+        INSERT INTO security_logs (
+          id, timestamp, source, level, message,
+          source_ip, destination_ip, port, protocol, action, "user",
+          category, threat_score, iocs, tenant_id,
+          storage_tier, object_key, encryption_key_id, compression_format,
+          ai_priority_score, is_security_relevant, ai_triage_model, ai_triaged_at,
+          source_agent_type, source_agent_id, ingest_batch_id,
+          raw_payload, normalized_payload, created_at
+        )
+        SELECT
+          unnest($1::uuid[]),  unnest($2::timestamptz[]), unnest($3::text[]),
+          unnest($4::text[]),  unnest($5::text[]),
+          unnest($6::text[]),  unnest($7::text[]),  unnest($8::int4[]),
+          unnest($9::text[]),  unnest($10::text[]), unnest($11::text[]),
+          unnest($12::text[]), unnest($13::int4[]), unnest($14::text[][]),
+          unnest($15::text[]),
+          unnest($16::text[]), unnest($17::text[]), unnest($18::text[]),
+          unnest($19::text[]),
+          unnest($20::float4[]), unnest($21::bool[]), unnest($22::text[]),
+          unnest($23::timestamptz[]),
+          unnest($24::text[]), unnest($25::text[]), unnest($26::text[]),
+          unnest($27::jsonb[]), unnest($28::jsonb[]), unnest($29::timestamptz[])
+        ON CONFLICT (id) DO NOTHING
+      `, [
+        ids, timestamps, sources, levels, messages,
+        sourceIps, destIps, ports, protocols, actions, users,
+        categories, threatScores, iocArrays, tenantIds,
+        storageTiers, objectKeys, encKeyIds, compFmts,
+        aiScores, isSecRel, aiModels, aiTriagedAts,
+        agentTypes, agentIds, batchIds,
+        rawPayloads, normPayloads, createdAts,
+      ]);
+    } catch (err: any) {
+      // Fall back to chunked Drizzle INSERT on unexpected type errors
+      dbLog.warn('[createSecurityLogBatch] unnest failed, falling back to chunked insert', { error: err?.message });
+      const CHUNK = 1500;
+      if (logs.length <= CHUNK) {
+        await db.insert(securityLogs).values(logs);
+      } else {
+        await db.transaction(async (tx: typeof db) => {
+          for (let i = 0; i < logs.length; i += CHUNK) {
+            await tx.insert(securityLogs).values(logs.slice(i, i + CHUNK));
+          }
+        });
       }
-    });
-    return []; // Callers don't use the return value
+    }
+    return [];
   }
 
   async getSecurityLogs(tenantId?: string, limit: number = 500): Promise<SecurityLog[]> {

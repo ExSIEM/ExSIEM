@@ -3292,13 +3292,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
         if (tcPipe && !makeresultsPipeAheadAgg) return await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
 
-        // Count
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where);
-        totalCount = cnt?.count || 0;
-
-        // Sort
+        // Sort — computed before queries so count+data can run in parallel
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
-        // Only apply SQL-level sort for real security_logs columns; computed fields are sorted in-memory
         const rawSortField = sortPipe?.args.field;
         const sortFieldIsDB = rawSortField && SECURITY_LOG_DB_FIELDS.has(rawSortField);
         const sortField = sortFieldIsDB ? rawSortField : "timestamp";
@@ -3308,17 +3303,10 @@ export async function executeExQL(query: string, tenantId: string | null, offset
 
         // Limit — expand fetch pool when post-query filtering (dedup, ioclookup, computed where) is active
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
-        // Use nullish coalescing so head 0 is respected (not treated as falsy "no limit")
         const requestedLimit = (headPipe != null ? headPipe.args.n : null) ?? parsed.limit;
-        // iocPipeAhead is declared above (before aggPipe block) to avoid TDZ error
         const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
         const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
         const multistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
-        // in-memory stats: eval-computed fnField or byField requires fetching a large pool.
-        // Also treat as in-memory when there are computedWheres (eval-field filters) alongside stats —
-        // those filters need to run before aggregation, which requires the full row pool.
-        // Also required when ioclookup + iocVirtualWheres precede stats (ioc_match filter runs
-        // after ioclookup enrichment, so stats must aggregate the enriched/filtered result in-memory).
         const inMemStatsPipeAhead = (aggPipe && (
           (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField)) ||
           (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))) ||
@@ -3326,28 +3314,18 @@ export async function executeExQL(query: string, tenantId: string | null, offset
           !!(iocPipeAhead && iocVirtualWheres.length > 0)
         )) || !!(preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0);
         const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
-        // Non-DB dedup field (computed by eval) needs a larger pool to cover rare values
         const dedupIsComputedField = dedupPipeAhead && !SECURITY_LOG_DB_FIELDS.has(dedupPipeAhead.args.field);
-        // multistats needs a much larger pool to get representative counts across the dataset;
-        // in-memory stats with computedWheres needs all matching rows for accurate aggregation
         const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
-        // eventstats always needs a large pool — computing avg/sum over a limited row set produces wrong stats
         const eventstatsWherePool = parsed.pipes.some(p => p.type === "eventstats");
-        // For stats/multistats pools, use parsed.limit (default 500) not requestedLimit (head arg),
-        // so "| stats ... | head 3" still fetches a full representative sample for grouping.
         const statsPoolBase = Math.max(requestedLimit, parsed.limit);
-        // computedWheres without stats: need a large pool because the where filters
-        // run on in-memory eval output, and the top N rows may not contain matching values
         const computedWheresNoStats = computedWheres.length > 0 && !aggPipe;
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
           : statsWithComputedWherePool || eventstatsWherePool || computedWheresNoStats
             ? 200000
           : inMemStatsPipeAhead || dedupIsComputedField
-            // in-memory stats on computed fields (eval/rex/bin) needs a large representative sample
             ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : skipDbAgg
-            // ioclookup+stats: use same pool as plain ioclookup for consistency
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
           : needsPool
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
@@ -3355,9 +3333,6 @@ export async function executeExQL(query: string, tenantId: string | null, offset
 
         const dbFetchOffset = needsPool ? 0 : Math.max(0, offset);
 
-        // For dedup on a DB column, push DISTINCT ON to SQL to guarantee all distinct values are returned.
-        // Exception: if an eventstats pipe precedes dedup, skip DISTINCT ON — eventstats needs all rows to
-        // compute accurate aggregates, so we fetch the full pool and let in-memory dedup handle it.
         const dedupField = dedupPipeAhead?.args.field;
         const dedupIsDbField = dedupField && SECURITY_LOG_DB_FIELDS.has(dedupField);
         const dedupPipeIdx = dedupPipeAhead ? parsed.pipes.indexOf(dedupPipeAhead) : -1;
@@ -3365,17 +3340,21 @@ export async function executeExQL(query: string, tenantId: string | null, offset
           (p.type as string) === "eventstats" && i < dedupPipeIdx
         );
         const useDistinctOnDedup = dedupPipeAhead && dedupIsDbField && !eventstatsBeforeDedup;
-        if (useDistinctOnDedup) {
-          const col = (securityLogs as any)[dedupField!];
-          if (col) {
-            // DISTINCT ON returns proper camelCase-mapped rows via Drizzle
-            rows = await db.selectDistinctOn([col]).from(securityLogs).where(where).orderBy(col, desc(securityLogs.timestamp));
-          } else {
-            rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(50000).offset(0);
-          }
-        } else {
-          rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit).offset(dbFetchOffset);
-        }
+        const dedupCol = useDistinctOnDedup ? (securityLogs as any)[dedupField!] : null;
+
+        // Count + data run in parallel — eliminates one full DB round-trip per query
+        const dataQuery = dedupCol
+          ? db.selectDistinctOn([dedupCol]).from(securityLogs).where(where).orderBy(dedupCol, desc(securityLogs.timestamp))
+          : useDistinctOnDedup
+            ? db.select().from(securityLogs).where(where).orderBy(orderCol).limit(50000).offset(0)
+            : db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit).offset(dbFetchOffset);
+
+        const [cntRows, fetchedRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where),
+          dataQuery,
+        ]);
+        totalCount = cntRows[0]?.count || 0;
+        rows = fetchedRows as any[];
         // Add computed 'severity' field (security_logs stores level not severity)
         const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
         rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
@@ -3615,12 +3594,15 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, alerts, where, aggPipe, t0, parsed.pipes);
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(where);
-        totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(alerts.createdAt) : desc(alerts.createdAt);
-        rows = await db.select().from(alerts).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        const [alertsCnt, alertsRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(where),
+          db.select().from(alerts).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+        ]);
+        totalCount = alertsCnt[0]?.count || 0;
+        rows = alertsRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -3673,9 +3655,6 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, offenses, where, aggPipe, t0, parsed.pipes);
 
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(offenses).where(where);
-        totalCount = cnt?.count || 0;
-
         const OFFENSE_SORT: Record<string, any> = {
           severity: offenses.severity, status: offenses.status, source: offenses.source,
           category: offenses.category, title: offenses.title,
@@ -3686,7 +3665,12 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const orderCol = sortPipe?.type === "timeline" ? desc(offenses.createdAt) :
           sortPipe?.args.direction === "asc" ? asc(sortColRef) : desc(sortColRef);
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
-        rows = await db.select().from(offenses).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        const [offensesCnt, offensesRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(offenses).where(where),
+          db.select().from(offenses).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+        ]);
+        totalCount = offensesCnt[0]?.count || 0;
+        rows = offensesRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -3710,10 +3694,13 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0, parsed.pipes);
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(uebaAnomalies).where(where);
-        totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
-        rows = await db.select().from(uebaAnomalies).where(where).orderBy(desc(uebaAnomalies.detectedAt)).limit(Math.min(headPipe?.args.n || 200, 500));
+        const [anomaliesCnt, anomaliesRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(uebaAnomalies).where(where),
+          db.select().from(uebaAnomalies).where(where).orderBy(desc(uebaAnomalies.detectedAt)).limit(Math.min(headPipe?.args.n || 200, 500)),
+        ]);
+        totalCount = anomaliesCnt[0]?.count || 0;
+        rows = anomaliesRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -3772,12 +3759,15 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0, parsed.pipes);
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(iocEntries).where(where);
-        totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const sortPipe = parsed.pipes.find(p => p.type === "sort");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(iocEntries.createdAt) : desc(iocEntries.createdAt);
-        rows = await db.select().from(iocEntries).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        const [iocsCnt, iocsRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(iocEntries).where(where),
+          db.select().from(iocEntries).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+        ]);
+        totalCount = iocsCnt[0]?.count || 0;
+        rows = iocsRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -3800,8 +3790,6 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0, parsed.pipes);
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(networkAssets).where(where);
-        totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const ASSET_SORT: Record<string, any> = {
@@ -3810,7 +3798,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         };
         const sortColRef = (sortPipe?.args.field && ASSET_SORT[sortPipe.args.field]) || networkAssets.lastSeen;
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(sortColRef) : desc(sortColRef);
-        rows = await db.select({
+        const assetsDataQuery = db.select({
           id: networkAssets.id, name: networkAssets.name, assetType: networkAssets.assetType,
           ipAddress: networkAssets.ipAddress, hostname: networkAssets.hostname,
           operatingSystem: networkAssets.operatingSystem, criticality: networkAssets.criticality,
@@ -3818,6 +3806,12 @@ export async function executeExQL(query: string, tenantId: string | null, offset
           owner: networkAssets.owner, lastSeen: networkAssets.lastSeen,
           discoveredAt: networkAssets.discoveredAt,
         }).from(networkAssets).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        const [assetsCnt, assetsRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(networkAssets).where(where),
+          assetsDataQuery,
+        ]);
+        totalCount = assetsCnt[0]?.count || 0;
+        rows = assetsRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -3844,8 +3838,6 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         }
         applyWhereOr(parsed.pipes, correlationRules, conditions);
         const where = and(...conditions);
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(where);
-        totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const inMemAggPipe = parsed.pipes.find(p => p.type === "stats" || p.type === "count" || p.type === "top" || p.type === "rare");
@@ -3857,16 +3849,22 @@ export async function executeExQL(query: string, tenantId: string | null, offset
         const sortColRef = (sortPipe?.args.field && RULE_SORT[sortPipe.args.field]) || correlationRules.triggerCount;
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(sortColRef) : desc(sortColRef);
         const fetchLimit = inMemAggPipe ? 10000 : Math.min(headPipe?.args.n || 200, 500);
-        rows = await db.select({
+        const rulesDataQuery = db.select({
           id: correlationRules.id, name: correlationRules.name, ruleType: correlationRules.ruleType,
           outputSeverity: correlationRules.outputSeverity, isEnabled: correlationRules.isEnabled,
           triggerCount: correlationRules.triggerCount, lastTriggered: correlationRules.lastTriggered,
           falsePositiveCount: correlationRules.falsePositiveCount, createdAt: correlationRules.createdAt,
           outputCategory: correlationRules.outputCategory,
-          category: correlationRules.outputCategory, // alias for user-facing field name
+          category: correlationRules.outputCategory,
           severity: correlationRules.outputSeverity,
           type: correlationRules.ruleType,
         }).from(correlationRules).where(where).orderBy(orderCol).limit(fetchLimit);
+        const [rulesCnt, rulesRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(where),
+          rulesDataQuery,
+        ]);
+        totalCount = rulesCnt[0]?.count || 0;
+        rows = rulesRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -3890,17 +3888,21 @@ export async function executeExQL(query: string, tenantId: string | null, offset
           else if (f.field === "mfaEnabled") conditions.push(eq(users.mfaEnabled, f.value === "true" || f.value === "1"));
         }
         applyWhereOr(parsed.pipes, users, conditions);
-        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(users).where(and(...conditions));
-        totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(users.lastLoginAt) : desc(users.lastLoginAt);
+        const usersWhere = and(...conditions);
         // SECURITY: never return passwordHash, mfaSecret, backupCodes
-        rows = await db.select({
-          id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName,
-          role: users.role, mfaEnabled: users.mfaEnabled, lastLoginAt: users.lastLoginAt,
-          loginAttempts: users.loginAttempts, createdAt: users.createdAt,
-        }).from(users).where(and(...conditions)).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        const [usersCnt, usersRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(users).where(usersWhere),
+          db.select({
+            id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName,
+            role: users.role, mfaEnabled: users.mfaEnabled, lastLoginAt: users.lastLoginAt,
+            loginAttempts: users.loginAttempts, createdAt: users.createdAt,
+          }).from(users).where(usersWhere).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+        ]);
+        totalCount = usersCnt[0]?.count || 0;
+        rows = usersRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
