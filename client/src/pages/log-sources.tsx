@@ -15,7 +15,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { useDropzone } from "react-dropzone";
 import { useRole } from "@/hooks/useRole";
-import { 
+import {
   Plus,
   Search,
   Server,
@@ -37,8 +37,14 @@ import {
   Info,
   AlertCircle,
   Code,
-  Copy
+  Copy,
+  Shield,
+  Plug,
+  Activity,
+  Clock,
+  CheckCircle2,
 } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
 interface LogSource {
@@ -195,6 +201,131 @@ const CLOUD_API_TEMPLATES: Array<{
   { name: "Generic REST API", label: "Custom API", endpoint: "", authType: "bearer", eventsPath: "data", timestampField: "timestamp", messageField: "message", cursorField: "id", cursorParam: "after" },
 ];
 
+// ── Platform API pull integration metadata ──────────────────────────────────
+type PlatformKey =
+  | "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub"
+  | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra"
+  | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic";
+
+interface PlatformApiMeta {
+  label: string;
+  color: string;
+  authNote: string;
+  setupGuide: string;
+  fields: { key: string; label: string; type?: string; placeholder?: string; help?: string; extra?: boolean }[];
+}
+
+const PLATFORM_API_META: Record<PlatformKey, PlatformApiMeta> = {
+  crowdstrike:     { label: "CrowdStrike Falcon",    color: "text-red-400",     authNote: "OAuth2 Client Credentials",
+    setupGuide: "CrowdStrike Console → Support & Resources → API Clients & Keys → Add new API client (Detections:Read scope)",
+    fields: [
+      { key: "baseUrl",       label: "Base URL",       placeholder: "https://api.crowdstrike.com" },
+      { key: "clientId",      label: "Client ID",      placeholder: "OAuth2 Client ID" },
+      { key: "clientSecret",  label: "Client Secret",  type: "password", placeholder: "OAuth2 Client Secret" },
+    ] },
+  sentinelone:     { label: "SentinelOne",            color: "text-purple-400",  authNote: "API Token",
+    setupGuide: "SentinelOne Console → Settings → Users → Service Users → Create service user, then generate API token",
+    fields: [
+      { key: "baseUrl",   label: "Management URL", placeholder: "https://usea1.sentinelone.net" },
+      { key: "apiToken",  label: "API Token",       type: "password", placeholder: "API token from service user" },
+    ] },
+  ms_defender:     { label: "Microsoft Defender",     color: "text-blue-400",    authNote: "Azure App Registration (OAuth2)",
+    setupGuide: "Azure Portal → App Registrations → New registration → API permissions: SecurityEvents.Read.All → Certificates & secrets → New secret",
+    fields: [
+      { key: "clientId",       label: "App (client) ID",   placeholder: "Azure App client ID" },
+      { key: "clientSecret",   label: "Client Secret",     type: "password" },
+      { key: "azureTenantId",  label: "Azure Tenant ID",   placeholder: "Azure Directory (tenant) ID", extra: true },
+    ] },
+  aws_securityhub: { label: "AWS Security Hub",       color: "text-orange-400",  authNote: "IAM Access Keys (Sig v4)",
+    setupGuide: "AWS IAM → Users → Create user with SecurityHub:GetFindings permission → Security credentials → Create access key",
+    fields: [
+      { key: "awsAccessKeyId",     label: "Access Key ID",     placeholder: "AKIA...", extra: true },
+      { key: "awsSecretAccessKey", label: "Secret Access Key", type: "password", extra: true },
+      { key: "awsRegion",          label: "Region",            placeholder: "us-east-1", extra: true },
+    ] },
+  okta:            { label: "Okta System Log",         color: "text-sky-400",     authNote: "SSWS API Token",
+    setupGuide: "Okta Admin Console → Security → API → Tokens → Create Token. Requires okta.logs.read scope.",
+    fields: [
+      { key: "baseUrl",  label: "Okta Domain", placeholder: "https://yourorg.okta.com" },
+      { key: "apiToken", label: "SSWS Token",  type: "password", placeholder: "SSWS token from Okta admin" },
+    ] },
+  github_audit:    { label: "GitHub Audit Log",        color: "text-gray-300",    authNote: "Personal Access Token",
+    setupGuide: "GitHub → Settings → Developer settings → Personal access tokens (classic) → Generate with read:audit_log scope",
+    fields: [
+      { key: "apiToken",  label: "Personal Access Token", type: "password", placeholder: "github_pat_..." },
+      { key: "githubOrg", label: "Organization",          placeholder: "your-org-name", extra: true },
+    ] },
+  cloudflare:      { label: "Cloudflare",              color: "text-yellow-400",  authNote: "Scoped API Token",
+    setupGuide: "Cloudflare Dashboard → My Profile → API Tokens → Create Token with Logs:Read permission for the zone",
+    fields: [
+      { key: "apiToken", label: "API Token", type: "password" },
+      { key: "zoneId",   label: "Zone ID",   placeholder: "Zone ID from Cloudflare overview page", extra: true },
+    ] },
+  duo:             { label: "Duo Security",            color: "text-green-400",   authNote: "HMAC-SHA1 signed (ikey + skey)",
+    setupGuide: "Duo Admin Panel → Applications → Protect an Application → Admin API. Copy the API hostname, integration key (ikey), and secret key (skey).",
+    fields: [
+      { key: "baseUrl",       label: "API Hostname",      placeholder: "https://api-XXXXXXXX.duosecurity.com" },
+      { key: "clientId",      label: "Integration Key (ikey)", placeholder: "DIxxxxxxxxxx" },
+      { key: "clientSecret",  label: "Secret Key (skey)",  type: "password", placeholder: "Duo secret key" },
+    ] },
+  azure_entra:     { label: "Azure Entra ID",          color: "text-blue-300",    authNote: "Azure App Registration (OAuth2)",
+    setupGuide: "Azure Portal → App Registrations → New registration → API permissions: AuditLog.Read.All → Certificates & secrets → New secret",
+    fields: [
+      { key: "clientId",       label: "App (client) ID",   placeholder: "Azure App client ID" },
+      { key: "clientSecret",   label: "Client Secret",     type: "password" },
+      { key: "azureTenantId",  label: "Azure Tenant ID",   placeholder: "Azure Directory (tenant) ID", extra: true },
+    ] },
+  gcp_audit:       { label: "GCP Cloud Audit Logs",    color: "text-cyan-400",    authNote: "Bearer Token (Service Account)",
+    setupGuide: "GCP Console → IAM → Service Accounts → Create with roles/logging.viewer → Keys → Add key → JSON. Run: gcloud auth print-access-token",
+    fields: [
+      { key: "apiToken",     label: "Bearer Access Token", type: "password", placeholder: "ya29...." },
+      { key: "gcpProjectId", label: "Project ID",          placeholder: "my-gcp-project-id", extra: true },
+    ] },
+  palo_alto:       { label: "Palo Alto Cortex XDR",   color: "text-orange-300",  authNote: "HMAC-SHA256 signed API Key",
+    setupGuide: "Cortex XDR → Settings → Configurations → API Keys → Add Key (Advanced). Copy the key ID and key value.",
+    fields: [
+      { key: "baseUrl",  label: "API URL",    placeholder: "https://api.xdr.us.paloaltonetworks.com" },
+      { key: "clientId", label: "API Key ID", placeholder: "Numeric key ID from Cortex XDR" },
+      { key: "apiToken", label: "API Key",    type: "password", placeholder: "Cortex XDR API key value" },
+    ] },
+  splunk:          { label: "Splunk Enterprise/Cloud", color: "text-green-300",   authNote: "API Token (Bearer)",
+    setupGuide: "Splunk Web → Settings → Tokens → New Token. Requires search capability. For Splunk Cloud use the search REST API on port 8089.",
+    fields: [
+      { key: "baseUrl",       label: "Splunk URL",    placeholder: "https://splunk.example.com:8089" },
+      { key: "apiToken",      label: "API Token",     type: "password", placeholder: "Splunk API token" },
+      { key: "splunkSearch",  label: "Search Query",  placeholder: "search index=main earliest=-5m | head 200", extra: true },
+    ] },
+  carbon_black:    { label: "VMware Carbon Black",     color: "text-teal-400",    authNote: "Org Key + API Token",
+    setupGuide: "Carbon Black Cloud Console → Settings → API Access → Add Access Level (org.alerts READ) → Add API Key. Copy the Org Key, API ID, and API Secret Key.",
+    fields: [
+      { key: "baseUrl",  label: "CB Cloud URL", placeholder: "https://defense.conferdeploy.net" },
+      { key: "clientId", label: "Org Key",      placeholder: "Carbon Black organization key" },
+      { key: "apiToken", label: "API Token",    type: "password", placeholder: "API ID/API Secret Key (combined)" },
+    ] },
+  elastic:         { label: "Elasticsearch / Elastic", color: "text-yellow-300",  authNote: "API Key",
+    setupGuide: "Kibana → Stack Management → Security → API Keys → Create API key with read permissions on your log indices.",
+    fields: [
+      { key: "baseUrl",       label: "Elasticsearch URL", placeholder: "https://elastic.example.com:9200" },
+      { key: "apiToken",      label: "API Key",           type: "password", placeholder: "Elasticsearch API key" },
+      { key: "elasticIndex",  label: "Index Pattern",     placeholder: "logs-* or security-*", extra: true },
+    ] },
+};
+
+const ALL_PLATFORM_KEYS = Object.keys(PLATFORM_API_META) as PlatformKey[];
+
+interface EdrCollectorRow {
+  id: string;
+  name: string;
+  platform: PlatformKey;
+  baseUrl: string | null;
+  enabled: boolean;
+  pollInterval: number;
+  lastPolledAt: string | null;
+  lastError: string | null;
+  eventsCollected: number;
+  extraConfig: Record<string, string>;
+}
+
 export default function LogSources() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -231,6 +362,112 @@ export default function LogSources() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { isSuperAdmin } = useRole();
+
+  // ── Platform API Sources ────────────────────────────────────────────────────
+  const [platformDialogOpen, setPlatformDialogOpen] = useState(false);
+  const [platformForm, setPlatformForm] = useState<Record<string, string>>({});
+  const [platformFormPlatform, setPlatformFormPlatform] = useState<PlatformKey>("crowdstrike");
+  const [platformEditingId, setPlatformEditingId] = useState<string | null>(null);
+  const [platformTestResult, setPlatformTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const { data: collectors = [], isLoading: collectorsLoading } = useQuery<EdrCollectorRow[]>({
+    queryKey: ['/api/edr-collectors'],
+  });
+
+  const createCollectorMut = useMutation({
+    mutationFn: (data: any) => apiJson('/api/edr-collectors', 'POST', data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/edr-collectors'] });
+      setPlatformDialogOpen(false);
+      toast({ title: "Integration added", description: "Platform API source is now polling." });
+    },
+    onError: (err: any) => toast({ title: "Error", description: err?.message || "Failed to create integration.", variant: "destructive" }),
+  });
+
+  const updateCollectorMut = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/edr-collectors/${id}`, 'PUT', data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/edr-collectors'] });
+      setPlatformDialogOpen(false);
+      toast({ title: "Integration updated" });
+    },
+    onError: (err: any) => toast({ title: "Error", description: err?.message || "Failed to update integration.", variant: "destructive" }),
+  });
+
+  const deleteCollectorMut = useMutation({
+    mutationFn: (id: string) => apiJson(`/api/edr-collectors/${id}`, 'DELETE'),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/edr-collectors'] });
+      toast({ title: "Integration removed" });
+    },
+    onError: (err: any) => toast({ title: "Error", description: err?.message || "Failed to remove integration.", variant: "destructive" }),
+  });
+
+  const toggleCollectorMut = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      apiJson(`/api/edr-collectors/${id}`, 'PUT', { enabled }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['/api/edr-collectors'] }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || "Failed to toggle.", variant: "destructive" }),
+  });
+
+  const pollCollectorMut = useMutation({
+    mutationFn: (id: string) =>
+      apiJson<{ success: boolean; ingested: number; message: string }>(`/api/edr-collectors/${id}/poll`, 'POST'),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/edr-collectors'] });
+      toast({ title: data?.success ? "Poll complete" : "Poll failed", description: data?.message, variant: data?.success ? "default" : "destructive" });
+    },
+    onError: (err: any) => toast({ title: "Poll failed", description: err?.message || "Could not poll.", variant: "destructive" }),
+  });
+
+  const testCollectorMut = useMutation({
+    mutationFn: (id: string) =>
+      apiJson<{ success: boolean; message: string }>(`/api/edr-collectors/${id}/test`, 'POST'),
+    onSuccess: (data: any) => setPlatformTestResult({ ok: !!data?.success, msg: data?.message || "Connection successful" }),
+    onError: (err: any) => setPlatformTestResult({ ok: false, msg: err?.message || "Connection test failed." }),
+  });
+
+  function openPlatformCreate(pk: PlatformKey) {
+    setPlatformFormPlatform(pk);
+    setPlatformEditingId(null);
+    setPlatformForm({ _name: PLATFORM_API_META[pk].label, _pollInterval: "120" });
+    setPlatformTestResult(null);
+    setPlatformDialogOpen(true);
+  }
+
+  function openPlatformEdit(c: EdrCollectorRow) {
+    setPlatformFormPlatform(c.platform);
+    setPlatformEditingId(c.id);
+    const form: Record<string, string> = { _name: c.name, _pollInterval: String(c.pollInterval) };
+    if (c.baseUrl) form.baseUrl = c.baseUrl;
+    Object.entries(c.extraConfig || {}).forEach(([k, v]) => { form[k] = v; });
+    setPlatformForm(form);
+    setPlatformTestResult(null);
+    setPlatformDialogOpen(true);
+  }
+
+  function submitPlatformForm() {
+    const meta = PLATFORM_API_META[platformFormPlatform];
+    const extraConfig: Record<string, string> = {};
+    for (const f of meta.fields) {
+      if (f.extra) extraConfig[f.key] = platformForm[f.key] || "";
+    }
+    const payload = {
+      name: platformForm._name || meta.label,
+      platform: platformFormPlatform,
+      baseUrl: platformForm.baseUrl || null,
+      clientId: platformForm.clientId || null,
+      clientSecret: platformForm.clientSecret || null,
+      apiToken: platformForm.apiToken || null,
+      extraConfig,
+      pollInterval: parseInt(platformForm._pollInterval || "120") || 120,
+    };
+    if (platformEditingId) {
+      updateCollectorMut.mutate({ id: platformEditingId, data: payload });
+    } else {
+      createCollectorMut.mutate(payload);
+    }
+  }
 
   const { data: tenants = [] } = useQuery<{ id: string; name: string }[]>({
     queryKey: ['/api/tenants'],
@@ -564,6 +801,10 @@ export default function LogSources() {
           <Tabs defaultValue="sources" className="space-y-4">
             <TabsList>
               <TabsTrigger value="sources">Log Sources ({sources.length})</TabsTrigger>
+              <TabsTrigger value="platform-api" className="gap-1">
+                <Shield className="h-3.5 w-3.5" />
+                Platform API Sources{(collectors as EdrCollectorRow[]).length > 0 ? ` (${(collectors as EdrCollectorRow[]).length})` : ""}
+              </TabsTrigger>
               <TabsTrigger value="custom-parsers">Custom Parsers</TabsTrigger>
             </TabsList>
 
@@ -808,6 +1049,120 @@ export default function LogSources() {
             </CardContent>
           </Card>
 
+            </TabsContent>
+
+            <TabsContent value="platform-api" className="space-y-6">
+              {/* Configured integrations */}
+              {(collectors as EdrCollectorRow[]).length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-green-500" />
+                      Configured Integrations ({(collectors as EdrCollectorRow[]).length})
+                    </CardTitle>
+                    <CardDescription>Active platform API pull integrations for this tenant</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {collectorsLoading ? (
+                      <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin" /></div>
+                    ) : (
+                      (collectors as EdrCollectorRow[]).map((c) => {
+                        const meta = PLATFORM_API_META[c.platform] || { label: c.platform, color: "text-gray-400", authNote: "" };
+                        return (
+                          <div key={c.id} className="border rounded-lg p-4 flex items-center justify-between gap-4">
+                            <div className="flex items-center gap-3 flex-1 min-w-0">
+                              <Plug className={`h-5 w-5 shrink-0 ${meta.color}`} />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-medium text-sm">{c.name}</span>
+                                  <Badge variant="outline" className={`text-xs ${meta.color}`}>{meta.label}</Badge>
+                                  <Badge variant={c.enabled ? "default" : "secondary"} className="text-xs">
+                                    {c.enabled ? "enabled" : "paused"}
+                                  </Badge>
+                                </div>
+                                <div className="flex items-center gap-3 mt-0.5 text-xs text-muted-foreground flex-wrap">
+                                  <span className="flex items-center gap-1"><Clock className="h-3 w-3" />Every {Math.round(c.pollInterval / 60)}m</span>
+                                  {c.lastPolledAt && <span>Last poll: {new Date(c.lastPolledAt).toLocaleString()}</span>}
+                                  {c.eventsCollected > 0 && <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{c.eventsCollected.toLocaleString()} events</span>}
+                                  {c.lastError && <span className="text-red-500 truncate max-w-xs">{c.lastError}</span>}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <Switch
+                                checked={c.enabled}
+                                onCheckedChange={(v) => toggleCollectorMut.mutate({ id: c.id, enabled: v })}
+                                title={c.enabled ? "Pause polling" : "Resume polling"}
+                              />
+                              <Button
+                                size="sm" variant="outline"
+                                title="Poll now — fetch events immediately"
+                                onClick={() => pollCollectorMut.mutate(c.id)}
+                                disabled={pollCollectorMut.isPending}
+                              >
+                                {pollCollectorMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                              </Button>
+                              <Button size="sm" variant="ghost" onClick={() => openPlatformEdit(c)}>
+                                <Edit className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                size="sm" variant="ghost"
+                                className="text-red-500 hover:text-red-700"
+                                onClick={() => { if (confirm(`Remove ${c.name}?`)) deleteCollectorMut.mutate(c.id); }}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Available platforms grid */}
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Available Platform Integrations</CardTitle>
+                  <CardDescription>
+                    Connect directly to these security platforms using their native APIs. Each integration uses platform-specific authentication (OAuth2, HMAC, API keys) rather than generic HTTP polling.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                    {ALL_PLATFORM_KEYS.map((pk) => {
+                      const meta = PLATFORM_API_META[pk];
+                      const configured = (collectors as EdrCollectorRow[]).filter(c => c.platform === pk);
+                      return (
+                        <div
+                          key={pk}
+                          className="border rounded-lg p-3 flex flex-col gap-2 hover:bg-muted/40 transition-colors"
+                        >
+                          <div className="flex items-start justify-between gap-1">
+                            <div>
+                              <p className={`font-medium text-sm ${meta.color}`}>{meta.label}</p>
+                              <p className="text-xs text-muted-foreground mt-0.5">{meta.authNote}</p>
+                            </div>
+                            {configured.length > 0 && (
+                              <Badge variant="secondary" className="text-xs shrink-0">{configured.length}</Badge>
+                            )}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant={configured.length > 0 ? "outline" : "default"}
+                            className="w-full mt-auto"
+                            onClick={() => openPlatformCreate(pk)}
+                          >
+                            <Plus className="h-3.5 w-3.5 mr-1" />
+                            {configured.length > 0 ? "Add Another" : "Configure"}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </CardContent>
+              </Card>
             </TabsContent>
 
             <TabsContent value="custom-parsers">
@@ -1372,6 +1727,113 @@ export default function LogSources() {
                 Import {parsedSources.filter(s => s.isValid).length} Source(s)
               </Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Platform API Source Setup Dialog */}
+      <Dialog open={platformDialogOpen} onOpenChange={(open) => {
+        if (!open) { setPlatformDialogOpen(false); setPlatformTestResult(null); }
+      }}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Plug className={`h-5 w-5 ${PLATFORM_API_META[platformFormPlatform]?.color}`} />
+              {platformEditingId ? "Edit Integration" : `Connect ${PLATFORM_API_META[platformFormPlatform]?.label}`}
+            </DialogTitle>
+            <DialogDescription>
+              {PLATFORM_API_META[platformFormPlatform]?.authNote} — ExSIEM polls the platform API on your configured schedule.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* Integration name */}
+            <div>
+              <Label htmlFor="plt-name">Integration Name</Label>
+              <Input
+                id="plt-name"
+                value={platformForm._name || ""}
+                onChange={(e) => setPlatformForm(f => ({ ...f, _name: e.target.value }))}
+                placeholder={PLATFORM_API_META[platformFormPlatform]?.label}
+              />
+            </div>
+
+            {/* Setup guide */}
+            <div className="rounded-lg border border-blue-500/30 bg-blue-950/20 p-3">
+              <p className="text-xs font-semibold text-blue-400 mb-1 flex items-center gap-1">
+                <Info className="h-3.5 w-3.5" />Where to find these credentials
+              </p>
+              <p className="text-xs text-blue-200/80 whitespace-pre-wrap leading-relaxed">
+                {PLATFORM_API_META[platformFormPlatform]?.setupGuide}
+              </p>
+            </div>
+
+            {/* Credential fields */}
+            {PLATFORM_API_META[platformFormPlatform]?.fields.map((f) => (
+              <div key={f.key}>
+                <Label htmlFor={`plt-${f.key}`}>{f.label}</Label>
+                <Input
+                  id={`plt-${f.key}`}
+                  type={f.type || "text"}
+                  placeholder={f.placeholder || ""}
+                  value={platformForm[f.key] || ""}
+                  onChange={(e) => setPlatformForm(pf => ({ ...pf, [f.key]: e.target.value }))}
+                />
+                {f.help && <p className="text-xs text-muted-foreground mt-1">{f.help}</p>}
+              </div>
+            ))}
+
+            {/* Poll interval */}
+            <div>
+              <Label htmlFor="plt-interval">Poll Interval (seconds)</Label>
+              <Input
+                id="plt-interval"
+                type="number"
+                min={30}
+                max={86400}
+                value={platformForm._pollInterval || "120"}
+                onChange={(e) => setPlatformForm(f => ({ ...f, _pollInterval: e.target.value }))}
+              />
+              <p className="text-xs text-muted-foreground mt-1">Minimum 30s. Default 120s (2 minutes).</p>
+            </div>
+
+            {/* Test result */}
+            {platformTestResult && (
+              <div className={`rounded p-2 text-xs border flex items-start gap-2 ${platformTestResult.ok ? 'bg-green-950/30 border-green-700 text-green-300' : 'bg-red-950/30 border-red-700 text-red-300'}`}>
+                {platformTestResult.ok
+                  ? <CheckCircle2 className="h-4 w-4 shrink-0 text-green-400 mt-0.5" />
+                  : <XCircle className="h-4 w-4 shrink-0 text-red-400 mt-0.5" />}
+                <span>{platformTestResult.msg}</span>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2 mt-2">
+            <Button variant="outline" onClick={() => { setPlatformDialogOpen(false); setPlatformTestResult(null); }}>
+              Cancel
+            </Button>
+            {platformEditingId && (
+              <Button
+                variant="outline"
+                onClick={() => testCollectorMut.mutate(platformEditingId)}
+                disabled={testCollectorMut.isPending}
+              >
+                {testCollectorMut.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Wifi className="h-4 w-4 mr-2" />}
+                Test Connection
+              </Button>
+            )}
+            <Button
+              onClick={submitPlatformForm}
+              disabled={
+                createCollectorMut.isPending || updateCollectorMut.isPending ||
+                !platformForm._name
+              }
+            >
+              {(createCollectorMut.isPending || updateCollectorMut.isPending) && (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              )}
+              {platformEditingId ? "Update Integration" : "Add Integration"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
