@@ -2454,6 +2454,39 @@ function dbColName(field: string): string {
   return FIELD_TO_DB_COL[field] ?? field;
 }
 
+// ── Query Result Cache ───────────────────────────────────────────────────────
+// Short-lived (10 s) result cache for identical queries from polling dashboards.
+// Key: `${tenantId}:${offset}:${query}` — isolated per tenant and page.
+// Evicted after TTL so live data is never more than 10 s stale.
+// NOT used for write-path sources (logs=live; only config/reference sources cached).
+
+const _RESULT_CACHE_TTL_MS = parseInt(process.env.EXQL_CACHE_TTL_MS ?? "10000", 10);
+const _RESULT_CACHE_MAX = 512;
+interface _ResultCacheEntry { result: ExQLResult; expiresAt: number; }
+const _resultCache = new Map<string, _ResultCacheEntry>();
+
+function _resultCacheKey(query: string, tenantId: string | null, offset: number): string {
+  return `${tenantId ?? ""}:${offset}:${query}`;
+}
+
+function _getResultCache(key: string): ExQLResult | null {
+  const entry = _resultCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) { _resultCache.delete(key); return null; }
+  return entry.result;
+}
+
+function _setResultCache(key: string, result: ExQLResult): void {
+  if (_resultCache.size >= _RESULT_CACHE_MAX) {
+    // Evict oldest entry (first in Map insertion order)
+    _resultCache.delete(_resultCache.keys().next().value!);
+  }
+  _resultCache.set(key, { result, expiresAt: Date.now() + _RESULT_CACHE_TTL_MS });
+}
+
+// Sources where caching is safe (data changes infrequently relative to 10 s TTL)
+const _CACHEABLE_SOURCES = new Set(["alerts", "offenses", "anomalies", "iocs", "assets", "rules", "users", "playbooks"]);
+
 // ── Query Executor ───────────────────────────────────────────────────────────
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
@@ -2461,6 +2494,14 @@ export async function executeExQL(query: string, tenantId: string | null, offset
 
   if (!query || query.trim().length === 0 || query.length > 4000) {
     return { success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [], error: "Query too long or empty" };
+  }
+
+  // Short-circuit on cached result for non-live sources
+  const parsed0 = parseExQL(query);
+  if (_CACHEABLE_SOURCES.has(parsed0.source)) {
+    const cacheKey = _resultCacheKey(query, tenantId, offset);
+    const cached = _getResultCache(cacheKey);
+    if (cached) return { ...cached, executionMs: Date.now() - t0 };
   }
 
   try {
@@ -4019,11 +4060,18 @@ export async function executeExQL(query: string, tenantId: string | null, offset
       rows: rows.length, total: totalCount, ms: executionMs,
     });
 
-    return {
+    const result: ExQLResult = {
       success: true, query, rows, totalCount, executionMs, columns,
       format: (formatPipe?.args.fmt ?? "table") as any,
       ...(fanoutMeta ? { fanout: fanoutMeta } : {}),
     };
+
+    // Store in result cache for non-live sources (alerts, offenses, iocs, assets, rules, users)
+    if (_CACHEABLE_SOURCES.has(parsed.source)) {
+      _setResultCache(_resultCacheKey(query, tenantId, offset), result);
+    }
+
+    return result;
 
   } catch (err: any) {
     log.error("ExQL error", { query: query.substring(0, 200), error: err instanceof Error ? err.message : String(err) });
