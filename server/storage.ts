@@ -159,6 +159,9 @@ import {
 import { db, pool } from "./db";
 import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
+import { from as pgCopyFrom } from 'pg-copy-streams';
+import { pipeline } from 'stream/promises';
+import { Readable } from 'stream';
 
 // Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
 // literally. Without this, user input containing % or _ expands unexpectedly.
@@ -1122,9 +1125,101 @@ export class DatabaseStorage implements IStorage {
   async createSecurityLogBatch(logs: InsertSecurityLog[]): Promise<SecurityLog[]> {
     if (logs.length === 0) return [];
 
-    // Unnest-based bulk insert: passes one array per column (29 params total regardless of
-    // batch size), eliminating the 65535-parameter limit and chunking overhead. Single
-    // round-trip for any batch size — typically 3-5x faster than chunked VALUES inserts.
+    // Helper: escape a value for PostgreSQL COPY CSV format (FORMAT csv, NULL '')
+    // Empty string = NULL. Strings containing comma/quote/newline are double-quoted.
+    const csvf = (val: string | null | undefined): string => {
+      if (val === null || val === undefined) return '';
+      const s = String(val);
+      if (s === '') return '""'; // empty string is different from NULL
+      if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r') || s.includes('\t')) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    };
+    const csvBool = (v: boolean | null | undefined): string =>
+      v === null || v === undefined ? '' : (v ? 'true' : 'false');
+    const csvNum  = (v: number | null | undefined): string =>
+      v === null || v === undefined ? '' : String(v);
+    const csvTs   = (v: Date | null | undefined): string =>
+      v == null ? '' : v.toISOString();
+    const csvIocs = (v: any): string => {
+      if (v == null) return '';
+      const arr = v as string[];
+      if (arr.length === 0) return '{}';
+      return '{' + arr.map(x => '"' + String(x).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"').join(',') + '}';
+    };
+    const csvJson = (v: any): string => {
+      if (v == null) return '';
+      const s = typeof v === 'string' ? v : JSON.stringify(v);
+      // JSON may contain comma/quote/newline — always wrap in CSV quotes
+      return '"' + s.replace(/"/g, '""') + '"';
+    };
+
+    // COPY path: primary fast path using PostgreSQL COPY FROM STDIN (CSV format)
+    try {
+      const now = new Date();
+      const rows = logs.map(l => {
+        const id = (l as any).id ?? randomUUID();
+        const parts = [
+          csvf(id),
+          csvTs(l.timestamp ?? now),
+          csvf(l.source ?? 'unknown'),
+          csvf(l.level ?? 'info'),
+          csvf(l.message ?? ''),
+          csvf((l as any).sourceIp ?? null),
+          csvf((l as any).destinationIp ?? null),
+          csvNum((l as any).port ?? null),
+          csvf((l as any).protocol ?? null),
+          csvf((l as any).action ?? null),
+          csvf((l as any).user ?? null),
+          csvf(l.category ?? 'general'),
+          csvNum((l as any).threatScore ?? null),
+          csvIocs(l.iocs),
+          csvf((l as any).tenantId ?? null),
+          csvf((l as any).storageTier ?? null),
+          csvf((l as any).objectKey ?? null),
+          csvf((l as any).encryptionKeyId ?? null),
+          csvf((l as any).compressionFormat ?? null),
+          csvNum((l as any).aiPriorityScore ?? null),
+          csvBool((l as any).isSecurityRelevant ?? null),
+          csvf((l as any).aiTriageModel ?? null),
+          csvTs((l as any).aiTriagedAt ?? null),
+          csvf((l as any).sourceAgentType ?? null),
+          csvf((l as any).sourceAgentId ?? null),
+          csvf((l as any).ingestBatchId ?? null),
+          csvJson((l as any).rawPayload ?? null),
+          csvJson((l as any).normalizedPayload ?? null),
+          csvTs(now),
+        ];
+        return parts.join(',');
+      });
+
+      const csvData = rows.join('\n') + '\n';
+      const client = await pool.connect();
+      try {
+        // synchronous_commit=off skips WAL fsync — safe for SIEM (source retransmits on crash)
+        await client.query("SET synchronous_commit = 'off'");
+        const copyStream = client.query(pgCopyFrom(
+          `COPY security_logs (
+            id, timestamp, source, level, message,
+            source_ip, destination_ip, port, protocol, action, "user",
+            category, threat_score, iocs, tenant_id,
+            storage_tier, object_key, encryption_key_id, compression_format,
+            ai_priority_score, is_security_relevant, ai_triage_model, ai_triaged_at,
+            source_agent_type, source_agent_id, ingest_batch_id,
+            raw_payload, normalized_payload, created_at
+          ) FROM STDIN WITH (FORMAT csv, NULL '')`
+        ));
+        await pipeline(Readable.from(csvData), copyStream);
+      } finally {
+        client.release();
+      }
+      return [];
+    } catch (copyErr: any) {
+      dbLog.warn('[createSecurityLogBatch] COPY failed, falling back to unnest', { error: copyErr?.message });
+    }
+
+    // Unnest fallback: single round-trip for any batch size
     try {
       const ids          = logs.map(l => (l as any).id ?? randomUUID());
       const timestamps   = logs.map(l => l.timestamp ?? new Date());
@@ -1139,19 +1234,16 @@ export class DatabaseStorage implements IStorage {
       const users        = logs.map(l => l.user ?? null);
       const categories   = logs.map(l => l.category ?? 'general');
       const threatScores = logs.map(l => l.threatScore ?? null);
-      // Encode each row's iocs as a PostgreSQL array literal string so the
-      // outer text[] parameter can be cast per-element to text[]:
-      // unnest($14::text[])::text[]  handles nulls and variable-length arrays.
-      const iocArrays = logs.map(l =>
+      const iocArrays    = logs.map(l =>
         l.iocs == null ? null : `{${(l.iocs as string[]).map(v => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}`).join(',')}}`
       );
       const tenantIds    = logs.map(l => l.tenantId ?? null);
-      const storageTiers = logs.map(l => l.storageTier ?? 'hot');
+      const storageTiers = logs.map(l => l.storageTier ?? null);
       const objectKeys   = logs.map(l => l.objectKey ?? null);
       const encKeyIds    = logs.map(l => l.encryptionKeyId ?? null);
-      const compFmts     = logs.map(l => l.compressionFormat ?? 'zstd');
+      const compFmts     = logs.map(l => l.compressionFormat ?? null);
       const aiScores     = logs.map(l => l.aiPriorityScore ?? null);
-      const isSecRel     = logs.map(l => l.isSecurityRelevant ?? true);
+      const isSecRel     = logs.map(l => l.isSecurityRelevant ?? null);
       const aiModels     = logs.map(l => l.aiTriageModel ?? null);
       const aiTriagedAts = logs.map(l => l.aiTriagedAt ?? null);
       const agentTypes   = logs.map(l => l.sourceAgentType ?? null);
@@ -1185,17 +1277,9 @@ export class DatabaseStorage implements IStorage {
           unnest($24::text[]), unnest($25::text[]), unnest($26::text[]),
           unnest($27::jsonb[]), unnest($28::jsonb[]), unnest($29::timestamptz[])
         ON CONFLICT (id) DO NOTHING
-      `, [
-        ids, timestamps, sources, levels, messages,
-        sourceIps, destIps, ports, protocols, actions, users,
-        categories, threatScores, iocArrays, tenantIds,
-        storageTiers, objectKeys, encKeyIds, compFmts,
-        aiScores, isSecRel, aiModels, aiTriagedAts,
-        agentTypes, agentIds, batchIds,
-        rawPayloads, normPayloads, createdAts,
-      ]);
+      `, [ids, timestamps, sources, levels, messages, sourceIps, destIps, ports, protocols, actions, users, categories, threatScores, iocArrays, tenantIds, storageTiers, objectKeys, encKeyIds, compFmts, aiScores, isSecRel, aiModels, aiTriagedAts, agentTypes, agentIds, batchIds, rawPayloads, normPayloads, createdAts]);
+      return [];
     } catch (err: any) {
-      // Fall back to chunked Drizzle INSERT on unexpected type errors
       dbLog.warn('[createSecurityLogBatch] unnest failed, falling back to chunked insert', { error: err?.message });
       const CHUNK = 1500;
       if (logs.length <= CHUNK) {
@@ -1207,8 +1291,8 @@ export class DatabaseStorage implements IStorage {
           }
         });
       }
+      return [];
     }
-    return [];
   }
 
   async getSecurityLogs(tenantId?: string, limit: number = 500): Promise<SecurityLog[]> {

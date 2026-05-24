@@ -28,6 +28,12 @@ import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
 
+// Adaptive batching: don't flush tiny batches. Wait until MIN_BATCH_SIZE is
+// reached OR MAX_WAIT_MS passes since the last actual flush, whichever comes first.
+// Critical/high lanes bypass MIN_BATCH_SIZE (time-sensitive alerts).
+const MIN_BATCH_SIZE = parseInt(process.env.BATCH_MIN_SIZE    ?? "500",  10);
+const MAX_WAIT_MS    = parseInt(process.env.BATCH_MAX_WAIT_MS ?? "200",  10);
+
 export type LogPriority = "critical" | "high" | "medium" | "low";
 
 export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
@@ -40,6 +46,7 @@ interface PriorityLane {
   maxSize: number;
   flushIntervalMs: number;
   timer: NodeJS.Timeout | null;
+  lastFlushedAt: number;
 }
 
 interface BatchWriterStats {
@@ -58,10 +65,10 @@ class BatchLogWriter {
   private static instance: BatchLogWriter;
 
   private lanes: Record<LogPriority, PriorityLane> = {
-    critical: { buffer: [], maxSize: 50_000,  flushIntervalMs: 10,  timer: null },
-    high:     { buffer: [], maxSize: 100_000, flushIntervalMs: 25,  timer: null },
-    medium:   { buffer: [], maxSize: 250_000, flushIntervalMs: 50,  timer: null },
-    low:      { buffer: [], maxSize: 500_000, flushIntervalMs: 100, timer: null },
+    critical: { buffer: [], maxSize: 50_000,  flushIntervalMs: 10,  timer: null, lastFlushedAt: 0 },
+    high:     { buffer: [], maxSize: 100_000, flushIntervalMs: 25,  timer: null, lastFlushedAt: 0 },
+    medium:   { buffer: [], maxSize: 250_000, flushIntervalMs: 50,  timer: null, lastFlushedAt: 0 },
+    low:      { buffer: [], maxSize: 500_000, flushIntervalMs: 100, timer: null, lastFlushedAt: 0 },
   };
 
   private stats: BatchWriterStats = {
@@ -169,6 +176,17 @@ class BatchLogWriter {
     const lane = this.lanes[priority];
     if (lane.buffer.length === 0) return;
 
+    // Adaptive batching: for medium/low lanes, defer flush if batch is too small
+    // and we haven't waited too long. Critical/high lanes always flush immediately
+    // (time-sensitive detection). This keeps batch sizes large for COPY efficiency.
+    if (priority === 'medium' || priority === 'low') {
+      const waitedMs = Date.now() - lane.lastFlushedAt;
+      if (lane.buffer.length < MIN_BATCH_SIZE && waitedMs < MAX_WAIT_MS) {
+        return; // keep accumulating — next interval will check again
+      }
+    }
+    lane.lastFlushedAt = Date.now();
+
     // Atomic buffer swap — no splice, no array copy, zero GC pressure
     const batch = lane.buffer;
     lane.buffer = [];
@@ -252,44 +270,43 @@ class BatchLogWriter {
       }
 
       // Source health tracking: update lastEventAt + eventsReceived for the sources
-      // that contributed logs in this batch. Non-blocking, best-effort.
-      //
+      // that contributed logs in this batch. Deferred via setImmediate — never blocks flush.
       // We group by (tenantId, sourceAgentType) because log.source is the originating
       // hostname (e.g. "web-server-01"), not the configured source name. We then map
       // sourceAgentType → the matching sourceType enum values on log_ingestion_sources.
-      try {
-        // Map sourceAgentType values to log_ingestion_sources.source_type enum values.
-        // Keys cover both the "logical" agent type names set by syslogServer/routes
-        // and the source_type values themselves (set by the API ingest endpoint).
-        const AGENT_TO_SOURCE_TYPES: Record<string, string[]> = {
-          // Logical names from syslogServer.ts
-          syslog:      ["syslog_udp", "syslog_tcp", "syslog_tls"],
-          // Source type names used by API ingest (/log-sources/:id/ingest)
-          webhook:     ["webhook"],
-          cloud_api:   ["cloud_api"],
-          agent:       ["agent"],
-          kafka:       ["kafka"],
-          beats:       ["beats"],
-          file_watch:  ["file_watch"],
-          file:        ["file_watch"],
-          // /api/logs/ingest uses "direct_api" — update all push-type sources
-          direct_api:  ["webhook", "cloud_api", "agent"],
-        };
+      // Map sourceAgentType values to log_ingestion_sources.source_type enum values.
+      // Keys cover both the "logical" agent type names set by syslogServer/routes
+      // and the source_type values themselves (set by the API ingest endpoint).
+      const AGENT_TO_SOURCE_TYPES: Record<string, string[]> = {
+        // Logical names from syslogServer.ts
+        syslog:      ["syslog_udp", "syslog_tcp", "syslog_tls"],
+        // Source type names used by API ingest (/log-sources/:id/ingest)
+        webhook:     ["webhook"],
+        cloud_api:   ["cloud_api"],
+        agent:       ["agent"],
+        kafka:       ["kafka"],
+        beats:       ["beats"],
+        file_watch:  ["file_watch"],
+        file:        ["file_watch"],
+        // /api/logs/ingest uses "direct_api" — update all push-type sources
+        direct_api:  ["webhook", "cloud_api", "agent"],
+      };
 
-        // Group by (tenantId, sourceAgentType)
-        const agentCounts = new Map<string, { tenantId: string; agentType: string; count: number }>();
-        for (const log of batch) {
-          const agentType = (log as any).sourceAgentType ?? "unknown";
-          const tid = (log as any).tenantId;
-          if (!tid) continue;
-          const key = `${tid}::${agentType}`;
-          const existing = agentCounts.get(key);
-          if (existing) existing.count++;
-          else agentCounts.set(key, { tenantId: tid, agentType, count: 1 });
-        }
+      // Group by (tenantId, sourceAgentType)
+      const agentCounts = new Map<string, { tenantId: string; agentType: string; count: number }>();
+      for (const log of batch) {
+        const agentType = (log as any).sourceAgentType ?? "unknown";
+        const tid = (log as any).tenantId;
+        if (!tid) continue;
+        const key = `${tid}::${agentType}`;
+        const existing = agentCounts.get(key);
+        if (existing) existing.count++;
+        else agentCounts.set(key, { tenantId: tid, agentType, count: 1 });
+      }
 
-        // Run all source-health updates in parallel — avoids N sequential round-trips
-        await Promise.all(
+      // Defer health tracking so it never delays the flush critical path
+      setImmediate(() => {
+        Promise.all(
           Array.from(agentCounts.values()).flatMap(({ tenantId, agentType, count }) => {
             const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
             if (!sourceTypes?.length) return [];
@@ -309,11 +326,10 @@ class BatchLogWriter {
                 )),
             ];
           })
-        );
-      } catch (healthErr: any) {
-        // Don't fail the flush if health tracking errors
-        writerLog.warn("Source health update failed", { error: healthErr?.message });
-      }
+        ).catch((healthErr: any) => {
+          writerLog.warn("Source health update failed", { error: healthErr?.message });
+        });
+      });
 
       // Post-write: feed high-value logs to AI analysis pipeline (async, non-blocking)
       if (this.onFlushCallback) {

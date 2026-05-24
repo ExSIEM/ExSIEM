@@ -100,6 +100,24 @@ const CRITICAL_INDEXES = [
 
   // Partial index for active/recent high-severity data (most frequent dashboard query)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_hot_critical ON security_logs (tenant_id, timestamp DESC) WHERE level IN ('error', 'warn') AND ai_priority_score > 0.7`,
+
+  // Covering index for category-based queries (ExQL category filter)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_cat_ts ON security_logs (tenant_id, category, timestamp DESC) INCLUDE (source, source_ip, level, message)`,
+
+  // Composite for source IP + tenant (CIDR / IP lookups)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_srcip_cat ON security_logs (tenant_id, source_ip, category, timestamp DESC) WHERE source_ip IS NOT NULL`,
+
+  // Protocol + action filters (firewall, network queries)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_proto_action ON security_logs (tenant_id, protocol, action, timestamp DESC) WHERE protocol IS NOT NULL`,
+
+  // Port-based queries (port range lookups)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_port ON security_logs (tenant_id, port, timestamp DESC) WHERE port IS NOT NULL`,
+
+  // Alerts: status + tenant for dashboard COUNT queries
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_tenant_status_sev ON alerts (tenant_id, status, severity, created_at DESC)`,
+
+  // Offenses: status for dashboard COUNT queries
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_tenant_status ON offenses (tenant_id, status, created_at DESC)`,
 ];
 
 // PostgreSQL session-level performance settings applied once at startup.
@@ -115,6 +133,14 @@ const PG_PERF_SETTINGS = [
   `ALTER DATABASE CURRENT_DATABASE() SET wal_buffers = '${process.env.PG_WAL_BUFFERS ?? "64MB"}'`,
   // Spread checkpoints smoothly (reduces I/O spikes during checkpoint)
   `ALTER DATABASE CURRENT_DATABASE() SET checkpoint_completion_target = 0.9`,
+  `ALTER DATABASE CURRENT_DATABASE() SET effective_cache_size = '${process.env.PG_EFFECTIVE_CACHE ?? "8GB"}'`,
+  `ALTER DATABASE CURRENT_DATABASE() SET max_parallel_workers_per_gather = 4`,
+  `ALTER DATABASE CURRENT_DATABASE() SET max_parallel_workers = 8`,
+  `ALTER DATABASE CURRENT_DATABASE() SET parallel_tuple_cost = 0.01`,
+  `ALTER DATABASE CURRENT_DATABASE() SET parallel_setup_cost = 100`,
+  `ALTER DATABASE CURRENT_DATABASE() SET enable_partitionwise_aggregate = on`,
+  `ALTER DATABASE CURRENT_DATABASE() SET jit = on`,
+  `ALTER DATABASE CURRENT_DATABASE() SET synchronous_commit = 'off'`,
 ];
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {

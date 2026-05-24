@@ -327,19 +327,18 @@ function releaseTcpIpSlot(ip: string): void {
 }
 
 function handleRawMessage(data: Buffer, sourceIp: string): void {
-  if (!checkUdpIpRate(sourceIp)) return; // per-IP UDP rate limit
+  if (!checkUdpIpRate(sourceIp)) return;
   const text = data.toString("utf8");
   const lines = text.split(/\r?\n/);
+  const batch: { parsed: ParsedSyslog; sourceIp: string }[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
-    if (line.length > MAX_MSG_BYTES) {
-      syslogDropStats.oversizedMessages++;
-      continue;
-    }
+    if (line.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
     const parsed = parseSyslogMessage(line);
-    if (parsed) enqueueSyslogEntry(parsed, sourceIp);
+    if (parsed) batch.push({ parsed, sourceIp });
   }
+  if (batch.length > 0) enqueueSyslogBatch(batch);
 }
 
 let udpServer: dgram.Socket | null = null;
@@ -359,7 +358,7 @@ export function startSyslogServer(): void {
 
   udpServer.bind(SYSLOG_PORT, "0.0.0.0", () => {
     // Increase receive buffer to handle burst traffic (8 MB)
-    try { (udpServer as any).setRecvBufferSize?.(8 * 1024 * 1024); } catch {}
+    try { (udpServer as any).setRecvBufferSize?.(64 * 1024 * 1024); } catch {}
     sysLog.info(`[Syslog] UDP listener on port ${SYSLOG_PORT}`);
   });
 

@@ -281,7 +281,7 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
 
 // ── Query Parser ─────────────────────────────────────────────────────────────
 
-const _PARSE_CACHE_MAX = 256;
+const _PARSE_CACHE_MAX = 512;
 const _parseCache = new Map<string, ParsedQuery>();
 
 const _MAX_QUERY_LENGTH = 8_000;

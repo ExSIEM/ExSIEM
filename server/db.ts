@@ -67,6 +67,11 @@ if (isNeon) {
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
   });
+  // Set synchronous_commit=off on every new connection — skips WAL fsync,
+  // safe for SIEM (the log source retransmits if we crash mid-batch).
+  pool.on('connect', (client: any) => {
+    client.query("SET synchronous_commit = 'off'").catch(() => {});
+  });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Standard pg (pool ${POOL_PER_WORKER}/worker × ${RESOLVED_WORKER_COUNT} workers = ${POOL_PER_WORKER * RESOLVED_WORKER_COUNT} total)`);
 }
