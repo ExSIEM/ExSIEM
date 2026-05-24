@@ -277,24 +277,10 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
 
-    // Port collision guard: two listen-type sources cannot share the same listenPort
-    // Query is scoped to the caller's tenant to prevent cross-tenant source name leaks.
-    const LISTEN_TYPES = ['syslog_udp', 'syslog_tcp', 'syslog_tls'];
-    if (validation.data.listenPort && LISTEN_TYPES.includes(validation.data.sourceType)) {
-      const existing = await db.select({ id: logIngestionSources.id })
-        .from(logIngestionSources)
-        .where(and(
-          eq(logIngestionSources.tenantId, tenantId),
-          eq(logIngestionSources.listenPort, validation.data.listenPort),
-          inArray(logIngestionSources.sourceType as any, LISTEN_TYPES),
-          sql`${logIngestionSources.status} != 'error'`,
-        )).limit(1);
-      if (existing.length > 0) {
-        return res.status(409).json({
-          error: `Port ${validation.data.listenPort} is already in use by another log source`,
-        });
-      }
-    }
+    // Note: listenPort is informational metadata indicating which shared syslog
+    // listener a device sends to. The syslog server binds to one fixed port
+    // (SYSLOG_PORT env, default 5514) for ALL sources — multiple source records
+    // may reference the same port without conflict.
 
     // Generate a token for any push-type source (webhook, cloud_api, agent, beats, kafka)
     const PUSH_TYPES = ['webhook', 'cloud_api', 'agent', 'beats', 'kafka'];

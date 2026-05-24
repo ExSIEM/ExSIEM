@@ -54,6 +54,7 @@ interface LogSource {
   sourceType: string;
   parserType?: string;
   listenPort?: number;
+  sourceIp?: string;
   isEnabled?: boolean;
   status: string;
   lastEventAt?: string;
@@ -160,35 +161,39 @@ function parseCSVLine(line: string): string[] {
   return result;
 }
 
-const CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort,hostname,cveIds,assetGroup
-Main Firewall,Primary perimeter firewall,syslog_udp,syslog_rfc5424,5514,fw01.corp.example.com,,Network
-Web Server 1,Production web server,syslog_tcp,syslog_rfc3164,5514,web01.corp.example.com,,DMZ
-API Gateway,Cloud API gateway logs,webhook,auto,,,,
-Network Switch,Core network switch,syslog_udp,cef,1514,sw-core-01,CVE-2023-20198,Infrastructure`;
+const CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort,sourceIp,hostname,cveIds,assetGroup
+Main Firewall,Primary perimeter firewall,syslog_udp,syslog_rfc5424,5514,10.0.1.1,fw01.corp.example.com,,Network
+Web Server 1,Production web server,syslog_tcp,syslog_rfc3164,5514,10.0.1.10,web01.corp.example.com,,DMZ
+API Gateway,Cloud API gateway logs,webhook,auto,,,,,
+Network Switch,Core network switch,syslog_udp,cef,5514,10.0.1.254,sw-core-01,CVE-2023-20198,Infrastructure`;
 
-const CVE_CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort,hostname,cveIds,assetGroup
-Apache Log4j App Server,Log4Shell exposure monitoring,syslog_udp,auto,5514,app01.corp.example.com,"CVE-2021-44228,CVE-2021-45046",Production
-Exchange Mail Server,ProxyLogon/SSRF monitoring,syslog_tcp,auto,5514,exchange01.corp.example.com,"CVE-2021-26855,CVE-2021-27065",Email Infrastructure
-Cisco IOS Router,IOS XE Web UI exploit monitoring,syslog_udp,syslog_rfc3164,514,rtr-core-01.corp.example.com,CVE-2023-20198,Network
-Fortinet Firewall,SSL-VPN auth bypass monitoring,syslog_udp,syslog_rfc5424,5514,fg-perimeter-01.corp.example.com,"CVE-2022-40684,CVE-2023-27997",Perimeter
-Windows Domain Controller,Print spooler / Kerberos monitoring,syslog_tcp,auto,5514,dc01.corp.example.com,"CVE-2021-34527,CVE-2022-33679",Active Directory
-VMware vCenter,vSphere remote code exec monitoring,syslog_udp,auto,5514,vcenter.corp.example.com,"CVE-2021-21985,CVE-2021-22005",Virtualisation`;
+const CVE_CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort,sourceIp,hostname,cveIds,assetGroup
+Apache Log4j App Server,Log4Shell exposure monitoring,syslog_udp,auto,5514,10.0.2.15,app01.corp.example.com,"CVE-2021-44228,CVE-2021-45046",Production
+Exchange Mail Server,ProxyLogon/SSRF monitoring,syslog_tcp,auto,5514,10.0.2.20,exchange01.corp.example.com,"CVE-2021-26855,CVE-2021-27065",Email Infrastructure
+Cisco IOS Router,IOS XE Web UI exploit monitoring,syslog_udp,syslog_rfc3164,5514,10.0.1.1,rtr-core-01.corp.example.com,CVE-2023-20198,Network
+Fortinet Firewall,SSL-VPN auth bypass monitoring,syslog_udp,syslog_rfc5424,5514,10.0.1.254,fg-perimeter-01.corp.example.com,"CVE-2022-40684,CVE-2023-27997",Perimeter
+Windows Domain Controller,Print spooler / Kerberos monitoring,syslog_tcp,auto,5514,10.0.3.10,dc01.corp.example.com,"CVE-2021-34527,CVE-2022-33679",Active Directory
+VMware vCenter,vSphere remote code exec monitoring,syslog_udp,auto,5514,10.0.4.1,vcenter.corp.example.com,"CVE-2021-21985,CVE-2021-22005",Virtualisation`;
 
 const CSV_FORMAT_INSTRUCTIONS = `
-Your CSV file should have these columns (columns 6–8 are optional):
+Your CSV file should have these columns (columns 6–9 are optional):
 
 1. name (required)          — Unique name for the log source
 2. description (optional)   — Brief description of what this source monitors
 3. sourceType (required)    — One of: ${VALID_SOURCE_TYPES.join(', ')}
 4. parserType (optional)    — One of: ${VALID_PARSER_TYPES.join(', ')} (default: auto)
-5. listenPort (optional)    — TCP/UDP port for syslog receivers (default: 5514)
-6. hostname (optional)      — Device hostname or IP address (e.g., fw01.corp.example.com)
-7. cveIds (optional)        — CVE IDs this source monitors, comma-separated and quoted
+5. listenPort (optional)    — Syslog listener port (default: 5514). Multiple sources
+                              can share the same port — one listener receives all.
+6. sourceIp (optional)      — Device IP address or CIDR (e.g., 10.0.1.15 or 10.0.0.0/24)
+7. hostname (optional)      — Device hostname (e.g., fw01.corp.example.com)
+8. cveIds (optional)        — CVE IDs this source monitors, comma-separated and quoted
                               e.g., "CVE-2021-44228,CVE-2023-27997"
-8. assetGroup (optional)    — Asset classification (e.g., Production, DMZ, Network)
+9. assetGroup (optional)    — Asset classification (e.g., Production, DMZ, Network)
 
-Tip: columns 6–8 are recorded in the source description so they are searchable
-in log queries. Quote any field that contains a comma (e.g., cveIds).
+Tips:
+- Columns can be in any order — the header row is used to identify them.
+- Columns 6–9 are stored in the source description for full-text search in log queries.
+- Quote any field that contains a comma (e.g., cveIds with multiple values).
 `;
 
 interface ParsedLogSource {
@@ -197,6 +202,7 @@ interface ParsedLogSource {
   sourceType: string;
   parserType: string;
   listenPort?: number;
+  sourceIp?: string;
   hostname?: string;
   cveIds?: string;
   assetGroup?: string;
@@ -380,6 +386,7 @@ export default function LogSources() {
     sourceType: string;
     parserType: string;
     listenPort: number;
+    sourceIp: string;
     tenantId: string;
     apiEndpoint: string;
     pollIntervalMinutes?: number;
@@ -390,6 +397,7 @@ export default function LogSources() {
     sourceType: "syslog_udp",
     parserType: "auto",
     listenPort: 5514,
+    sourceIp: "",
     tenantId: "",
     apiEndpoint: "",
     pollIntervalMinutes: 5,
@@ -669,11 +677,12 @@ export default function LogSources() {
       const name        = col('name');
       const description = col('description');
       const sourceType  = col('sourcetype');
-      const parserType  = col('parsertype');
+      const parserType    = col('parsertype');
       const listenPortStr = col('listenport');
-      const hostname    = col('hostname');
-      const cveIds      = col('cveids');
-      const assetGroup  = col('assetgroup');
+      const sourceIp      = col('sourceip');
+      const hostname      = col('hostname');
+      const cveIds        = col('cveids');
+      const assetGroup    = col('assetgroup');
 
       const errors: string[] = [];
       if (!name) errors.push('Name is required');
@@ -699,6 +708,7 @@ export default function LogSources() {
         sourceType: VALID_SOURCE_TYPES.includes(sourceType?.toLowerCase()) ? sourceType.toLowerCase() : 'syslog_udp',
         parserType: parserType?.toLowerCase() || 'auto',
         listenPort,
+        sourceIp: sourceIp || undefined,
         hostname: hostname || undefined,
         cveIds: cveIds || undefined,
         assetGroup: assetGroup || undefined,
@@ -766,6 +776,7 @@ export default function LogSources() {
       sourceType: s.sourceType,
       parserType: s.parserType,
       listenPort: s.listenPort,
+      sourceIp: s.sourceIp || undefined,
     })));
   };
 
@@ -776,6 +787,7 @@ export default function LogSources() {
       sourceType: "syslog_udp",
       parserType: "auto",
       listenPort: 5514,
+      sourceIp: "",
       tenantId: "",
       apiEndpoint: "",
       pollIntervalMinutes: 5,
@@ -954,7 +966,10 @@ export default function LogSources() {
                                   <span>Last event: {new Date(source.lastEventAt).toLocaleString()}</span>
                                 )}
                                 {source.listenPort && (
-                                  <span>Port: {source.listenPort}</span>
+                                  <span title="Shared syslog listener port">Port: {source.listenPort}</span>
+                                )}
+                                {source.sourceIp && (
+                                  <span className="font-mono">{source.sourceIp}</span>
                                 )}
                                 {source.parserType && source.parserType !== 'auto' && (
                                   <span>Parser: {PARSER_TYPE_LABELS[source.parserType] ?? source.parserType}</span>
@@ -1077,6 +1092,7 @@ export default function LogSources() {
                                   sourceType: source.sourceType,
                                   parserType: (source as any).parserType || "auto",
                                   listenPort: (source as any).listenPort || 5514,
+                                  sourceIp: (source as any).sourceIp || "",
                                   tenantId: source.tenantId || "",
                                   apiEndpoint: (source as any).apiEndpoint || "",
                                   pollIntervalMinutes: (source as any).pollIntervalMinutes || 5,
@@ -1292,18 +1308,35 @@ export default function LogSources() {
               </div>
             </div>
             {['syslog_udp', 'syslog_tcp', 'syslog_tls'].includes(formData.sourceType) && (
-              <div>
-                <Label htmlFor="listenPort">Listen Port</Label>
-                <Input
-                  id="listenPort"
-                  type="number"
-                  value={formData.listenPort || 5514}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    listenPort: parseInt(e.target.value) || 5514,
-                  })}
-                  data-testid="input-port"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label htmlFor="listenPort">Syslog Listener Port</Label>
+                  <Input
+                    id="listenPort"
+                    type="number"
+                    value={formData.listenPort || 5514}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      listenPort: parseInt(e.target.value) || 5514,
+                    })}
+                    data-testid="input-port"
+                  />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Multiple sources can share the same port — one shared listener receives all.
+                  </p>
+                </div>
+                <div>
+                  <Label htmlFor="sourceIp">Device IP / CIDR <span className="text-muted-foreground font-normal">(optional)</span></Label>
+                  <Input
+                    id="sourceIp"
+                    placeholder="10.0.1.15 or 10.0.0.0/24"
+                    value={(formData as any).sourceIp || ""}
+                    onChange={(e) => setFormData({ ...formData, sourceIp: e.target.value } as any)}
+                  />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Device address for display and future source routing.
+                  </p>
+                </div>
               </div>
             )}
             {formData.sourceType === 'cloud_api' && (
@@ -1741,7 +1774,7 @@ export default function LogSources() {
                           <th className="px-3 py-2 text-left">Name</th>
                           <th className="px-3 py-2 text-left">Type</th>
                           <th className="px-3 py-2 text-left">Protocol</th>
-                          <th className="px-3 py-2 text-left">Host</th>
+                          <th className="px-3 py-2 text-left">IP / Host</th>
                           <th className="px-3 py-2 text-left">CVE IDs</th>
                           <th className="px-3 py-2 text-left">Issues</th>
                         </tr>
@@ -1759,7 +1792,7 @@ export default function LogSources() {
                             <td className="px-3 py-2 font-medium">{source.name}</td>
                             <td className="px-3 py-2">{SOURCE_TYPE_LABELS[source.sourceType] ?? source.sourceType}</td>
                             <td className="px-3 py-2">{source.parserType}</td>
-                            <td className="px-3 py-2 text-xs font-mono text-muted-foreground">{source.hostname || '—'}</td>
+                            <td className="px-3 py-2 text-xs font-mono text-muted-foreground">{source.sourceIp || source.hostname || '—'}</td>
                             <td className="px-3 py-2 text-xs max-w-[140px]">
                               {source.cveIds
                                 ? source.cveIds.split(',').map(c => c.trim()).filter(Boolean).map(cve => (

@@ -2000,7 +2000,8 @@ export const logIngestionSources = pgTable("log_ingestion_sources", {
   isEnabled: boolean("is_enabled").default(true).notNull(),
   
   // Connection settings
-  listenPort: integer("listen_port"), // For syslog receivers
+  listenPort: integer("listen_port"), // Informational: shared syslog listener port (SYSLOG_PORT env)
+  sourceIp: text("source_ip"),        // Optional: device IP/CIDR for display and future routing
   webhookToken: text("webhook_token"), // Secret token for webhook authentication
   apiEndpoint: text("api_endpoint"), // For cloud API sources
   

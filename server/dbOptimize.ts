@@ -84,6 +84,8 @@ const CRITICAL_INDEXES = [
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS last_polled_at timestamp`,
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS poll_cursor text`,
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS poll_credentials jsonb`,
+  // Device IP/CIDR metadata for shared syslog listeners (added when port uniqueness was removed)
+  `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS source_ip text`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_active = true`,
 ];
 
