@@ -10786,6 +10786,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const period = (req.query.period as string) || "24h";
+      const briefCache = CacheService.getInstance();
+      const briefKey = `security-brief:${tenantId}:${period}`;
+      const briefCached = briefCache.get<any>('query', briefKey);
+      if (briefCached) {
+        res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=120");
+        return res.json(briefCached);
+      }
       const periodMs = period === "7d" ? 7 * 86400000 : period === "48h" ? 2 * 86400000 : 86400000;
       const since = new Date(Date.now() - periodMs);
       const [alertStats, offenseStats, logVolume, topCategories, topRules] = await Promise.all([
@@ -10822,7 +10829,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const msgs: Record<string, string> = { critical: `CRITICAL: ${criticalAlerts} critical alerts and ${oRow.critical_count ?? 0} critical offenses require immediate attention.`, high: `HIGH ALERT: ${criticalAlerts} critical and ${highAlerts} high alerts. ${openOffenses} offenses awaiting investigation.`, elevated: `ELEVATED: ${highAlerts} high alerts and ${openOffenses} open offenses. Ensure playbooks are current.`, nominal: `NOMINAL: No critical alerts in the past ${period}. ${totalLogs.toLocaleString()} events processed. Security posture is stable.` };
         narrative = msgs[threatLevel] + ` Top categories: ${(topCategories.rows as any[]).slice(0,2).map((r: any) => r.category).join(", ") || "general"}.`;
       }
-      res.json({ period, generatedAt: new Date(), threatLevel, narrative, stats: { totalLogs, criticalAlerts, highAlerts, openAlerts: parseInt(aRow.open_count ?? 0), totalAlerts: parseInt(aRow.total_count ?? 0), openOffenses, totalOffenses: parseInt(oRow.total_count ?? 0), criticalOffenses: parseInt(oRow.critical_count ?? 0) }, topCategories: (topCategories.rows as any[]).map((r: any) => ({ category: r.category, count: parseInt(r.cnt) })), topRules: (topRules.rows as any[]).map((r: any) => ({ ruleName: r.rule_name, count: parseInt(r.cnt) })) });
+      const briefResult = { period, generatedAt: new Date(), threatLevel, narrative, stats: { totalLogs, criticalAlerts, highAlerts, openAlerts: parseInt(aRow.open_count ?? 0), totalAlerts: parseInt(aRow.total_count ?? 0), openOffenses, totalOffenses: parseInt(oRow.total_count ?? 0), criticalOffenses: parseInt(oRow.critical_count ?? 0) }, topCategories: (topCategories.rows as any[]).map((r: any) => ({ category: r.category, count: parseInt(r.cnt) })), topRules: (topRules.rows as any[]).map((r: any) => ({ ruleName: r.rule_name, count: parseInt(r.cnt) })) };
+      briefCache.set('query', briefKey, briefResult);
+      res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=120");
+      res.json(briefResult);
     } catch (error: any) {
       routeLog.error("Security brief error:", { error: error?.message });
       res.status(500).json({ error: "Failed to generate security brief" });
