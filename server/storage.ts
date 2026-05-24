@@ -1139,7 +1139,12 @@ export class DatabaseStorage implements IStorage {
       const users        = logs.map(l => l.user ?? null);
       const categories   = logs.map(l => l.category ?? 'general');
       const threatScores = logs.map(l => l.threatScore ?? null);
-      const iocArrays    = logs.map(l => l.iocs ?? null);
+      // Encode each row's iocs as a PostgreSQL array literal string so the
+      // outer text[] parameter can be cast per-element to text[]:
+      // unnest($14::text[])::text[]  handles nulls and variable-length arrays.
+      const iocArrays = logs.map(l =>
+        l.iocs == null ? null : `{${(l.iocs as string[]).map(v => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}`).join(',')}}`
+      );
       const tenantIds    = logs.map(l => l.tenantId ?? null);
       const storageTiers = logs.map(l => l.storageTier ?? 'hot');
       const objectKeys   = logs.map(l => l.objectKey ?? null);
@@ -1171,7 +1176,7 @@ export class DatabaseStorage implements IStorage {
           unnest($4::text[]),  unnest($5::text[]),
           unnest($6::text[]),  unnest($7::text[]),  unnest($8::int4[]),
           unnest($9::text[]),  unnest($10::text[]), unnest($11::text[]),
-          unnest($12::text[]), unnest($13::int4[]), unnest($14::text[][]),
+          unnest($12::text[]), unnest($13::int4[]), unnest($14::text[])::text[],
           unnest($15::text[]),
           unnest($16::text[]), unnest($17::text[]), unnest($18::text[]),
           unnest($19::text[]),
