@@ -139,20 +139,56 @@ const PARSER_TYPE_LABELS: Record<string, string> = {
 const VALID_SOURCE_TYPES = Object.keys(SOURCE_TYPE_LABELS);
 const VALID_PARSER_TYPES = Object.keys(PARSER_TYPE_LABELS);
 
-const CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort
-Main Firewall,Primary perimeter firewall,syslog_udp,syslog_rfc5424,5514
-Web Server 1,Production web server,syslog_tcp,syslog_rfc3164,5514
-API Gateway,Cloud API gateway logs,webhook,auto,
-Network Switch,Core network switch,syslog_udp,cef,1514`;
+// Parse a single CSV line respecting quoted fields
+function parseCSVLine(line: string): string[] {
+  const result: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') { current += '"'; i++; }
+      else { inQuotes = !inQuotes; }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+const CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort,hostname,cveIds,assetGroup
+Main Firewall,Primary perimeter firewall,syslog_udp,syslog_rfc5424,5514,fw01.corp.example.com,,Network
+Web Server 1,Production web server,syslog_tcp,syslog_rfc3164,5514,web01.corp.example.com,,DMZ
+API Gateway,Cloud API gateway logs,webhook,auto,,,,
+Network Switch,Core network switch,syslog_udp,cef,1514,sw-core-01,CVE-2023-20198,Infrastructure`;
+
+const CVE_CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort,hostname,cveIds,assetGroup
+Apache Log4j App Server,Log4Shell exposure monitoring,syslog_udp,auto,5514,app01.corp.example.com,"CVE-2021-44228,CVE-2021-45046",Production
+Exchange Mail Server,ProxyLogon/SSRF monitoring,syslog_tcp,auto,5514,exchange01.corp.example.com,"CVE-2021-26855,CVE-2021-27065",Email Infrastructure
+Cisco IOS Router,IOS XE Web UI exploit monitoring,syslog_udp,syslog_rfc3164,514,rtr-core-01.corp.example.com,CVE-2023-20198,Network
+Fortinet Firewall,SSL-VPN auth bypass monitoring,syslog_udp,syslog_rfc5424,5514,fg-perimeter-01.corp.example.com,"CVE-2022-40684,CVE-2023-27997",Perimeter
+Windows Domain Controller,Print spooler / Kerberos monitoring,syslog_tcp,auto,5514,dc01.corp.example.com,"CVE-2021-34527,CVE-2022-33679",Active Directory
+VMware vCenter,vSphere remote code exec monitoring,syslog_udp,auto,5514,vcenter.corp.example.com,"CVE-2021-21985,CVE-2021-22005",Virtualisation`;
 
 const CSV_FORMAT_INSTRUCTIONS = `
-Your CSV file should have these columns:
+Your CSV file should have these columns (columns 6–8 are optional):
 
-1. name (required) - A unique name for the log source
-2. description (optional) - Brief description of the log source
-3. sourceType (required) - One of: ${VALID_SOURCE_TYPES.join(', ')}
-4. parserType (optional) - One of: ${VALID_PARSER_TYPES.join(', ')} (default: auto)
-5. listenPort (optional) - TCP/UDP port for syslog receivers (default: 5514; use 5514 unless running as root)
+1. name (required)          — Unique name for the log source
+2. description (optional)   — Brief description of what this source monitors
+3. sourceType (required)    — One of: ${VALID_SOURCE_TYPES.join(', ')}
+4. parserType (optional)    — One of: ${VALID_PARSER_TYPES.join(', ')} (default: auto)
+5. listenPort (optional)    — TCP/UDP port for syslog receivers (default: 5514)
+6. hostname (optional)      — Device hostname or IP address (e.g., fw01.corp.example.com)
+7. cveIds (optional)        — CVE IDs this source monitors, comma-separated and quoted
+                              e.g., "CVE-2021-44228,CVE-2023-27997"
+8. assetGroup (optional)    — Asset classification (e.g., Production, DMZ, Network)
+
+Tip: columns 6–8 are recorded in the source description so they are searchable
+in log queries. Quote any field that contains a comma (e.g., cveIds).
 `;
 
 interface ParsedLogSource {
@@ -161,6 +197,9 @@ interface ParsedLogSource {
   sourceType: string;
   parserType: string;
   listenPort?: number;
+  hostname?: string;
+  cveIds?: string;
+  assetGroup?: string;
   isValid: boolean;
   errors: string[];
 }
@@ -617,14 +656,26 @@ export default function LogSources() {
   });
 
   const parseCSV = (content: string): ParsedLogSource[] => {
-    const lines = content.trim().split('\n');
+    const lines = content.trim().split('\n').filter(l => l.trim());
     if (lines.length < 2) return [];
 
-    return lines.slice(1).map((line, index) => {
-      const values = line.split(',').map(v => v.trim());
-      const [name, description, sourceType, parserType, listenPortStr] = values;
-      const errors: string[] = [];
+    // Parse header to support any column order
+    const header = parseCSVLine(lines[0]).map(h => h.toLowerCase().replace(/\s+/g, ''));
 
+    return lines.slice(1).map((line, index) => {
+      const values = parseCSVLine(line);
+      const col = (key: string) => (values[header.indexOf(key)] || '').trim();
+
+      const name        = col('name');
+      const description = col('description');
+      const sourceType  = col('sourcetype');
+      const parserType  = col('parsertype');
+      const listenPortStr = col('listenport');
+      const hostname    = col('hostname');
+      const cveIds      = col('cveids');
+      const assetGroup  = col('assetgroup');
+
+      const errors: string[] = [];
       if (!name) errors.push('Name is required');
       if (!sourceType || !VALID_SOURCE_TYPES.includes(sourceType.toLowerCase())) {
         errors.push(`Invalid sourceType. Must be one of: ${VALID_SOURCE_TYPES.join(', ')}`);
@@ -635,12 +686,22 @@ export default function LogSources() {
 
       const listenPort = listenPortStr ? (parseInt(listenPortStr) || undefined) : undefined;
 
+      // Build enriched description from optional metadata columns
+      const descParts: string[] = [];
+      if (description) descParts.push(description);
+      if (hostname) descParts.push(`Host: ${hostname}`);
+      if (assetGroup) descParts.push(`Group: ${assetGroup}`);
+      if (cveIds) descParts.push(`CVEs: ${cveIds}`);
+
       return {
         name: name || `Row ${index + 2}`,
-        description: description || '',
+        description: descParts.join(' | '),
         sourceType: VALID_SOURCE_TYPES.includes(sourceType?.toLowerCase()) ? sourceType.toLowerCase() : 'syslog_udp',
         parserType: parserType?.toLowerCase() || 'auto',
         listenPort,
+        hostname: hostname || undefined,
+        cveIds: cveIds || undefined,
+        assetGroup: assetGroup || undefined,
         isValid: errors.length === 0,
         errors,
       };
@@ -683,12 +744,12 @@ export default function LogSources() {
     maxFiles: 1
   });
 
-  const downloadTemplate = () => {
-    const blob = new Blob([CSV_TEMPLATE], { type: 'text/csv' });
+  const downloadTemplate = (content: string, filename: string) => {
+    const blob = new Blob([content], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'log_sources_template.csv';
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1571,38 +1632,48 @@ export default function LogSources() {
           <Tabs defaultValue="upload" className="w-full">
             <TabsList className="grid w-full grid-cols-2">
               <TabsTrigger value="upload">Upload CSV</TabsTrigger>
-              <TabsTrigger value="instructions">Format Instructions</TabsTrigger>
+              <TabsTrigger value="instructions">Format &amp; Examples</TabsTrigger>
             </TabsList>
 
             <TabsContent value="instructions" className="space-y-4">
               <Alert>
                 <Info className="h-4 w-4" />
-                <AlertTitle>CSV File Format</AlertTitle>
+                <AlertTitle>CSV Column Reference</AlertTitle>
                 <AlertDescription className="mt-2">
-                  <div className="text-sm space-y-3">
-                    <p className="font-medium">Your CSV file must have these columns (in order):</p>
-                    <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg space-y-2 text-xs">
-                      <div><span className="font-semibold text-blue-600">name</span> (required) - Unique name for the log source</div>
-                      <div><span className="font-semibold text-gray-500">description</span> (optional) - Brief description</div>
-                      <div><span className="font-semibold text-blue-600">sourceType</span> (required) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{VALID_SOURCE_TYPES.join(', ')}</code></div>
-                      <div><span className="font-semibold text-gray-500">parserType</span> (optional) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{VALID_PARSER_TYPES.join(', ')}</code> (default: auto)</div>
-                      <div><span className="font-semibold text-gray-500">listenPort</span> (optional) - TCP/UDP port for syslog receivers (default: 5514)</div>
+                  <div className="text-sm space-y-2">
+                    <p className="text-xs text-muted-foreground">Columns can be in any order — the header row is used to identify them. Columns 6–8 are optional and are recorded in the source description for full-text search.</p>
+                    <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg space-y-1.5 text-xs font-mono">
+                      <div><span className="font-bold text-blue-500">name</span> <span className="text-gray-400">(required)</span> — unique display name</div>
+                      <div><span className="text-gray-300">description</span> <span className="text-gray-500">(optional)</span> — free-text description</div>
+                      <div><span className="font-bold text-blue-500">sourceType</span> <span className="text-gray-400">(required)</span> — {VALID_SOURCE_TYPES.join(' | ')}</div>
+                      <div><span className="text-gray-300">parserType</span> <span className="text-gray-500">(optional)</span> — {VALID_PARSER_TYPES.join(' | ')}</div>
+                      <div><span className="text-gray-300">listenPort</span> <span className="text-gray-500">(optional)</span> — TCP/UDP port (default 5514)</div>
+                      <div><span className="text-gray-300">hostname</span> <span className="text-gray-500">(optional)</span> — device hostname or IP</div>
+                      <div><span className="text-gray-300">cveIds</span> <span className="text-gray-500">(optional)</span> — CVE IDs being monitored, <em>quote if multiple</em></div>
+                      <div><span className="text-gray-300">assetGroup</span> <span className="text-gray-500">(optional)</span> — e.g. Production, DMZ, Network</div>
                     </div>
                   </div>
                 </AlertDescription>
               </Alert>
 
               <div className="space-y-2">
-                <p className="text-sm font-medium">Example CSV Content:</p>
-                <pre className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg text-xs overflow-x-auto">
-{CSV_TEMPLATE}
-                </pre>
+                <p className="text-sm font-semibold">Standard template</p>
+                <pre className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg text-xs overflow-x-auto whitespace-pre">{CSV_TEMPLATE}</pre>
+                <Button onClick={() => downloadTemplate(CSV_TEMPLATE, 'log_sources_template.csv')} variant="outline" size="sm" className="w-full">
+                  <Download className="h-4 w-4 mr-2" />Download Standard Template
+                </Button>
               </div>
 
-              <Button onClick={downloadTemplate} variant="outline" className="w-full">
-                <Download className="h-4 w-4 mr-2" />
-                Download Sample Template
-              </Button>
+              <div className="space-y-2">
+                <p className="text-sm font-semibold flex items-center gap-1.5">
+                  <Shield className="h-4 w-4 text-orange-400" />CVE-focused template
+                </p>
+                <p className="text-xs text-muted-foreground">Use this format when importing from a vulnerability scanner export (Nessus, Qualys, Tenable). One row per affected device. CVE IDs are recorded in the source description for correlation queries.</p>
+                <pre className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg text-xs overflow-x-auto whitespace-pre">{CVE_CSV_TEMPLATE}</pre>
+                <Button onClick={() => downloadTemplate(CVE_CSV_TEMPLATE, 'log_sources_cve_template.csv')} variant="outline" size="sm" className="w-full">
+                  <Download className="h-4 w-4 mr-2" />Download CVE Template
+                </Button>
+              </div>
             </TabsContent>
 
             <TabsContent value="upload" className="space-y-4">
@@ -1670,6 +1741,8 @@ export default function LogSources() {
                           <th className="px-3 py-2 text-left">Name</th>
                           <th className="px-3 py-2 text-left">Type</th>
                           <th className="px-3 py-2 text-left">Protocol</th>
+                          <th className="px-3 py-2 text-left">Host</th>
+                          <th className="px-3 py-2 text-left">CVE IDs</th>
                           <th className="px-3 py-2 text-left">Issues</th>
                         </tr>
                       </thead>
@@ -1686,6 +1759,14 @@ export default function LogSources() {
                             <td className="px-3 py-2 font-medium">{source.name}</td>
                             <td className="px-3 py-2">{SOURCE_TYPE_LABELS[source.sourceType] ?? source.sourceType}</td>
                             <td className="px-3 py-2">{source.parserType}</td>
+                            <td className="px-3 py-2 text-xs font-mono text-muted-foreground">{source.hostname || '—'}</td>
+                            <td className="px-3 py-2 text-xs max-w-[140px]">
+                              {source.cveIds
+                                ? source.cveIds.split(',').map(c => c.trim()).filter(Boolean).map(cve => (
+                                    <span key={cve} className="inline-block bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300 rounded px-1 mr-0.5 mb-0.5 text-[10px] font-mono">{cve}</span>
+                                  ))
+                                : <span className="text-muted-foreground">—</span>}
+                            </td>
                             <td className="px-3 py-2 text-xs text-red-600">
                               {source.errors.join(', ')}
                             </td>
