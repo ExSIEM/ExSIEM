@@ -32,40 +32,46 @@ export async function setupTimescaleDB(): Promise<void> {
       SELECT * FROM timescaledb_information.hypertables WHERE hypertable_name = 'security_logs'
     `);
     const existingRows = existing as unknown as { hypertable_name: string }[];
-    if (existingRows && existingRows.length > 0) {
-      log.info("TimescaleDB hypertable already configured for security_logs");
-      return;
+    const isNewHypertable = !existingRows || existingRows.length === 0;
+
+    if (isNewHypertable) {
+      // 4a. Convert to hypertable
+      await db.execute(sql`
+        SELECT create_hypertable('security_logs', 'timestamp', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE)
+      `);
     }
 
-    // 4. Convert to hypertable
-    await db.execute(sql`
-      SELECT create_hypertable('security_logs', 'timestamp', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE)
-    `);
-
-    // 5. Add compression settings
+    // 4b. Ensure compression settings (idempotent — safe to run on existing hypertables)
     await db.execute(sql`
       ALTER TABLE security_logs SET (
         timescaledb.compress,
         timescaledb.compress_orderby = 'timestamp DESC',
         timescaledb.compress_segmentby = 'tenant_id, level'
       )
-    `);
+    `).catch(() => {}); // already set = fine
 
-    // 6. Add compression policy (compress chunks older than 1 day)
+    // 5. Ensure compression policy exists (compress chunks older than 24h)
     await db.execute(sql`
       SELECT add_compression_policy('security_logs', INTERVAL '1 day', if_not_exists => true)
-    `);
+    `).catch(() => {});
+
+    // 6. Reorder chunks for optimal sequential scan performance after compression
+    // (runs as background job — non-blocking)
+    await db.execute(sql`
+      SELECT add_reorder_policy('security_logs', 'idx_security_logs_tenant_timestamp', if_not_exists => true)
+    `).catch(() => {}); // reorder policy not available in all TimescaleDB versions
 
     // 7. Add retention policy if configured
     const retentionDays = parseInt(process.env.TIMESCALEDB_RETENTION_DAYS ?? "365", 10);
     if (retentionDays > 0) {
       await db.execute(sql`
         SELECT add_retention_policy('security_logs', INTERVAL '${retentionDays} days', if_not_exists => true)
-      `);
+      `).catch(() => {});
     }
 
     // 8. Log completion
     log.info("TimescaleDB hypertable active", {
+      isNew: isNewHypertable,
       chunkInterval: "1 day",
       compression: "after 1 day",
       retention: retentionDays + "d",

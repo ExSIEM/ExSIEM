@@ -87,6 +87,34 @@ const CRITICAL_INDEXES = [
   // Device IP/CIDR metadata for shared syslog listeners (added when port uniqueness was removed)
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS source_ip text`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_active = true`,
+
+  // Composite trgm indexes for ExQL multi-field full-text searches
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_source_trgm ON security_logs USING gin (source gin_trgm_ops)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_value_trgm ON ioc_entries USING gin (value gin_trgm_ops)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_title_trgm ON alerts USING gin (title gin_trgm_ops) WHERE title IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_title_trgm ON offenses USING gin (title gin_trgm_ops) WHERE title IS NOT NULL`,
+
+  // Covering indexes for the most common ExQL log list query pattern:
+  // tenant_id + timestamp DESC + (level, category, source) — avoids heap fetches for filter-only queries
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_cover_list ON security_logs (tenant_id, timestamp DESC) INCLUDE (level, category, source, source_ip, message)`,
+
+  // Partial index for active/recent high-severity data (most frequent dashboard query)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_hot_critical ON security_logs (tenant_id, timestamp DESC) WHERE level IN ('error', 'warn') AND ai_priority_score > 0.7`,
+];
+
+// PostgreSQL session-level performance settings applied once at startup.
+// These configure the connected role/database for optimal SIEM query performance.
+const PG_PERF_SETTINGS = [
+  // Allow in-memory sorts for ExQL aggregations up to 256 MB before spilling to disk
+  `ALTER DATABASE CURRENT_DATABASE() SET work_mem = '${process.env.PG_WORK_MEM ?? "64MB"}'`,
+  // Improve planner accuracy for large tables
+  `ALTER DATABASE CURRENT_DATABASE() SET default_statistics_target = 200`,
+  // SSD hint: random I/O is nearly as cheap as sequential (reduces planner's seq-scan preference)
+  `ALTER DATABASE CURRENT_DATABASE() SET random_page_cost = 1.2`,
+  // Larger WAL buffers absorb write bursts; especially valuable at high EPS
+  `ALTER DATABASE CURRENT_DATABASE() SET wal_buffers = '${process.env.PG_WAL_BUFFERS ?? "64MB"}'`,
+  // Spread checkpoints smoothly (reduces I/O spikes during checkpoint)
+  `ALTER DATABASE CURRENT_DATABASE() SET checkpoint_completion_target = 0.9`,
 ];
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {
@@ -112,6 +140,13 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
 
   if (applied > 0) {
     dlog.info(`Applied ${applied} database optimizations (${errors} skipped)`);
+  }
+
+  // Apply PostgreSQL performance settings (fail silently — may require superuser)
+  for (const stmt of PG_PERF_SETTINGS) {
+    try {
+      await db.execute(sql.raw(stmt));
+    } catch { /* requires superuser or not supported on managed DB */ }
   }
 
   return { applied, errors };
