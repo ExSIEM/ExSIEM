@@ -727,10 +727,10 @@ export async function checkPlaybookTriggers(
         entity.id,
         entityType,
         entity,
-      ).catch(err => slog.error(`Playbook ${playbook.name} execution failed:` `${err?.message ?? String(err)}`, { stack: err?.stack }));
+      ).catch(err => slog.error(`Playbook ${playbook.name} execution failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
     }
   } catch (err: any) {
-    slog.error(" checkPlaybookTriggers error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
+    slog.error(` checkPlaybookTriggers error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 

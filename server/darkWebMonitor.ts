@@ -226,7 +226,7 @@ export function startDarkWebMonitor(): void {
             dwlog.info(`${domain.domain}: ${newBreaches} new breaches found`);
           }
         } catch (err: any) {
-          dwlog.error(`Scan failed for ${domain.domain}:` `${err?.message ?? String(err)}`, { stack: err?.stack });
+          dwlog.error(`Scan failed for ${domain.domain}: ${err?.message ?? String(err)}`, { stack: err?.stack });
         }
 
         // HIBP rate limit: 1.5 seconds between requests
