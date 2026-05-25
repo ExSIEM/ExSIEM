@@ -244,9 +244,11 @@ async function startServer(): Promise<void> {
     batchLogWriter.start();
 
     // Start staging table flusher when SYSLOG_STAGING_TABLE=true.
-    // Moves rows from the UNLOGGED staging table to the indexed main table
-    // every STAGING_FLUSH_MS (default 2s) so queries see data with minimal lag.
-    startStagingFlusher();
+    // Only worker 1 (or single-process mode) runs the flusher — one drainer
+    // is enough, and running it in every cluster worker wastes copyPool slots.
+    if (workerId() <= 1) {
+      startStagingFlusher();
+    }
 
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();

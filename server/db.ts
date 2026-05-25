@@ -77,10 +77,15 @@ if (isNeon) {
 }
 
 // Dedicated COPY pool for batchLogWriter and StagingFlusher — never shared
-// with API routes. batchLogWriter uses 4 priority-lane connections; the
-// multi-lane StagingFlusher uses up to STAGING_LANES (default 4) more.
-// Default 16 covers: 4 writer lanes + 4 flusher lanes + 8 headroom.
-const COPY_POOL_SIZE = parseInt(process.env.COPY_POOL_SIZE ?? "16", 10);
+// with API routes. batchLogWriter uses up to 4 priority-lane connections;
+// StagingFlusher runs only in worker 1 and uses up to STAGING_LANES (4) more.
+// In cluster mode, divide across workers so total = COPY_POOL_SIZE:
+//   COPY_POOL_SIZE=16, 4 workers → 4 per worker = 16 total
+// Default 16 total / 1 worker = 16 per single-process (dev); set explicitly for cluster.
+const COPY_POOL_SIZE = Math.max(
+  4,
+  Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "16", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
+);
 let copyPool: any;
 if (isNeon) {
   const { Pool: NeonPool } = await import('@neondatabase/serverless');
