@@ -467,9 +467,8 @@ export class LogStorageService {
     const dateStamp = now.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
     const shortDate = dateStamp.substring(0, 8);
 
-    const { createHash, createHmac } = await import("crypto");
-    const sha256 = (d: string | Buffer) => createHash("sha256").update(d).digest("hex");
-    const hmac = (key: Buffer | string, data: string) => createHmac("sha256", key).update(data).digest();
+    const sha256 = (d: string | Buffer) => crypto.createHash("sha256").update(d).digest("hex");
+    const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
 
     const payloadHash = sha256(data);
     const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${dateStamp}\n`;
@@ -482,7 +481,7 @@ export class LogStorageService {
     const kRegion = hmac(kDate, region);
     const kService = hmac(kRegion, "s3");
     const kSigning = hmac(kService, "aws4_request");
-    const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+    const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
 
     const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
@@ -647,9 +646,8 @@ export class LogStorageService {
     const baseUrl = endpoint || `https://${host}`;
     const url = `${baseUrl}/${objectKey}`;
 
-    const { createHash, createHmac } = await import("crypto");
-    const sha256 = (d: string | Buffer) => createHash("sha256").update(d).digest("hex");
-    const hmac = (key: Buffer | string, data: string) => createHmac("sha256", key).update(data).digest();
+    const sha256 = (d: string | Buffer) => crypto.createHash("sha256").update(d).digest("hex");
+    const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
 
     const now = new Date();
     const dateStamp = now.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
@@ -666,7 +664,7 @@ export class LogStorageService {
     const kRegion = hmac(kDate, region);
     const kService = hmac(kRegion, "s3");
     const kSigning = hmac(kService, "aws4_request");
-    const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+    const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
 
     const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
@@ -777,9 +775,8 @@ export class LogStorageService {
     const baseUrl = endpoint || `https://${host}`;
     const url = `${baseUrl}/${objectKey}`;
 
-    const { createHash, createHmac } = await import("crypto");
-    const sha256 = (d: string | Buffer) => createHash("sha256").update(d).digest("hex");
-    const hmac = (key: Buffer | string, data: string) => createHmac("sha256", key).update(data).digest();
+    const sha256 = (d: string | Buffer) => crypto.createHash("sha256").update(d).digest("hex");
+    const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
 
     const now = new Date();
     const dateStamp = now.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
@@ -796,7 +793,7 @@ export class LogStorageService {
     const kRegion = hmac(kDate, region);
     const kService = hmac(kRegion, "s3");
     const kSigning = hmac(kService, "aws4_request");
-    const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+    const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
     const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
     const response = await fetch(url, {
