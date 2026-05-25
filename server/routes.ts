@@ -818,7 +818,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
     return insights;
 
   } catch (error: any) {
-    routeLog.error("Fluent Bit log processing error:", { error: error?.message });
+    routeLog.error(`Fluent Bit log processing error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     await storage.updateFileStatus(uploadedFile.id, "error");
     throw error;
   }
@@ -890,7 +890,7 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
     return insights;
 
   } catch (error: any) {
-    routeLog.error("Real AI processing failed:", { error: error?.message });
+    routeLog.error(`Real AI processing failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     await storage.updateFileStatus(uploadedFile.id, "error");
     throw error;
   }
@@ -1017,7 +1017,7 @@ async function createAutomaticOffense(insight: any, tenant: Tenant, uploadedFile
 
     return offense;
   } catch (error: any) {
-    routeLog.error("Failed to create automatic offense:", { error: error?.message });
+    routeLog.error(`Failed to create automatic offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
   }
 }
 
@@ -1388,7 +1388,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       return res.status(400).json({ error: "Provide 'line' (string) or 'lines' (string[])" });
     } catch (err: any) {
-      routeLog.error("POST /api/logs/normalize-auto failed", { error: err?.message });
+      routeLog.error(`POST /api/logs/normalize-auto failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Normalization failed" });
     }
   });
@@ -1406,7 +1406,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const logs = await storage.getSecurityLogs(tenantId, limit);
       res.json(logs);
     } catch (error: any) {
-      routeLog.error("Error fetching security logs:", { error: error?.message });
+      routeLog.error(`Error fetching security logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch security logs" });
     }
   });
@@ -1539,7 +1539,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         res.write(`data: ${JSON.stringify(events)}\n\n`);
       } catch (err: any) {
-        routeLog.error("threat-map SSE query error", { error: err?.message });
+        routeLog.error(`threat-map SSE query error: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.write(`data: []\n\n`);
       }
     };
@@ -1566,7 +1566,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
       return res.json(safeUser);
     } catch (error: any) {
-      routeLog.error("Error fetching user:", { error: error?.message });
+      routeLog.error(`Error fetching user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch user" });
     }
   };
@@ -1585,7 +1585,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }).where(eq(usersTable.id, userId));
       res.json({ success: true, acceptedAt: new Date().toISOString(), version });
     } catch (error: any) {
-      routeLog.error("Error recording EULA acceptance:", { error: error?.message });
+      routeLog.error(`Error recording EULA acceptance: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to record EULA acceptance" });
     }
   });
@@ -1610,7 +1610,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       userCache.set('query', userCacheKey, safeUsers, 5 * 60 * 1000);
       res.json(safeUsers);
     } catch (error: any) {
-      routeLog.error("Error fetching users:", { error: error?.message });
+      routeLog.error(`Error fetching users: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch users" });
     }
   });
@@ -1644,7 +1644,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
       res.status(201).json(safeUser);
     } catch (error: any) {
-      routeLog.error("Error creating user:", { error: error?.message });
+      routeLog.error(`Error creating user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       // Return 409 for duplicate email constraint violations
       if (error?.message?.includes('unique') || error?.code === '23505') {
         return res.status(409).json({ message: "User with this email already exists" });
@@ -1689,7 +1689,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { passwordHash: _ph2, mfaSecret: _ms2, backupCodes: _bc2, ...safeUpdatedUser } = user as any;
       res.json(safeUpdatedUser);
     } catch (error: any) {
-      routeLog.error("Error updating user:", { error: error?.message });
+      routeLog.error(`Error updating user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update user" });
     }
   });
@@ -1718,7 +1718,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, action: "password_reset_by_admin" }, req);
       res.json({ success: true, message: "Password reset successfully" });
     } catch (error: any) {
-      routeLog.error("Error resetting user password:", { error: error?.message });
+      routeLog.error(`Error resetting user password: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to reset password" });
     }
   });
@@ -1769,7 +1769,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
       res.status(204).send();
     } catch (error: any) {
-      routeLog.error("Error deleting user:", { error: error?.message });
+      routeLog.error(`Error deleting user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to delete user" });
     }
   });
@@ -1799,7 +1799,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.json(result);
       }
     } catch (error: any) {
-      routeLog.error("GET /api/tenants failed", { error: error?.message });
+      routeLog.error(`GET /api/tenants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch tenants" });
     }
   });
@@ -1823,7 +1823,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       CacheService.getInstance().delete('query', 'tenants:all');
       res.status(201).json(tenant);
     } catch (error: any) {
-      routeLog.error("POST /api/tenants failed", { error: error?.message });
+      routeLog.error(`POST /api/tenants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Invalid tenant data" });
     }
   });
@@ -1861,7 +1861,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       tenantCache.delete('query', `tenant:${id}`);
       res.json(tenant);
     } catch (error: any) {
-      routeLog.error("Error updating tenant:", { error: error?.message });
+      routeLog.error(`Error updating tenant: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update tenant" });
     }
   });
@@ -1915,7 +1915,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(health);
     } catch (error: any) {
-      routeLog.error("Error fetching tenant health:", { error: error?.message });
+      const _hc = error?.cause?.message ?? '';
+      routeLog.error(`Error fetching tenant health: ${error?.message ?? String(error)}${_hc ? ` | cause: ${_hc}` : ''}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch tenant health" });
     }
   });
@@ -1933,7 +1934,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(tenant);
     } catch (error: any) {
-      routeLog.error("GET /api/tenants/:id failed", { error: error?.message });
+      routeLog.error(`GET /api/tenants/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch tenant" });
     }
   });
@@ -1945,7 +1946,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agents = await storage.getAgents(tenantId);
       res.json(agents);
     } catch (error: any) {
-      routeLog.error("GET /api/agents failed", { error: error?.message });
+      routeLog.error(`GET /api/agents failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agents" });
     }
   });
@@ -1966,7 +1967,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await storage.createAgent(agentData as any);
       res.status(201).json(agent);
     } catch (error: any) {
-      routeLog.error("POST /api/agents failed", { error: error?.message });
+      routeLog.error(`POST /api/agents failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create agent" });
     }
   });
@@ -1982,7 +1983,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
       res.json(agent);
     } catch (error: any) {
-      routeLog.error("GET /api/agents/:id failed", { error: error?.message });
+      routeLog.error(`GET /api/agents/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agent" });
     }
   });
@@ -2003,7 +2004,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const revokedAgent = await storage.revokeAgent(id, userId);
       res.json(revokedAgent);
     } catch (error: any) {
-      routeLog.error("POST /api/agents/:id/revoke failed", { error: error?.message });
+      routeLog.error(`POST /api/agents/:id/revoke failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to revoke agent" });
     }
   });
@@ -2066,7 +2067,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
     } catch (error: any) {
-      routeLog.error("Agent log ingestion error:", { error: error?.message });
+      routeLog.error(`Agent log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to process logs" });
     }
   });
@@ -2122,7 +2123,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         recordsReceived,
       });
     } catch (error: any) {
-      routeLog.error("Fluent Bit log processing error:", { error: error?.message });
+      routeLog.error(`Fluent Bit log processing error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to process Fluent Bit logs" });
     }
   });
@@ -2169,7 +2170,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tenant: tenant.name
       });
     } catch (error: any) {
-      routeLog.error("POST /api/bindplane/logs/:agentId failed", { error: error?.message });
+      routeLog.error(`POST /api/bindplane/logs/:agentId failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to process uploaded log file" });
     }
   });
@@ -2204,7 +2205,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
     } catch (error: any) {
-      routeLog.error("GET /api/metrics failed", { error: error?.message });
+      routeLog.error(`GET /api/metrics failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch system metrics" });
     }
   });
@@ -2257,7 +2258,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         threatScore: threatScore || 0
       });
     } catch (error: any) {
-      routeLog.error("Error fetching system status:", { error: error?.message });
+      routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({
         message: "Failed to fetch system status",
         systemStatus: 'error',
@@ -2298,7 +2299,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
       res.json(result);
     } catch (error: any) {
-      routeLog.error("Error fetching dashboard metrics:", { error: error?.message });
+      routeLog.error(`Error fetching dashboard metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 });
     }
   });
@@ -2393,7 +2394,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         heatmapData,
       });
     } catch (error: any) {
-      routeLog.error("Error fetching dashboard stats:", { error: error?.message });
+      routeLog.error(`Error fetching dashboard stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ 
         message: "Failed to fetch dashboard stats",
         threatEvents: [],
@@ -2419,7 +2420,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
       res.json(dashboardMetrics);
     } catch (error: any) {
-      routeLog.error("GET /api/performance/dashboard failed", { error: error?.message });
+      routeLog.error(`GET /api/performance/dashboard failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch dashboard metrics" });
     }
   });
@@ -2434,7 +2435,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
       res.json(analyticsArray);
     } catch (error: any) {
-      routeLog.error("GET /api/performance/api failed", { error: error?.message });
+      routeLog.error(`GET /api/performance/api failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch API performance analytics" });
     }
   });
@@ -2449,7 +2450,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
       res.json(systemMetrics);
     } catch (error: any) {
-      routeLog.error("GET /api/performance/system failed", { error: error?.message });
+      routeLog.error(`GET /api/performance/system failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to collect system metrics" });
     }
   });
@@ -2477,7 +2478,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
     } catch (error: any) {
-      routeLog.error("GET /api/performance/alerts failed", { error: error?.message });
+      routeLog.error(`GET /api/performance/alerts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch performance alerts" });
     }
   });
@@ -2493,7 +2494,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         timestamp: new Date().toISOString()
       });
     } catch (error: any) {
-      routeLog.error("GET /api/performance/regressions failed", { error: error?.message });
+      routeLog.error(`GET /api/performance/regressions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to detect performance regressions" });
     }
   });
@@ -2528,7 +2529,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         generatedAt: new Date().toISOString()
       });
     } catch (error: any) {
-      routeLog.error("GET /api/performance/analytics failed", { error: error?.message });
+      routeLog.error(`GET /api/performance/analytics failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch performance analytics" });
     }
   });
@@ -2541,7 +2542,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await enrichAlert(alertId, tenantId);
       res.json(result);
     } catch (err: any) {
-      routeLog.error("POST /api/alerts/:id/enrich failed", { error: err?.message });
+      routeLog.error(`POST /api/alerts/:id/enrich failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -2611,7 +2612,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         });
       }
     } catch (error: any) {
-      routeLog.error("Error running AI alert investigation:", { error: error?.message });
+      routeLog.error(`Error running AI alert investigation: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to run AI investigation" });
     }
   });
@@ -2677,7 +2678,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       res.json({ activeSubscribers: liveSubscriberCount() });
     } catch (e: any) {
-      routeLog.error("GET /api/logs/live/stats failed", { error: e?.message });
+      routeLog.error(`GET /api/logs/live/stats failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ error: "Failed to fetch live stats" });
     }
   });
@@ -2810,7 +2811,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         limit: parseInt(limit as string) || 50
       });
     } catch (error: any) {
-      routeLog.error("GET /api/logs/management failed", { error: error?.message });
+      routeLog.error(`GET /api/logs/management failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch logs" });
     }
   });
@@ -2826,7 +2827,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(analytics);
     } catch (error: any) {
-      routeLog.error("GET /api/logs/analytics failed", { error: error?.message });
+      routeLog.error(`GET /api/logs/analytics failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch log analytics" });
     }
   });
@@ -2905,7 +2906,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
       }
     } catch (error: any) {
-      routeLog.error("GET /api/logs/export failed", { error: error?.message });
+      routeLog.error(`GET /api/logs/export failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to export logs" });
     }
   });
@@ -2979,7 +2980,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       res.json(config);
     } catch (error: any) {
-      routeLog.error("GET /api/storage/config failed", { error: error?.message });
+      routeLog.error(`GET /api/storage/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch storage config" });
     }
   });
@@ -3084,7 +3085,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(config);
     } catch (error: any) {
-      routeLog.error("POST /api/storage/config failed", { error: error?.message });
+      routeLog.error(`POST /api/storage/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to save storage config" });
     }
   });
@@ -3198,7 +3199,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(testResult);
     } catch (error: any) {
-      routeLog.error("route failed", { error: error?.message });
+      routeLog.error(`route failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
@@ -3247,7 +3248,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         lastCalculated: new Date().toISOString(),
       });
     } catch (error: any) {
-      routeLog.error("GET /api/storage/usage failed", { error: error?.message });
+      routeLog.error(`GET /api/storage/usage failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch storage usage" });
     }
   });
@@ -3280,7 +3281,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       res.json(maskedBuckets);
     } catch (error: any) {
-      routeLog.error("GET /api/storage/buckets failed", { error: error?.message });
+      routeLog.error(`GET /api/storage/buckets failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch storage buckets" });
     }
   });
@@ -3309,7 +3310,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       res.json(maskedBucket);
     } catch (error: any) {
-      routeLog.error("GET /api/storage/buckets/:id failed", { error: error?.message });
+      routeLog.error(`GET /api/storage/buckets/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch storage bucket" });
     }
   });
@@ -3426,7 +3427,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.status(201).json(maskedBucket);
     } catch (error: any) {
-      routeLog.error("route failed", { error: error?.message });
+      routeLog.error(`route failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create storage bucket" });
     }
   });
@@ -3544,7 +3545,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(maskedBucket);
     } catch (error: any) {
-      routeLog.error("route failed", { error: error?.message });
+      routeLog.error(`route failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update storage bucket" });
     }
   });
@@ -3572,7 +3573,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json({ message: "Bucket deleted successfully" });
     } catch (error: any) {
-      routeLog.error("DELETE /api/storage/buckets/:id failed", { error: error?.message });
+      routeLog.error(`DELETE /api/storage/buckets/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete storage bucket" });
     }
   });
@@ -3665,7 +3666,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(testResult);
     } catch (error: any) {
-      routeLog.error("POST /api/storage/buckets/:id/test failed", { error: error?.message });
+      routeLog.error(`POST /api/storage/buckets/:id/test failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Bucket test failed", success: false });
     }
   });
@@ -3760,7 +3761,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(testResult);
     } catch (error: any) {
-      routeLog.error("POST /api/storage/buckets/test failed", { error: error?.message });
+      routeLog.error(`POST /api/storage/buckets/test failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
@@ -3786,7 +3787,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(masked);
     } catch (error: any) {
-      routeLog.error("GET /api/ai-models failed", { error: error?.message });
+      routeLog.error(`GET /api/ai-models failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch AI models" });
     }
   });
@@ -3809,7 +3810,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       res.status(201).json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
-      routeLog.error("AI model creation error:", { error: error?.message });
+      routeLog.error(`AI model creation error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Invalid model data" });
     }
   });
@@ -3853,7 +3854,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       res.json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
-      routeLog.error("Error updating AI model:", { error: error?.message });
+      routeLog.error(`Error updating AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update model" });
     }
   });
@@ -3873,7 +3874,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(testResult);
     } catch (error: any) {
-      routeLog.error("POST /api/ai-models/:id/test failed", { error: error?.message });
+      routeLog.error(`POST /api/ai-models/:id/test failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Model test failed" });
     }
   });
@@ -3893,7 +3894,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       res.json(filteredStatuses);
     } catch (error: any) {
-      routeLog.error("GET /api/ai-model-status failed", { error: error?.message });
+      routeLog.error(`GET /api/ai-model-status failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch model statuses" });
     }
   });
@@ -3921,7 +3922,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json({ message: "Ori.co access configured successfully" });
     } catch (error: any) {
-      routeLog.error("Ori operation failed:", { error: error?.message });
+      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Operation failed" });
     }
   });
@@ -3935,7 +3936,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const instanceTypes = await oriService.getAvailableInstanceTypes(tenantId, region);
       res.json(instanceTypes);
     } catch (error: any) {
-      routeLog.error("GET /api/ori/instance-types failed", { error: error?.message });
+      routeLog.error(`GET /api/ori/instance-types failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch instance types" });
     }
   });
@@ -3967,7 +3968,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.status(201).json({ instanceId, message: "GPU instance deployment started" });
     } catch (error: any) {
-      routeLog.error("Ori operation failed:", { error: error?.message });
+      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Operation failed" });
     }
   });
@@ -3985,7 +3986,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(status);
     } catch (error: any) {
-      routeLog.error("GET /api/ori/instances/:instanceId failed", { error: error?.message });
+      routeLog.error(`GET /api/ori/instances/:instanceId failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to get instance status" });
     }
   });
@@ -4007,7 +4008,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json({ message: "Instance paused successfully" });
     } catch (error: any) {
-      routeLog.error("Ori operation failed:", { error: error?.message });
+      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Operation failed" });
     }
   });
@@ -4029,7 +4030,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json({ message: "Instance resumed successfully" });
     } catch (error: any) {
-      routeLog.error("Ori operation failed:", { error: error?.message });
+      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Operation failed" });
     }
   });
@@ -4051,7 +4052,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json({ message: "Instance terminated successfully" });
     } catch (error: any) {
-      routeLog.error("Ori operation failed:", { error: error?.message });
+      routeLog.error(`Ori operation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Operation failed" });
     }
   });
@@ -4063,7 +4064,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const costSummary = await oriService.getCostSummary(tenantId);
       res.json(costSummary);
     } catch (error: any) {
-      routeLog.error("GET /api/ori/cost-summary failed", { error: error?.message });
+      routeLog.error(`GET /api/ori/cost-summary failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to get cost summary" });
     }
   });
@@ -4217,14 +4218,14 @@ Be specific, actionable, and concise. Use security terminology.`;
             checkAndSendThreatAlerts(tenant, insights).catch(() => {});
           }
         } catch (processingError: any) {
-          routeLog.error("[Upload] Processing failed", { error: processingError?.message });
+          routeLog.error(`[Upload] Processing failed: ${processingError?.message ?? String(processingError)}`, { stack: processingError?.stack });
           await storage.updateFileStatus(uploadedFile.id, "error").catch(() => {});
         }
       });
 
       res.json(uploadedFile);
     } catch (error: any) {
-      routeLog.error("route failed", { error: error?.message });
+      routeLog.error(`route failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to upload file" });
     }
   });
@@ -4236,7 +4237,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const files = await storage.getUploadedFiles(tenantId);
       res.json(files);
     } catch (error: any) {
-      routeLog.error("GET /api/files failed", { error: error?.message });
+      routeLog.error(`GET /api/files failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch files" });
     }
   });
@@ -4249,7 +4250,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const insights = await storage.getRecentInsights(limit, tenantId);
       res.json(insights);
     } catch (error: any) {
-      routeLog.error("GET /api/insights failed", { error: error?.message });
+      routeLog.error(`GET /api/insights failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch insights" });
     }
   });
@@ -4279,7 +4280,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const report = await storage.createReport(result.data);
       res.json(report);
     } catch (error: any) {
-      routeLog.error("Error generating report:", { error: error?.message });
+      routeLog.error(`Error generating report: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to generate report" });
     }
   });
@@ -4292,7 +4293,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const reports = await storage.getRecentReports(limit, tenantId);
       res.json(reports);
     } catch (error: any) {
-      routeLog.error("GET /api/reports failed", { error: error?.message });
+      routeLog.error(`GET /api/reports failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch reports" });
     }
   });
@@ -4329,7 +4330,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.setHeader('Content-Type', 'text/csv');
       res.send(csvHeader + csvRows);
     } catch (error: any) {
-      routeLog.error("Report download error:", { error: error?.message });
+      routeLog.error(`Report download error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to download report" });
     }
   });
@@ -4376,7 +4377,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }]
       });
     } catch (error: any) {
-      routeLog.error("GET /api/chart/cost-reduction failed", { error: error?.message });
+      routeLog.error(`GET /api/chart/cost-reduction failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch chart data" });
     }
   });
@@ -4414,7 +4415,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.json(searchResult);
     } catch (error: any) {
-      routeLog.error("AI log search error:", { error: error?.message });
+      routeLog.error(`AI log search error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to perform AI log search" });
     }
   });
@@ -4438,7 +4439,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       notifCache.set('query', notifCacheKey, enriched, 5 * 60 * 1000);
       res.json(enriched);
     } catch (error: any) {
-      routeLog.error("Error fetching notification channels:", { error: error?.message });
+      routeLog.error(`Error fetching notification channels: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch notification channels" });
     }
   });
@@ -4459,7 +4460,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       CacheService.getInstance().delete('query', `notif-channels:${(req as any).tenantId ?? user?.tenantId}`);
       res.json(channel);
     } catch (error: any) {
-      routeLog.error("Error creating notification channel:", { error: error?.message });
+      routeLog.error(`Error creating notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create notification channel" });
     }
   });
@@ -4479,7 +4480,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       res.json(channel);
     } catch (error: any) {
-      routeLog.error("Error updating notification channel:", { error: error?.message });
+      routeLog.error(`Error updating notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update notification channel" });
     }
   });
@@ -4495,7 +4496,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       res.json({ message: "Notification channel deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting notification channel:", { error: error?.message });
+      routeLog.error(`Error deleting notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete notification channel" });
     }
   });
@@ -4559,7 +4560,7 @@ Be specific, actionable, and concise. Use security terminology.`;
               result = { success: resp.ok, message: resp.ok ? "Webhook delivered" : `HTTP ${resp.status}` };
             }
           } catch (e: any) {
-            routeLog.error("Webhook delivery error:", { error: e?.message });
+            routeLog.error(`Webhook delivery error: ${e?.message ?? String(e)}`, { stack: e?.stack });
             result = { success: false, message: "Webhook delivery failed. Check server logs." };
           }
           break;
@@ -4573,7 +4574,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         res.status(400).json({ message: "Test notification failed", details: result });
       }
     } catch (error: any) {
-      routeLog.error("Error testing notification channel:", { error: error?.message });
+      routeLog.error(`Error testing notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to test notification channel" });
     }
   });
@@ -4585,7 +4586,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const adapted = segments.map((s: any) => ({ ...s, cidr: s.networkRange, parentId: s.parentSegmentId }));
       res.json(adapted);
     } catch (error: any) {
-      routeLog.error("Error fetching network segments:", { error: error?.message });
+      routeLog.error(`Error fetching network segments: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch network segments" });
     }
   });
@@ -4604,7 +4605,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const segment = await storage.createNetworkSegment(segmentData);
       res.json(segment);
     } catch (error: any) {
-      routeLog.error("Error creating network segment:", { error: error?.message });
+      routeLog.error(`Error creating network segment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create network segment" });
     }
   });
@@ -4625,7 +4626,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const segment = await storage.updateNetworkSegment(id, updateData);
       res.json(segment);
     } catch (error: any) {
-      routeLog.error("Error updating network segment:", { error: error?.message });
+      routeLog.error(`Error updating network segment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update network segment" });
     }
   });
@@ -4640,7 +4641,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       await storage.deleteNetworkSegment(id);
       res.json({ message: "Network segment deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting network segment:", { error: error?.message });
+      routeLog.error(`Error deleting network segment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete network segment" });
     }
   });
@@ -4776,7 +4777,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         ...results
       });
     } catch (error: any) {
-      routeLog.error("Error importing network hierarchy CSV:", { error: error?.message });
+      routeLog.error(`Error importing network hierarchy CSV: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to import CSV" });
     }
   });
@@ -4787,7 +4788,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const assets = await storage.getNetworkAssets((req as any).tenantId ?? undefined);
       res.json(assets);
     } catch (error: any) {
-      routeLog.error("Error fetching network assets:", { error: error?.message });
+      routeLog.error(`Error fetching network assets: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch network assets" });
     }
   }
@@ -4809,7 +4810,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const asset = await storage.createNetworkAsset(assetData);
       res.json(asset);
     } catch (error: any) {
-      routeLog.error("Error creating network asset:", { error: error?.message });
+      routeLog.error(`Error creating network asset: ${error?.message ?? String(error)}`, { stack: error?.stack });
       if (error?.name === "ZodError" && error?.errors) {
         const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
         return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
@@ -4829,7 +4830,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const asset = await storage.updateNetworkAsset(id, updateData);
       res.json(asset);
     } catch (error: any) {
-      routeLog.error("Error updating network asset:", { error: error?.message });
+      routeLog.error(`Error updating network asset: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update network asset" });
     }
   });
@@ -4844,7 +4845,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       await storage.deleteNetworkAsset(id);
       res.json({ message: "Network asset deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting network asset:", { error: error?.message });
+      routeLog.error(`Error deleting network asset: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete network asset" });
     }
   });
@@ -4931,7 +4932,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         ...results
       });
     } catch (error: any) {
-      routeLog.error("Error importing assets CSV:", { error: error?.message });
+      routeLog.error(`Error importing assets CSV: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to import CSV" });
     }
   });
@@ -4943,7 +4944,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const uploadURL = await objectStorageService.getObjectEntityUploadURL();
       res.json({ uploadURL });
     } catch (error: any) {
-      routeLog.error("Error getting upload URL:", { error: error?.message });
+      routeLog.error(`Error getting upload URL: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to get upload URL" });
     }
   });
@@ -4979,7 +4980,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         objectPath
       });
     } catch (error: any) {
-      routeLog.error("Error processing CSV import:", { error: error?.message });
+      routeLog.error(`Error processing CSV import: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to process CSV import" });
     }
   });
@@ -4991,7 +4992,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       startAssetDiscovery(24 * 60 * 60 * 1000);
       res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
     } catch (error: any) {
-      routeLog.error("POST /api/network-assets/discover failed", { error: error?.message });
+      routeLog.error(`POST /api/network-assets/discover failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to trigger asset discovery" });
     }
   });
@@ -5009,7 +5010,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       `);
       res.json(rows.rows);
     } catch (error: any) {
-      routeLog.error("Error fetching asset risk summary:", { error: error?.message });
+      routeLog.error(`Error fetching asset risk summary: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch asset risk summary" });
     }
   });
@@ -5021,7 +5022,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const result = await calcAssetRiskScore(assetId, tenantId);
       res.json(result);
     } catch (error: any) {
-      routeLog.error("Error calculating asset risk score:", { error: error?.message });
+      routeLog.error(`Error calculating asset risk score: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to calculate asset risk score" });
     }
   });
@@ -5057,7 +5058,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
       res.json(offenses);
     } catch (error: any) {
-      routeLog.error("Error fetching offenses:", { error: error?.message });
+      routeLog.error(`Error fetching offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offenses" });
     }
   });
@@ -5113,7 +5114,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       CacheService.getInstance().delete('query', `offenses:${(req as any).tenantId}`);
       res.status(201).json(offense);
     } catch (error: any) {
-      routeLog.error("Error creating offense:", { error: error?.message });
+      routeLog.error(`Error creating offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create offense" });
     }
   });
@@ -5126,7 +5127,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
       res.json(offense);
     } catch (error: any) {
-      routeLog.error("Error fetching offense:", { error: error?.message });
+      routeLog.error(`Error fetching offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offense" });
     }
   });
@@ -5141,7 +5142,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       enqueueNarrativeGeneration(id, tenantId);
       res.json({ queued: true, offenseId: id });
     } catch (error: any) {
-      routeLog.error("Error queueing narrative generation:", { error: error?.message });
+      routeLog.error(`Error queueing narrative generation: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to queue narrative generation" });
     }
   });
@@ -5166,7 +5167,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!note) return res.status(404).json({ message: "No narrative generated yet" });
       res.json(note);
     } catch (error: any) {
-      routeLog.error("Error fetching narrative:", { error: error?.message });
+      routeLog.error(`Error fetching narrative: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch narrative" });
     }
   });
@@ -5178,7 +5179,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       res.json(getAllThreatActors());
     } catch (err: any) {
-      routeLog.error("Error listing threat actors:", { error: err?.message });
+      routeLog.error(`Error listing threat actors: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to list threat actors" });
     }
   });
@@ -5190,7 +5191,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!actor) return res.status(404).json({ message: "Threat actor not found" });
       res.json(actor);
     } catch (err: any) {
-      routeLog.error("Error fetching threat actor:", { error: err?.message });
+      routeLog.error(`Error fetching threat actor: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch threat actor" });
     }
   });
@@ -5205,7 +5206,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const matches = attributeThreatActors(mitreTechniqueIds);
       res.json(matches);
     } catch (err: any) {
-      routeLog.error("Error running threat attribution:", { error: err?.message });
+      routeLog.error(`Error running threat attribution: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to run threat attribution" });
     }
   });
@@ -5248,7 +5249,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const matches = attributeThreatActors(uniqueTechniques);
       res.json({ offenseId: id, techniques: uniqueTechniques, matches });
     } catch (err: any) {
-      routeLog.error("Error fetching offense attribution:", { error: err?.message });
+      routeLog.error(`Error fetching offense attribution: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch attribution" });
     }
   });
@@ -5263,7 +5264,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const logs = await storage.getLogsByOffense(offenseId);
       res.json(logs);
     } catch (error: any) {
-      routeLog.error("Error fetching offense logs:", { error: error?.message });
+      routeLog.error(`Error fetching offense logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch logs" });
     }
   });
@@ -5300,7 +5301,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       res.json({ events, total: events.length });
     } catch (error: any) {
-      routeLog.error("GET /api/offenses/:offenseId/timeline failed", { error: error?.message });
+      routeLog.error(`GET /api/offenses/:offenseId/timeline failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch timeline" });
     }
   });
@@ -5318,7 +5319,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         .limit(200);
       res.json(artifacts);
     } catch (error: any) {
-      routeLog.error("GET /api/offenses/:offenseId/artifacts failed", { error: error?.message });
+      routeLog.error(`GET /api/offenses/:offenseId/artifacts failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch artifacts" });
     }
   });
@@ -5335,7 +5336,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         .limit(200);
       res.json(activities);
     } catch (error: any) {
-      routeLog.error("GET /api/offenses/:offenseId/activities failed", { error: error?.message });
+      routeLog.error(`GET /api/offenses/:offenseId/activities failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch activities" });
     }
   });
@@ -5368,7 +5369,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         res.json(artifacts);
       }
     } catch (error: any) {
-      routeLog.error("Error fetching offense artifacts:", { error: error?.message });
+      routeLog.error(`Error fetching offense artifacts: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch artifacts" });
     }
   });
@@ -5400,7 +5401,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "artifact_added", artifactId: artifact.id }, req);
       res.status(201).json(artifact);
     } catch (error: any) {
-      routeLog.error("Error creating offense artifact:", { error: error?.message });
+      routeLog.error(`Error creating offense artifact: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create artifact" });
     }
   });
@@ -5435,7 +5436,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_updated", artifactId: id }, req);
       res.json(updatedArtifact);
     } catch (error: any) {
-      routeLog.error("Error updating offense artifact:", { error: error?.message });
+      routeLog.error(`Error updating offense artifact: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update artifact" });
     }
   });
@@ -5467,7 +5468,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_deleted", artifactId: id }, req);
       res.json({ message: "Artifact deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting offense artifact:", { error: error?.message });
+      routeLog.error(`Error deleting offense artifact: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete artifact" });
     }
   });
@@ -5502,7 +5503,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const notes = await storage.getOffenseNotes(offenseId, tenantId);
       res.json(notes);
     } catch (error: any) {
-      routeLog.error("Error fetching offense notes:", { error: error?.message });
+      routeLog.error(`Error fetching offense notes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offense notes" });
     }
   });
@@ -5549,7 +5550,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "note_added", noteId: note.id }, req);
       res.status(201).json(note);
     } catch (error: any) {
-      routeLog.error("[Notes API] Error creating offense note:", { error: error?.message });
+      routeLog.error(`[Notes API] Error creating offense note: ${error?.message ?? String(error)}`, { stack: error?.stack });
       // Return validation errors with descriptive messages
       if (error?.name === "ZodError" && error?.errors) {
         const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
@@ -5573,7 +5574,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       res.json(note);
     } catch (error: any) {
-      routeLog.error("Error fetching offense note:", { error: error?.message });
+      routeLog.error(`Error fetching offense note: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch note" });
     }
   });
@@ -5600,7 +5601,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_updated", noteId: id }, req);
       res.json(note);
     } catch (error: any) {
-      routeLog.error("Error updating offense note:", { error: error?.message });
+      routeLog.error(`Error updating offense note: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update note" });
     }
   });
@@ -5621,7 +5622,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_deleted", noteId: id }, req);
       res.json({ message: "Note deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting offense note:", { error: error?.message });
+      routeLog.error(`Error deleting offense note: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete note" });
     }
   });
@@ -5734,7 +5735,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.status(201).json(attachment);
     } catch (error: any) {
-      routeLog.error("Error uploading note attachment:", { error: error?.message });
+      routeLog.error(`Error uploading note attachment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to upload attachment" });
     }
   });
@@ -5753,7 +5754,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const attachments = await storage.getNoteAttachments(noteId);
       res.json(attachments);
     } catch (error: any) {
-      routeLog.error("Error fetching note attachments:", { error: error?.message });
+      routeLog.error(`Error fetching note attachments: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch attachments" });
     }
   });
@@ -5789,7 +5790,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const stream = file.createReadStream();
       stream.pipe(res);
     } catch (error: any) {
-      routeLog.error("Error downloading attachment:", { error: error?.message });
+      routeLog.error(`Error downloading attachment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to download attachment" });
     }
   });
@@ -5806,7 +5807,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       res.json(attachment);
     } catch (error: any) {
-      routeLog.error("Error fetching attachment:", { error: error?.message });
+      routeLog.error(`Error fetching attachment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch attachment" });
     }
   });
@@ -5843,7 +5844,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       res.json({ message: "Attachment deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting attachment:", { error: error?.message });
+      routeLog.error(`Error deleting attachment: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete attachment" });
     }
   });
@@ -5862,7 +5863,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const attachments = await storage.getAttachmentsByOffense(offenseId);
       res.json(attachments);
     } catch (error: any) {
-      routeLog.error("Error fetching offense attachments:", { error: error?.message });
+      routeLog.error(`Error fetching offense attachments: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch attachments" });
     }
   });
@@ -5899,7 +5900,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const notes = await storage.getAiAccessibleNotes(tenantId);
       res.json(notes);
     } catch (error: any) {
-      routeLog.error("Error fetching AI-accessible notes:", { error: error?.message });
+      routeLog.error(`Error fetching AI-accessible notes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch AI-accessible notes" });
     }
   });
@@ -5928,7 +5929,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       });
     } catch (error: any) {
-      routeLog.error("Error fetching network hierarchy for AI:", { error: error?.message });
+      routeLog.error(`Error fetching network hierarchy for AI: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch network hierarchy" });
     }
   });
@@ -5985,7 +5986,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       CacheService.getInstance().delete('query', `offenses:${(existingOffense as any).tenantId}`);
       res.json(offense);
     } catch (error: any) {
-      routeLog.error("Error updating offense:", { error: error?.message });
+      routeLog.error(`Error updating offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update offense" });
     }
   });
@@ -6007,7 +6008,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, action: "tags_added", tags: toAdd }, req);
       res.json({ id, tags: merged, offense: updated });
     } catch (e: any) {
-      routeLog.error("POST /api/offenses/:id/tags failed", { error: e?.message });
+      routeLog.error(`POST /api/offenses/:id/tags failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ message: "Failed to add tags" });
     }
   });
@@ -6026,7 +6027,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, action: "tag_removed", tag }, req);
       res.json({ id, tags: filtered, offense: updated });
     } catch (e: any) {
-      routeLog.error("DELETE /api/offenses/:id/tags failed", { error: e?.message });
+      routeLog.error(`DELETE /api/offenses/:id/tags failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ message: "Failed to remove tag" });
     }
   });
@@ -6040,7 +6041,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Offense")) return;
       res.json({ id, tags: (existing as any).mispTags ?? [] });
     } catch (e: any) {
-      routeLog.error("GET /api/offenses/:id/tags failed", { error: e?.message });
+      routeLog.error(`GET /api/offenses/:id/tags failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ message: "Failed to get tags" });
     }
   });
@@ -6058,7 +6059,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       auditLog(SecurityEvents.OFFENSE_DELETED, { offenseId: id }, req);
       res.json({ message: "Offense deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting offense:", { error: error?.message });
+      routeLog.error(`Error deleting offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete offense" });
     }
   });
@@ -6209,7 +6210,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
 
     } catch (error: any) {
-      routeLog.error("Error generating offense AI summary:", { error: error?.message });
+      routeLog.error(`Error generating offense AI summary: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to generate AI summary" });
     }
   });
@@ -6313,7 +6314,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         });
       }
     } catch (error: any) {
-      routeLog.error("Error running AI investigation:", { error: error?.message });
+      routeLog.error(`Error running AI investigation: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to run AI investigation" });
     }
   });
@@ -6369,7 +6370,7 @@ Be specific and concise.`;
         });
       }
     } catch (error: any) {
-      routeLog.error("Error running AI alert investigation:", { error: error?.message });
+      routeLog.error(`Error running AI alert investigation: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to run AI investigation" });
     }
   });
@@ -6383,7 +6384,7 @@ Be specific and concise.`;
       const cacheStats = await aiCacheService.getCacheStats(tenantId, days);
       res.json(cacheStats);
     } catch (error: any) {
-      routeLog.error("Error fetching AI cache stats:", { error: error?.message });
+      routeLog.error(`Error fetching AI cache stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch cache statistics" });
     }
   });
@@ -6592,7 +6593,7 @@ Be specific and concise.`;
         modelsEnabled: models.filter((m: any) => m.isEnabled).length,
       });
     } catch (error: any) {
-      routeLog.error("Error fetching AI stats:", { error: error?.message });
+      routeLog.error(`Error fetching AI stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch AI statistics" });
     }
   });
@@ -6609,7 +6610,7 @@ Be specific and concise.`;
       }));
       res.json(safeConfigs);
     } catch (error: any) {
-      routeLog.error("Error fetching MISP configurations:", { error: error?.message });
+      routeLog.error(`Error fetching MISP configurations: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch MISP configurations" });
     }
   });
@@ -6636,7 +6637,7 @@ Be specific and concise.`;
       const safeConfig = { ...config, apiKey: "***hidden***" };
       res.status(201).json(safeConfig);
     } catch (error: any) {
-      routeLog.error("Error creating MISP configuration:", { error: error?.message });
+      routeLog.error(`Error creating MISP configuration: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create MISP configuration" });
     }
   });
@@ -6667,7 +6668,7 @@ Be specific and concise.`;
       const safeConfig = { ...config, apiKey: "***hidden***" };
       res.json(safeConfig);
     } catch (error: any) {
-      routeLog.error("Error updating MISP configuration:", { error: error?.message });
+      routeLog.error(`Error updating MISP configuration: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update MISP configuration" });
     }
   });
@@ -6685,7 +6686,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, action: "deleted" }, req);
       res.json({ message: "MISP configuration deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting MISP configuration:", { error: error?.message });
+      routeLog.error(`Error deleting MISP configuration: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete MISP configuration" });
     }
   });
@@ -6703,7 +6704,7 @@ Be specific and concise.`;
       const testResult = await testMispConnection(config);
       res.json(testResult);
     } catch (error: any) {
-      routeLog.error("Error testing MISP connection:", { error: error?.message });
+      routeLog.error(`Error testing MISP connection: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to test MISP connection" });
     }
   });
@@ -6728,7 +6729,7 @@ Be specific and concise.`;
       }, req);
       res.json(syncResult);
     } catch (error: any) {
-      routeLog.error("Error syncing from MISP:", { error: error?.message });
+      routeLog.error(`Error syncing from MISP: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to sync from MISP" });
     }
   });
@@ -6756,7 +6757,7 @@ Be specific and concise.`;
       
       res.json({ events, total: events.length });
     } catch (error: any) {
-      routeLog.error("Error browsing MISP events:", { error: error?.message });
+      routeLog.error(`Error browsing MISP events: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to browse MISP events" });
     }
   });
@@ -6776,7 +6777,7 @@ Be specific and concise.`;
       
       res.json({ event, attributes });
     } catch (error: any) {
-      routeLog.error("Error getting MISP event:", { error: error?.message });
+      routeLog.error(`Error getting MISP event: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to get MISP event" });
     }
   });
@@ -6806,7 +6807,7 @@ Be specific and concise.`;
       
       res.json({ attributes, total: attributes.length });
     } catch (error: any) {
-      routeLog.error("Error searching MISP attributes:", { error: error?.message });
+      routeLog.error(`Error searching MISP attributes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to search MISP attributes" });
     }
   });
@@ -6898,7 +6899,7 @@ Be specific and concise.`;
         errors: errors.length > 0 ? errors : undefined
       });
     } catch (error: any) {
-      routeLog.error("Error importing MISP attributes:", { error: error?.message });
+      routeLog.error(`Error importing MISP attributes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to import attributes" });
     }
   });
@@ -6922,7 +6923,7 @@ Be specific and concise.`;
       
       res.json(enrichment);
     } catch (error: any) {
-      routeLog.error("Error enriching IOC with MISP:", { error: error?.message });
+      routeLog.error(`Error enriching IOC with MISP: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to enrich IOC" });
     }
   });
@@ -6945,7 +6946,7 @@ Be specific and concise.`;
       const iocs = await storage.searchIocEntries(search as string, tenantId);
       res.json(iocs);
     } catch (error: any) {
-      routeLog.error("Error fetching IOCs:", { error: error?.message });
+      routeLog.error(`Error fetching IOCs: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch IOCs" });
     }
   }
@@ -6972,7 +6973,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
       res.status(201).json(ioc);
     } catch (error: any) {
-      routeLog.error("Error creating IOC:", { error: error?.message });
+      routeLog.error(`Error creating IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create IOC" });
     }
   });
@@ -7001,7 +7002,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
       res.json(ioc);
     } catch (error: any) {
-      routeLog.error("Error updating IOC:", { error: error?.message });
+      routeLog.error(`Error updating IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update IOC" });
     }
   });
@@ -7020,7 +7021,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
       res.json({ message: "IOC deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting IOC:", { error: error?.message });
+      routeLog.error(`Error deleting IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete IOC" });
     }
   });
@@ -7032,7 +7033,7 @@ Be specific and concise.`;
       const referenceSets = await storage.getReferenceSets(tenantId);
       res.json(referenceSets);
     } catch (error: any) {
-      routeLog.error("Error fetching reference sets:", { error: error?.message });
+      routeLog.error(`Error fetching reference sets: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch reference sets" });
     }
   });
@@ -7056,7 +7057,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: refSet.id, name: refSet.name }, req);
       res.status(201).json(refSet);
     } catch (error: any) {
-      routeLog.error("Error creating reference set:", { error: error?.message });
+      routeLog.error(`Error creating reference set: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create reference set" });
     }
   });
@@ -7070,7 +7071,7 @@ Be specific and concise.`;
       if (!tenant) return res.status(404).json({ error: "Tenant not found" });
       res.json({ mfaRequired: (tenant as any).mfaRequired || false });
     } catch (e: any) {
-      routeLog.error("MFA policy GET error", { error: e?.message });
+      routeLog.error(`MFA policy GET error: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ error: "Failed to get MFA policy" });
     }
   });
@@ -7085,7 +7086,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.CONFIG_CHANGED, { setting: "mfaRequired", value: mfaRequired, tenantId });
       res.json({ success: true, mfaRequired });
     } catch (e: any) {
-      routeLog.error("MFA policy POST error", { error: e?.message });
+      routeLog.error(`MFA policy POST error: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ error: "Failed to update MFA policy" });
     }
   });
@@ -7130,7 +7131,7 @@ Be specific and concise.`;
 
       res.json(mfaStatus);
     } catch (error: any) {
-      routeLog.error("Error fetching MFA status:", { error: error?.message });
+      routeLog.error(`Error fetching MFA status: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch MFA status" });
     }
   });
@@ -7168,7 +7169,7 @@ Be specific and concise.`;
         message: "MFA secret generated successfully"
       });
     } catch (error: any) {
-      routeLog.error("Error generating MFA secret:", { error: error?.message });
+      routeLog.error(`Error generating MFA secret: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to generate MFA secret" });
     }
   });
@@ -7220,7 +7221,7 @@ Be specific and concise.`;
         message: "MFA enabled successfully"
       });
     } catch (error: any) {
-      routeLog.error("Error enabling MFA:", { error: error?.message });
+      routeLog.error(`Error enabling MFA: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to enable MFA" });
     }
   });
@@ -7264,7 +7265,7 @@ Be specific and concise.`;
 
       res.json({ message: "MFA disabled successfully" });
     } catch (error: any) {
-      routeLog.error("Error disabling MFA:", { error: error?.message });
+      routeLog.error(`Error disabling MFA: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to disable MFA" });
     }
   });
@@ -7293,7 +7294,7 @@ Be specific and concise.`;
         message: "Backup codes regenerated successfully"
       });
     } catch (error: any) {
-      routeLog.error("Error regenerating backup codes:", { error: error?.message });
+      routeLog.error(`Error regenerating backup codes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to regenerate backup codes" });
     }
   });
@@ -7425,7 +7426,7 @@ Be specific and concise.`;
       });
       
     } catch (error: any) {
-      routeLog.error("Enterprise MFA setup error:", { error: error?.message });
+      routeLog.error(`Enterprise MFA setup error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       // Security audit log for failure
       auditLog(SecurityEvents.MFA_CONFIGURATION, { 
@@ -7454,12 +7455,12 @@ Be specific and concise.`;
     if (!isSamlEnabled()) return res.status(503).json({ message: "SAML SSO is not configured" });
     passport.authenticate("saml", (err: any, user: any) => {
       if (err || !user) {
-        routeLog.error("SAML authentication failed", { error: err?.message });
+        routeLog.error(`SAML authentication failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         return res.redirect("/?error=saml_failed");
       }
       req.logIn(user, (loginErr: any) => {
         if (loginErr) {
-          routeLog.error("SAML session login failed", { error: loginErr?.message });
+          routeLog.error(`SAML session login failed: ${loginErr?.message ?? String(loginErr)}`, { stack: loginErr?.stack });
           return res.redirect("/?error=saml_session");
         }
         auditLog(SecurityEvents.LOGIN_SUCCESS, { method: "saml", userId: user.id }, req);
@@ -7521,7 +7522,7 @@ Be specific and concise.`;
       const result = await testLdapConnection(config);
       res.json(result);
     } catch (error: any) {
-      routeLog.error("LDAP test error", { error: error?.message });
+      routeLog.error(`LDAP test error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ success: false, message: "LDAP test failed" });
     }
   });
@@ -7549,7 +7550,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: "ldap_sync", ...result }, req);
       res.json(result);
     } catch (error: any) {
-      routeLog.error("LDAP sync error", { error: error?.message });
+      routeLog.error(`LDAP sync error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ synced: 0, created: 0, updated: 0, errors: ["LDAP sync failed"] });
     }
   });
@@ -7620,7 +7621,7 @@ Be specific and concise.`;
 
       res.json(progress);
     } catch (error: any) {
-      routeLog.error("Error fetching onboarding progress:", { error: error?.message });
+      routeLog.error(`Error fetching onboarding progress: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch onboarding progress" });
     }
   });
@@ -7656,7 +7657,7 @@ Be specific and concise.`;
 
       res.json(progress);
     } catch (error: any) {
-      routeLog.error("Error completing onboarding step:", { error: error?.message });
+      routeLog.error(`Error completing onboarding step: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to complete onboarding step" });
     }
   });
@@ -7669,7 +7670,7 @@ Be specific and concise.`;
       const dashboards = await storage.getCustomDashboards(tenantId, userId);
       res.json(dashboards);
     } catch (error: any) {
-      routeLog.error("Error fetching custom dashboards:", { error: error?.message });
+      routeLog.error(`Error fetching custom dashboards: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch custom dashboards" });
     }
   });
@@ -7708,7 +7709,7 @@ Be specific and concise.`;
 
       res.json(dashboard);
     } catch (error: any) {
-      routeLog.error("Error creating custom dashboard:", { error: error?.message });
+      routeLog.error(`Error creating custom dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       if (error?.name === "ZodError" && error?.errors) {
         const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
         return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
@@ -7733,7 +7734,7 @@ Be specific and concise.`;
 
       res.json(dashboard);
     } catch (error: any) {
-      routeLog.error("Error fetching custom dashboard:", { error: error?.message });
+      routeLog.error(`Error fetching custom dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch custom dashboard" });
     }
   });
@@ -7774,7 +7775,7 @@ Be specific and concise.`;
 
       res.json(updatedDashboard);
     } catch (error: any) {
-      routeLog.error("Error updating custom dashboard:", { error: error?.message });
+      routeLog.error(`Error updating custom dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update custom dashboard" });
     }
   });
@@ -7808,7 +7809,7 @@ Be specific and concise.`;
 
       res.json({ message: "Dashboard deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting custom dashboard:", { error: error?.message });
+      routeLog.error(`Error deleting custom dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete custom dashboard" });
     }
   });
@@ -8149,7 +8150,7 @@ Be specific and concise.`;
         confidence: aiAnalysis.confidence,
       });
     } catch (error: any) {
-      routeLog.error("Error generating AI dashboard:", { error: error?.message });
+      routeLog.error(`Error generating AI dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       await auditLog({
         event: SecurityEvents.AI_DASHBOARD_GENERATED,
@@ -8180,7 +8181,7 @@ Be specific and concise.`;
       const widgets = await storage.getDashboardWidgets(dashboardId);
       res.json(widgets);
     } catch (error: any) {
-      routeLog.error("Error fetching dashboard widgets:", { error: error?.message });
+      routeLog.error(`Error fetching dashboard widgets: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch dashboard widgets" });
     }
   });
@@ -8214,7 +8215,7 @@ Be specific and concise.`;
 
       res.json(widget);
     } catch (error: any) {
-      routeLog.error("Error creating dashboard widget:", { error: error?.message });
+      routeLog.error(`Error creating dashboard widget: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create dashboard widget" });
     }
   });
@@ -8259,7 +8260,7 @@ Be specific and concise.`;
 
       res.json(updatedWidget);
     } catch (error: any) {
-      routeLog.error("Error updating dashboard widget:", { error: error?.message });
+      routeLog.error(`Error updating dashboard widget: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update dashboard widget" });
     }
   });
@@ -8292,7 +8293,7 @@ Be specific and concise.`;
 
       res.json({ message: "Widget deleted successfully" });
     } catch (error: any) {
-      routeLog.error("Error deleting dashboard widget:", { error: error?.message });
+      routeLog.error(`Error deleting dashboard widget: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete dashboard widget" });
     }
   });
@@ -8329,7 +8330,7 @@ Be specific and concise.`;
 
       res.json(sharedAccess);
     } catch (error: any) {
-      routeLog.error("Error sharing dashboard:", { error: error?.message });
+      routeLog.error(`Error sharing dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to share dashboard" });
     }
   });
@@ -8347,7 +8348,7 @@ Be specific and concise.`;
       const shares = await storage.getDashboardShares(dashboardId);
       res.json(shares);
     } catch (error: any) {
-      routeLog.error("Error fetching dashboard shares:", { error: error?.message });
+      routeLog.error(`Error fetching dashboard shares: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch dashboard shares" });
     }
   });
@@ -8424,7 +8425,7 @@ Be specific and concise.`;
       });
 
     } catch (error: any) {
-      routeLog.error("Error generating AI dashboard preview:", { error: error?.message });
+      routeLog.error(`Error generating AI dashboard preview: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       // Log the error for monitoring
       await auditLog({
@@ -8513,7 +8514,7 @@ Be specific and concise.`;
       });
 
     } catch (error: any) {
-      routeLog.error("Error regenerating AI dashboard:", { error: error?.message });
+      routeLog.error(`Error regenerating AI dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       res.status(500).json({ 
         message: "Failed to regenerate dashboard with AI",
@@ -8593,7 +8594,7 @@ Be specific and concise.`;
       });
 
     } catch (error: any) {
-      routeLog.error("Error generating AI dashboard preview:", { error: error?.message });
+      routeLog.error(`Error generating AI dashboard preview: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ 
         message: "Failed to generate preview",
         error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
@@ -8621,7 +8622,7 @@ Be specific and concise.`;
       
       res.json(insights);
     } catch (error: any) {
-      routeLog.error("Error fetching AI insights for dashboard:", { error: error?.message });
+      routeLog.error(`Error fetching AI insights for dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch AI insights" });
     }
   });
@@ -8633,7 +8634,7 @@ Be specific and concise.`;
       const recentLogs = await storage.getSecurityLogs(tenantId, parsedLimit);
       res.json(recentLogs);
     } catch (error: any) {
-      routeLog.error("Error fetching security logs for dashboard:", { error: error?.message });
+      routeLog.error(`Error fetching security logs for dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch security logs" });
     }
   });
@@ -8644,7 +8645,7 @@ Be specific and concise.`;
       const metrics = await storage.getLatestSystemMetrics(tenantId);
       res.json(metrics || {});
     } catch (error: any) {
-      routeLog.error("Error fetching system metrics for dashboard:", { error: error?.message });
+      routeLog.error(`Error fetching system metrics for dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch system metrics" });
     }
   });
@@ -8676,7 +8677,7 @@ Be specific and concise.`;
       const { emergencyUnlockCode, ...securityInfo } = systemSec;
       res.json(securityInfo);
     } catch (error: any) {
-      routeLog.error("Error fetching system security:", { error: error?.message });
+      routeLog.error(`Error fetching system security: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch system security configuration" });
     }
   });
@@ -8711,7 +8712,7 @@ Be specific and concise.`;
         security: securityInfo
       });
     } catch (error: any) {
-      routeLog.error("Error enabling system lockdown:", { error: error?.message });
+      routeLog.error(`Error enabling system lockdown: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to enable system lockdown" });
     }
   });
@@ -8739,7 +8740,7 @@ Be specific and concise.`;
         security: securityInfo
       });
     } catch (error: any) {
-      routeLog.error("Error disabling system lockdown:", { error: error?.message });
+      routeLog.error(`Error disabling system lockdown: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to disable system lockdown" });
     }
   });
@@ -8773,7 +8774,7 @@ Be specific and concise.`;
       const { emergencyUnlockCode, ...securityInfo } = systemSec;
       res.json(securityInfo);
     } catch (error: any) {
-      routeLog.error("Error updating system security:", { error: error?.message });
+      routeLog.error(`Error updating system security: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update system security" });
     }
   });
@@ -8791,7 +8792,7 @@ Be specific and concise.`;
 
       res.json(statistics);
     } catch (error: any) {
-      routeLog.error("Error fetching log statistics:", { error: error?.message });
+      routeLog.error(`Error fetching log statistics: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch log statistics" });
     }
   });
@@ -8809,7 +8810,7 @@ Be specific and concise.`;
 
       res.json(healthCheck);
     } catch (error: any) {
-      routeLog.error("Error performing log health check:", { error: error?.message });
+      routeLog.error(`Error performing log health check: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to perform log health check" });
     }
   });
@@ -8839,7 +8840,7 @@ Be specific and concise.`;
         deletedFileNames: cleanup.deletedFiles
       });
     } catch (error: any) {
-      routeLog.error("Error performing log cleanup:", { error: error?.message });
+      routeLog.error(`Error performing log cleanup: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to perform log cleanup" });
     }
   });
@@ -8882,7 +8883,7 @@ Be specific and concise.`;
         archivedFileNames: archived
       });
     } catch (error: any) {
-      routeLog.error("Error archiving logs:", { error: error?.message });
+      routeLog.error(`Error archiving logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to archive logs" });
     }
   });
@@ -8913,7 +8914,7 @@ Be specific and concise.`;
         healthy: integrity.corrupted.length === 0
       });
     } catch (error: any) {
-      routeLog.error("Error verifying log integrity:", { error: error?.message });
+      routeLog.error(`Error verifying log integrity: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to verify log integrity" });
     }
   });
@@ -8930,7 +8931,7 @@ Be specific and concise.`;
 
       res.json(diskUsage);
     } catch (error: any) {
-      routeLog.error("Error fetching disk usage:", { error: error?.message });
+      routeLog.error(`Error fetching disk usage: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch disk usage" });
     }
   });
@@ -8954,7 +8955,7 @@ Be specific and concise.`;
         message: "Emergency log cleanup completed successfully"
       });
     } catch (error: any) {
-      routeLog.error("Error performing emergency log cleanup:", { error: error?.message });
+      routeLog.error(`Error performing emergency log cleanup: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to perform emergency log cleanup" });
     }
   });
@@ -8966,7 +8967,7 @@ Be specific and concise.`;
       const branding = await storage.getBrandingConfiguration(tenantId);
       res.json(branding || {});
     } catch (error: any) {
-      routeLog.error("Error fetching branding:", { error: error?.message });
+      routeLog.error(`Error fetching branding: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch branding configuration" });
     }
   });
@@ -8992,7 +8993,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'update_branding' }, req);
       res.json(branding);
     } catch (error: any) {
-      routeLog.error("Error saving branding:", { error: error?.message });
+      routeLog.error(`Error saving branding: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to save branding configuration" });
     }
   });
@@ -9004,7 +9005,7 @@ Be specific and concise.`;
       const themes = await storage.getCustomThemes(tenantId);
       res.json(themes);
     } catch (error: any) {
-      routeLog.error("Error fetching themes:", { error: error?.message });
+      routeLog.error(`Error fetching themes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch themes" });
     }
   });
@@ -9017,7 +9018,7 @@ Be specific and concise.`;
       const theme = await storage.createCustomTheme(themeData);
       res.json(theme);
     } catch (error: any) {
-      routeLog.error("Error creating theme:", { error: error?.message });
+      routeLog.error(`Error creating theme: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create theme" });
     }
   });
@@ -9034,7 +9035,7 @@ Be specific and concise.`;
       const updated = await storage.updateCustomTheme(req.params.id, updateData);
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("Error updating theme:", { error: error?.message });
+      routeLog.error(`Error updating theme: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update theme" });
     }
   });
@@ -9050,7 +9051,7 @@ Be specific and concise.`;
       await storage.deleteCustomTheme(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting theme:", { error: error?.message });
+      routeLog.error(`Error deleting theme: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete theme" });
     }
   });
@@ -9071,7 +9072,7 @@ Be specific and concise.`;
       res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
       res.json(rules);
     } catch (error: any) {
-      routeLog.error("Error fetching detection rules:", { error: error?.message });
+      routeLog.error(`Error fetching detection rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch detection rules" });
     }
   });
@@ -9083,7 +9084,7 @@ Be specific and concise.`;
       if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
       res.json(rule);
     } catch (error: any) {
-      routeLog.error("Error fetching detection rule:", { error: error?.message });
+      routeLog.error(`Error fetching detection rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch detection rule" });
     }
   });
@@ -9098,7 +9099,7 @@ Be specific and concise.`;
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'create_detection_rule', ruleId: rule.id }, req);
       res.status(201).json(rule);
     } catch (error: any) {
-      routeLog.error("Error creating detection rule:", { error: error?.message });
+      routeLog.error(`Error creating detection rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       if (error?.name === "ZodError" && error?.errors) {
         const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
         return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
@@ -9120,7 +9121,7 @@ Be specific and concise.`;
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("Error updating detection rule:", { error: error?.message });
+      routeLog.error(`Error updating detection rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update detection rule" });
     }
   });
@@ -9137,7 +9138,7 @@ Be specific and concise.`;
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting detection rule:", { error: error?.message });
+      routeLog.error(`Error deleting detection rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete detection rule" });
     }
   });
@@ -9282,7 +9283,7 @@ Be specific and concise.`;
         recommendation,
       });
     } catch (error: any) {
-      routeLog.error("Error running detection rule backtest:", { error: error?.message });
+      routeLog.error(`Error running detection rule backtest: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Detection rule backtest failed" });
     }
   });
@@ -9294,7 +9295,7 @@ Be specific and concise.`;
       const templates = await storage.getReportTemplates(tenantId);
       res.json(templates);
     } catch (error: any) {
-      routeLog.error("Error fetching report templates:", { error: error?.message });
+      routeLog.error(`Error fetching report templates: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch report templates" });
     }
   });
@@ -9307,7 +9308,7 @@ Be specific and concise.`;
       const template = await storage.createReportTemplate(templateData);
       res.json(template);
     } catch (error: any) {
-      routeLog.error("Error creating report template:", { error: error?.message });
+      routeLog.error(`Error creating report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create report template" });
     }
   });
@@ -9324,7 +9325,7 @@ Be specific and concise.`;
       const updated = await storage.updateReportTemplate(req.params.id, updateData);
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("Error updating report template:", { error: error?.message });
+      routeLog.error(`Error updating report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update report template" });
     }
   });
@@ -9340,7 +9341,7 @@ Be specific and concise.`;
       await storage.deleteReportTemplate(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting report template:", { error: error?.message });
+      routeLog.error(`Error deleting report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete report template" });
     }
   });
@@ -9352,7 +9353,7 @@ Be specific and concise.`;
       const playbooks = await (storage as any).getAutomationPlaybooks(tenantId);
       res.json(playbooks);
     } catch (error: any) {
-      routeLog.error("Error fetching playbooks:", { error: error?.message });
+      routeLog.error(`Error fetching playbooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch playbooks" });
     }
   });
@@ -9365,7 +9366,7 @@ Be specific and concise.`;
       const playbook = await (storage as any).createAutomationPlaybook(playbookData);
       res.json(playbook);
     } catch (error: any) {
-      routeLog.error("Error creating playbook:", { error: error?.message });
+      routeLog.error(`Error creating playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       if (error?.name === "ZodError" && error?.errors) {
         const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
         return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
@@ -9383,7 +9384,7 @@ Be specific and concise.`;
       const execution = await (storage as any).executePlaybook(req.params.id, userId, req.body.triggerEvent);
       res.json(execution);
     } catch (error: any) {
-      routeLog.error("Error executing playbook:", { error: error?.message });
+      routeLog.error(`Error executing playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute playbook" });
     }
   });
@@ -9396,7 +9397,7 @@ Be specific and concise.`;
       const executions = await (storage as any).getPlaybookExecutions(req.params.id);
       res.json(executions);
     } catch (error: any) {
-      routeLog.error("Error fetching playbook executions:", { error: error?.message });
+      routeLog.error(`Error fetching playbook executions: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch playbook executions" });
     }
   });
@@ -9413,7 +9414,7 @@ Be specific and concise.`;
       const updated = await (storage as any).updateAutomationPlaybook(req.params.id, updateData);
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("Error updating playbook:", { error: error?.message });
+      routeLog.error(`Error updating playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update playbook" });
     }
   });
@@ -9429,7 +9430,7 @@ Be specific and concise.`;
       await (storage as any).deleteAutomationPlaybook(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting playbook:", { error: error?.message });
+      routeLog.error(`Error deleting playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete playbook" });
     }
   });
@@ -9441,7 +9442,7 @@ Be specific and concise.`;
       const webhooks = await storage.getIntegrationWebhooks(tenantId);
       res.json(webhooks);
     } catch (error: any) {
-      routeLog.error("Error fetching webhooks:", { error: error?.message });
+      routeLog.error(`Error fetching webhooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch webhooks" });
     }
   });
@@ -9461,7 +9462,7 @@ Be specific and concise.`;
       });
       res.json(webhook);
     } catch (error: any) {
-      routeLog.error("Error creating webhook:", { error: error?.message });
+      routeLog.error(`Error creating webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create webhook" });
     }
   });
@@ -9475,7 +9476,7 @@ Be specific and concise.`;
       const logs = await storage.getWebhookLogs(req.params.id);
       res.json(logs);
     } catch (error: any) {
-      routeLog.error("Error fetching webhook logs:", { error: error?.message });
+      routeLog.error(`Error fetching webhook logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch webhook logs" });
     }
   });
@@ -9492,7 +9493,7 @@ Be specific and concise.`;
       const updated = await storage.updateIntegrationWebhook(req.params.id, updateData);
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("Error updating webhook:", { error: error?.message });
+      routeLog.error(`Error updating webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update webhook" });
     }
   });
@@ -9508,7 +9509,7 @@ Be specific and concise.`;
       await storage.deleteIntegrationWebhook(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting webhook:", { error: error?.message });
+      routeLog.error(`Error deleting webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete webhook" });
     }
   });
@@ -9520,7 +9521,7 @@ Be specific and concise.`;
       const policies = await storage.getRetentionPolicies(tenantId);
       res.json(policies);
     } catch (error: any) {
-      routeLog.error("Error fetching retention policies:", { error: error?.message });
+      routeLog.error(`Error fetching retention policies: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch retention policies" });
     }
   });
@@ -9537,7 +9538,7 @@ Be specific and concise.`;
       }
       res.json(policy);
     } catch (error: any) {
-      routeLog.error("Error fetching default retention policy:", { error: error?.message });
+      routeLog.error(`Error fetching default retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch default retention policy" });
     }
   });
@@ -9551,7 +9552,7 @@ Be specific and concise.`;
       const policy = await storage.getRetentionPolicyForTenant(currentTenantId);
       res.json(policy || null);
     } catch (error: any) {
-      routeLog.error("Error fetching tenant retention policy:", { error: error?.message });
+      routeLog.error(`Error fetching tenant retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch tenant retention policy" });
     }
   });
@@ -9569,7 +9570,7 @@ Be specific and concise.`;
       }
       res.json(policy);
     } catch (error: any) {
-      routeLog.error("Error fetching retention policy:", { error: error?.message });
+      routeLog.error(`Error fetching retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch retention policy" });
     }
   });
@@ -9602,7 +9603,7 @@ Be specific and concise.`;
 
       res.json(policy);
     } catch (error: any) {
-      routeLog.error("Error creating retention policy:", { error: error?.message });
+      routeLog.error(`Error creating retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create retention policy" });
     }
   });
@@ -9635,7 +9636,7 @@ Be specific and concise.`;
 
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("Error updating retention policy:", { error: error?.message });
+      routeLog.error(`Error updating retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update retention policy" });
     }
   });
@@ -9661,7 +9662,7 @@ Be specific and concise.`;
 
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting retention policy:", { error: error?.message });
+      routeLog.error(`Error deleting retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete retention policy" });
     }
   });
@@ -9676,7 +9677,7 @@ Be specific and concise.`;
       const playbooks = await storage.getSoarPlaybooks(tenantId);
       res.json(playbooks);
     } catch (error: any) {
-      routeLog.error("Error fetching playbooks:", { error: error?.message });
+      routeLog.error(`Error fetching playbooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch playbooks" });
     }
   });
@@ -9690,7 +9691,7 @@ Be specific and concise.`;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       res.json({ ...playbook, steps });
     } catch (error: any) {
-      routeLog.error("Error fetching playbook:", { error: error?.message });
+      routeLog.error(`Error fetching playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch playbook" });
     }
   });
@@ -9718,7 +9719,7 @@ Be specific and concise.`;
 
       res.status(201).json(playbook);
     } catch (error: any) {
-      routeLog.error("Error creating playbook:", { error: error?.message });
+      routeLog.error(`Error creating playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create playbook" });
     }
   });
@@ -9749,7 +9750,7 @@ Be specific and concise.`;
       const playbook = await storage.updateSoarPlaybook(req.params.id, updateData);
       res.json(playbook);
     } catch (error: any) {
-      routeLog.error("Error updating playbook:", { error: error?.message });
+      routeLog.error(`Error updating playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update playbook" });
     }
   });
@@ -9763,7 +9764,7 @@ Be specific and concise.`;
       await storage.deleteSoarPlaybook(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting playbook:", { error: error?.message });
+      routeLog.error(`Error deleting playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete playbook" });
     }
   });
@@ -9807,7 +9808,7 @@ Be specific and concise.`;
         inputData,
       ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err instanceof Error ? err.message : String(err) }));
     } catch (error: any) {
-      routeLog.error("Error executing playbook:", { error: error?.message });
+      routeLog.error(`Error executing playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute playbook" });
     }
   });
@@ -9819,7 +9820,7 @@ Be specific and concise.`;
       const executions = await storage.getSoarPlaybookExecutions(playbookId, tenantId);
       res.json(executions);
     } catch (error: any) {
-      routeLog.error("Error fetching executions:", { error: error?.message });
+      routeLog.error(`Error fetching executions: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch executions" });
     }
   });
@@ -9834,7 +9835,7 @@ Be specific and concise.`;
       }
       res.json(execution);
     } catch (error: any) {
-      routeLog.error("Error fetching execution:", { error: error?.message });
+      routeLog.error(`Error fetching execution: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch execution" });
     }
   });
@@ -9851,7 +9852,7 @@ Be specific and concise.`;
       const execution = await storage.updateSoarPlaybookExecution(req.params.id, updateData);
       res.json(execution);
     } catch (error: any) {
-      routeLog.error("Error updating execution:", { error: error?.message });
+      routeLog.error(`Error updating execution: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update execution" });
     }
   });
@@ -9898,7 +9899,7 @@ Be specific and concise.`;
       await checkAndTriggerPlaybooks(eventType, severity || 'medium', tenantId, eventData || {});
       res.json({ message: "Trigger check completed" });
     } catch (error: any) {
-      routeLog.error("POST /api/soar/check-triggers failed", { error: error?.message });
+      routeLog.error(`POST /api/soar/check-triggers failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to check triggers" });
     }
   });
@@ -9933,7 +9934,7 @@ Be specific and concise.`;
         recentExecutions: executions.slice(0, 10),
       });
     } catch (error: any) {
-      routeLog.error("Error fetching SOAR metrics:", { error: error?.message });
+      routeLog.error(`Error fetching SOAR metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch SOAR metrics" });
     }
   });
@@ -9979,7 +9980,7 @@ Be specific and concise.`;
       res.setHeader("Content-Disposition", `attachment; filename="playbook-${req.params.id}.json"`);
       res.json(exportData);
     } catch (error: any) {
-      routeLog.error("Error exporting playbook:", { error: error?.message });
+      routeLog.error(`Error exporting playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to export playbook" });
     }
   });
@@ -10007,7 +10008,7 @@ Be specific and concise.`;
       }
       res.status(201).json({ message: "Playbook imported successfully", playbook: newPlaybook });
     } catch (error: any) {
-      routeLog.error("Error importing playbook:", { error: error?.message });
+      routeLog.error(`Error importing playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to import playbook" });
     }
   });
@@ -10082,7 +10083,7 @@ Be specific and concise.`;
       routeLog.info(`SOAR action executed: ${actionType} on ${target} by ${userId} for tenant ${tenantId}`);
       res.status(201).json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
     } catch (error: any) {
-      routeLog.error("POST /api/soar/execute failed", { error: error?.message });
+      routeLog.error(`POST /api/soar/execute failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute SOAR action" });
     }
   });
@@ -10109,7 +10110,7 @@ Be specific and concise.`;
 
       res.json(rows);
     } catch (error: any) {
-      routeLog.error("GET /api/soar/actions failed", { error: error?.message });
+      routeLog.error(`GET /api/soar/actions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch SOAR actions" });
     }
   });
@@ -10125,7 +10126,7 @@ Be specific and concise.`;
       const paths = await storage.getAttackPaths(offenseId, tenantId);
       res.json(paths);
     } catch (error: any) {
-      routeLog.error("Error fetching attack paths:", { error: error?.message });
+      routeLog.error(`Error fetching attack paths: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch attack paths" });
     }
   });
@@ -10140,7 +10141,7 @@ Be specific and concise.`;
       const edges = await storage.getAttackPathEdges(req.params.id);
       res.json({ ...path, nodes, edges });
     } catch (error: any) {
-      routeLog.error("Error fetching attack path:", { error: error?.message });
+      routeLog.error(`Error fetching attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch attack path" });
     }
   });
@@ -10181,7 +10182,7 @@ Be specific and concise.`;
 
       res.status(201).json(path);
     } catch (error: any) {
-      routeLog.error("Error creating attack path:", { error: error?.message });
+      routeLog.error(`Error creating attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create attack path" });
     }
   });
@@ -10196,7 +10197,7 @@ Be specific and concise.`;
       const path = await storage.updateAttackPath(req.params.id, updateData);
       res.json(path);
     } catch (error: any) {
-      routeLog.error("Error updating attack path:", { error: error?.message });
+      routeLog.error(`Error updating attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update attack path" });
     }
   });
@@ -10210,7 +10211,7 @@ Be specific and concise.`;
       await storage.deleteAttackPath(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting attack path:", { error: error?.message });
+      routeLog.error(`Error deleting attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete attack path" });
     }
   });
@@ -10226,7 +10227,7 @@ Be specific and concise.`;
       const metrics = await storage.getCostMetrics(tenantId, periodType);
       res.json(metrics);
     } catch (error: any) {
-      routeLog.error("Error fetching cost metrics:", { error: error?.message });
+      routeLog.error(`Error fetching cost metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch cost metrics" });
     }
   });
@@ -10238,7 +10239,7 @@ Be specific and concise.`;
       const metric = await storage.createCostMetric(metricData);
       res.status(201).json(metric);
     } catch (error: any) {
-      routeLog.error("Error creating cost metric:", { error: error?.message });
+      routeLog.error(`Error creating cost metric: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create cost metric" });
     }
   });
@@ -10248,7 +10249,7 @@ Be specific and concise.`;
       const estimates = await storage.getThreatValueEstimates();
       res.json(estimates);
     } catch (error: any) {
-      routeLog.error("Error fetching threat value estimates:", { error: error?.message });
+      routeLog.error(`Error fetching threat value estimates: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch threat value estimates" });
     }
   });
@@ -10258,7 +10259,7 @@ Be specific and concise.`;
       const estimate = await storage.upsertThreatValueEstimate(req.body);
       res.status(201).json(estimate);
     } catch (error: any) {
-      routeLog.error("Error upserting threat value estimate:", { error: error?.message });
+      routeLog.error(`Error upserting threat value estimate: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to save threat value estimate" });
     }
   });
@@ -10424,7 +10425,7 @@ Be specific and concise.`;
       
       res.json(metrics);
     } catch (error: any) {
-      routeLog.error("Error calculating ROI metrics:", { error: error?.message });
+      routeLog.error(`Error calculating ROI metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to calculate ROI metrics" });
     }
   });
@@ -10439,7 +10440,7 @@ Be specific and concise.`;
       const domains = await storage.getCredentialMonitoringDomains(tenantId);
       res.json(domains);
     } catch (error: any) {
-      routeLog.error("Error fetching monitored domains:", { error: error?.message });
+      routeLog.error(`Error fetching monitored domains: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch monitored domains" });
     }
   });
@@ -10457,7 +10458,7 @@ Be specific and concise.`;
       const domain = await storage.createCredentialMonitoringDomain(domainData);
       res.status(201).json(domain);
     } catch (error: any) {
-      routeLog.error("Error creating monitored domain:", { error: error?.message });
+      routeLog.error(`Error creating monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create monitored domain" });
     }
   });
@@ -10474,7 +10475,7 @@ Be specific and concise.`;
       const domain = await storage.updateCredentialMonitoringDomain(req.params.id, updateData);
       res.json(domain);
     } catch (error: any) {
-      routeLog.error("Error updating monitored domain:", { error: error?.message });
+      routeLog.error(`Error updating monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update monitored domain" });
     }
   });
@@ -10489,7 +10490,7 @@ Be specific and concise.`;
       await storage.deleteCredentialMonitoringDomain(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting monitored domain:", { error: error?.message });
+      routeLog.error(`Error deleting monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete monitored domain" });
     }
   });
@@ -10501,7 +10502,7 @@ Be specific and concise.`;
       const breaches = await storage.getCredentialBreaches(tenantId, status);
       res.json(breaches);
     } catch (error: any) {
-      routeLog.error("Error fetching credential breaches:", { error: error?.message });
+      routeLog.error(`Error fetching credential breaches: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch credential breaches" });
     }
   });
@@ -10513,7 +10514,7 @@ Be specific and concise.`;
       const breach = await storage.createCredentialBreach(breachData);
       res.status(201).json(breach);
     } catch (error: any) {
-      routeLog.error("Error creating credential breach:", { error: error?.message });
+      routeLog.error(`Error creating credential breach: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create credential breach" });
     }
   });
@@ -10529,7 +10530,7 @@ Be specific and concise.`;
       const breach = await storage.updateCredentialBreach(req.params.id, updateData);
       res.json(breach);
     } catch (error: any) {
-      routeLog.error("Error updating credential breach:", { error: error?.message });
+      routeLog.error(`Error updating credential breach: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update credential breach" });
     }
   });
@@ -10541,7 +10542,7 @@ Be specific and concise.`;
       const mentions = await storage.getDarkWebMentions(tenantId, status);
       res.json(mentions);
     } catch (error: any) {
-      routeLog.error("Error fetching dark web mentions:", { error: error?.message });
+      routeLog.error(`Error fetching dark web mentions: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch dark web mentions" });
     }
   });
@@ -10553,7 +10554,7 @@ Be specific and concise.`;
       const mention = await storage.createDarkWebMention(mentionData);
       res.status(201).json(mention);
     } catch (error: any) {
-      routeLog.error("Error creating dark web mention:", { error: error?.message });
+      routeLog.error(`Error creating dark web mention: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create dark web mention" });
     }
   });
@@ -10569,7 +10570,7 @@ Be specific and concise.`;
       const mention = await storage.updateDarkWebMention(req.params.id, updateData);
       res.json(mention);
     } catch (error: any) {
-      routeLog.error("Error updating dark web mention:", { error: error?.message });
+      routeLog.error(`Error updating dark web mention: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update dark web mention" });
     }
   });
@@ -10585,7 +10586,7 @@ Be specific and concise.`;
       const profiles = await storage.getUebaUserProfiles(tenantId, riskLevel);
       res.json(profiles);
     } catch (error: any) {
-      routeLog.error("Error fetching UEBA user profiles:", { error: error?.message });
+      routeLog.error(`Error fetching UEBA user profiles: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch user profiles" });
     }
   });
@@ -10599,7 +10600,7 @@ Be specific and concise.`;
       const anomalies = await storage.getUebaAnomalies(req.params.id);
       res.json({ ...profile, anomalies });
     } catch (error: any) {
-      routeLog.error("Error fetching UEBA user profile:", { error: error?.message });
+      routeLog.error(`Error fetching UEBA user profile: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch user profile" });
     }
   });
@@ -10611,7 +10612,7 @@ Be specific and concise.`;
       const profile = await storage.createUebaUserProfile(profileData);
       res.status(201).json(profile);
     } catch (error: any) {
-      routeLog.error("Error creating UEBA user profile:", { error: error?.message });
+      routeLog.error(`Error creating UEBA user profile: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create user profile" });
     }
   });
@@ -10626,7 +10627,7 @@ Be specific and concise.`;
       const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
       res.json(profile);
     } catch (error: any) {
-      routeLog.error("Error updating UEBA user profile:", { error: error?.message });
+      routeLog.error(`Error updating UEBA user profile: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update user profile" });
     }
   });
@@ -10639,7 +10640,7 @@ Be specific and concise.`;
       const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status);
       res.json(anomalies);
     } catch (error: any) {
-      routeLog.error("Error fetching UEBA anomalies:", { error: error?.message });
+      routeLog.error(`Error fetching UEBA anomalies: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch anomalies" });
     }
   });
@@ -10651,7 +10652,7 @@ Be specific and concise.`;
       const anomaly = await storage.createUebaAnomaly(anomalyData);
       res.status(201).json(anomaly);
     } catch (error: any) {
-      routeLog.error("Error creating UEBA anomaly:", { error: error?.message });
+      routeLog.error(`Error creating UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create anomaly" });
     }
   });
@@ -10667,7 +10668,7 @@ Be specific and concise.`;
       const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
       res.json(anomaly);
     } catch (error: any) {
-      routeLog.error("Error updating UEBA anomaly:", { error: error?.message });
+      routeLog.error(`Error updating UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update anomaly" });
     }
   });
@@ -10678,7 +10679,7 @@ Be specific and concise.`;
       const rules = await storage.getUebaRiskRules(tenantId);
       res.json(rules);
     } catch (error: any) {
-      routeLog.error("Error fetching UEBA risk rules:", { error: error?.message });
+      routeLog.error(`Error fetching UEBA risk rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch risk rules" });
     }
   });
@@ -10691,7 +10692,7 @@ Be specific and concise.`;
       const rule = await storage.createUebaRiskRule(ruleData);
       res.status(201).json(rule);
     } catch (error: any) {
-      routeLog.error("Error creating UEBA risk rule:", { error: error?.message });
+      routeLog.error(`Error creating UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create risk rule" });
     }
   });
@@ -10707,7 +10708,7 @@ Be specific and concise.`;
       const rule = await storage.updateUebaRiskRule(req.params.id, updateData);
       res.json(rule);
     } catch (error: any) {
-      routeLog.error("Error updating UEBA risk rule:", { error: error?.message });
+      routeLog.error(`Error updating UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update risk rule" });
     }
   });
@@ -10722,7 +10723,7 @@ Be specific and concise.`;
       await storage.deleteUebaRiskRule(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Error deleting UEBA risk rule:", { error: error?.message });
+      routeLog.error(`Error deleting UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete risk rule" });
     }
   });
@@ -10786,7 +10787,7 @@ Be specific and concise.`;
 
       res.json({ entityId, timeline, recentLogs: logs.slice(0, 20), anomalies: anomalies.slice(0, 10) });
     } catch (err: any) {
-      routeLog.error("GET /api/ueba/entity-timeline/:entityId failed", { error: err?.message });
+      routeLog.error(`GET /api/ueba/entity-timeline/:entityId failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -10819,7 +10820,7 @@ Be specific and concise.`;
         totalPeers: peers.length,
       });
     } catch (err: any) {
-      routeLog.error("GET /api/ueba/peer-comparison/:userId failed", { error: err?.message });
+      routeLog.error(`GET /api/ueba/peer-comparison/:userId failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11001,7 +11002,7 @@ Be specific and concise.`;
 
       res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
     } catch (error: any) {
-      routeLog.error("[Ingest] HTTP log ingestion error:", { error: error?.message });
+      routeLog.error(`[Ingest] HTTP log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Log ingestion failed" });
     }
   });
@@ -11018,7 +11019,7 @@ Be specific and concise.`;
       
       res.json(detectHardware());
     } catch (error: any) {
-      routeLog.error("Error detecting hardware:", { error: error?.message });
+      routeLog.error(`Error detecting hardware: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to detect hardware" });
     }
   });
@@ -11051,7 +11052,7 @@ Be specific and concise.`;
       const rules = await db.select().from(gateRules).where(eq(gateRules.tenantId, tenantId)).limit(500);
       res.json(rules);
     } catch (error: any) {
-      routeLog.error("Failed to fetch gate rules", { error: error?.message });
+      routeLog.error(`Failed to fetch gate rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to fetch gate rules' });
     }
   });
@@ -11067,7 +11068,7 @@ Be specific and concise.`;
       invalidateTenantRuleCache(tenantId);
       res.status(201).json(created);
     } catch (error: any) {
-      routeLog.error("Failed to create gate rule", { error: error?.message });
+      routeLog.error(`Failed to create gate rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to create gate rule' });
     }
   });
@@ -11085,7 +11086,7 @@ Be specific and concise.`;
       invalidateTenantRuleCache(tenantId);
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("Failed to update gate rule", { error: error?.message });
+      routeLog.error(`Failed to update gate rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to update gate rule' });
     }
   });
@@ -11101,7 +11102,7 @@ Be specific and concise.`;
       invalidateTenantRuleCache(tenantId);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("Failed to delete gate rule", { error: error?.message });
+      routeLog.error(`Failed to delete gate rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to delete gate rule' });
     }
   });
@@ -11167,7 +11168,7 @@ Be specific and concise.`;
         ),
       });
     } catch (error: any) {
-      routeLog.error("GET /api/ai/discover-local failed", { error: error?.message });
+      routeLog.error(`GET /api/ai/discover-local failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ detected: false, servers: [], models: [] });
     }
   });
@@ -11232,7 +11233,7 @@ Be specific and concise.`;
           : `Found ${result.models.length} model(s) at ${result.serverType}. Set autoRegister=true to add them.`,
       });
     } catch (error: any) {
-      routeLog.error("POST /api/ai/probe-endpoint failed", { error: error?.message });
+      routeLog.error(`POST /api/ai/probe-endpoint failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ reachable: false });
     }
   });
@@ -11242,7 +11243,7 @@ Be specific and concise.`;
     try {
       res.json(getAvailableActions());
     } catch (error: any) {
-      routeLog.error("Error fetching AI analyst actions:", { error: error?.message });
+      routeLog.error(`Error fetching AI analyst actions: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch available actions" });
     }
   });
@@ -11263,7 +11264,7 @@ Be specific and concise.`;
       await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });
       res.json(result);
     } catch (error: any) {
-      routeLog.error("AI investigation failed", { error: error?.message });
+      routeLog.error(`AI investigation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Investigation failed" });
     }
   });
@@ -11290,7 +11291,7 @@ Be specific and concise.`;
       const updated = await bulkUpdateAlerts(alertIds, "acknowledged", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
-      routeLog.error("Bulk acknowledge failed", { error: error?.message });
+      routeLog.error(`Bulk acknowledge failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Bulk acknowledge failed" });
     }
   });
@@ -11304,7 +11305,7 @@ Be specific and concise.`;
       const updated = await bulkUpdateAlerts(alertIds, "closed", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
-      routeLog.error("Bulk close failed", { error: error?.message });
+      routeLog.error(`Bulk close failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Bulk close failed" });
     }
   });
@@ -11318,7 +11319,7 @@ Be specific and concise.`;
       const updated = await bulkUpdateAlerts(alertIds, "escalated", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
-      routeLog.error("Bulk escalate failed", { error: error?.message });
+      routeLog.error(`Bulk escalate failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Bulk escalate failed" });
     }
   });
@@ -11333,7 +11334,7 @@ Be specific and concise.`;
       const result = await seedDemoData({ tenantId, scenario });
       res.json({ success: true, ...result });
     } catch (error: any) {
-      routeLog.error("Demo seed failed", { error: error?.message });
+      routeLog.error(`Demo seed failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Seed failed" });
     }
   });
@@ -11407,7 +11408,7 @@ Be specific and concise.`;
       res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=120");
       res.json(briefResult);
     } catch (error: any) {
-      routeLog.error("Security brief error:", { error: error?.message });
+      routeLog.error(`Security brief error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to generate security brief" });
     }
   });
@@ -11431,7 +11432,7 @@ Be specific and concise.`;
       const isPrivate = /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip === "127.0.0.1";
       const ioc = iocHits.rows[0] as any; const aRow2 = alertHits.rows[0] as any;
       res.json({ ip, isPrivate, geo, iocMatch: ioc ? { severity: ioc.severity, tags: ioc.tags, lastSeen: ioc.last_seen } : null, recentAlerts: { count: parseInt(aRow2?.cnt ?? 0), lastSeen: aRow2?.last_seen }, recentLogs: (recentLogs.rows as any[]).slice(0,5).map((r: any) => ({ timestamp: r.timestamp, level: r.level, category: r.category, source: r.source, messageSnippet: String(r.message ?? "").slice(0,120) })), enrichedAt: new Date() });
-    } catch (error: any) { routeLog.error("IP enrich error:", { error: error?.message }); res.status(500).json({ error: "Enrichment failed" }); }
+    } catch (error: any) { routeLog.error(`IP enrich error: ${error?.message ?? String(error)}`, { stack: error?.stack }); res.status(500).json({ error: "Enrichment failed" }); }
   });
 
   // ─── IP Reputation Engine ─────────────────────────────────────────────────
@@ -11447,7 +11448,7 @@ Be specific and concise.`;
       const reputation = await getIpReputation(ip, tenantId);
       res.json(reputation);
     } catch (err: any) {
-      routeLog.error("GET /api/reputation/ip/:ip failed", { error: err?.message });
+      routeLog.error(`GET /api/reputation/ip/:ip failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11462,7 +11463,7 @@ Be specific and concise.`;
       const results = await batchIpReputation(ips, tenantId);
       res.json(Object.fromEntries(results));
     } catch (err: any) {
-      routeLog.error("POST /api/reputation/ips failed", { error: err?.message });
+      routeLog.error(`POST /api/reputation/ips failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11497,7 +11498,7 @@ Be specific and concise.`;
         pending: true,
       });
     } catch (err: any) {
-      routeLog.error("GET /api/ioc/enrich/:indicator failed", { error: err?.message });
+      routeLog.error(`GET /api/ioc/enrich/:indicator failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11520,7 +11521,7 @@ Be specific and concise.`;
       }
       res.json(out);
     } catch (err: any) {
-      routeLog.error("POST /api/ioc/enrich/batch failed", { error: err?.message });
+      routeLog.error(`POST /api/ioc/enrich/batch failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11530,7 +11531,7 @@ Be specific and concise.`;
     try {
       res.json(getEnrichmentStats());
     } catch (err: any) {
-      routeLog.error("GET /api/ioc/enrichment-stats failed", { error: err?.message });
+      routeLog.error(`GET /api/ioc/enrichment-stats failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11584,7 +11585,7 @@ Be specific and concise.`;
       const apd = matchCount / days; const whf = threshold2 > 0 ? Math.floor(matchCount / threshold2) : matchCount;
       const rec2 = matchCount === 0 ? "No matches — tune conditions or add more data" : apd > 100 ? `Too noisy (${apd.toFixed(0)}/day) — raise threshold` : apd > 20 ? `High volume (${apd.toFixed(1)}/day) — consider raising threshold` : whf > 0 ? `Good coverage — ~${whf} alert(s) over ${days} days` : `Low activity — reduce threshold from ${threshold2}`;
       res.json({ ruleId: req.params.id, ruleName: rule.name, period: `${days}d`, since: since.toISOString(), totalMatchingEvents: matchCount, avgEventsPerDay: parseFloat(apd.toFixed(2)), wouldHaveFired: whf, threshold: threshold2, sampleMatches: sampleMatches2, recommendation: rec2 });
-    } catch (error: any) { routeLog.error("Backtest error:", { error: error?.message }); res.status(500).json({ error: "Backtest failed" }); }
+    } catch (error: any) { routeLog.error(`Backtest error: ${error?.message ?? String(error)}`, { stack: error?.stack }); res.status(500).json({ error: "Backtest failed" }); }
   });
 
   // ─── Alert FP Feedback ────────────────────────────────────────────────────
@@ -11595,7 +11596,7 @@ Be specific and concise.`;
       await db.execute(sql`UPDATE alerts SET metadata = jsonb_set(COALESCE(metadata, '{}' ::jsonb), '{feedback}', ${JSON.stringify({ isFalsePositive, reason, submittedAt: new Date(), submittedBy: (req as any).user?.email })}::jsonb) WHERE id = ${req.params.id} AND tenant_id = ${tenantId}`);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("POST /api/alerts/:id/feedback failed", { error: error?.message });
+      routeLog.error(`POST /api/alerts/:id/feedback failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to record feedback" });
     }
   });
@@ -11612,7 +11613,7 @@ Be specific and concise.`;
       const tot3 = parseInt(a3?.total ?? 0); const fp3 = parseInt(f3?.fp_count ?? 0); const fb3 = parseInt(f3?.feedback_count ?? 0);
       res.json({ ruleId: req.params.id, totalAlerts: tot3, last24h: parseInt(a3?.last_24h ?? 0), last7d: parseInt(a3?.last_7d ?? 0), lastFired: a3?.last_fired, falsePositives: fp3, truePositives: fb3 - fp3, fpRate: fb3 > 0 ? parseFloat((fp3/fb3).toFixed(3)) : null });
     } catch (error: any) {
-      routeLog.error("GET /api/correlation-rules/:id/stats failed", { error: error?.message });
+      routeLog.error(`GET /api/correlation-rules/:id/stats failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to get rule stats" });
     }
   });
@@ -11631,7 +11632,7 @@ Be specific and concise.`;
       const result = await seedCloudDetectionRules(tenantId);
       res.json({ success: true, ...result });
     } catch (error: any) {
-      routeLog.error("POST /api/detection-rules/seed-cloud failed", { error: error?.message });
+      routeLog.error(`POST /api/detection-rules/seed-cloud failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to seed cloud detection rules" });
     }
   });
@@ -11648,7 +11649,7 @@ Be specific and concise.`;
       const rows = ((result as any).rows ?? result) as any[];
       res.json(rows);
     } catch (error: any) {
-      routeLog.error("GET /api/scheduled-reports failed", { error: error?.message });
+      routeLog.error(`GET /api/scheduled-reports failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch scheduled reports" });
     }
   });
@@ -11675,7 +11676,7 @@ Be specific and concise.`;
       scheduleReport(created);
       res.status(201).json(created);
     } catch (error: any) {
-      routeLog.error("POST /api/scheduled-reports failed", { error: error?.message });
+      routeLog.error(`POST /api/scheduled-reports failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to create scheduled report" });
     }
   });
@@ -11707,7 +11708,7 @@ Be specific and concise.`;
       if (updated.is_active) scheduleReport(updated);
       res.json(updated);
     } catch (error: any) {
-      routeLog.error("PUT /api/scheduled-reports/:id failed", { error: error?.message });
+      routeLog.error(`PUT /api/scheduled-reports/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to update scheduled report" });
     }
   });
@@ -11729,7 +11730,7 @@ Be specific and concise.`;
       cancelScheduledReport(id);
       res.json({ success: true });
     } catch (error: any) {
-      routeLog.error("DELETE /api/scheduled-reports/:id failed", { error: error?.message });
+      routeLog.error(`DELETE /api/scheduled-reports/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to delete scheduled report" });
     }
   });
@@ -11743,7 +11744,7 @@ Be specific and concise.`;
       if (!result.success) return res.status(404).json(result);
       res.json(result);
     } catch (error: any) {
-      routeLog.error("POST /api/scheduled-reports/:id/run-now failed", { error: error?.message });
+      routeLog.error(`POST /api/scheduled-reports/:id/run-now failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to run scheduled report" });
     }
   });
@@ -11759,7 +11760,7 @@ Be specific and concise.`;
       const anomalies = await detectNetworkAnomalies(ip, tenantId, baseline);
       res.json({ baseline, anomalies });
     } catch (err: any) {
-      routeLog.error("GET /api/network/baseline/:ip failed", { error: err?.message });
+      routeLog.error(`GET /api/network/baseline/:ip failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11772,7 +11773,7 @@ Be specific and concise.`;
       const ips = await getTopActiveIps(tenantId, limit);
       res.json({ ips });
     } catch (err: any) {
-      routeLog.error("GET /api/network/top-ips failed", { error: err?.message });
+      routeLog.error(`GET /api/network/top-ips failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -11823,7 +11824,7 @@ Be specific and concise.`;
         }));
         res.json(redacted);
       } catch (err: any) {
-        routeLog.error("GET /api/edr-collectors failed", { error: err?.message });
+        routeLog.error(`GET /api/edr-collectors failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ message: "Failed to list EDR collectors" });
       }
     });
@@ -11850,7 +11851,7 @@ Be specific and concise.`;
         });
         res.status(201).json(collector);
       } catch (err: any) {
-        routeLog.error("POST /api/edr-collectors failed", { error: err?.message });
+        routeLog.error(`POST /api/edr-collectors failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(400).json({ message: "Failed to create EDR collector" });
       }
     });
@@ -11865,7 +11866,7 @@ Be specific and concise.`;
         }
         return res.json(collector);
       } catch (err: any) {
-        routeLog.error("GET /api/edr-collectors/:id failed", { error: err?.message });
+        routeLog.error(`GET /api/edr-collectors/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         return res.status(500).json({ message: "Internal server error" });
       }
     });
@@ -11896,7 +11897,7 @@ Be specific and concise.`;
         if (!updated) return res.status(404).json({ message: "Collector not found after update" });
         res.json(updated);
       } catch (err: any) {
-        routeLog.error("PUT /api/edr-collectors/:id failed", { error: err?.message });
+        routeLog.error(`PUT /api/edr-collectors/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(400).json({ message: "Failed to update EDR collector" });
       }
     });
@@ -11912,7 +11913,7 @@ Be specific and concise.`;
         await deleteCollector(req.params.id, tenantId);
         res.json({ message: "Deleted" });
       } catch (err: any) {
-        routeLog.error("DELETE /api/edr-collectors/:id failed", { error: err?.message });
+        routeLog.error(`DELETE /api/edr-collectors/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ message: "Failed to delete EDR collector" });
       }
     });
@@ -11928,7 +11929,7 @@ Be specific and concise.`;
         const result = await testCollectorConnectivity(collector);
         res.json(result);
       } catch (err: any) {
-        routeLog.error("POST /api/edr-collectors/:id/test failed", { error: err?.message });
+        routeLog.error(`POST /api/edr-collectors/:id/test failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ message: "EDR connection test failed" });
       }
     });
@@ -11944,7 +11945,7 @@ Be specific and concise.`;
         const result = await runCollectorPoll(collector);
         res.json({ eventsIngested: result.eventsIngested, cursor: result.cursor });
       } catch (err: any) {
-        routeLog.error("POST /api/edr-collectors/:id/poll failed", { error: err?.message });
+        routeLog.error(`POST /api/edr-collectors/:id/poll failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ message: "EDR poll failed" });
       }
     });
@@ -11968,7 +11969,7 @@ Be specific and concise.`;
           lastError:       collector.lastError,
         });
       } catch (err: any) {
-        routeLog.error("GET /api/edr-collectors/:id/stats failed", { error: err?.message });
+        routeLog.error(`GET /api/edr-collectors/:id/stats failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ message: "Failed to get stats" });
       }
     });
