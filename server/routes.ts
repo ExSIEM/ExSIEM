@@ -305,7 +305,7 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
       lastSync: new Date().toISOString()
     };
   } catch (error: any) {
-    routeLog.error("MISP sync failed", { error: error instanceof Error ? error.message : String(error) });
+    routeLog.error(`MISP sync failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return {
       success: false,
       message: "Failed to sync from MISP",
@@ -2603,7 +2603,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           generatedAt: new Date().toISOString(),
         });
       } catch (err: any) {
-        routeLog.warn("AI alert investigation unavailable, returning template", { error: err?.message });
+        routeLog.warn(`AI alert investigation unavailable, returning template: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.json({
           investigation: `**Attack Summary**\nAlert "${alert.title}" triggered with ${alert.severity} severity. Manual investigation required.\n\n**Why This Alert Fired**\n${alert.description || "No description available"}\n\n**Recommended Actions**\n- Review related log events\n- Check source IP reputation\n- Escalate if severity is high/critical`,
           alertId: id,
@@ -4172,7 +4172,7 @@ Be specific, actionable, and concise. Use security terminology.`;
                     } as any);
                   }
                 } catch (insightErr) {
-                  routeLog.error("[Upload] Failed to save insight", { error: (insightErr as any)?.message });
+                  routeLog.error(`[Upload] Failed to save insight: ${(insightErr as any)?.message ?? String((insightErr as any))}`, { stack: (insightErr as any)?.stack });
                 }
               }
             }
@@ -4206,7 +4206,7 @@ Be specific, actionable, and concise. Use security terminology.`;
                   } as any);
                 }
               } catch (insightErr) {
-                routeLog.error("[Upload] Failed to save rule-based insight", { error: (insightErr as any)?.message });
+                routeLog.error(`[Upload] Failed to save rule-based insight: ${(insightErr as any)?.message ?? String((insightErr as any))}`, { stack: (insightErr as any)?.stack });
               }
             }
           }
@@ -5828,7 +5828,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         const bucket = objectStorageClient.bucket(bucketName);
         await bucket.file(objectName).delete();
       } catch (storageError) {
-        routeLog.error("Error deleting file from storage", { error: (storageError as any)?.message });
+        routeLog.error(`Error deleting file from storage: ${(storageError as any)?.message ?? String((storageError as any))}`, { stack: (storageError as any)?.stack });
       }
       
       // Delete database record
@@ -6305,7 +6305,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           generatedAt: new Date().toISOString(),
         });
       } catch (err: any) {
-        routeLog.warn("AI investigation unavailable, returning template", { error: err?.message });
+        routeLog.warn(`AI investigation unavailable, returning template: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.json({
           investigation: `**Attack Summary**\nOffense "${off.title}" triggered with ${off.severity} severity. Manual investigation required.\n\n**Why This Alert Fired**\n${off.description || "No description available"}\n\n**Recommended Actions**\n- Review related log events\n- Check source IP reputation\n- Escalate if severity is high/critical`,
           offenseId: id,
@@ -6361,7 +6361,7 @@ Be specific and concise.`;
         auditLog(SecurityEvents.AI_SEARCH_QUERY, { alertId: id, action: "ai_investigate" }, req);
         res.json({ investigation, alertId: id, generatedAt: new Date().toISOString() });
       } catch (err: any) {
-        routeLog.warn("AI alert investigation unavailable", { error: err?.message });
+        routeLog.warn(`AI alert investigation unavailable: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.json({
           investigation: `**Attack Summary**\nAlert "${alert.message?.substring(0, 100)}" triggered with ${alert.level} severity.\n\n**Why This Alert Fired**\nPattern match on source ${alert.sourceIp || "unknown"}.\n\n**Recommended Actions**\n- Review source IP reputation\n- Check for related alerts\n- Escalate if confirmed`,
           alertId: id,
@@ -9887,7 +9887,7 @@ Be specific and concise.`;
         }
       }
     } catch (err) {
-      routeLog.error("Error checking SOAR triggers:", { error: (err as any)?.message });
+      routeLog.error(`Error checking SOAR triggers:: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
     }
   }
 
@@ -11349,7 +11349,7 @@ Be specific and concise.`;
       const result = await runFullIntegrationSeed(tenantId, userId);
       res.json({ success: true, ...result });
     } catch (error: any) {
-      routeLog.error("Full integration seed failed", { error: error?.message, stack: error?.stack });
+      routeLog.error(`Full integration seed failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Integration seed failed" });
     }
   });

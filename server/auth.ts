@@ -73,7 +73,7 @@ async function recordLoginEvent(claims: any, success: boolean, req?: Request, fa
       outcome: success ? 'success' : 'failure',
     });
   } catch (err) {
-    authLog.error("Failed to record login event:", { error: (err as any)?.message || err });
+    authLog.error(`Failed to record login event: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
   }
 }
 
@@ -88,7 +88,7 @@ async function recordSessionCreation(sessionId: string, userId: string, tenantId
       deviceInfo: parseUserAgent(req?.get?.('User-Agent')),
     });
   } catch (err) {
-    authLog.error("Failed to record session creation:", { error: (err as any)?.message || err });
+    authLog.error(`Failed to record session creation: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
   }
 }
 
@@ -338,7 +338,7 @@ export async function setupAuth(app: Express) {
 
         req.session.regenerate?.((regenerateErr: any) => {
           if (regenerateErr) {
-            authLog.error("Session regeneration failed:", { error: (regenerateErr as any)?.message || regenerateErr });
+            authLog.error(`Session regeneration failed: ${(regenerateErr as any)?.message ?? String(regenerateErr)}`, { stack: (regenerateErr as any)?.stack });
             return res.redirect("/login?error=session");
           }
           req.logIn(user, () => {
@@ -355,7 +355,7 @@ export async function setupAuth(app: Express) {
     if (nativeUserId) {
       (req.session as any).nativeUserId = undefined;
       req.session.destroy((err) => {
-        if (err) authLog.error("Session destroy error on logout:", { error: (err as any)?.message || err });
+        if (err) authLog.error(`Session destroy error on logout: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
         res.clearCookie('connect.sid');
         res.redirect('/');
       });
@@ -368,7 +368,7 @@ export async function setupAuth(app: Express) {
     const sessionId = req.sessionID;
     
     if (userId && sessionId) {
-      storage.revokeSession(sessionId, userId, 'User logout').catch((err: any) => authLog.error("Failed to revoke session on logout:", { error: err?.message || err }));
+      storage.revokeSession(sessionId, userId, 'User logout').catch((err: any) => authLog.error(`Failed to revoke session on logout: ${err?.message ?? String(err)}`, { stack: err?.stack }));
       storage.createSecurityAuditEvent({
         eventType: 'logout',
         severity: 'low',
@@ -380,7 +380,7 @@ export async function setupAuth(app: Express) {
         ipAddress: req.ip || 'unknown',
         userAgent: req.get?.('User-Agent') || 'unknown',
         outcome: 'success',
-      }).catch((err: any) => authLog.error("Failed to record logout event:", { error: err?.message || err }));
+      }).catch((err: any) => authLog.error(`Failed to record logout event: ${err?.message ?? String(err)}`, { stack: err?.stack }));
     }
     
     req.logout(() => {
@@ -470,7 +470,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         return next();
       }
     } catch (err) {
-      authLog.error("Native session user lookup failed:", { error: (err as any)?.message || err });
+      authLog.error(`Native session user lookup failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
     }
     // Invalid native session - clear it
     (req.session as any).nativeUserId = undefined;
@@ -502,7 +502,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         }
       }
     } catch (err) {
-      authLog.warn("API key auth failed:", { error: (err as any)?.message });
+      authLog.warn(`API key auth failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
     }
   }
 

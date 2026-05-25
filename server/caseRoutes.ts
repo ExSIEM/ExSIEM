@@ -352,7 +352,7 @@ export function registerCaseRoutes(app: any) {
       const created = await db.select().from(cases).where(eq(cases.id, id)).limit(1);
       res.status(201).json(created[0]);
     } catch (error: any) {
-      caseLog.error("POST /api/cases failed", { error: error?.message, code: error?.code });
+      caseLog.error(`POST /api/cases failed: ${error?.message ?? String(error)} code=${error?.code}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to create case" });
     }
   });

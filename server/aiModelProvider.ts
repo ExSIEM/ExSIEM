@@ -170,7 +170,7 @@ export class AIModelProvider {
 
       return this.getFallbackClient(tenantId);
     } catch (error) {
-      aiLog.error("Error getting AI client for task:", { error: (error as any)?.message || error });
+      aiLog.error(`Error getting AI client for task: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       return this.getFallbackClient(tenantId);
     }
   }
@@ -219,7 +219,7 @@ export class AIModelProvider {
 
       return null;
     } catch (error) {
-      aiLog.error("Error getting fallback AI client:", { error: (error as any)?.message || error });
+      aiLog.error(`Error getting fallback AI client: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
 
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
@@ -375,7 +375,7 @@ export class AIModelProvider {
         })
         .sort((a, b) => tierIndex(a.tier ?? "remote_managed") - tierIndex(b.tier ?? "remote_managed"));
     } catch (err) {
-      aiLog.error("getModelsForTask failed", { error: (err as any)?.message });
+      aiLog.error(`getModelsForTask failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
       return [];
     }
   }
@@ -440,7 +440,7 @@ export class AIModelProvider {
       const models = await storage.getAiModels(tenantId);
       return models || [];
     } catch (error) {
-      aiLog.error("Error fetching AI models:", { error: (error as any)?.message || error });
+      aiLog.error(`Error fetching AI models: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       return [];
     }
   }

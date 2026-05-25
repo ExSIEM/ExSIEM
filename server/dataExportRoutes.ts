@@ -164,7 +164,7 @@ export function registerDataExportRoutes(
   if (workerId() <= 1) {
     ensureTables().catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
-      log.warn("data_export table init skipped", { error: message });
+      log.warn(`data_export table init skipped: ${message}`);
     });
   }
 
@@ -180,7 +180,7 @@ export function registerDataExportRoutes(
       res.json({ webhooks: rows.rows });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("GET /api/data-export/webhooks failed", { error: message });
+      log.error(`GET /api/data-export/webhooks failed: ${message}`);
       res.status(500).json({ error: "Failed to fetch webhooks" });
     }
   });
@@ -219,7 +219,7 @@ export function registerDataExportRoutes(
       res.status(201).json({ webhook: result.rows[0] });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("POST /api/data-export/webhooks failed", { error: message });
+      log.error(`POST /api/data-export/webhooks failed: ${message}`);
       res.status(500).json({ error: "Failed to create webhook" });
     }
   });
@@ -268,7 +268,7 @@ export function registerDataExportRoutes(
       res.json({ webhook: result.rows[0] });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("PUT /api/data-export/webhooks/:id failed", { error: message });
+      log.error(`PUT /api/data-export/webhooks/:id failed: ${message}`);
       res.status(500).json({ error: "Failed to update webhook" });
     }
   });
@@ -285,7 +285,7 @@ export function registerDataExportRoutes(
       res.status(204).send();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("DELETE /api/data-export/webhooks/:id failed", { error: message });
+      log.error(`DELETE /api/data-export/webhooks/:id failed: ${message}`);
       res.status(500).json({ error: "Failed to delete webhook" });
     }
   });
@@ -308,7 +308,7 @@ export function registerDataExportRoutes(
       res.json(result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("POST /api/data-export/webhooks/:id/test failed", { error: message });
+      log.error(`POST /api/data-export/webhooks/:id/test failed: ${message}`);
       res.status(500).json({ error: "Test request failed" });
     }
   });
@@ -327,7 +327,7 @@ export function registerDataExportRoutes(
       res.json({ config: rows.rows[0] ?? null });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("GET /api/data-export/hec/config failed", { error: message });
+      log.error(`GET /api/data-export/hec/config failed: ${message}`);
       res.status(500).json({ error: "Failed to fetch HEC config" });
     }
   });
@@ -364,7 +364,7 @@ export function registerDataExportRoutes(
       res.json({ config: result.rows[0] });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("POST /api/data-export/hec/config failed", { error: message });
+      log.error(`POST /api/data-export/hec/config failed: ${message}`);
       res.status(500).json({ error: "Failed to save HEC config" });
     }
   });
@@ -393,7 +393,7 @@ export function registerDataExportRoutes(
       res.json(result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      log.error("POST /api/data-export/hec/test failed", { error: message });
+      log.error(`POST /api/data-export/hec/test failed: ${message}`);
       res.status(500).json({ error: "HEC test failed" });
     }
   });

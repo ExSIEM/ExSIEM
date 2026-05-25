@@ -43,7 +43,7 @@ export function registerAiHarnessRoutes(
       const profile = await getHardwareProfile(forceRefresh);
       res.json(profile);
     } catch (err) {
-      log.error("hardware endpoint error", { error: (err as Error).message });
+      log.error(`hardware endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to retrieve hardware profile" });
     }
   });
@@ -57,7 +57,7 @@ export function registerAiHarnessRoutes(
       ]);
       res.json({ policies, hardwareProfile: profile });
     } catch (err) {
-      log.error("config endpoint error", { error: (err as Error).message });
+      log.error(`config endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to retrieve harness config" });
     }
   });
@@ -138,7 +138,7 @@ export function registerAiHarnessRoutes(
         recent,
       });
     } catch (err) {
-      log.error("metrics endpoint error", { error: (err as Error).message });
+      log.error(`metrics endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to retrieve metrics" });
     }
   });
@@ -149,7 +149,7 @@ export function registerAiHarnessRoutes(
       const recs = await getPendingRecommendations(req.tenantId);
       res.json(recs);
     } catch (err) {
-      log.error("recommendations endpoint error", { error: (err as Error).message });
+      log.error(`recommendations endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to retrieve recommendations" });
     }
   });
@@ -166,7 +166,7 @@ export function registerAiHarnessRoutes(
       await updateRecommendationStatus(id, status, userId);
       res.json({ ok: true });
     } catch (err) {
-      log.error("recommendations patch error", { error: (err as Error).message });
+      log.error(`recommendations patch error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to update recommendation" });
     }
   });
@@ -202,7 +202,7 @@ export function registerAiHarnessRoutes(
 
       res.json(event);
     } catch (err) {
-      log.error("feedback endpoint error", { error: (err as Error).message });
+      log.error(`feedback endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to submit feedback" });
     }
   });
@@ -213,7 +213,7 @@ export function registerAiHarnessRoutes(
       const stats = await getFeedbackStats(req.tenantId);
       res.json(stats);
     } catch (err) {
-      log.error("feedback stats endpoint error", { error: (err as Error).message });
+      log.error(`feedback stats endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to retrieve feedback stats" });
     }
   });
@@ -229,7 +229,7 @@ export function registerAiHarnessRoutes(
         .limit(50);
       res.json(rows);
     } catch (err) {
-      log.error("inferences endpoint error", { error: (err as Error).message });
+      log.error(`inferences endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to retrieve inference events" });
     }
   });
@@ -252,7 +252,7 @@ export function registerAiHarnessRoutes(
 
       res.json(result);
     } catch (err) {
-      log.error("route endpoint error", { error: (err as Error).message });
+      log.error(`route endpoint error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Routing failed" });
     }
   });

@@ -227,7 +227,7 @@ export function enqueueAlertEnrichment(alertId: string, tenantId: string): void 
     return;
   }
   enrichmentQueue.push({ alertId, tenantId });
-  if (!enrichmentRunning) processEnrichmentQueue().catch(e => log.error("Enrichment queue error", { error: (e as any)?.message }));
+  if (!enrichmentRunning) processEnrichmentQueue().catch(e => log.error(`Enrichment queue error: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }));
 }
 
 async function processEnrichmentQueue(): Promise<void> {

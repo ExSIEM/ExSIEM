@@ -44,7 +44,7 @@ export function registerOnboardingRoutes(router: Router) {
 
       res.json(progress);
     } catch (error) {
-      onboardLog.error("Error fetching onboarding progress:", { error: (error as any)?.message });
+      onboardLog.error(`Error fetching onboarding progress:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       res.status(500).json({ message: "Failed to fetch onboarding progress" });
     }
   });
@@ -70,7 +70,7 @@ export function registerOnboardingRoutes(router: Router) {
       const progress = await storage.completeOnboardingStep(userId, stepNumber, stepData);
       res.json(progress);
     } catch (error) {
-      onboardLog.error("Error completing onboarding step:", { error: (error as any)?.message });
+      onboardLog.error(`Error completing onboarding step:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       res.status(500).json({ message: "Failed to complete onboarding step" });
     }
   });
@@ -87,7 +87,7 @@ export function registerOnboardingRoutes(router: Router) {
       const progress = await storage.updateOnboardingProgress(userId, updates);
       res.json(progress);
     } catch (error) {
-      onboardLog.error("Error updating onboarding progress:", { error: (error as any)?.message });
+      onboardLog.error(`Error updating onboarding progress:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       res.status(500).json({ message: "Failed to update onboarding progress" });
     }
   });
@@ -103,7 +103,7 @@ export function registerOnboardingRoutes(router: Router) {
       const progress = await storage.resetOnboardingProgress(userId);
       res.json(progress);
     } catch (error) {
-      onboardLog.error("Error resetting onboarding progress:", { error: (error as any)?.message });
+      onboardLog.error(`Error resetting onboarding progress:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       res.status(500).json({ message: "Failed to reset onboarding progress" });
     }
   });
@@ -125,7 +125,7 @@ export function registerOnboardingRoutes(router: Router) {
 
       res.json(progress);
     } catch (error) {
-      onboardLog.error("Error skipping onboarding:", { error: (error as any)?.message });
+      onboardLog.error(`Error skipping onboarding:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       res.status(500).json({ message: "Failed to skip onboarding" });
     }
   });
@@ -160,7 +160,7 @@ export function registerOnboardingRoutes(router: Router) {
         dropoffByStep,
       });
     } catch (error) {
-      onboardLog.error("Error fetching onboarding stats:", { error: (error as any)?.message });
+      onboardLog.error(`Error fetching onboarding stats:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       res.status(500).json({ message: "Failed to fetch onboarding statistics" });
     }
   });

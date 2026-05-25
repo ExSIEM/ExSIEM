@@ -110,7 +110,7 @@ class WebSocketManager {
           const message = JSON.parse(data.toString());
           this.handleMessage(ws, message);
         } catch (error) {
-          wsLog.error("WebSocket message parse error:", { error: (error as any)?.message });
+          wsLog.error(`WebSocket message parse error:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
         }
       });
 
@@ -119,7 +119,7 @@ class WebSocketManager {
       });
 
       ws.on("error", (error) => {
-        wsLog.error("WebSocket error:", { error: (error as any)?.message });
+        wsLog.error(`WebSocket error:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
         this.removeClient(ws);
       });
     });
@@ -165,7 +165,7 @@ class WebSocketManager {
         });
       });
     } catch (error) {
-      wsLog.error("WebSocket session auth error:", { error: (error as any)?.message });
+      wsLog.error(`WebSocket session auth error:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
     }
   }
 

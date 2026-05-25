@@ -2729,7 +2729,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
           })
           .where(and(eq(complianceReportRuns.id, run.id), eq(complianceReportRuns.tenantId, tenantId)));
       } catch (e) {
-        siemLog.error("Error completing report run", { error: (e as any)?.message });
+        siemLog.error(`Error completing report run: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
       }
     }, 5000);
     _reportTimer.unref();

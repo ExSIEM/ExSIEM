@@ -86,8 +86,8 @@ export function setupLocalAuth(app: Express) {
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
       // Seed out-of-box correlation rules and SOAR playbooks for the new tenant
-      seedOutOfBoxRules().catch((e: any) => authLog.warn("Rule seeding skipped", { error: e?.message }));
-      seedOutOfBoxPlaybooks().catch((e: any) => authLog.warn("Playbook seeding skipped", { error: e?.message }));
+      seedOutOfBoxRules().catch((e: any) => authLog.warn(`Rule seeding skipped: ${e?.message ?? String(e)}`));
+      seedOutOfBoxPlaybooks().catch((e: any) => authLog.warn(`Playbook seeding skipped: ${e?.message ?? String(e)}`));
 
       // Non-blocking phone-home: records the registration in the DB and POSTs to
       // EXSIEM_REGISTRATION_URL (if configured). No-ops when EXSIEM_OFFLINE=true.
@@ -101,7 +101,7 @@ export function setupLocalAuth(app: Express) {
       if (error?.code === 'CLOSED') {
         return res.status(403).json({ message: 'Registration is closed. Contact your administrator.' });
       }
-      authLog.error("Registration error:", { error: (error as any)?.message || error });
+      authLog.error(`Registration error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       res.status(500).json({ message: 'Registration failed' });
     }
   });
@@ -183,7 +183,7 @@ export function setupLocalAuth(app: Express) {
         user: { id: user.id, email: user.email, role: (user as any).role || 'analyst' },
       });
     } catch (error: any) {
-      authLog.error("Login error:", { error: (error as any)?.message || error });
+      authLog.error(`Login error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: 'Login failed' });
     }
   });
@@ -269,7 +269,7 @@ export function setupLocalAuth(app: Express) {
         user: { id: user.id, email: user.email, role: (user as any).role || 'analyst' },
       });
     } catch (error: any) {
-      authLog.error("MFA login verify error:", { error: (error as any)?.message || error });
+      authLog.error(`MFA login verify error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: 'MFA verification failed' });
     }
   });
@@ -310,7 +310,7 @@ export function setupLocalAuth(app: Express) {
       authLog.info('Password changed', { userId });
       res.json({ success: true, message: 'Password changed successfully' });
     } catch (error: any) {
-      authLog.error('Change password error:', { error: error?.message });
+      authLog.error(`Change password error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: 'Failed to change password' });
     }
   });
@@ -318,7 +318,7 @@ export function setupLocalAuth(app: Express) {
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     (req.session as any).nativeUserId = undefined;
     req.session.destroy((err) => {
-      if (err) authLog.error("Session destroy error:", { error: (err as any)?.message || err });
+      if (err) authLog.error(`Session destroy error: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
       res.clearCookie('connect.sid');
       res.json({ success: true });
     });

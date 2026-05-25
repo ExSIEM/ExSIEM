@@ -124,13 +124,13 @@ class AIResourceManager extends EventEmitter {
   start(): void {
     // Evaluate tier every 5 seconds
     this.evaluateTimer = setInterval(() => {
-      this.evaluate().catch(e => rmLog.error("Evaluate error", { error: (e as any)?.message }));
+      this.evaluate().catch(e => rmLog.error(`Evaluate error: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }));
     }, 5_000);
     if (this.evaluateTimer.unref) this.evaluateTimer.unref();
 
     // Refresh GPU/CPU model counts every 30 seconds
     this.modelCheckTimer = setInterval(() => {
-      this.refreshModelCounts().catch(e => rmLog.error("Model refresh error", { error: (e as any)?.message }));
+      this.refreshModelCounts().catch(e => rmLog.error(`Model refresh error: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }));
     }, 30_000);
     if (this.modelCheckTimer.unref) this.modelCheckTimer.unref();
 

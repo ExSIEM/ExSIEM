@@ -96,7 +96,7 @@ export async function forwardLogsToManager(
     clearTimeout(timeout);
 
     const message = error?.message ?? "Unknown error";
-    fwdLog.error("Failed to forward logs to manager, buffering:", { error: message });
+    fwdLog.error(`Failed to forward logs to manager, buffering: ${message}`);
 
     // Buffer logs per-tenant; cap to MAX_BUFFER, dropping oldest on overflow
     const incoming = logs;
@@ -131,7 +131,7 @@ export async function forwardLogsToManager(
               }
             }
           }).catch(e => {
-            fwdLog.error("Retry forwarding error", { error: (e as any)?.message });
+            fwdLog.error(`Retry forwarding error: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
             const existing = logBufferByTenant.get(tid) ?? [];
             existing.unshift(...toRetry.slice(0, MAX_BUFFER - existing.length));
             logBufferByTenant.set(tid, existing);

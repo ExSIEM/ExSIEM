@@ -395,7 +395,7 @@ export async function decryptBackup(
       tables: decryptedTables,
     };
   } catch (error: any) {
-    secureLog.error("Backup decryption failed", { error: error instanceof Error ? error.message : String(error) });
+    secureLog.error(`Backup decryption failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return null;
   }
 }

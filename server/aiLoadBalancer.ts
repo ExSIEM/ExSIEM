@@ -120,12 +120,12 @@ export class AILoadBalancer {
   private constructor() {
     // Start health checker
     this.healthCheckInterval = setInterval(() => {
-      this.checkAllModels().catch(e => lbLog.error("Health check error", { error: (e as any)?.message }));
+      this.checkAllModels().catch(e => lbLog.error(`Health check error: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }));
     }, 30000).unref();
 
     // Start queue processor
     this.queueProcessorInterval = setInterval(() => {
-      this.processQueue().catch(e => lbLog.error("Queue processor error", { error: (e as any)?.message }));
+      this.processQueue().catch(e => lbLog.error(`Queue processor error: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }));
     }, 100).unref();
 
     // Reset rate limits every minute
@@ -582,7 +582,7 @@ export class AILoadBalancer {
       this.stats.healthyModels = healthyCount;
       this.stats.circuitBreakersOpen = circuitOpenCount;
     } catch (error) {
-      lbLog.error('[LoadBalancer] Health check error:', { error: (error as any)?.message });
+      lbLog.error(`[LoadBalancer] Health check error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     }
   }
   

@@ -119,7 +119,7 @@ OUTPUT FORMAT (JSON only):
 
       return result;
     } catch (error: any) {
-      aiLog.error("Claude threat analysis failed:", { error: (error as any)?.message || error });
+      aiLog.error(`Claude threat analysis failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       // Return safe fallback
       return {
@@ -181,7 +181,7 @@ OUTPUT FORMAT (JSON only):
 
       return JSON.parse(content) as QueryProcessingResult;
     } catch (error: any) {
-      aiLog.error("Claude query processing failed:", { error: (error as any)?.message || error });
+      aiLog.error(`Claude query processing failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       // Return safe fallback with basic keyword extraction
       const keywords = query.toLowerCase()
@@ -288,7 +288,7 @@ OUTPUT FORMAT (JSON only):
         summary: analysis.summary
       };
     } catch (error: any) {
-      aiLog.error("File analysis failed:", { error: (error as any)?.message || error });
+      aiLog.error(`File analysis failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       return {
         insights: [],
@@ -392,7 +392,7 @@ OUTPUT FORMAT (JSON only):
         explanation: result.explanation || 'AI-generated rule based on your description.'
       };
     } catch (error: any) {
-      aiLog.error("Claude rule generation failed:", { error: (error as any)?.message || error });
+      aiLog.error(`Claude rule generation failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
       return {
         success: false,

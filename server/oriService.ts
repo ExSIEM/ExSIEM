@@ -192,7 +192,7 @@ export class OriService {
         description: `${type.gpu?.type} GPU with ${type.gpu?.vramGB}GB VRAM`,
       })) || [];
     } catch (error) {
-      oriLog.error("Failed to fetch Ori.co instance types:", { error: (error as any)?.message });
+      oriLog.error(`Failed to fetch Ori.co instance types:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       // Return fallback data based on research
       return [
         {
@@ -295,7 +295,7 @@ export class OriService {
       
       return instanceId;
     } catch (error) {
-      oriLog.error("Failed to deploy Ori.co instance:", { error: (error as any)?.message });
+      oriLog.error(`Failed to deploy Ori.co instance:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       const errorMessage = error instanceof Error ? error.message : "Unknown error";
       throw new Error(`Deployment failed: ${errorMessage}`);
     }
@@ -334,7 +334,7 @@ export class OriService {
         },
       };
     } catch (error) {
-      oriLog.error("Failed to get instance status:", { error: (error as any)?.message });
+      oriLog.error(`Failed to get instance status:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       return null;
     }
   }

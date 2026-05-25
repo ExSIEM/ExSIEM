@@ -131,7 +131,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
       return res.json(rows);
     } catch (err) {
-      log.error("GET /api/hunts failed", { error: (err as any)?.message });
+      log.error(`GET /api/hunts failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to fetch hunts" });
     }
   });
@@ -169,7 +169,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
       return res.status(201).json(created[0]);
     } catch (err) {
-      log.error("POST /api/hunts failed", { error: (err as any)?.message });
+      log.error(`POST /api/hunts failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to create hunt" });
     }
   });
@@ -208,7 +208,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
       if (!updated[0]) return res.status(404).json({ error: "Hunt not found" });
       return res.json(updated[0]);
     } catch (err) {
-      log.error("PUT /api/hunts/:id failed", { error: (err as any)?.message });
+      log.error(`PUT /api/hunts/:id failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to update hunt" });
     }
   });
@@ -225,7 +225,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
       return res.status(204).send();
     } catch (err) {
-      log.error("DELETE /api/hunts/:id failed", { error: (err as any)?.message });
+      log.error(`DELETE /api/hunts/:id failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to delete hunt" });
     }
   });
@@ -282,7 +282,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
       return res.json({ resultCount, results, durationMs, triggered, error });
     } catch (err) {
-      log.error("POST /api/hunts/:id/run failed", { error: (err as any)?.message });
+      log.error(`POST /api/hunts/:id/run failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to run hunt" });
     }
   });
@@ -302,7 +302,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
       return res.json(rows);
     } catch (err) {
-      log.error("GET /api/hunts/:id/results failed", { error: (err as any)?.message });
+      log.error(`GET /api/hunts/:id/results failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to fetch hunt results" });
     }
   });

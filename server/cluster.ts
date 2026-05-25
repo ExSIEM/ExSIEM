@@ -79,7 +79,7 @@ export function startCluster(startServer: () => Promise<void>): void {
     // Single-process mode — run directly
     clusterLog.info("[Cluster] Single-process mode (CLUSTER_WORKERS=1)");
     startServer().catch(err => {
-      clusterLog.error("[Cluster] Server startup failed:", { error: (err as any)?.message });
+      clusterLog.error(`[Cluster] Server startup failed:: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       process.exit(1);
     });
     return;
