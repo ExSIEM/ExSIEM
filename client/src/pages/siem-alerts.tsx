@@ -12,6 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson } from "@/lib/queryClient";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
+import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import {
   AlertTriangle,
   Bell,
@@ -691,6 +692,12 @@ export default function SIEMAlerts() {
                             </div>
                             {/* AI Investigation */}
                             <AlertAiInvestigateButton alert={alert} />
+                            {/* SOAR One-Click Actions */}
+                            <SoarActionsPanel
+                              alertId={alert.id}
+                              sourceIp={alert.sourceIp}
+                              alertTitle={alert.title}
+                            />
                           </div>
                         )}
                       </div>

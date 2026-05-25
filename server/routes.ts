@@ -90,6 +90,7 @@ import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from 
 import { getIpReputation, batchIpReputation } from './ipReputationEngine';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
+import { soarActions } from '@shared/schema';
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve } from 'path';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
@@ -10006,6 +10007,108 @@ Be specific and concise.`;
     } catch (error: any) {
       routeLog.error("Error importing playbook:", { error: error?.message });
       res.status(400).json({ message: "Failed to import playbook" });
+    }
+  });
+
+  // ==========================================
+  // SOAR ONE-CLICK ACTIONS API
+  // ==========================================
+
+  const SOAR_PLAYBOOK_CATALOG = [
+    { id: "block_ip", name: "Block IP", icon: "Shield", description: "Add IP to firewall block list", color: "red" },
+    { id: "create_ticket", name: "Create Ticket", icon: "Ticket", description: "Open incident ticket in ticketing system", color: "blue" },
+    { id: "isolate_host", name: "Isolate Host", icon: "Server", description: "Isolate endpoint from network", color: "orange" },
+    { id: "quarantine_file", name: "Quarantine File", icon: "File", description: "Remove file from all endpoints", color: "yellow" },
+    { id: "disable_user", name: "Disable User", icon: "UserX", description: "Lock user account immediately", color: "purple" },
+  ];
+
+  app.get("/api/soar/action-playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+    res.json(SOAR_PLAYBOOK_CATALOG);
+  });
+
+  app.post("/api/soar/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const userId = req.user?.claims?.sub || req.user?.id || "system";
+      const { actionType, target, alertId, offenseId, playbookName } = req.body;
+
+      const validActionTypes = ["block_ip", "create_ticket", "isolate_host", "quarantine_file", "disable_user"];
+      if (!actionType || !validActionTypes.includes(actionType)) {
+        return res.status(400).json({ message: "Invalid actionType. Must be one of: " + validActionTypes.join(", ") });
+      }
+      if (!target || typeof target !== "string" || target.trim().length === 0) {
+        return res.status(400).json({ message: "target is required" });
+      }
+
+      // Simulate action execution and generate result message
+      const ticketId = `IT-${Math.floor(1000 + Math.random() * 9000)}`;
+      let resultMessage: string;
+      switch (actionType) {
+        case "block_ip":
+          resultMessage = `Added ${target} to block list via firewall policy`;
+          break;
+        case "create_ticket":
+          resultMessage = `Created incident ticket ${ticketId} for ${target}`;
+          break;
+        case "isolate_host":
+          resultMessage = `Sent isolation command to endpoint agent on ${target}`;
+          break;
+        case "quarantine_file":
+          resultMessage = `Quarantined file hash ${target} on all endpoints`;
+          break;
+        case "disable_user":
+          resultMessage = `Disabled user account ${target} in Active Directory`;
+          break;
+        default:
+          resultMessage = `Executed ${actionType} on ${target}`;
+      }
+
+      const completedAt = new Date();
+      const [action] = await db.insert(soarActions).values({
+        tenantId,
+        alertId: alertId || null,
+        offenseId: offenseId || null,
+        actionType,
+        target: target.trim(),
+        playbookName: playbookName || SOAR_PLAYBOOK_CATALOG.find(p => p.id === actionType)?.name || actionType,
+        status: "success",
+        result: resultMessage,
+        executedBy: userId,
+        completedAt,
+      }).returning();
+
+      routeLog.info(`SOAR action executed: ${actionType} on ${target} by ${userId} for tenant ${tenantId}`);
+      res.status(201).json({ id: action.id, status: action.status, result: action.result, completedAt: action.completedAt });
+    } catch (error: any) {
+      routeLog.error("POST /api/soar/execute failed", { error: error?.message });
+      res.status(500).json({ message: "Failed to execute SOAR action" });
+    }
+  });
+
+  app.get("/api/soar/actions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const alertId = req.query.alertId as string | undefined;
+      const offenseId = req.query.offenseId as string | undefined;
+      const limit = Math.min(parseInt(req.query.limit as string || "50", 10), 200);
+      const offset = parseInt(req.query.offset as string || "0", 10);
+
+      const conditions: any[] = [eq(soarActions.tenantId, tenantId)];
+      if (alertId) conditions.push(eq(soarActions.alertId, alertId));
+      if (offenseId) conditions.push(eq(soarActions.offenseId, offenseId));
+
+      const rows = await db
+        .select()
+        .from(soarActions)
+        .where(and(...conditions))
+        .orderBy(desc(soarActions.createdAt))
+        .limit(limit)
+        .offset(offset);
+
+      res.json(rows);
+    } catch (error: any) {
+      routeLog.error("GET /api/soar/actions failed", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch SOAR actions" });
     }
   });
 

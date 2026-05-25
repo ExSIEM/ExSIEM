@@ -3315,17 +3315,16 @@ export type InsertSavedSearch = z.infer<typeof insertSavedSearchSchema>;
 export type SavedSearchRecord = typeof savedSearches.$inferSelect;
 
 // ── Hunt Workbench: Saved Hunts ────────────────────────────────────────────────
-// Persistent ExQL queries that can be scheduled and trigger alerts (like Splunk saved searches)
 export const savedHunts = pgTable("saved_hunts", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   name: text("name").notNull(),
   description: text("description"),
-  query: text("query").notNull(),              // ExQL query string
+  query: text("query").notNull(),
   tags: text("tags").array().default(sql`ARRAY[]::text[]`),
-  schedule: text("schedule"),                  // null = manual only; "hourly" | "daily" | "weekly"
+  schedule: text("schedule"),
   alertOnResults: boolean("alert_on_results").default(false).notNull(),
-  alertThreshold: integer("alert_threshold").default(1).notNull(), // alert if results >= N
+  alertThreshold: integer("alert_threshold").default(1).notNull(),
   createdBy: varchar("created_by"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   lastRunAt: timestamp("last_run_at"),
@@ -3347,16 +3346,15 @@ export type InsertSavedHunt = z.infer<typeof insertSavedHuntSchema>;
 export type SavedHunt = typeof savedHunts.$inferSelect;
 
 // ── Hunt Workbench: Hunt Run Results ──────────────────────────────────────────
-// History of each hunt execution — stored in DB for audit trail and sparkline data
 export const huntResults = pgTable("hunt_results", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   huntId: varchar("hunt_id").references(() => savedHunts.id, { onDelete: "cascade" }).notNull(),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   ranAt: timestamp("ran_at").defaultNow().notNull(),
   resultCount: integer("result_count").notNull(),
-  triggered: boolean("triggered").default(false).notNull(), // true if alert threshold met
+  triggered: boolean("triggered").default(false).notNull(),
   durationMs: integer("duration_ms"),
-  sampleResults: text("sample_results"),  // JSON string of first 5 results
+  sampleResults: text("sample_results"),
 }, (table) => [
   index("idx_hunt_results_hunt").on(table.huntId),
   index("idx_hunt_results_tenant").on(table.tenantId),
@@ -3369,3 +3367,28 @@ export const insertHuntResultSchema = createInsertSchema(huntResults).omit({
 });
 export type InsertHuntResult = z.infer<typeof insertHuntResultSchema>;
 export type HuntResult = typeof huntResults.$inferSelect;
+
+// ── SOAR One-Click Actions ──────────────────────────────────────────────────
+export const soarActions = pgTable("soar_actions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  alertId: text("alert_id"),
+  offenseId: text("offense_id"),
+  actionType: text("action_type").notNull(),
+  target: text("target").notNull(),
+  playbookName: text("playbook_name"),
+  status: text("status").notNull().default("pending"),
+  result: text("result"),
+  executedBy: text("executed_by"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_soar_actions_tenant").on(table.tenantId),
+  index("idx_soar_actions_alert").on(table.alertId),
+  index("idx_soar_actions_offense").on(table.offenseId),
+]);
+
+export const insertSoarActionSchema = createInsertSchema(soarActions).omit({ id: true, createdAt: true });
+export type InsertSoarAction = z.infer<typeof insertSoarActionSchema>;
+export type SoarAction = typeof soarActions.$inferSelect;
+
