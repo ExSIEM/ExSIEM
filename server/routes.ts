@@ -10593,7 +10593,9 @@ Be specific and concise.`;
     try {
       const tenantId = (req as any).tenantId;
       const riskLevel = req.query.riskLevel as string | undefined;
-      const profiles = await storage.getUebaUserProfiles(tenantId, riskLevel);
+      const limit = Math.min(Math.max(parseInt(req.query.limit as string || "500", 10), 1), 2000);
+      const offset = Math.max(parseInt(req.query.offset as string || "0", 10) || 0, 0);
+      const profiles = await storage.getUebaUserProfiles(tenantId, riskLevel, limit, offset);
       res.json(profiles);
     } catch (error: any) {
       routeLog.error(`Error fetching UEBA user profiles: ${error?.message ?? String(error)}`, { stack: error?.stack });

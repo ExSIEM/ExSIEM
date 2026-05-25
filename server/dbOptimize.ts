@@ -50,6 +50,10 @@ const CRITICAL_INDEXES = [
   // UEBA
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant ON ueba_user_profiles (tenant_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_risk ON ueba_user_profiles (risk_score DESC)`,
+  // Composite (tenant_id, risk_score DESC) — covers WHERE tenant_id=? ORDER BY risk_score DESC
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_risk ON ueba_user_profiles (tenant_id, risk_score DESC)`,
+  // Composite (tenant_id, risk_level, risk_score DESC) — covers WHERE tenant_id=? AND risk_level=? ORDER BY risk_score DESC
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_level_risk ON ueba_user_profiles (tenant_id, risk_level, risk_score DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_username ON ueba_user_profiles (tenant_id, username)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_user_id ON ueba_user_profiles (tenant_id, user_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_tenant ON ueba_anomalies (tenant_id, detected_at DESC)`,

@@ -3141,14 +3141,14 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getUebaUserProfiles(tenantId?: string, riskLevel?: string): Promise<UebaUserProfile[]> {
+  async getUebaUserProfiles(tenantId?: string, riskLevel?: string, limit = 500, offset = 0): Promise<UebaUserProfile[]> {
     if (tenantId && riskLevel) {
-      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore));
+      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
     }
     if (tenantId) {
-      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore));
+      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
     }
-    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore));
+    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
   }
 
 
@@ -4841,14 +4841,14 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getUebaUserProfiles(tenantId?: string, riskLevel?: string): Promise<UebaUserProfile[]> {
+  async getUebaUserProfiles(tenantId?: string, riskLevel?: string, limit = 500, offset = 0): Promise<UebaUserProfile[]> {
     if (tenantId && riskLevel) {
-      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore));
+      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
     }
     if (tenantId) {
-      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore));
+      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
     }
-    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore));
+    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore)).limit(limit).offset(offset);
   }
 
   async getUebaUserProfile(id: string): Promise<UebaUserProfile | undefined> {
