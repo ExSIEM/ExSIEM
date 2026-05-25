@@ -1378,11 +1378,11 @@ function scheduleCollector(c: EdrCollector): void {
       let backoffMs: number;
       if (err instanceof RateLimitError) {
         backoffMs = Math.min(err.retryAfterMs, MAX_BACKOFF_MS);
-        log.warn(`[EDR] Rate limited ${c.platform}/${c.name} — pausing ${Math.round(backoffMs / 1000)}s`, { error: msg });
+        log.warn(`[EDR] Rate limited ${c.platform}/${c.name} — pausing ${Math.round(backoffMs / 1000)}s: ${msg}`);
       } else {
         const failures = (_failureCounts.get(c.id) ?? 0) + 1;
         _failureCounts.set(c.id, failures);
-        log.warn(`[EDR] Poll error ${c.platform}/${c.name} (attempt ${failures})`, { error: msg });
+        log.warn(`[EDR] Poll error ${c.platform}/${c.name} (attempt ${failures}): ${msg}`);
         backoffMs = Math.min(baseIntervalMs * Math.pow(2, failures - 1), MAX_BACKOFF_MS);
       }
       unscheduleCollector(c.id);

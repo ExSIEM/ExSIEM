@@ -248,7 +248,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           SELECT value, type, threat_level, description, source, confidence, tags, first_seen, last_seen
           FROM ioc_entries
           WHERE (tenant_id = ${context.tenantId} OR tenant_id IS NULL)
-            AND LOWER(value) = LOWER(${ioc})
+            AND value ILIKE ${ioc}
           ORDER BY confidence DESC
           LIMIT 5
         `).catch(() => ({ rows: [] }));

@@ -1007,7 +1007,7 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
           }
         }
       } catch (chErr: any) {
-        plog.debug("Notification channel delivery failed", { channel: channelType, error: chErr?.message });
+        plog.debug(`Notification channel ${channelType} delivery failed: ${chErr?.message ?? String(chErr)}`);
       }
     }
   } catch (err: any) {

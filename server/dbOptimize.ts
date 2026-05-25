@@ -132,6 +132,25 @@ const CRITICAL_INDEXES = [
 
   // roles — queried by tenant_id
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_roles_tenant ON roles (tenant_id)`,
+
+  // users — email lookup (login, password-reset) and tenant membership
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_tenant ON users (tenant_id)`,
+
+  // ioc_entries — queried by tenant + type for enrichment pipelines
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_tenant_type ON ioc_entries (tenant_id, type)`,
+
+  // login_events — queried by user_id for UEBA behavioral analysis
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_login_events_user ON login_events (user_id, created_at DESC)`,
+
+  // alerts — by rule_id for false-positive rate tracking (backtest endpoint)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_rule_created ON alerts (rule_id, created_at DESC) WHERE rule_id IS NOT NULL`,
+
+  // deception_tokens — queried by tenant + active status
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deception_tokens_tenant ON deception_tokens (tenant_id, is_active)`,
+
+  // soar_playbook_executions — by playbook_id for audit history
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_exec_playbook ON soar_playbook_executions (playbook_id, created_at DESC)`,
 ];
 
 // GIN trigram indexes for text search (ILIKE / ExQL free-text).
