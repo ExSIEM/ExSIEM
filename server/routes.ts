@@ -1408,6 +1408,148 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ─── SSE: Live threat world map ─────────────────────────────────────────────
+  app.get("/api/stream/threat-map", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    const tenantId: string = req.tenantId;
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+
+    // Country centroid lookup (rough geo centre per ISO-3166-1)
+    const COUNTRY_CENTROIDS: Record<string, { lat: number; lng: number }> = {
+      US: { lat: 38.9, lng: -77.0 }, CN: { lat: 35.9, lng: 104.2 },
+      RU: { lat: 55.8, lng: 37.6 }, DE: { lat: 51.2, lng: 10.4 },
+      GB: { lat: 51.5, lng: -0.1 }, FR: { lat: 46.2, lng: 2.2 },
+      BR: { lat: -14.2, lng: -51.9 }, IN: { lat: 20.6, lng: 78.9 },
+      AU: { lat: -25.3, lng: 133.8 }, JP: { lat: 36.2, lng: 138.3 },
+      KR: { lat: 35.9, lng: 127.8 }, CA: { lat: 56.1, lng: -106.3 },
+      NL: { lat: 52.1, lng: 5.3 }, SE: { lat: 60.1, lng: 18.6 },
+      UA: { lat: 48.4, lng: 31.2 }, NG: { lat: 9.1, lng: 8.7 },
+      ZA: { lat: -30.6, lng: 22.9 }, MX: { lat: 23.6, lng: -102.6 },
+      IR: { lat: 32.4, lng: 53.7 }, KP: { lat: 40.3, lng: 127.5 },
+      PK: { lat: 30.4, lng: 69.3 }, ID: { lat: -0.8, lng: 113.9 },
+      TR: { lat: 38.9, lng: 35.2 }, IT: { lat: 41.9, lng: 12.6 },
+      ES: { lat: 40.5, lng: -3.7 }, PL: { lat: 51.9, lng: 19.1 },
+      RO: { lat: 45.9, lng: 24.9 }, VN: { lat: 14.1, lng: 108.3 },
+      TH: { lat: 15.9, lng: 100.9 }, SG: { lat: 1.4, lng: 103.8 },
+      HK: { lat: 22.3, lng: 114.2 }, TW: { lat: 23.7, lng: 121.0 },
+      AR: { lat: -38.4, lng: -63.6 }, CL: { lat: -35.7, lng: -71.5 },
+      CO: { lat: 4.6, lng: -74.1 },  EG: { lat: 26.8, lng: 30.8 },
+      SA: { lat: 23.9, lng: 45.1 },  AE: { lat: 23.4, lng: 53.8 },
+      IL: { lat: 31.0, lng: 34.9 },  MA: { lat: 31.8, lng: -7.1 },
+    };
+
+    const sendEvents = async () => {
+      try {
+        // Query recent security_logs with source_ip grouping
+        const rows = await db.execute(sql`
+          SELECT source_ip, severity, COUNT(*) AS cnt
+          FROM security_logs
+          WHERE tenant_id = ${tenantId}
+            AND timestamp > NOW() - INTERVAL '5 minutes'
+            AND source_ip IS NOT NULL
+            AND source_ip != ''
+          GROUP BY source_ip, severity
+          ORDER BY cnt DESC
+          LIMIT 100
+        `);
+
+        const events: Array<{
+          id: string;
+          lat: number;
+          lng: number;
+          country: string;
+          severity: "critical" | "high" | "medium" | "low";
+          count: number;
+          source: string;
+        }> = [];
+
+        const validSeverities = new Set(["critical", "high", "medium", "low"]);
+
+        for (const row of (rows as any).rows ?? rows) {
+          const ip: string = (row.source_ip as string) ?? "";
+          const count = parseInt(String(row.cnt ?? 1), 10);
+          const rawSev = String(row.severity ?? "low").toLowerCase();
+          const severity = (validSeverities.has(rawSev) ? rawSev : "low") as
+            "critical" | "high" | "medium" | "low";
+
+          // Skip private / loopback ranges
+          if (
+            ip.startsWith("10.") ||
+            ip.startsWith("192.168.") ||
+            ip.startsWith("127.") ||
+            ip.startsWith("172.1") ||
+            ip.startsWith("172.2") ||
+            ip.startsWith("172.3")
+          ) {
+            continue;
+          }
+
+          // Try geo lookup via ip reputation engine
+          try {
+            const rep = await getIpReputation(ip, tenantId);
+            const geo = rep.geolocation;
+            if (geo?.lat != null && geo?.lon != null) {
+              events.push({
+                id: `${ip}-${severity}`,
+                lat: geo.lat,
+                lng: geo.lon,
+                country: geo.country ?? geo.countryCode ?? "Unknown",
+                severity,
+                count,
+                source: ip,
+              });
+              continue;
+            }
+            // Fall back to centroid lookup using countryCode
+            if (geo?.countryCode && COUNTRY_CENTROIDS[geo.countryCode]) {
+              const c = COUNTRY_CENTROIDS[geo.countryCode];
+              events.push({
+                id: `${ip}-${severity}`,
+                lat: c.lat,
+                lng: c.lng,
+                country: geo.country ?? geo.countryCode,
+                severity,
+                count,
+                source: ip,
+              });
+              continue;
+            }
+          } catch {
+            // geo lookup failed — try centroid by country code in ip
+          }
+
+          // If no geo available, emit with a rough scatter around US (placeholder)
+          events.push({
+            id: `${ip}-${severity}`,
+            lat: 37.1 + (Math.random() - 0.5) * 20,
+            lng: -95.7 + (Math.random() - 0.5) * 40,
+            country: "Unknown",
+            severity,
+            count,
+            source: ip,
+          });
+        }
+
+        res.write(`data: ${JSON.stringify(events)}\n\n`);
+      } catch (err: any) {
+        routeLog.error("threat-map SSE query error", { error: err?.message });
+        res.write(`data: []\n\n`);
+      }
+    };
+
+    // Send immediately, then every 3 seconds
+    await sendEvents();
+    const interval = setInterval(sendEvents, 3000);
+
+    req.on("close", () => {
+      clearInterval(interval);
+    });
+  });
+
   // Security-enhanced auth routes
   const authUserHandler = async (req: any, res: any) => {
     try {

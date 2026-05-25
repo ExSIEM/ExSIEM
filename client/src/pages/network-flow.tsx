@@ -1,4 +1,5 @@
 import { useState, useCallback } from "react";
+import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -914,7 +915,8 @@ export default function NetworkFlowPage() {
 
             {/* ── Threat Map ─────────────────────────────────────────────────── */}
             <TabsContent value="threats" className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+              {/* Summary stats */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <Card className="border-red-200 bg-red-50/50 dark:bg-red-900/10">
                   <CardContent className="p-4 flex items-center gap-3">
                     <AlertTriangle className="h-6 w-6 text-red-600 flex-shrink-0" />
@@ -947,6 +949,19 @@ export default function NetworkFlowPage() {
                   </CardContent>
                 </Card>
               </div>
+
+              {/* Live threat world map */}
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Globe className="h-4 w-4 text-blue-500" />
+                    Live Attack Origins
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="p-0 overflow-hidden rounded-b-lg">
+                  <ThreatWorldMap height={480} />
+                </CardContent>
+              </Card>
 
               {/* Collectors list */}
               {collectors.length > 0 && (

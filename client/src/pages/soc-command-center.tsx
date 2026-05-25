@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo } from "react";
+import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -40,6 +41,7 @@ import {
   Target,
   Users,
   BarChart2,
+  Globe,
 } from "lucide-react";
 
 // ─── TypeScript Interfaces ────────────────────────────────────────────────────
@@ -886,6 +888,22 @@ export default function SocCommandCenter() {
             ) : (
               <AnalystWorkloadStrip workload={analystWorkload} />
             )}
+          </CardContent>
+        </Card>
+
+        {/* ══ Global Threat Map ═══════════════════════════════════════════════ */}
+        <Card className="border border-gray-200 dark:border-gray-700">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold flex items-center gap-2">
+              <Globe className="h-4 w-4 text-blue-400" />
+              Global Threat Map
+              <span className="ml-auto text-xs font-normal text-gray-500 dark:text-gray-400">
+                Live · Last 5 min
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0 overflow-hidden rounded-b-lg">
+            <ThreatWorldMap height={300} compact />
           </CardContent>
         </Card>
       </div>
