@@ -287,7 +287,7 @@ async function handleTrapTriggered(
         .returning({ id: alerts.id });
       alertId = newAlert?.id || "";
     } catch (err: any) {
-      log.error("Failed to create deception alert", { error: err?.message });
+      log.error(`Failed to create deception alert: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
@@ -312,7 +312,7 @@ async function handleTrapTriggered(
       isTest,
     });
   } catch (err: any) {
-    log.error("Failed to log deception event", { error: err?.message });
+    log.error(`Failed to log deception event: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   // 3. Increment trigger count & update lastTriggeredAt (skip for test events)
@@ -327,7 +327,7 @@ async function handleTrapTriggered(
         })
         .where(eq(honeypots.id, honeypot.id));
     } catch (err: any) {
-      log.error("Failed to update honeypot stats", { error: err?.message });
+      log.error(`Failed to update honeypot stats: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
 
     // 4. Broadcast via WebSocket
@@ -343,7 +343,7 @@ async function handleTrapTriggered(
         timestamp: new Date().toISOString(),
       });
     } catch (err: any) {
-      log.error("WebSocket broadcast failed", { error: err?.message });
+      log.error(`WebSocket broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
@@ -677,7 +677,7 @@ export async function checkHoneyToken(
     await handleTrapTriggered(fakeReq, fakeRes, hp);
     return true;
   } catch (err: any) {
-    log.error("checkHoneyToken error", { error: err?.message });
+    log.error(`checkHoneyToken error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return false;
   }
 }

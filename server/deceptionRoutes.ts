@@ -111,7 +111,7 @@ export function registerDeceptionRoutes(app: Express): void {
         .orderBy(desc(honeypots.createdAt));
       res.json(rows);
     } catch (err: any) {
-      log.error("GET /honeypots error", { error: err?.message });
+      log.error(`GET /honeypots error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -147,7 +147,7 @@ export function registerDeceptionRoutes(app: Express): void {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: "Validation error", errors: err.errors });
       }
-      log.error("POST /honeypots error", { error: err?.message });
+      log.error(`POST /honeypots error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -182,7 +182,7 @@ export function registerDeceptionRoutes(app: Express): void {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: "Validation error", errors: err.errors });
       }
-      log.error("PATCH /honeypots/:id error", { error: err?.message });
+      log.error(`PATCH /honeypots/:id error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -207,7 +207,7 @@ export function registerDeceptionRoutes(app: Express): void {
 
       res.json({ success: true });
     } catch (err: any) {
-      log.error("DELETE /honeypots/:id error", { error: err?.message });
+      log.error(`DELETE /honeypots/:id error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -264,7 +264,7 @@ export function registerDeceptionRoutes(app: Express): void {
         pages: Math.ceil(Number(totalCount[0]?.count ?? 0) / limit),
       });
     } catch (err: any) {
-      log.error("GET /events error", { error: err?.message });
+      log.error(`GET /events error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -276,7 +276,7 @@ export function registerDeceptionRoutes(app: Express): void {
       const stats = await getHoneypotStats(tenantId);
       res.json(stats);
     } catch (err: any) {
-      log.error("GET /stats error", { error: err?.message });
+      log.error(`GET /stats error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -289,7 +289,7 @@ export function registerDeceptionRoutes(app: Express): void {
       await testTriggerHoneypot(id, tenantId);
       res.json({ success: true, message: "Test trigger fired successfully" });
     } catch (err: any) {
-      log.error("POST /test/:id error", { error: err?.message });
+      log.error(`POST /test/:id error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       const status = err?.message === "Honeypot not found" ? 404 : 500;
       res.status(status).json({ message: status === 404 ? "Honeypot not found" : "Failed to trigger honeypot test" });
     }
@@ -311,7 +311,7 @@ export function registerDeceptionRoutes(app: Express): void {
         .orderBy(desc(honeypots.createdAt));
       res.json(rows);
     } catch (err: any) {
-      log.error("GET /honey-tokens error", { error: err?.message });
+      log.error(`GET /honey-tokens error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -348,7 +348,7 @@ export function registerDeceptionRoutes(app: Express): void {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: "Validation error", errors: err.errors });
       }
-      log.error("POST /honey-tokens error", { error: err?.message });
+      log.error(`POST /honey-tokens error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -381,7 +381,7 @@ export function registerDeceptionRoutes(app: Express): void {
 
       res.json(rows);
     } catch (err: any) {
-      log.error("GET /attacker-intel error", { error: err?.message });
+      log.error(`GET /attacker-intel error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });

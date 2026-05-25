@@ -568,7 +568,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(payload);
     } catch (err: any) {
-      mitreLog.error("Route error", { error: err?.message });
+      mitreLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -626,7 +626,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(gapsPayload);
     } catch (err: any) {
-      mitreLog.error("Route error", { error: err?.message });
+      mitreLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -668,7 +668,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
       res.setHeader("Content-Disposition", `attachment; filename="mitre-coverage-${new Date().toISOString().split("T")[0]}.csv"`);
       res.send(csv);
     } catch (err: any) {
-      mitreLog.error("Route error", { error: err?.message });
+      mitreLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });

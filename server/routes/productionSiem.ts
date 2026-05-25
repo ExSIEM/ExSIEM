@@ -257,7 +257,7 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
       };
     }));
   } catch (error: any) {
-    siemLog.error("Error fetching log sources:", { error: error?.message });
+    siemLog.error(`Error fetching log sources: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch log sources" });
   }
 });
@@ -312,7 +312,7 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
     const { pollCredentials: _pc, ...safeCreatedSource } = source as any;
     res.status(201).json(safeCreatedSource);
   } catch (error: any) {
-    siemLog.error("Error creating log source:", { error: error?.message });
+    siemLog.error(`Error creating log source: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create log source" });
   }
 });
@@ -359,7 +359,7 @@ router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async 
     const { pollCredentials: _pc2, webhookToken: _wt2, ...safeUpdatedSource } = source as any;
     res.json(safeUpdatedSource);
   } catch (error: any) {
-    siemLog.error("Error updating log source:", { error: error?.message });
+    siemLog.error(`Error updating log source: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update log source" });
   }
 });
@@ -393,7 +393,7 @@ router.delete("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async
     
     res.status(204).send();
   } catch (error: any) {
-    siemLog.error("Error deleting log source:", { error: error?.message });
+    siemLog.error(`Error deleting log source: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to delete log source" });
   }
 });
@@ -426,7 +426,7 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, enforceTenantIsola
 
     res.json({ token: newToken });
   } catch (error: any) {
-    siemLog.error("Error rotating log source token:", { error: error?.message });
+    siemLog.error(`Error rotating log source token: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to rotate token" });
   }
 });
@@ -441,7 +441,7 @@ router.post("/log-sources/validate-endpoint", isAuthenticated, enforceTenantIsol
     const result = await validateCloudApiEndpoint({ apiEndpoint, pollCredentials, eventsPath, timestampField, messageField });
     return res.json(result);
   } catch (error: any) {
-    siemLog.error("Error validating endpoint:", { error: error?.message });
+    siemLog.error(`Error validating endpoint: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ ok: false, error: "Validation failed" });
   }
 });
@@ -481,7 +481,7 @@ router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, as
         : `Test event dropped — writer queue full or source disabled`,
     });
   } catch (error: any) {
-    siemLog.error("Error testing log source:", { error: error?.message });
+    siemLog.error(`Error testing log source: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Log source test failed" });
   }
 });
@@ -510,7 +510,7 @@ router.post("/log-sources/:id/poll-now", isAuthenticated, enforceTenantIsolation
     }
     res.json({ success: true, ingested: result.ingested, message: result.ingested > 0 ? `Ingested ${result.ingested} new events` : "No new events found" });
   } catch (error: any) {
-    siemLog.error("Error triggering poll-now:", { error: error?.message });
+    siemLog.error(`Error triggering poll-now: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Poll failed" });
   }
 });
@@ -622,7 +622,7 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
 
     res.json({ processed: accepted, dropped, total: rawLogs.length, batchId });
   } catch (error: any) {
-    siemLog.error("Webhook ingestion error:", { error: error?.message });
+    siemLog.error(`Webhook ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Ingestion failed" });
   }
 });
@@ -794,7 +794,7 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       batchId,
     });
   } catch (error: any) {
-    siemLog.error("API ingest error:", { error: error?.message });
+    siemLog.error(`API ingest error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Ingestion failed" });
   }
 });
@@ -897,7 +897,7 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
         : undefined,
     });
   } catch (error: any) {
-    siemLog.error("Rule tester error:", { error: error?.message });
+    siemLog.error(`Rule tester error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Rule test failed" });
   }
 });
@@ -985,7 +985,7 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
       limit,
     });
   } catch (error: any) {
-    siemLog.error("Error fetching logs:", { error: error?.message });
+    siemLog.error(`Error fetching logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch logs" });
   }
 });
@@ -1041,7 +1041,7 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
     
     res.json(enriched);
   } catch (error: any) {
-    siemLog.error("Error fetching alerts:", { error: error?.message });
+    siemLog.error(`Error fetching alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch alerts" });
   }
 });
@@ -1108,7 +1108,7 @@ router.get("/alerts/clustered", isAuthenticated, enforceTenantIsolation, async (
 
     return res.json(clusters.slice(0, limitParam));
   } catch (error: any) {
-    siemLog.error("GET /siem/alerts/clustered failed", { error: error?.message });
+    siemLog.error(`GET /siem/alerts/clustered failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: "Failed to fetch clustered alerts" });
   }
 });
@@ -1141,7 +1141,7 @@ router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, asy
     
     res.json(stats);
   } catch (error: any) {
-    siemLog.error("Error fetching alert statistics:", { error: error?.message });
+    siemLog.error(`Error fetching alert statistics: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch statistics" });
   }
 });
@@ -1174,7 +1174,7 @@ router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: R
       mitreAttackIds: techniques,
     });
   } catch (error: any) {
-    siemLog.error("Error fetching alert:", { error: error?.message });
+    siemLog.error(`Error fetching alert: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch alert" });
   }
 });
@@ -1249,7 +1249,7 @@ router.post("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Requ
     
     res.status(201).json(alert);
   } catch (error: any) {
-    siemLog.error("Error creating alert:", { error: error?.message });
+    siemLog.error(`Error creating alert: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create alert" });
   }
 });
@@ -1311,7 +1311,7 @@ router.patch("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req:
     
     res.json(alert);
   } catch (error: any) {
-    siemLog.error("Error updating alert:", { error: error?.message });
+    siemLog.error(`Error updating alert: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update alert" });
   }
 });
@@ -1350,7 +1350,7 @@ router.post("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async 
     
     res.status(201).json(note);
   } catch (error: any) {
-    siemLog.error("Error creating alert note:", { error: error?.message });
+    siemLog.error(`Error creating alert note: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create note" });
   }
 });
@@ -1375,7 +1375,7 @@ router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (
     
     res.json(notes);
   } catch (error: any) {
-    siemLog.error("Error fetching alert notes:", { error: error?.message });
+    siemLog.error(`Error fetching alert notes: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch notes" });
   }
 });
@@ -1426,7 +1426,7 @@ router.post("/alerts/:id/escalate", isAuthenticated, enforceTenantIsolation, asy
     
     res.json(updatedAlert);
   } catch (error: any) {
-    siemLog.error("Error escalating alert:", { error: error?.message });
+    siemLog.error(`Error escalating alert: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to escalate alert" });
   }
 });
@@ -1476,7 +1476,7 @@ router.post("/alerts/:id/acknowledge", isAuthenticated, enforceTenantIsolation, 
     
     res.json(updatedAlert);
   } catch (error: any) {
-    siemLog.error("Error acknowledging alert:", { error: error?.message });
+    siemLog.error(`Error acknowledging alert: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to acknowledge alert" });
   }
 });
@@ -1539,7 +1539,7 @@ router.post("/alerts/:id/resolve", isAuthenticated, enforceTenantIsolation, asyn
     
     res.json(updatedAlert);
   } catch (error: any) {
-    siemLog.error("Error resolving alert:", { error: error?.message });
+    siemLog.error(`Error resolving alert: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to resolve alert" });
   }
 });
@@ -1654,7 +1654,7 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
       }
     });
   } catch (error: any) {
-    siemLog.error("Error checking SLA breaches:", { error: error?.message });
+    siemLog.error(`Error checking SLA breaches: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to check SLA breaches" });
   }
 });
@@ -1759,7 +1759,7 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
 
     res.json(metrics);
   } catch (error: any) {
-    siemLog.error("Error fetching SLA metrics:", { error: error?.message });
+    siemLog.error(`Error fetching SLA metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch SLA metrics" });
   }
 });
@@ -1807,7 +1807,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
     res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
     res.json(payload);
   } catch (error: any) {
-    siemLog.error("Error fetching correlation rules:", { error: error?.message });
+    siemLog.error(`Error fetching correlation rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rules" });
   }
 });
@@ -1828,7 +1828,7 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
 
     res.json({ total: Number(totalRes.count), active: Number(activeRes.count) });
   } catch (error: any) {
-    siemLog.error("Error fetching correlation rules stats:", { error: error?.message });
+    siemLog.error(`Error fetching correlation rules stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rules stats" });
   }
 });
@@ -1867,7 +1867,7 @@ router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, 
       explanation: result.explanation
     });
   } catch (error: any) {
-    siemLog.error("Error generating AI correlation rule:", { error: error?.message });
+    siemLog.error(`Error generating AI correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to generate rule" });
   }
 });
@@ -1914,7 +1914,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       mitreAttackIds: rule.mitreTechniqueIds || [],
     });
   } catch (error: any) {
-    siemLog.error("Error creating correlation rule:", { error: error?.message });
+    siemLog.error(`Error creating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create rule" });
   }
 });
@@ -1970,7 +1970,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       mitreAttackIds: rule.mitreTechniqueIds || [],
     });
   } catch (error: any) {
-    siemLog.error("Error updating correlation rule:", { error: error?.message });
+    siemLog.error(`Error updating correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update rule" });
   }
 });
@@ -1999,7 +1999,7 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
     CacheService.getInstance().deletePattern('query', `^corrules:${tenantId}:`);
     res.status(204).send();
   } catch (error: any) {
-    siemLog.error("Error deleting correlation rule:", { error: error?.message });
+    siemLog.error(`Error deleting correlation rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to delete rule" });
   }
 });
@@ -2137,7 +2137,7 @@ router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIso
       recommendation,
     });
   } catch (error: any) {
-    siemLog.error("Error running correlation rule backtest:", { error: error?.message });
+    siemLog.error(`Error running correlation rule backtest: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Correlation rule backtest failed" });
   }
 });
@@ -2171,7 +2171,7 @@ router.get("/mitre/techniques", isAuthenticated, async (req: Request, res: Respo
     
     res.json(filteredTechniques);
   } catch (error: any) {
-    siemLog.error("Error fetching MITRE techniques:", { error: error?.message });
+    siemLog.error(`Error fetching MITRE techniques: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch techniques" });
   }
 });
@@ -2188,7 +2188,7 @@ router.get("/mitre/techniques/:techniqueId", isAuthenticated, async (req: Reques
     
     res.json(technique);
   } catch (error: any) {
-    siemLog.error("Error fetching MITRE technique:", { error: error?.message });
+    siemLog.error(`Error fetching MITRE technique: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch technique" });
   }
 });
@@ -2234,7 +2234,7 @@ router.get("/mitre/tactics", isAuthenticated, async (req: Request, res: Response
     
     res.json(tactics);
   } catch (error: any) {
-    siemLog.error("Error fetching MITRE tactics:", { error: error?.message });
+    siemLog.error(`Error fetching MITRE tactics: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch tactics" });
   }
 });
@@ -2256,7 +2256,7 @@ router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenan
 
     res.json(rules);
   } catch (error: any) {
-    siemLog.error("Error fetching rules by MITRE technique:", { error: error?.message });
+    siemLog.error(`Error fetching rules by MITRE technique: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rules" });
   }
 });
@@ -2281,7 +2281,7 @@ router.get("/mitre/techniques/:techniqueId/alerts", isAuthenticated, enforceTena
     
     res.json(alertList);
   } catch (error: any) {
-    siemLog.error("Error fetching alerts by MITRE technique:", { error: error?.message });
+    siemLog.error(`Error fetching alerts by MITRE technique: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch alerts" });
   }
 });
@@ -2352,7 +2352,7 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
         .slice(0, 50) // Limit to first 50 uncovered
     });
   } catch (error: any) {
-    siemLog.error("Error calculating MITRE coverage:", { error: error?.message });
+    siemLog.error(`Error calculating MITRE coverage: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to calculate coverage" });
   }
 });
@@ -2472,7 +2472,7 @@ router.get("/compliance-frameworks", isAuthenticated, async (req: Request, res: 
 
     res.json(frameworks);
   } catch (error: any) {
-    siemLog.error("Error fetching compliance frameworks:", { error: error?.message });
+    siemLog.error(`Error fetching compliance frameworks: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch frameworks" });
   }
 });
@@ -2558,7 +2558,7 @@ router.get("/compliance-frameworks/:framework/controls", isAuthenticated, async 
     
     res.json(controls);
   } catch (error: any) {
-    siemLog.error("Error fetching framework controls:", { error: error?.message });
+    siemLog.error(`Error fetching framework controls: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch controls" });
   }
 });
@@ -2616,7 +2616,7 @@ router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantI
     
     res.status(201).json(report);
   } catch (error: any) {
-    siemLog.error("Error creating compliance report from template:", { error: error?.message });
+    siemLog.error(`Error creating compliance report from template: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create report" });
   }
 });
@@ -2633,7 +2633,7 @@ router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async
       .limit(500);
     res.json(reports);
   } catch (error: any) {
-    siemLog.error("Error fetching compliance reports:", { error: error?.message });
+    siemLog.error(`Error fetching compliance reports: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch reports" });
   }
 });
@@ -2666,7 +2666,7 @@ router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, asyn
     
     res.status(201).json(report);
   } catch (error: any) {
-    siemLog.error("Error creating compliance report:", { error: error?.message });
+    siemLog.error(`Error creating compliance report: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create report" });
   }
 });
@@ -2736,7 +2736,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
     
     res.status(202).json({ message: "Report generation started", runId: run.id });
   } catch (error: any) {
-    siemLog.error("Error generating compliance report:", { error: error?.message });
+    siemLog.error(`Error generating compliance report: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to generate report" });
   }
 });
@@ -2757,7 +2757,7 @@ router.get("/compliance-reports/:id/runs", isAuthenticated, enforceTenantIsolati
       .limit(200);
     res.json(runs);
   } catch (error: any) {
-    siemLog.error("Error fetching report runs:", { error: error?.message });
+    siemLog.error(`Error fetching report runs: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch runs" });
   }
 });
@@ -2932,7 +2932,7 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
       res.json(providers);
     }
   } catch (error: any) {
-    siemLog.error("Error fetching integration providers:", { error: error?.message });
+    siemLog.error(`Error fetching integration providers: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch providers" });
   }
 });
@@ -3003,7 +3003,7 @@ router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolati
     
     res.status(201).json(connector);
   } catch (error: any) {
-    siemLog.error("Error creating integration from provider:", { error: error?.message });
+    siemLog.error(`Error creating integration from provider: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create integration" });
   }
 });
@@ -3020,7 +3020,7 @@ router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req:
       .limit(1000);
     res.json(connectors);
   } catch (error: any) {
-    siemLog.error("Error fetching integrations:", { error: error?.message });
+    siemLog.error(`Error fetching integrations: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch integrations" });
   }
 });
@@ -3053,7 +3053,7 @@ router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req
     
     res.status(201).json(connector);
   } catch (error: any) {
-    siemLog.error("Error creating integration:", { error: error?.message });
+    siemLog.error(`Error creating integration: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create integration" });
   }
 });
@@ -3124,7 +3124,7 @@ router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, a
 
     res.json({ success: true, message: "Connection test successful" });
   } catch (error: any) {
-    siemLog.error("Error testing integration:", { error: error?.message });
+    siemLog.error(`Error testing integration: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to test integration" });
   }
 });
@@ -3159,7 +3159,7 @@ router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async
     
     res.json(connector);
   } catch (error: any) {
-    siemLog.error("Error updating integration:", { error: error?.message });
+    siemLog.error(`Error updating integration: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update integration" });
   }
 });
@@ -3188,7 +3188,7 @@ router.delete("/integrations/:id", isAuthenticated, enforceTenantIsolation, asyn
     
     res.status(204).send();
   } catch (error: any) {
-    siemLog.error("Error deleting integration:", { error: error?.message });
+    siemLog.error(`Error deleting integration: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to delete integration" });
   }
 });
@@ -3206,7 +3206,7 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
       .limit(100);
     res.json(configs);
   } catch (error: any) {
-    siemLog.error("Error fetching SLA configs:", { error: error?.message });
+    siemLog.error(`Error fetching SLA configs: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch SLA configs" });
   }
 });
@@ -3237,7 +3237,7 @@ router.post("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req:
     
     res.status(201).json(config);
   } catch (error: any) {
-    siemLog.error("Error creating SLA config:", { error: error?.message });
+    siemLog.error(`Error creating SLA config: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create SLA config" });
   }
 });
@@ -3253,7 +3253,7 @@ router.delete("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async
     if (!deleted) return res.status(404).json({ error: "SLA config not found" });
     res.json({ success: true });
   } catch (error: any) {
-    siemLog.error("Error deleting SLA config:", { error: error?.message });
+    siemLog.error(`Error deleting SLA config: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to delete SLA config" });
   }
 });
@@ -3306,7 +3306,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     
     res.json(metrics);
   } catch (error: any) {
-    siemLog.error("GET /siem/sla-metrics failed", { error: error?.message });
+    siemLog.error(`GET /siem/sla-metrics failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch SLA metrics" });
   }
 });
@@ -3363,7 +3363,7 @@ router.get("/system-health", isAuthenticated, async (req: Request, res: Response
     
     res.json(health);
   } catch (error: any) {
-    siemLog.error("Error fetching system health:", { error: error?.message });
+    siemLog.error(`Error fetching system health: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch health" });
   }
 });
@@ -3439,7 +3439,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       integrations: { active: activeIntegRows[0]?.n || 0 },
     });
   } catch (error: any) {
-    siemLog.error("Error fetching realtime metrics:", { error: error?.message });
+    siemLog.error(`Error fetching realtime metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch metrics" });
   }
 });
@@ -3503,7 +3503,7 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
       }
     });
   } catch (error: any) {
-    siemLog.error("Error fetching alert trends:", { error: error?.message });
+    siemLog.error(`Error fetching alert trends: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch trends" });
   }
 });
@@ -3535,7 +3535,7 @@ router.get("/metrics/performance", isAuthenticated, async (req: Request, res: Re
       }
     });
   } catch (error: any) {
-    siemLog.error("Error fetching performance metrics:", { error: error?.message });
+    siemLog.error(`Error fetching performance metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch performance" });
   }
 });
@@ -3547,7 +3547,7 @@ router.get("/mitre-techniques", isAuthenticated, async (req: Request, res: Respo
     const techniques = await db.select().from(mitreAttackTechniques).limit(100);
     res.json(techniques);
   } catch (error: any) {
-    siemLog.error("Error fetching MITRE techniques:", { error: error?.message });
+    siemLog.error(`Error fetching MITRE techniques: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch techniques" });
   }
 });
@@ -3561,7 +3561,7 @@ router.get("/mitre-techniques/:id", isAuthenticated, async (req: Request, res: R
     }
     res.json(technique);
   } catch (error: any) {
-    siemLog.error("Error fetching MITRE technique:", { error: error?.message });
+    siemLog.error(`Error fetching MITRE technique: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch technique" });
   }
 });
@@ -3671,7 +3671,7 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
       },
     });
   } catch (error: any) {
-    siemLog.error("Error in AI log search:", { error: error?.message });
+    siemLog.error(`Error in AI log search: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Search failed" });
   }
 });
@@ -3725,7 +3725,7 @@ router.get("/storage-backends", isAuthenticated, enforceTenantIsolation, async (
     
     res.json(backends);
   } catch (error: any) {
-    siemLog.error("Error fetching storage backends:", { error: error?.message });
+    siemLog.error(`Error fetching storage backends: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch backends" });
   }
 });
@@ -3744,7 +3744,7 @@ router.get("/ai-task-types", isAuthenticated, async (req: Request, res: Response
     
     res.json(taskTypes);
   } catch (error: any) {
-    siemLog.error("Error fetching AI task types:", { error: error?.message });
+    siemLog.error(`Error fetching AI task types: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch task types" });
   }
 });
@@ -3756,7 +3756,7 @@ router.get("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asyn
     const assignments = await aiModelProvider.getTaskAssignments(tenantId);
     res.json(assignments);
   } catch (error: any) {
-    siemLog.error("Error fetching AI task assignments:", { error: error?.message });
+    siemLog.error(`Error fetching AI task assignments: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch task assignments" });
   }
 });
@@ -3784,7 +3784,7 @@ router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asy
     
     res.status(201).json(assignment);
   } catch (error: any) {
-    siemLog.error("Error creating AI task assignment:", { error: error?.message });
+    siemLog.error(`Error creating AI task assignment: ${error?.message ?? String(error)}`, { stack: error?.stack });
     if (error.name === 'ZodError') {
       res.status(400).json({ error: "Invalid assignment data", details: error.errors });
     } else {
@@ -3812,7 +3812,7 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
     
     res.json(assignment);
   } catch (error: any) {
-    siemLog.error("Error updating AI task assignment:", { error: error?.message });
+    siemLog.error(`Error updating AI task assignment: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update task assignment" });
   }
 });
@@ -3834,7 +3834,7 @@ router.delete("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolatio
     
     res.status(204).send();
   } catch (error: any) {
-    siemLog.error("Error deleting AI task assignment:", { error: error?.message });
+    siemLog.error(`Error deleting AI task assignment: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to delete task assignment" });
   }
 });
@@ -3846,7 +3846,7 @@ router.get("/ai-models", isAuthenticated, enforceTenantIsolation, async (req: Re
     const models = await aiModelProvider.getAvailableModels(tenantId);
     res.json(models);
   } catch (error: any) {
-    siemLog.error("Error fetching AI models:", { error: error?.message });
+    siemLog.error(`Error fetching AI models: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch AI models" });
   }
 });
@@ -3868,7 +3868,7 @@ router.post("/ai-models/:id/test", isAuthenticated, enforceTenantIsolation, asyn
       message: testResult?.content ? 'Model responding correctly' : 'No response from model'
     });
   } catch (error: any) {
-    siemLog.error("Error testing AI model:", { error: error?.message });
+    siemLog.error(`Error testing AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ 
       success: false, 
       error: "Failed to test AI model"
@@ -3973,7 +3973,7 @@ router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: 
 
     res.json(results);
   } catch (error: any) {
-    siemLog.error("Error fetching data fields:", { error: error?.message });
+    siemLog.error(`Error fetching data fields: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch data fields" });
   }
 });
@@ -3998,7 +3998,7 @@ router.get("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (r
 
     res.json(field);
   } catch (error: any) {
-    siemLog.error("Error fetching data field:", { error: error?.message });
+    siemLog.error(`Error fetching data field: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch data field" });
   }
 });
@@ -4028,7 +4028,7 @@ router.post("/data-fields", isAuthenticated, enforceTenantIsolation, async (req:
     
     res.status(201).json(newField);
   } catch (error: any) {
-    siemLog.error("Error creating data field:", { error: error?.message });
+    siemLog.error(`Error creating data field: ${error?.message ?? String(error)}`, { stack: error?.stack });
     if (error.name === 'ZodError') {
       return res.status(400).json({ error: "Validation error", details: error.errors });
     }
@@ -4058,7 +4058,7 @@ router.patch("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async 
 
     res.json(updated);
   } catch (error: any) {
-    siemLog.error("Error updating data field:", { error: error?.message });
+    siemLog.error(`Error updating data field: ${error?.message ?? String(error)}`, { stack: error?.stack });
     if (error.name === 'ZodError') {
       return res.status(400).json({ error: "Validation error", details: error.errors });
     }
@@ -4089,7 +4089,7 @@ router.delete("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async
     
     res.json({ success: true, message: "Data field deleted" });
   } catch (error: any) {
-    siemLog.error("Error deleting data field:", { error: error?.message });
+    siemLog.error(`Error deleting data field: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to delete data field" });
   }
 });
@@ -4107,7 +4107,7 @@ router.get("/data-fields/categories/summary", isAuthenticated, async (req: Reque
     
     res.json(categories);
   } catch (error: any) {
-    siemLog.error("Error fetching field categories:", { error: error?.message });
+    siemLog.error(`Error fetching field categories: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch field categories" });
   }
 });
@@ -4250,7 +4250,7 @@ router.post("/data-fields/seed", isAuthenticated, enforceTenantIsolation, async 
       count: seedFields.length 
     });
   } catch (error: any) {
-    siemLog.error("Error seeding data fields:", { error: error?.message });
+    siemLog.error(`Error seeding data fields: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to seed data fields" });
   }
 });
@@ -4312,7 +4312,7 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
       health: { status: "healthy", uptime: uptimeSec },
     });
   } catch (err: any) {
-    siemLog.error("dashboard/summary error:", { error: err?.message });
+    siemLog.error(`dashboard/summary error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ message: "Failed to fetch dashboard summary" });
   }
 });
@@ -4354,7 +4354,7 @@ router.get("/system-health", isAuthenticated, async (_req: Request, res: Respons
       },
     });
   } catch (err: any) {
-    siemLog.error("system-health error:", { error: err?.message });
+    siemLog.error(`system-health error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ message: "Failed to fetch system health" });
   }
 });
@@ -4403,7 +4403,7 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
       summary: { totalAlerts, avgPerDay, mostCommonSeverity },
     });
   } catch (err: any) {
-    siemLog.error("metrics/alert-trends error:", { error: err?.message });
+    siemLog.error(`metrics/alert-trends error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ message: "Failed to fetch alert trends" });
   }
 });
@@ -4432,7 +4432,7 @@ router.post("/sigma/import", isAuthenticated, requireContentDev, enforceTenantIs
     const result = await importSigmaRules(yamlText, tenantId);
     res.json(result);
   } catch (error: any) {
-    siemLog.error("Error importing Sigma rules:", { error: error?.message });
+    siemLog.error(`Error importing Sigma rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to import Sigma rules" });
   }
 });
@@ -4457,7 +4457,7 @@ router.post("/sigma/preview", isAuthenticated, enforceTenantIsolation, async (re
     }));
     res.json({ rules: previews });
   } catch (error: any) {
-    siemLog.error("Error previewing Sigma rules:", { error: error?.message });
+    siemLog.error(`Error previewing Sigma rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to preview Sigma rules" });
   }
 });
@@ -4472,7 +4472,7 @@ router.get("/sigma/rules", isAuthenticated, enforceTenantIsolation, async (req: 
     const rules = await listSigmaImportedRules(tenantId);
     res.json({ rules });
   } catch (error: any) {
-    siemLog.error("Error listing Sigma rules:", { error: error?.message });
+    siemLog.error(`Error listing Sigma rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to list Sigma rules" });
   }
 });
@@ -4498,7 +4498,7 @@ router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTen
     });
     res.status(204).send();
   } catch (error: any) {
-    siemLog.error("Error deleting Sigma rule:", { error: error?.message });
+    siemLog.error(`Error deleting Sigma rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to delete Sigma rule" });
   }
 });
@@ -4558,7 +4558,7 @@ router.post("/alerts/:id/feedback", isAuthenticated, enforceTenantIsolation, asy
 
     res.json({ success: true, status: newStatus, isFalsePositive });
   } catch (err: any) {
-    siemLog.error("Alert feedback error:", { error: err?.message });
+    siemLog.error(`Alert feedback error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to record feedback" });
   }
 });
@@ -4604,7 +4604,7 @@ router.get("/correlation-rules/:id/stats", isAuthenticated, enforceTenantIsolati
       avgDailyAlerts: Number(dailyRow?.n ?? 0),
     });
   } catch (err: any) {
-    siemLog.error("Correlation rule stats error:", { error: err?.message });
+    siemLog.error(`Correlation rule stats error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch rule stats" });
   }
 });
@@ -4649,7 +4649,7 @@ router.post("/correlation-rules/:id/suppress", isAuthenticated, requireContentDe
 
     res.json({ success: true, suppressedUntil, hours, reason });
   } catch (err: any) {
-    siemLog.error("Correlation rule suppress error:", { error: err?.message });
+    siemLog.error(`Correlation rule suppress error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to suppress rule" });
   }
 });
@@ -4684,7 +4684,7 @@ router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, 
 
     res.json({ noisyRules: enriched });
   } catch (err: any) {
-    siemLog.error("Noisy rules error:", { error: err?.message });
+    siemLog.error(`Noisy rules error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch noisy rules" });
   }
 });
@@ -4997,7 +4997,7 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
 
     res.json(report);
   } catch (err: any) {
-    siemLog.error("Compliance report error:", { error: err?.message });
+    siemLog.error(`Compliance report error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to generate compliance report" });
   }
 });
@@ -5018,7 +5018,7 @@ router.get("/suppression-rules", isAuthenticated, enforceTenantIsolation, async 
     const rules = await getSuppressionRules(tenantId);
     res.json({ rules });
   } catch (err: any) {
-    siemLog.error("List suppression rules error:", { error: err?.message });
+    siemLog.error(`List suppression rules error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch suppression rules" });
   }
 });
@@ -5048,7 +5048,7 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
 
     res.status(201).json(rule);
   } catch (err: any) {
-    siemLog.error("Create suppression rule error:", { error: err?.message });
+    siemLog.error(`Create suppression rule error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to create suppression rule" });
   }
 });
@@ -5060,7 +5060,7 @@ router.delete("/suppression-rules/:id", isAuthenticated, requireContentDev, enfo
     await deleteSuppressionRule(req.params.id, tenantId);
     res.status(204).send();
   } catch (err: any) {
-    siemLog.error("Delete suppression rule error:", { error: err?.message });
+    siemLog.error(`Delete suppression rule error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to delete suppression rule" });
   }
 });
@@ -5075,7 +5075,7 @@ router.post("/suppression-rules/suggest", isAuthenticated, enforceTenantIsolatio
     const suggestion = await suggestSuppressionRule(alertId, tenantId);
     res.json({ suggestion });
   } catch (err: any) {
-    siemLog.error("Suggest suppression rule error:", { error: err?.message });
+    siemLog.error(`Suggest suppression rule error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to suggest suppression rule" });
   }
 });
@@ -5153,7 +5153,7 @@ router.post("/detection-rules/test-match", isAuthenticated, enforceTenantIsolati
       explanation,
     });
   } catch (err: any) {
-    siemLog.error("Detection rule test-match error:", { error: err?.message });
+    siemLog.error(`Detection rule test-match error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to test rule match" });
   }
 });

@@ -39,7 +39,7 @@ export function registerAttackChainRoutes(
       }
       res.json({ chains, total: chains.length });
     } catch (err: any) {
-      log.error("GET /api/attack-chains failed", { error: err.message });
+      log.error(`GET /api/attack-chains failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Failed to retrieve attack chains" });
     }
   });
@@ -50,7 +50,7 @@ export function registerAttackChainRoutes(
       const chains = await getActiveChains((req as any).tenantId);
       res.json({ chains, total: chains.length });
     } catch (err: any) {
-      log.error("GET /api/attack-chains/active failed", { error: err?.message });
+      log.error(`GET /api/attack-chains/active failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Failed to retrieve active attack chains" });
     }
   });
@@ -63,7 +63,7 @@ export function registerAttackChainRoutes(
       const predictions = predictNextMoves(chain);
       res.json({ chain, predictions });
     } catch (err: any) {
-      log.error("GET /api/attack-chains/:id failed", { error: err?.message });
+      log.error(`GET /api/attack-chains/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Failed to retrieve attack chain" });
     }
   });
@@ -77,7 +77,7 @@ export function registerAttackChainRoutes(
       const chains = await getActiveChains(tenantId);
       res.json({ triggered: true, activeChains: chains.length, chains });
     } catch (err: any) {
-      log.error("POST /api/attack-chains/analyze failed", { error: err.message });
+      log.error(`POST /api/attack-chains/analyze failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Attack chain analysis failed" });
     }
   });
@@ -97,7 +97,7 @@ export function registerAttackChainRoutes(
       if (!updated) return res.status(404).json({ error: "Chain not found" });
       res.json(updated);
     } catch (err: any) {
-      log.error("PATCH /api/attack-chains/:id/status failed", { error: err?.message });
+      log.error(`PATCH /api/attack-chains/:id/status failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Failed to update chain status" });
     }
   });

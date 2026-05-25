@@ -34,7 +34,7 @@ router.get('/login-events', isAuthenticated, async (req: any, res) => {
 
     res.json(events);
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -51,7 +51,7 @@ router.get('/login-events/count', isAuthenticated, async (req: any, res) => {
 
     res.json({ count });
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -64,7 +64,7 @@ router.get('/login-events/my-history', isAuthenticated, async (req: any, res) =>
     const events = await storage.getRecentLoginsByUser(userId, 20);
     res.json(events);
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -86,7 +86,7 @@ router.get('/audit-events', isAuthenticated, async (req: any, res) => {
 
     res.json(events);
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -104,7 +104,7 @@ router.get('/audit-events/count', isAuthenticated, async (req: any, res) => {
 
     res.json({ count });
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -135,7 +135,7 @@ router.get('/audit-events/summary', isAuthenticated, async (req: any, res) => {
       eventBreakdown: summary,
     });
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -155,7 +155,7 @@ router.get('/sessions/active', isAuthenticated, async (req: any, res) => {
 
     res.json(enriched);
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -171,7 +171,7 @@ router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
     const sessions = await storage.getSessionAuditByTenant(tenantId);
     res.json(sessions);
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -224,7 +224,7 @@ router.post('/sessions/:sessionId/revoke', securityMutationLimiter, isAuthentica
 
     res.json({ success: true, message: 'Session revoked successfully' });
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -251,7 +251,7 @@ router.post('/sessions/revoke-all', securityMutationLimiter, isAuthenticated, as
 
     res.json({ success: true, revokedCount: count });
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -274,7 +274,7 @@ router.get('/lockouts', isAuthenticated, async (req: any, res) => {
     const lockout = await storage.getAccountLockout(userId as string);
     res.json(lockout || null);
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -310,7 +310,7 @@ router.post('/lockouts/:userId/unlock', securityMutationLimiter, isAuthenticated
 
     res.json({ success: true, lockout: result });
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -357,7 +357,7 @@ router.get('/dashboard-summary', isAuthenticated, async (req: any, res) => {
       eventSummary: summary24h,
     });
   } catch (error: any) {
-    secLog.error("Route error", { error: error?.message });
+    secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
 });

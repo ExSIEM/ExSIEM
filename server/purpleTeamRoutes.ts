@@ -213,7 +213,7 @@ export function registerPurpleTeamRoutes(
           filters: { tactic, category, difficulty },
         });
       } catch (err: any) {
-        log.error("GET /api/purple-team/scenarios failed", { error: err.message });
+        log.error(`GET /api/purple-team/scenarios failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ error: "Failed to retrieve scenarios" });
       }
     }
@@ -329,7 +329,7 @@ export function registerPurpleTeamRoutes(
           });
         }
       } catch (err: any) {
-        log.error("POST /api/purple-team/run failed", { error: err.message });
+        log.error(`POST /api/purple-team/run failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ error: "Failed to start simulation" });
       }
     }
@@ -367,7 +367,7 @@ export function registerPurpleTeamRoutes(
 
         res.json({ runs: summaries, total: summaries.length });
       } catch (err: any) {
-        log.error("GET /api/purple-team/runs failed", { error: err.message });
+        log.error(`GET /api/purple-team/runs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ error: "Failed to retrieve simulation runs" });
       }
     }
@@ -482,7 +482,7 @@ export function registerPurpleTeamRoutes(
           generatedAt: new Date().toISOString(),
         });
       } catch (err: any) {
-        log.error("GET /api/purple-team/coverage failed", { error: err.message });
+        log.error(`GET /api/purple-team/coverage failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ error: "Failed to generate coverage matrix" });
       }
     }

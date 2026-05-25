@@ -87,7 +87,7 @@ class WebSocketManager {
       try {
         await this.authenticateFromSession(ws, req);
       } catch (e: any) {
-        wsLog.error("WebSocket session auth error", { error: e?.message });
+        wsLog.error(`WebSocket session auth error: ${e?.message ?? String(e)}`, { stack: e?.stack });
         ws.terminate();
         return;
       }

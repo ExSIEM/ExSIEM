@@ -262,16 +262,16 @@ async function startServer(): Promise<void> {
       seedOutOfBoxRules().then(({ seeded, skipped }) => {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
         if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
-      }).catch((err: any) => startLog.error("[Seed] Rule seeding error:", { error: err?.message }));
+      }).catch((err: any) => startLog.error(`[Seed] Rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box SOAR playbooks`);
         if (skipped > 0) log(`Skipped ${skipped} playbooks (already exist)`);
-      }).catch((err: any) => startLog.error("[Seed] Playbook seeding error:", { error: err?.message }));
+      }).catch((err: any) => startLog.error(`[Seed] Playbook seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       // Apply database performance optimizations once on startup
-      optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
-      optimizeBrinIndexes().catch((err: any) => startLog.error("[DB-Optimize] BRIN error:", { error: err?.message }));
+      optimizeDatabase().catch((err: any) => startLog.error(`[DB-Optimize] Error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+      optimizeBrinIndexes().catch((err: any) => startLog.error(`[DB-Optimize] BRIN error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       // Start daily partition manager (only one scheduler needed across all workers)
       startPartitionScheduler();

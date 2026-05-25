@@ -382,7 +382,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
 
       res.json(summary);
     } catch (err: any) {
-      execLog.error("GET /api/executive/risk-summary failed", { error: err?.message });
+      execLog.error(`GET /api/executive/risk-summary failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });
@@ -451,7 +451,7 @@ This report is generated automatically from live security telemetry. For detaile
       res.setHeader("Content-Type", "text/plain");
       res.send(reportText);
     } catch (err: any) {
-      execLog.error("GET /api/executive/report failed", { error: err?.message });
+      execLog.error(`GET /api/executive/report failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
   });

@@ -32,7 +32,7 @@ export function registerFleetRoutes(app: Express): void {
       const overview = await getFleetOverview();
       return res.json(overview);
     } catch (error: any) {
-      log.error("Error fetching fleet overview:", { error: error?.message });
+      log.error(`Error fetching fleet overview: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -56,7 +56,7 @@ export function registerFleetRoutes(app: Express): void {
 
       return res.json(result.rows);
     } catch (error: any) {
-      log.error("Error fetching node history:", { error: error?.message });
+      log.error(`Error fetching node history: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -102,7 +102,7 @@ export function registerFleetRoutes(app: Express): void {
 
       return res.json({ series: [...seriesMap.values()] });
     } catch (error: any) {
-      log.error("Error fetching EPS trend:", { error: error?.message });
+      log.error(`Error fetching EPS trend: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -169,7 +169,7 @@ export function registerFleetRoutes(app: Express): void {
 
       return res.json(allAlerts.slice(0, 100));
     } catch (error: any) {
-      log.error("Error fetching fleet alerts:", { error: error?.message });
+      log.error(`Error fetching fleet alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -198,7 +198,7 @@ export function registerFleetRoutes(app: Express): void {
         sampledAt: r.sampled_at,
       })));
     } catch (error: any) {
-      log.error("Error fetching fleet storage:", { error: error?.message });
+      log.error(`Error fetching fleet storage: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -252,7 +252,7 @@ export function registerFleetRoutes(app: Express): void {
 
       return res.json({ ok: true, metrics: metricsResult.rows[0] ?? null });
     } catch (error: any) {
-      log.error("Error pinging node:", { error: error?.message });
+      log.error(`Error pinging node: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });

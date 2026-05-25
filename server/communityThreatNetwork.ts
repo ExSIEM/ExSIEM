@@ -719,7 +719,7 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
     log.debug(`Community sync complete for ${tenantId}: +${newBatchSize} IOCs`);
     return { received: newBatchSize };
   } catch (err: any) {
-    log.error("syncCommunityFeed error:", { error: err?.message });
+    log.error(`syncCommunityFeed error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return { received: 0 };
   }
 }

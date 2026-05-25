@@ -131,13 +131,13 @@ export function initAILoadBalancer(): void {
 
   // Run initial health check immediately
   runHealthChecks().catch((err) =>
-    poolLog.error("Initial health check error:", { error: err?.message })
+    poolLog.error(`Initial health check error: ${err?.message ?? String(err)}`, { stack: err?.stack })
   );
 
   // Schedule subsequent health checks every 60 seconds
   setInterval(() => {
     runHealthChecks().catch((err) =>
-      poolLog.error("Health check error:", { error: err?.message })
+      poolLog.error(`Health check error: ${err?.message ?? String(err)}`, { stack: err?.stack })
     );
   }, 60_000).unref();
 }

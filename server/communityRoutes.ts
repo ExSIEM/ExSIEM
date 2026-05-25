@@ -69,7 +69,7 @@ export function registerCommunityRoutes(app: Express): void {
         updatedAt: cfg.updated_at,
       });
     } catch (err: any) {
-      log.error("GET /api/community/config error:", { error: err?.message });
+      log.error(`GET /api/community/config error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to get community config" });
     }
   });
@@ -127,7 +127,7 @@ export function registerCommunityRoutes(app: Express): void {
         installationId: cfg.installation_id,
       });
     } catch (err: any) {
-      log.error("POST /api/community/opt-in error:", { error: err?.message });
+      log.error(`POST /api/community/opt-in error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to opt in" });
     }
   });
@@ -148,7 +148,7 @@ export function registerCommunityRoutes(app: Express): void {
       log.info(`Tenant ${tenantId} opted out of community network`);
       res.json({ message: "You have left the ExSIEM Community Threat Network", isOptedIn: false });
     } catch (err: any) {
-      log.error("POST /api/community/opt-out error:", { error: err?.message });
+      log.error(`POST /api/community/opt-out error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to opt out" });
     }
   });
@@ -214,7 +214,7 @@ export function registerCommunityRoutes(app: Express): void {
         pagination: { page, limit, total, pages: Math.ceil(total / limit) },
       });
     } catch (err: any) {
-      log.error("GET /api/community/feed error:", { error: err?.message });
+      log.error(`GET /api/community/feed error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch community feed" });
     }
   });
@@ -295,7 +295,7 @@ export function registerCommunityRoutes(app: Express): void {
         })),
       });
     } catch (err: any) {
-      log.error("GET /api/community/stats error:", { error: err?.message });
+      log.error(`GET /api/community/stats error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch community stats" });
     }
   });
@@ -310,7 +310,7 @@ export function registerCommunityRoutes(app: Express): void {
       const enrichment = await enrichWithCommunityData(decodeURIComponent(iocValue));
       res.json(enrichment);
     } catch (err: any) {
-      log.error("GET /api/community/enrichment error:", { error: err?.message });
+      log.error(`GET /api/community/enrichment error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to enrich IOC" });
     }
   });
@@ -412,7 +412,7 @@ export function registerCommunityRoutes(app: Express): void {
           : null,
       });
     } catch (err: any) {
-      log.error("GET /api/community/trending error:", { error: err?.message });
+      log.error(`GET /api/community/trending error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch trending threats" });
     }
   });
@@ -487,7 +487,7 @@ export function registerCommunityRoutes(app: Express): void {
         contributorPercentile: percentile,
       });
     } catch (err: any) {
-      log.error("GET /api/community/contributions error:", { error: err?.message });
+      log.error(`GET /api/community/contributions error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch contributions" });
     }
   });
@@ -515,7 +515,7 @@ export function registerCommunityRoutes(app: Express): void {
         syncedAt: new Date().toISOString(),
       });
     } catch (err: any) {
-      log.error("POST /api/community/sync error:", { error: err?.message });
+      log.error(`POST /api/community/sync error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Sync failed" });
     }
   });
@@ -534,7 +534,7 @@ export function registerCommunityRoutes(app: Express): void {
       await shareIOC({ value: iocValue, iocType, threatLevel, tags, malwareFamily }, tenantId);
       res.json({ message: "IOC shared to community", iocType, iocValue });
     } catch (err: any) {
-      log.error("POST /api/community/share error:", { error: err?.message });
+      log.error(`POST /api/community/share error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to share IOC" });
     }
   });

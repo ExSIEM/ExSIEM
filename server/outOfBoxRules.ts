@@ -28108,7 +28108,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204669)`));
     }
   } catch (err: any) {
-    rulesLog.error("[Seed] Failed to seed rules:", { error: err?.message });
+    rulesLog.error(`[Seed] Failed to seed rules: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   return { seeded, skipped };

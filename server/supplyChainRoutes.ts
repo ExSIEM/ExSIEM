@@ -50,7 +50,7 @@ export function registerSupplyChainRoutes(app: Express): void {
 
       res.json(risks);
     } catch (err: any) {
-      log.error("GET /api/supply-chain/risks error:", { error: err?.message });
+      log.error(`GET /api/supply-chain/risks error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch supply chain risks" });
     }
   });
@@ -114,7 +114,7 @@ export function registerSupplyChainRoutes(app: Express): void {
         lastScan: lastScan.rows?.[0] ?? null,
       });
     } catch (err: any) {
-      log.error("GET /api/supply-chain/stats error:", { error: err?.message });
+      log.error(`GET /api/supply-chain/stats error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch supply chain stats" });
     }
   });
@@ -156,7 +156,7 @@ export function registerSupplyChainRoutes(app: Express): void {
 
       res.json(updated.rows[0]);
     } catch (err: any) {
-      log.error("PATCH /api/supply-chain/risks/:id error:", { error: err?.message });
+      log.error(`PATCH /api/supply-chain/risks/:id error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to update risk" });
     }
   });
@@ -182,7 +182,7 @@ export function registerSupplyChainRoutes(app: Express): void {
         scannedAt: new Date().toISOString(),
       });
     } catch (err: any) {
-      log.error("POST /api/supply-chain/scan error:", { error: err?.message });
+      log.error(`POST /api/supply-chain/scan error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Supply chain scan failed" });
     }
   });
@@ -214,7 +214,7 @@ export function registerSupplyChainRoutes(app: Express): void {
         custom: entries.rows ?? [],
       });
     } catch (err: any) {
-      log.error("GET /api/supply-chain/allowlist error:", { error: err?.message });
+      log.error(`GET /api/supply-chain/allowlist error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch allowlist" });
     }
   });
@@ -265,7 +265,7 @@ export function registerSupplyChainRoutes(app: Express): void {
 
       res.status(201).json(result.rows?.[0] ?? {});
     } catch (err: any) {
-      log.error("POST /api/supply-chain/allowlist error:", { error: err?.message });
+      log.error(`POST /api/supply-chain/allowlist error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to add to allowlist" });
     }
   });
@@ -288,7 +288,7 @@ export function registerSupplyChainRoutes(app: Express): void {
 
       res.json({ message: "Removed from allowlist" });
     } catch (err: any) {
-      log.error("DELETE /api/supply-chain/allowlist/:id error:", { error: err?.message });
+      log.error(`DELETE /api/supply-chain/allowlist/:id error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to remove from allowlist" });
     }
   });
@@ -311,7 +311,7 @@ export function registerSupplyChainRoutes(app: Express): void {
 
       res.json(history.rows ?? []);
     } catch (err: any) {
-      log.error("GET /api/supply-chain/scan-history error:", { error: err?.message });
+      log.error(`GET /api/supply-chain/scan-history error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch scan history" });
     }
   });

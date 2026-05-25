@@ -86,7 +86,7 @@ router.get("/flows", async (req: Request, res: Response) => {
       pageSize,
     });
   } catch (err: any) {
-    nfRouteLog.error("GET /flows error", { error: err?.message });
+    nfRouteLog.error(`GET /flows error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch flows" });
   }
 });
@@ -185,7 +185,7 @@ router.get("/stats", async (req: Request, res: Response) => {
       activeCollectors:  collectors.length,
     });
   } catch (err: any) {
-    nfRouteLog.error("GET /stats error", { error: err?.message });
+    nfRouteLog.error(`GET /stats error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch stats" });
   }
 });
@@ -238,7 +238,7 @@ router.get("/timeline", async (req: Request, res: Response) => {
 
     res.json(filled);
   } catch (err: any) {
-    nfRouteLog.error("GET /timeline error", { error: err?.message });
+    nfRouteLog.error(`GET /timeline error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch timeline" });
   }
 });
@@ -276,7 +276,7 @@ router.get("/top-conversations", async (req: Request, res: Response) => {
       maxThreat: r.maxThreat,
     })));
   } catch (err: any) {
-    nfRouteLog.error("GET /top-conversations error", { error: err?.message });
+    nfRouteLog.error(`GET /top-conversations error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch conversations" });
   }
 });
@@ -299,7 +299,7 @@ router.get("/collectors", async (req: Request, res: Response) => {
 
     res.json(rows);
   } catch (err: any) {
-    nfRouteLog.error("GET /collectors error", { error: err?.message });
+    nfRouteLog.error(`GET /collectors error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to fetch collectors" });
   }
 });
@@ -321,7 +321,7 @@ router.delete("/flows", async (req: Request, res: Response) => {
 
     res.json({ deleted: true, cutoff, days });
   } catch (err: any) {
-    nfRouteLog.error("DELETE /flows error", { error: err?.message });
+    nfRouteLog.error(`DELETE /flows error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to delete flows" });
   }
 });

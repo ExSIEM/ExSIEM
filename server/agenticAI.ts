@@ -325,7 +325,7 @@ reg({
       const exec = await executePlaybook(String(params.playbookId), ctx.tenantId, "ai-analyst");
       return { actionName: "run_playbook", success: true, duration: Date.now() - t0, summary: `Playbook executed`, data: exec };
     } catch (err: any) {
-    log.error("Unhandled error", { error: err?.message });
+    log.error(`Unhandled error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return { actionName: "run_playbook", success: false, duration: Date.now() - t0, summary: `Failed: ${err instanceof Error ? err.message : String(err)}`, data: null };
     }
   },
@@ -499,7 +499,7 @@ export async function investigate(query: string, context: InvestigationContext):
         await db.insert(offenseActivities).values({ offenseId: context.offenseId, activityType: "comment_added", description: `AI: ${result.summary}`, userId: context.userId, metadata: { action: step.action, params: step.params } } as any).catch((e: any) => { log.debug("Failed to log offense activity", { error: e?.message }); });
       }
     } catch (err: any) {
-    log.error("Unhandled error", { error: err?.message });
+    log.error(`Unhandled error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       results.push({ actionName: step.action, success: false, summary: `Action did not complete: ${err instanceof Error ? err.message : String(err)}`, data: null, duration: 0 });
     }
   }

@@ -928,7 +928,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const assessments = await getBreachAssessments(tenantId);
       res.json(assessments);
     } catch (err: any) {
-      breachLog.error("GET /api/breach-assessments failed", { error: err?.message });
+      breachLog.error(`GET /api/breach-assessments failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1007,7 +1007,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json({ ...dbRowToAssessment(created), exposure });
     } catch (err: any) {
-      breachLog.error("POST /api/breach-assessments failed", { error: err?.message });
+      breachLog.error(`POST /api/breach-assessments failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1025,7 +1025,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const exposure = calculateBreachExposure(assessment);
       res.json({ ...assessment, exposure });
     } catch (err: any) {
-      breachLog.error("GET /api/breach-assessments/:id failed", { error: err?.message });
+      breachLog.error(`GET /api/breach-assessments/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1083,7 +1083,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json({ ...dbRowToAssessment(updated), exposure });
     } catch (err: any) {
-      breachLog.error("PATCH /api/breach-assessments/:id failed", { error: err?.message });
+      breachLog.error(`PATCH /api/breach-assessments/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1115,7 +1115,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json(exposure);
     } catch (err: any) {
-      breachLog.error("POST /api/breach-assessments/:id/recalculate failed", { error: err?.message });
+      breachLog.error(`POST /api/breach-assessments/:id/recalculate failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -1129,7 +1129,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const exposure = calculateBreachExposure(assessment);
       res.json({ ...assessment, exposure });
     } catch (err: any) {
-      breachLog.error("POST /api/breach-assessments/auto-detect/:offenseId failed", { error: err?.message });
+      breachLog.error(`POST /api/breach-assessments/auto-detect/:offenseId failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
     }
   });

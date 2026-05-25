@@ -13,7 +13,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const safeKeys = keys.map(k => ({ ...k, keyHash: undefined }));
       res.json(safeKeys);
     } catch (error: any) {
-      apiKeyLog.error("Error fetching API keys:", { error: error?.message });
+      apiKeyLog.error(`Error fetching API keys: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch API keys" });
     }
   });
@@ -45,7 +45,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
 
       res.json({ ...apiKey, rawKey, keyHash: undefined });
     } catch (error: any) {
-      apiKeyLog.error("Error creating API key:", { error: error?.message });
+      apiKeyLog.error(`Error creating API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to create API key" });
     }
   });
@@ -61,7 +61,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       await storage.revokeApiKey(req.params.id, userId);
       res.json({ message: "API key revoked" });
     } catch (error: any) {
-      apiKeyLog.error("Error revoking API key:", { error: error?.message });
+      apiKeyLog.error(`Error revoking API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to revoke API key" });
     }
   });
@@ -74,7 +74,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       // Map isActive boolean to status string expected by the client
       res.json(rules.map((r: any) => ({ ...r, status: r.isActive ? 'active' : 'inactive' })));
     } catch (error: any) {
-      apiKeyLog.error("Error fetching IP access rules:", { error: error?.message });
+      apiKeyLog.error(`Error fetching IP access rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch IP access rules" });
     }
   });
@@ -98,7 +98,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       });
       res.json({ ...rule, status: 'active' });
     } catch (error: any) {
-      apiKeyLog.error("Error creating IP access rule:", { error: error?.message });
+      apiKeyLog.error(`Error creating IP access rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to create IP access rule" });
     }
   });
@@ -127,7 +127,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       if (!rule) return res.status(404).json({ error: "Rule not found" });
       res.json({ ...rule, status: rule.isActive ? 'active' : 'inactive' });
     } catch (error: any) {
-      apiKeyLog.error("Error updating IP access rule:", { error: error?.message });
+      apiKeyLog.error(`Error updating IP access rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to update IP access rule" });
     }
   });
@@ -142,7 +142,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       await storage.deleteIpAccessRule(req.params.id);
       res.json({ message: "Rule deleted" });
     } catch (error: any) {
-      apiKeyLog.error("Error deleting IP access rule:", { error: error?.message });
+      apiKeyLog.error(`Error deleting IP access rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to delete IP access rule" });
     }
   });
@@ -154,7 +154,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const frameworks = await storage.getComplianceFrameworks(tenantId);
       res.json(frameworks);
     } catch (error: any) {
-      apiKeyLog.error("Error fetching compliance frameworks:", { error: error?.message });
+      apiKeyLog.error(`Error fetching compliance frameworks: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch compliance frameworks" });
     }
   });
@@ -167,7 +167,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       if (!framework) return res.status(404).json({ error: "Compliance framework not found" });
       res.json(framework);
     } catch (error: any) {
-      apiKeyLog.error("Error fetching compliance framework:", { error: error?.message });
+      apiKeyLog.error(`Error fetching compliance framework: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch compliance framework" });
     }
   });
@@ -181,7 +181,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const framework = await storage.createComplianceFramework({ name, description, version, controls, tenantId });
       res.json(framework);
     } catch (error: any) {
-      apiKeyLog.error("Error creating compliance framework:", { error: error?.message });
+      apiKeyLog.error(`Error creating compliance framework: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to create compliance framework" });
     }
   });
@@ -192,7 +192,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const reports = await storage.getComplianceReports(tenantId);
       res.json(reports);
     } catch (error: any) {
-      apiKeyLog.error("Error fetching compliance reports:", { error: error?.message });
+      apiKeyLog.error(`Error fetching compliance reports: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch compliance reports" });
     }
   });
@@ -226,7 +226,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
 
       res.json(report);
     } catch (error: any) {
-      apiKeyLog.error("Error generating compliance report:", { error: error?.message });
+      apiKeyLog.error(`Error generating compliance report: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to generate compliance report" });
     }
   });

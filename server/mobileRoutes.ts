@@ -84,7 +84,7 @@ router.get('/dashboard', isAuthenticated, async (req: Request, res: Response) =>
       lastUpdated: new Date().toISOString(),
     });
   } catch (error: any) {
-    mobileLog.error("Mobile GET /dashboard error", { error: error?.message });
+    mobileLog.error(`Mobile GET /dashboard error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch dashboard data' });
   }
 });
@@ -130,7 +130,7 @@ router.get('/offenses', isAuthenticated, async (req: Request, res: Response) => 
       },
     });
   } catch (error: any) {
-    mobileLog.error("Mobile GET /offenses error", { error: error?.message });
+    mobileLog.error(`Mobile GET /offenses error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch offenses' });
   }
 });
@@ -157,7 +157,7 @@ router.get('/offenses/:id', isAuthenticated, async (req: Request, res: Response)
 
     return res.json({ data: offense[0] });
   } catch (error: any) {
-    mobileLog.error("Mobile GET /offenses/:id error", { error: error?.message });
+    mobileLog.error(`Mobile GET /offenses/:id error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch offense' });
   }
 });
@@ -191,7 +191,7 @@ router.patch('/offenses/:id/status', isAuthenticated, async (req: Request, res: 
 
     return res.json({ success: true, id: updated[0].id });
   } catch (error: any) {
-    mobileLog.error("Mobile PATCH /offenses/:id/status error", { error: error?.message });
+    mobileLog.error(`Mobile PATCH /offenses/:id/status error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to update offense' });
   }
 });
@@ -236,7 +236,7 @@ router.get('/alerts', isAuthenticated, async (req: Request, res: Response) => {
       },
     });
   } catch (error: any) {
-    mobileLog.error("Mobile GET /alerts error", { error: error?.message });
+    mobileLog.error(`Mobile GET /alerts error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch alerts' });
   }
 });
@@ -266,7 +266,7 @@ router.patch('/alerts/:id/acknowledge', isAuthenticated, async (req: Request, re
 
     return res.json({ success: true, id: updated[0].id });
   } catch (error: any) {
-    mobileLog.error("Mobile PATCH /alerts/:id/acknowledge error", { error: error?.message });
+    mobileLog.error(`Mobile PATCH /alerts/:id/acknowledge error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to acknowledge alert' });
   }
 });
@@ -299,7 +299,7 @@ router.get('/ueba-anomalies', isAuthenticated, async (req: Request, res: Respons
 
     return res.json({ data: results });
   } catch (error: any) {
-    mobileLog.error("Mobile GET /ueba-anomalies error", { error: error?.message });
+    mobileLog.error(`Mobile GET /ueba-anomalies error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch UEBA anomalies' });
   }
 });
@@ -330,7 +330,7 @@ router.get('/playbooks', isAuthenticated, async (req: Request, res: Response) =>
 
     return res.json({ data: results });
   } catch (error: any) {
-    mobileLog.error("Mobile GET /playbooks error", { error: error?.message });
+    mobileLog.error(`Mobile GET /playbooks error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch playbooks' });
   }
 });
@@ -377,7 +377,7 @@ router.post('/playbooks/:id/execute', isAuthenticated, async (req: Request, res:
       executionId: `exec-${Date.now()}`,
     });
   } catch (error: any) {
-    mobileLog.error("Mobile POST /playbooks/:id/execute error", { error: error?.message });
+    mobileLog.error(`Mobile POST /playbooks/:id/execute error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to execute playbook' });
   }
 });
@@ -412,7 +412,7 @@ router.get('/quick-stats', isAuthenticated, async (req: Request, res: Response) 
       lastUpdated: new Date().toISOString(),
     });
   } catch (error: any) {
-    mobileLog.error("Mobile GET /quick-stats error", { error: error?.message });
+    mobileLog.error(`Mobile GET /quick-stats error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch quick stats' });
   }
 });
@@ -438,7 +438,7 @@ router.post('/device-register', isAuthenticated, async (req: Request, res: Respo
       message: 'Device registered for push notifications',
     });
   } catch (error: any) {
-    mobileLog.error("Mobile POST /device-register error", { error: error?.message });
+    mobileLog.error(`Mobile POST /device-register error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to register device' });
   }
 });

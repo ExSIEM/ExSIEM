@@ -75,7 +75,7 @@ export function registerInvestigatorRoutes(
       if (report.tenantId !== (req as any).tenantId) return res.status(403).json({ error: "Forbidden" });
       res.json(report);
     } catch (err: any) {
-      log.error("GET /api/investigate/report/:id failed", { error: err?.message });
+      log.error(`GET /api/investigate/report/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Failed to retrieve report" });
     }
   });

@@ -528,7 +528,7 @@ function scheduledFlush(): Promise<void> {
   const rows = flushBuffer.splice(0, flushBuffer.length);
   return db.insert(networkFlows)
     .values(rows)
-    .catch((err: any) => nfLog.error("DB insert error", { error: err?.message }));
+    .catch((err: any) => nfLog.error(`DB insert error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 }
 
 function persistFlow(args: PersistArgs): void {

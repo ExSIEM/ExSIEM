@@ -48,7 +48,7 @@ export function registerZeroTrustRoutes(app: Express): void {
 
       res.json(assessment);
     } catch (err: any) {
-      log.error("GET /api/zero-trust/assessment error:", { error: err?.message });
+      log.error(`GET /api/zero-trust/assessment error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to get assessment" });
     }
   });
@@ -67,7 +67,7 @@ export function registerZeroTrustRoutes(app: Express): void {
       const assessment = await assessZeroTrust(tenantId);
       res.json(assessment);
     } catch (err: any) {
-      log.error("POST /api/zero-trust/assess error:", { error: err?.message });
+      log.error(`POST /api/zero-trust/assess error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Assessment failed" });
     }
   });
@@ -82,7 +82,7 @@ export function registerZeroTrustRoutes(app: Express): void {
       const history = await getAllAssessments(tenantId);
       res.json(history);
     } catch (err: any) {
-      log.error("GET /api/zero-trust/history error:", { error: err?.message });
+      log.error(`GET /api/zero-trust/history error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch assessment history" });
     }
   });
@@ -108,7 +108,7 @@ export function registerZeroTrustRoutes(app: Express): void {
 
       res.json(sorted);
     } catch (err: any) {
-      log.error("GET /api/zero-trust/gaps error:", { error: err?.message });
+      log.error(`GET /api/zero-trust/gaps error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch gaps" });
     }
   });
@@ -133,7 +133,7 @@ export function registerZeroTrustRoutes(app: Express): void {
 
       res.json(sorted);
     } catch (err: any) {
-      log.error("GET /api/zero-trust/roadmap error:", { error: err?.message });
+      log.error(`GET /api/zero-trust/roadmap error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch roadmap" });
     }
   });

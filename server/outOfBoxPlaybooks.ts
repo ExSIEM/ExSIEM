@@ -5410,7 +5410,7 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
       await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204670)`));
     }
   } catch (err: any) {
-    pbLog.error("[Seed] Failed to seed playbooks:", { error: err?.message });
+    pbLog.error(`[Seed] Failed to seed playbooks: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   return { seeded, skipped };

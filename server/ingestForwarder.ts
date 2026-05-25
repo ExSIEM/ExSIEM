@@ -226,7 +226,7 @@ export function startHeartbeatCycle(): void {
         }
       }
     } catch (error: any) {
-      fwdLog.error("Heartbeat/register error:", { error: error?.message });
+      fwdLog.error(`Heartbeat/register error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       // Force re-registration on next cycle if we lost contact
       currentNodeId = null;
     }
@@ -234,7 +234,7 @@ export function startHeartbeatCycle(): void {
 
   // Run immediately, then every 30 seconds
   registerOrHeartbeat().catch((err) =>
-    fwdLog.error("Initial registration error:", { error: err?.message })
+    fwdLog.error(`Initial registration error: ${err?.message ?? String(err)}`, { stack: err?.stack })
   );
 
   heartbeatInterval = setInterval(registerOrHeartbeat, 30_000);

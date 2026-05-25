@@ -42,7 +42,7 @@ export function setupLocalAuth(app: Express) {
       const firstInstall = await isFirstInstall();
       res.json({ firstInstall });
     } catch (error: any) {
-      authLog.error("GET /api/auth/setup-status failed", { error: error?.message });
+      authLog.error(`GET /api/auth/setup-status failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: 'Failed to check setup status' });
     }
   });

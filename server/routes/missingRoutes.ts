@@ -47,7 +47,7 @@ router.get("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reques
     const allRoles = await storage.getRoles(tenantId);
     res.json(allRoles);
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch roles" });
   }
 });
@@ -74,7 +74,7 @@ router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reque
     const role = await storage.createRole({ permissions: [], ...parsed.data, displayName: parsed.data.name, tenantId });
     res.status(201).json(role);
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to create role" });
   }
 });
@@ -90,7 +90,7 @@ router.get("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: Re
     }
     res.json(role);
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch role" });
   }
 });
@@ -119,7 +119,7 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
     const role = await storage.updateRole(req.params.id, parsed.data, tenantId);
     res.json(role);
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to update role" });
   }
 });
@@ -137,7 +137,7 @@ router.delete("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolatio
     await storage.deleteRole(req.params.id, tenantId);
     res.json({ message: "Role deleted" });
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to delete role" });
   }
 });
@@ -172,7 +172,7 @@ router.get("/billing/info", isAuthenticated, enforceTenantIsolation, async (req:
       message: "ExSIEM is free and open source. No billing required.",
     });
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch billing info" });
   }
 });
@@ -225,7 +225,7 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       costCurrency: "USD",
     });
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch usage" });
   }
 });
@@ -260,7 +260,7 @@ router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, asy
 
     res.json(usage);
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch tenant usage" });
   }
 });
@@ -300,7 +300,7 @@ router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: 
       status: "completed",
     })));
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch AI analyses" });
   }
 });
@@ -360,7 +360,7 @@ router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsola
       success: result.success,
     });
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "AI analysis failed" });
   }
 });
@@ -384,7 +384,7 @@ router.get("/auth/mfa-config", isAuthenticated, async (req: Request, res: Respon
       enterpriseMfaProvider: null, // Would be set if Okta/Duo/Azure is configured
     });
   } catch (error: any) {
-    missingLog.error("Route error", { error: error?.message });
+    missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ message: "Failed to fetch MFA config" });
   }
 });

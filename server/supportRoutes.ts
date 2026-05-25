@@ -36,7 +36,7 @@ export function registerSupportRoutes(app: Express): void {
         phoneHomeEnabled: isPhoneHomeEnabled(),
       });
     } catch (err: any) {
-      log.error("Failed to fetch support status", { error: err?.message });
+      log.error(`Failed to fetch support status: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch support status" });
     }
   });
@@ -92,7 +92,7 @@ export function registerSupportRoutes(app: Express): void {
 
       res.json({ success: true, message: "Registration ping sent." });
     } catch (err: any) {
-      log.error("Manual registration error", { error: err?.message });
+      log.error(`Manual registration error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Registration failed" });
     }
   });

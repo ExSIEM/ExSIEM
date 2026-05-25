@@ -217,7 +217,7 @@ export async function federatedSearch(
       );
     instances = rows;
   } catch (err: any) {
-    fedLog.error("Failed to fetch federated instances", { error: err?.message });
+    fedLog.error(`Failed to fetch federated instances: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return [];
   }
 
@@ -438,7 +438,7 @@ export function registerExternalFederatedEndpoint(app: import("express").Express
         const results = await queryLocalData(query || "", type, tenantId);
         return res.json({ results, queryId: randomUUID() });
       } catch (err: any) {
-        fedLog.error("External federated search error", { error: err?.message });
+        fedLog.error(`External federated search error: ${err?.message ?? String(err)}`, { stack: err?.stack });
         return res.status(500).json({ error: "Internal server error" });
       }
     },
@@ -554,7 +554,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const sanitized = instances.map(({ apiKey: _key, ...rest }: FederatedInstance) => rest);
       return res.json(sanitized);
     } catch (err: any) {
-      fedLog.error("List instances error", { error: err?.message });
+      fedLog.error(`List instances error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -608,7 +608,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const { apiKey: _k, ...safe } = inserted;
       return res.status(201).json({ ...safe, connectionTestPassed: connectOk });
     } catch (err: any) {
-      fedLog.error("Create instance error", { error: err?.message });
+      fedLog.error(`Create instance error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -650,7 +650,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const { apiKey: _k, ...safe } = updated;
       return res.json(safe);
     } catch (err: any) {
-      fedLog.error("Update instance error", { error: err?.message });
+      fedLog.error(`Update instance error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -670,7 +670,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
         );
       return res.status(204).send();
     } catch (err: any) {
-      fedLog.error("Delete instance error", { error: err?.message });
+      fedLog.error(`Delete instance error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -695,7 +695,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const result = await pingInstance(instance);
       return res.json(result);
     } catch (err: any) {
-      fedLog.error("Ping instance error", { error: err?.message });
+      fedLog.error(`Ping instance error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -714,7 +714,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const results = await federatedSearch(query, type, ids, tenantId);
       return res.json({ results, queryId: results[0]?.queryId || randomUUID(), count: results.length });
     } catch (err: any) {
-      fedLog.error("Federated search error", { error: err?.message });
+      fedLog.error(`Federated search error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -733,7 +733,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       );
       return res.json(rows.rows || []);
     } catch (err: any) {
-      fedLog.error("Search history error", { error: err?.message });
+      fedLog.error(`Search history error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });

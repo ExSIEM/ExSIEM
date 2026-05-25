@@ -15,7 +15,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const filtered = history.filter((b: any) => b.tenantId === tenantId);
       res.json(filtered);
     } catch (error: any) {
-      backupLog.error("Error fetching backup history:", { error: error?.message });
+      backupLog.error(`Error fetching backup history: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to fetch backup history' });
     }
   });
@@ -31,7 +31,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const backup = await createDatabaseBackup(userId, tenantId);
       res.json(backup);
     } catch (error: any) {
-      backupLog.error("Error creating backup:", { error: error?.message });
+      backupLog.error(`Error creating backup: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to create backup' });
     }
   });
@@ -54,7 +54,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.send(result.data);
     } catch (error: any) {
-      backupLog.error("Error downloading backup:", { error: error?.message });
+      backupLog.error(`Error downloading backup: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to download backup' });
     }
   });
@@ -81,7 +81,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.send(result.data);
     } catch (error: any) {
-      backupLog.error("Error exporting table:", { error: error?.message });
+      backupLog.error(`Error exporting table: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to export data' });
     }
   });
@@ -108,7 +108,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       };
       res.json(safeInfo);
     } catch (error: any) {
-      backupLog.error("Error fetching storage info:", { error: error?.message });
+      backupLog.error(`Error fetching storage info: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: 'Failed to fetch storage info' });
     }
   });

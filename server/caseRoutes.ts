@@ -261,7 +261,7 @@ export function registerCaseRoutes(app: any) {
         slaBreached: (slaRow.rows[0] as any)?.cnt ?? 0,
       });
     } catch (error: any) {
-      caseLog.error("GET /api/cases/stats/summary failed", { error: error?.message });
+      caseLog.error(`GET /api/cases/stats/summary failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch case stats" });
     }
   });
@@ -306,7 +306,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json(rows);
     } catch (error: any) {
-      caseLog.error("GET /api/cases failed", { error: error?.message });
+      caseLog.error(`GET /api/cases failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch cases" });
     }
   });
@@ -388,7 +388,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json({ ...refreshed[0], activities, evidence });
     } catch (error: any) {
-      caseLog.error("GET /api/cases/:id failed", { error: error?.message });
+      caseLog.error(`GET /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch case" });
     }
   });
@@ -454,7 +454,7 @@ export function registerCaseRoutes(app: any) {
         .limit(1);
       res.json(updated[0]);
     } catch (error: any) {
-      caseLog.error("PATCH /api/cases/:id failed", { error: error?.message });
+      caseLog.error(`PATCH /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to update case" });
     }
   });
@@ -473,7 +473,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json({ message: "Case deleted" });
     } catch (error: any) {
-      caseLog.error("DELETE /api/cases/:id failed", { error: error?.message });
+      caseLog.error(`DELETE /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to delete case" });
     }
   });
@@ -505,7 +505,7 @@ export function registerCaseRoutes(app: any) {
 
       res.status(201).json(activities[0]);
     } catch (error: any) {
-      caseLog.error("POST /api/cases/:id/activities failed", { error: error?.message });
+      caseLog.error(`POST /api/cases/:id/activities failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to add activity" });
     }
   });
@@ -526,7 +526,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json(activities);
     } catch (error: any) {
-      caseLog.error("GET /api/cases/:id/activities failed", { error: error?.message });
+      caseLog.error(`GET /api/cases/:id/activities failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch activities" });
     }
   });
@@ -570,7 +570,7 @@ export function registerCaseRoutes(app: any) {
       const ev = await db.select().from(caseEvidence).where(eq(caseEvidence.id, evidenceId)).limit(1);
       res.status(201).json(ev[0]);
     } catch (error: any) {
-      caseLog.error("POST /api/cases/:id/evidence failed", { error: error?.message });
+      caseLog.error(`POST /api/cases/:id/evidence failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to add evidence" });
     }
   });
@@ -591,7 +591,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json(evidence);
     } catch (error: any) {
-      caseLog.error("GET /api/cases/:id/evidence failed", { error: error?.message });
+      caseLog.error(`GET /api/cases/:id/evidence failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch evidence" });
     }
   });
@@ -624,7 +624,7 @@ export function registerCaseRoutes(app: any) {
 
       res.json({ message: "Evidence removed" });
     } catch (error: any) {
-      caseLog.error("DELETE /api/cases/:id/evidence/:evidenceId failed", { error: error?.message });
+      caseLog.error(`DELETE /api/cases/:id/evidence/:evidenceId failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to remove evidence" });
     }
   });
@@ -650,7 +650,7 @@ export function registerCaseRoutes(app: any) {
         .limit(1);
       res.json(updated[0]);
     } catch (error: any) {
-      caseLog.error("POST /api/cases/:id/assign failed", { error: error?.message });
+      caseLog.error(`POST /api/cases/:id/assign failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to assign case" });
     }
   });
@@ -678,7 +678,7 @@ export function registerCaseRoutes(app: any) {
         .limit(1);
       res.json(updated[0]);
     } catch (error: any) {
-      caseLog.error("POST /api/cases/:id/link-offense failed", { error: error?.message });
+      caseLog.error(`POST /api/cases/:id/link-offense failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to link offense" });
     }
   });
