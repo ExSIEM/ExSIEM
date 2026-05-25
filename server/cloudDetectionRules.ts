@@ -8,6 +8,7 @@
 import { randomUUID } from "crypto";
 import { db } from "./db";
 import { correlationRules } from "@shared/schema";
+import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("cloud-detection-rules");
@@ -911,49 +912,45 @@ export async function seedCloudDetectionRules(
   let inserted = 0;
   let skipped = 0;
 
-  for (const rule of ALL_CLOUD_RULES) {
+  // Batch dedup check: one JSONB query for all sigmaIds (N queries → 1)
+  const allSigmaIds = ALL_CLOUD_RULES.map(r => r.ruleLogic.sigmaId).filter(Boolean);
+  const existingRows = allSigmaIds.length > 0
+    ? await db.execute(sql`
+        SELECT rule_logic->>'sigmaId' AS sigma_id
+        FROM correlation_rules
+        WHERE tenant_id = ${tenantId}
+          AND rule_logic->>'sigmaId' = ANY(${allSigmaIds}::text[])
+      `).then((r: any) => r.rows ?? [])
+      .catch(() => [])
+    : [];
+  const existingSigmaIds = new Set(existingRows.map((r: any) => r.sigma_id));
+
+  const newRules = ALL_CLOUD_RULES.filter(r => !existingSigmaIds.has(r.ruleLogic.sigmaId));
+  skipped = ALL_CLOUD_RULES.length - newRules.length;
+
+  if (newRules.length > 0) {
     try {
-      // Check for existing rule by sigmaId in ruleLogic JSONB
-      const existing = await db.execute(
-        // Use raw SQL for JSONB access
-        // drizzle-orm doesn't expose ->> cleanly without raw sql
-        (await import("drizzle-orm").then(m => m.sql))`
-          SELECT id FROM correlation_rules
-          WHERE tenant_id = ${tenantId}
-            AND rule_logic->>'sigmaId' = ${rule.ruleLogic.sigmaId}
-          LIMIT 1
-        `
-      );
-
-      const rows = (existing as any).rows ?? (existing as any);
-      if (Array.isArray(rows) && rows.length > 0) {
-        skipped++;
-        continue;
-      }
-
-      await db.insert(correlationRules).values({
-        id: randomUUID(),
-        tenantId,
-        name: rule.name,
-        description: rule.description,
-        isEnabled: true,
-        ruleType: rule.ruleType,
-        conditions: rule.conditions,
-        ruleLogic: rule.ruleLogic,
-        timeWindowMinutes: rule.timeWindowMinutes,
-        outputSeverity: rule.outputSeverity,
-        outputCategory: rule.outputCategory,
-        alertTitle: rule.alertTitle,
-        mitreTactics: rule.mitreTactics,
-        mitreTechniqueIds: rule.mitreTechniqueIds,
-      });
-
-      inserted++;
+      await db.insert(correlationRules).values(
+        newRules.map(rule => ({
+          id: randomUUID(),
+          tenantId,
+          name: rule.name,
+          description: rule.description,
+          isEnabled: true,
+          ruleType: rule.ruleType,
+          conditions: rule.conditions,
+          ruleLogic: rule.ruleLogic,
+          timeWindowMinutes: rule.timeWindowMinutes,
+          outputSeverity: rule.outputSeverity,
+          outputCategory: rule.outputCategory,
+          alertTitle: rule.alertTitle,
+          mitreTactics: rule.mitreTactics,
+          mitreTechniqueIds: rule.mitreTechniqueIds,
+        }))
+      ).onConflictDoNothing();
+      inserted = newRules.length;
     } catch (err: any) {
-      log.warn("Failed to insert cloud detection rule", {
-        sigmaId: rule.ruleLogic.sigmaId,
-        error: err.message,
-      });
+      log.warn("Failed to batch-insert cloud detection rules", { error: err.message });
     }
   }
 
