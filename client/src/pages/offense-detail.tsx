@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
+import { EnrichmentBadge } from "@/components/EnrichmentBadge";
 import { RoleGuard } from "@/components/RoleGuard";
 import { AiInvestigationPanel } from "@/components/AiInvestigationPanel";
 import { useParams, useLocation } from "wouter";
@@ -1069,7 +1070,7 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
                 <Icon className={`h-3.5 w-3.5 ${art.isMalicious ? "text-red-400" : "text-gray-400"}`} />
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 mb-1">
+                <div className="flex items-center gap-1.5 mb-1 flex-wrap">
                   <p className="text-xs text-gray-200 truncate font-mono">{art.value}</p>
                   {art.isMalicious && (
                     <Badge className="flex-shrink-0 bg-red-900/50 text-red-300 border-red-800 text-xs px-1 py-0">
@@ -1080,6 +1081,11 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
                     <Badge className="flex-shrink-0 bg-orange-900/50 text-orange-300 border-orange-800 text-xs px-1 py-0">
                       TI Match
                     </Badge>
+                  )}
+                  {art.artifactType === "ip_address" && (
+                    <span onClick={e => e.stopPropagation()}>
+                      <EnrichmentBadge ip={art.value} />
+                    </span>
                   )}
                 </div>
                 <div className="flex items-center gap-2">
