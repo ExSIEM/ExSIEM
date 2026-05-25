@@ -3313,3 +3313,27 @@ export const insertSavedSearchSchema = createInsertSchema(savedSearches).omit({
 
 export type InsertSavedSearch = z.infer<typeof insertSavedSearchSchema>;
 export type SavedSearchRecord = typeof savedSearches.$inferSelect;
+
+// ── SOAR One-Click Actions ──────────────────────────────────────────────────
+export const soarActions = pgTable("soar_actions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  alertId: text("alert_id"),
+  offenseId: text("offense_id"),
+  actionType: text("action_type").notNull(), // "block_ip" | "create_ticket" | "isolate_host" | "quarantine_file" | "disable_user"
+  target: text("target").notNull(),           // IP/hostname/username/hash being acted on
+  playbookName: text("playbook_name"),
+  status: text("status").notNull().default("pending"), // "pending" | "running" | "success" | "failed"
+  result: text("result"),                     // JSON or text result from the action
+  executedBy: text("executed_by"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_soar_actions_tenant").on(table.tenantId),
+  index("idx_soar_actions_alert").on(table.alertId),
+  index("idx_soar_actions_offense").on(table.offenseId),
+]);
+
+export const insertSoarActionSchema = createInsertSchema(soarActions).omit({ id: true, createdAt: true });
+export type InsertSoarAction = z.infer<typeof insertSoarActionSchema>;
+export type SoarAction = typeof soarActions.$inferSelect;
