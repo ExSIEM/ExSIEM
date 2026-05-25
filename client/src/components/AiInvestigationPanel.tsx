@@ -1,0 +1,130 @@
+import { useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Loader2, Brain, ShieldAlert, ChevronDown, ChevronUp } from 'lucide-react';
+import { useMutation } from '@tanstack/react-query';
+import { apiJson } from '@/lib/queryClient';
+import { motion, AnimatePresence } from 'framer-motion';
+
+interface Props {
+  offenseId: string;
+  existingInvestigation?: string | null;
+}
+
+interface InvestigateResponse {
+  investigation: string;
+  offenseId: string;
+  generatedAt: string;
+  aiUnavailable?: boolean;
+}
+
+export function AiInvestigationPanel({ offenseId, existingInvestigation }: Props) {
+  const [expanded, setExpanded] = useState(!!existingInvestigation);
+  const [result, setResult] = useState<string | null>(existingInvestigation || null);
+
+  const investigate = useMutation({
+    mutationFn: () =>
+      apiJson<InvestigateResponse>(`/api/offenses/${offenseId}/investigate`, 'POST'),
+    onSuccess: (data) => {
+      setResult(data.investigation);
+      setExpanded(true);
+    },
+  });
+
+  // Parse markdown-ish sections and render nicely
+  const renderInvestigation = (text: string) => {
+    return (
+      <div className="space-y-3 text-sm">
+        {text.split('\n\n').map((para, i) => (
+          <p
+            key={i}
+            className="text-muted-foreground leading-relaxed"
+            dangerouslySetInnerHTML={{
+              __html: para
+                .replace(/\*\*(.+?)\*\*/g, '<strong class="text-foreground">$1</strong>')
+                .replace(/^- /gm, '• ')
+                .replace(/\n/g, '<br/>'),
+            }}
+          />
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <Card className="border-blue-500/30 bg-blue-950/20">
+      <CardHeader
+        className="pb-2 cursor-pointer"
+        onClick={() => result && setExpanded((e) => !e)}
+      >
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-sm flex items-center gap-2">
+            <Brain className="h-4 w-4 text-blue-400" />
+            AI Investigation
+            {result && (
+              <Badge
+                variant="outline"
+                className="text-blue-400 border-blue-400/50 text-xs"
+              >
+                Complete
+              </Badge>
+            )}
+          </CardTitle>
+          <div className="flex items-center gap-2">
+            {!result && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-blue-500/50 text-blue-400 hover:bg-blue-500/20 text-xs h-7"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  investigate.mutate();
+                }}
+                disabled={investigate.isPending}
+              >
+                {investigate.isPending ? (
+                  <>
+                    <Loader2 className="h-3 w-3 mr-1 animate-spin" /> Investigating...
+                  </>
+                ) : (
+                  <>
+                    <ShieldAlert className="h-3 w-3 mr-1" /> Investigate with AI
+                  </>
+                )}
+              </Button>
+            )}
+            {result &&
+              (expanded ? (
+                <ChevronUp className="h-4 w-4 text-muted-foreground" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-muted-foreground" />
+              ))}
+          </div>
+        </div>
+      </CardHeader>
+      <AnimatePresence>
+        {expanded && result && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+          >
+            <CardContent className="pt-0">
+              {renderInvestigation(result)}
+              <Button
+                size="sm"
+                variant="ghost"
+                className="mt-3 text-xs text-blue-400 hover:text-blue-300"
+                onClick={() => investigate.mutate()}
+                disabled={investigate.isPending}
+              >
+                {investigate.isPending ? 'Re-investigating...' : '↻ Re-investigate'}
+              </Button>
+            </CardContent>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </Card>
+  );
+}
