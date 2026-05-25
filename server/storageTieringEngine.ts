@@ -375,31 +375,18 @@ async function readFromBucket(bucket: any, objectKey: string): Promise<Buffer> {
 
 // ── Get tenant tier config from retention policies ───────────────────────────
 
-async function getTierConfig(tenantId: string): Promise<TierConfig> {
+async function getTierConfig(tenantId: string, defaultPolicy?: any): Promise<TierConfig> {
   const [policy] = await db.select().from(retentionPolicies)
     .where(eq(retentionPolicies.tenantId, tenantId))
     .limit(1);
 
-  if (policy) {
+  const effective = policy ?? defaultPolicy;
+  if (effective) {
     return {
-      hotRetentionHours: (policy as any).hotRetentionHours || DEFAULT_CONFIG.hotRetentionHours,
-      warmRetentionDays: (policy as any).warmRetentionDays || DEFAULT_CONFIG.warmRetentionDays,
-      coldRetentionDays: (policy as any).coldRetentionDays || DEFAULT_CONFIG.coldRetentionDays,
-      frozenRetentionDays: (policy as any).frozenRetentionDays ?? DEFAULT_CONFIG.frozenRetentionDays,
-    };
-  }
-
-  // Check for default policy
-  const [defaultPolicy] = await db.select().from(retentionPolicies)
-    .where(eq(retentionPolicies.isDefault, true))
-    .limit(1);
-
-  if (defaultPolicy) {
-    return {
-      hotRetentionHours: (defaultPolicy as any).hotRetentionHours || DEFAULT_CONFIG.hotRetentionHours,
-      warmRetentionDays: (defaultPolicy as any).warmRetentionDays || DEFAULT_CONFIG.warmRetentionDays,
-      coldRetentionDays: (defaultPolicy as any).coldRetentionDays || DEFAULT_CONFIG.coldRetentionDays,
-      frozenRetentionDays: (defaultPolicy as any).frozenRetentionDays ?? DEFAULT_CONFIG.frozenRetentionDays,
+      hotRetentionHours: (effective as any).hotRetentionHours || DEFAULT_CONFIG.hotRetentionHours,
+      warmRetentionDays: (effective as any).warmRetentionDays || DEFAULT_CONFIG.warmRetentionDays,
+      coldRetentionDays: (effective as any).coldRetentionDays || DEFAULT_CONFIG.coldRetentionDays,
+      frozenRetentionDays: (effective as any).frozenRetentionDays ?? DEFAULT_CONFIG.frozenRetentionDays,
     };
   }
 
@@ -417,9 +404,14 @@ async function runTieringCycle(): Promise<void> {
     return;
   }
 
+  // Pre-fetch default policy once instead of once per tenant
+  const [_defaultTierPolicy] = await db.select().from(retentionPolicies)
+    .where(eq(retentionPolicies.isDefault, true))
+    .limit(1).catch(() => [undefined]);
+
   for (const tenant of allTenants) {
     try {
-      const config = await getTierConfig(tenant.id);
+      const config = await getTierConfig(tenant.id, _defaultTierPolicy);
 
       // Hot → Warm (strip rawPayload, keep in PostgreSQL)
       const hotToWarm = await transitionHotToWarm(tenant.id, config);

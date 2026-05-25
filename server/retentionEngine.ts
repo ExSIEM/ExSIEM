@@ -110,25 +110,21 @@ async function runRetentionEnforcement(): Promise<void> {
     // Get all tenants
     const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
 
+    // Pre-fetch default policy once (avoid redundant query per tenant)
+    const [defaultPolicy] = await db.select().from(retentionPolicies)
+      .where(eq(retentionPolicies.isDefault, true))
+      .limit(1);
+    const defaultRetentionDays = (defaultPolicy as any)?.retentionDays || 90;
+
     for (const tenant of allTenants) {
       // Get retention policy for this tenant
       const policies = await db.select().from(retentionPolicies)
         .where(eq(retentionPolicies.tenantId, tenant.id))
         .limit(1);
 
-      // Fall back to default policy
-      let retentionDays = 90; // Default 90 days
-      if (policies.length > 0) {
-        retentionDays = (policies[0] as any).retentionDays || 90;
-      } else {
-        // Check for default policy
-        const [defaultPolicy] = await db.select().from(retentionPolicies)
-          .where(eq(retentionPolicies.isDefault, true))
-          .limit(1);
-        if (defaultPolicy) {
-          retentionDays = (defaultPolicy as any).retentionDays || 90;
-        }
-      }
+      const retentionDays = policies.length > 0
+        ? ((policies[0] as any).retentionDays || 90)
+        : defaultRetentionDays;
 
       const results = await enforceRetentionForTenant(tenant.id, retentionDays);
 
