@@ -449,45 +449,33 @@ async function seedCommunityData(tenantId: string): Promise<void> {
 
   log.info(`Seeding community IOC database for tenant ${tenantId}...`);
   const seeds = buildSeedData();
-  const batchSize = 50;
 
-  for (let i = 0; i < seeds.length; i += batchSize) {
-    const batch = seeds.slice(i, i + batchSize);
-    for (const seed of batch) {
-      const firstSeen = daysAgo(Math.floor(Math.random() * 365));
-      const latestSeen = daysAgo(Math.floor(Math.random() * 7));
-      const seenCount = randomSeenCount();
-      const anonId = `src-${sha256(`anon-${seed.iocValue}-${seed.iocType}`).substring(0, 16)}`;
+  // Pre-compute all rows in-memory then batch-insert in 500-row chunks (N inserts → ceil(N/500))
+  const rows = seeds.map(seed => {
+    const firstSeen = daysAgo(Math.floor(Math.random() * 365));
+    const latestSeen = daysAgo(Math.floor(Math.random() * 7));
+    return {
+      tenantId,
+      iocType: seed.iocType,
+      iocValue: anonymizeValue(seed.iocValue, seed.iocType, "partial"),
+      iocValueHash: sha256(seed.iocValue),
+      threatLevel: seed.threatLevel,
+      tags: seed.tags,
+      malwareFamily: seed.malwareFamily ?? null,
+      firstSeenLocally: firstSeen,
+      sharedAt: firstSeen,
+      isContributed: false,
+      isReceived: true,
+      communitySeenCount: randomSeenCount(),
+      communityFirstSeen: firstSeen,
+      communityLatestSeen: latestSeen,
+      sourceAnonymizedId: `src-${sha256(`anon-${seed.iocValue}-${seed.iocType}`).substring(0, 16)}`,
+    };
+  });
 
-      await db.execute(sql`
-        INSERT INTO community_shares (
-          tenant_id, ioc_type, ioc_value, ioc_value_hash,
-          threat_level, tags, malware_family,
-          first_seen_locally, shared_at,
-          is_contributed, is_received,
-          community_seen_count,
-          community_first_seen, community_latest_seen,
-          source_anonymized_id
-        ) VALUES (
-          ${tenantId},
-          ${seed.iocType},
-          ${anonymizeValue(seed.iocValue, seed.iocType, "partial")},
-          ${sha256(seed.iocValue)},
-          ${seed.threatLevel},
-          ${JSON.stringify(seed.tags)},
-          ${seed.malwareFamily ?? null},
-          ${firstSeen.toISOString()},
-          ${firstSeen.toISOString()},
-          FALSE,
-          TRUE,
-          ${seenCount},
-          ${firstSeen.toISOString()},
-          ${latestSeen.toISOString()},
-          ${anonId}
-        )
-        ON CONFLICT DO NOTHING
-      `);
-    }
+  const CHUNK = 500;
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    await db.insert(communityShares).values(rows.slice(i, i + CHUNK) as any).onConflictDoNothing();
   }
 
   log.info(`Seeded ${seeds.length} community IOCs for tenant ${tenantId}`);

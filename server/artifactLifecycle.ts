@@ -138,12 +138,21 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
 
     const rows = (sharedArtifacts as any).rows || sharedArtifacts || [];
 
-    for (const row of rows) {
-      const offenseIds: string[] = row.offense_ids || [];
-      if (offenseIds.length < 2) continue;
+    // Batch pre-fetch all involved offense IDs in one query (N SELECT → 1)
+    const validRows = rows.filter((row: any) => row.tenant_id && (row.offense_ids || []).length >= 2);
+    const allOffenseIds: string[] = [...new Set<string>(validRows.flatMap((row: any) => (row.offense_ids as string[]) ?? []))];
+    const offenseMap = new Map<string, any>();
+    if (allOffenseIds.length > 0) {
+      const offenseRows = await db.select().from(offenses).where(inArray(offenses.id, allOffenseIds));
+      for (const o of offenseRows) offenseMap.set(o.id, o);
+    }
 
-      // Update linkedOffenseCount on all artifacts with this value (guard against NULL tenant_id)
-      if (!row.tenant_id) continue;
+    const activityRows: any[] = [];
+
+    for (const row of validRows) {
+      const offenseIds: string[] = row.offense_ids || [];
+
+      // Update linkedOffenseCount on all artifacts with this value
       await db.execute(sql`
         UPDATE offense_artifacts
         SET linked_offense_count = ${offenseIds.length},
@@ -156,22 +165,16 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
 
       correlated++;
 
-      // Link offenses as related
+      // Build related offense links in-memory using pre-fetched data
       for (const offenseId of offenseIds) {
         const otherIds = offenseIds.filter(id => id !== offenseId);
-
-        // Get current related offenses
-        const [offense] = await db.select().from(offenses).where(eq(offenses.id, offenseId));
+        const offense = offenseMap.get(offenseId);
         if (!offense) continue;
 
         const currentRelated = new Set(offense.relatedOffenses || []);
         let newLinks = false;
-
         for (const otherId of otherIds) {
-          if (!currentRelated.has(otherId)) {
-            currentRelated.add(otherId);
-            newLinks = true;
-          }
+          if (!currentRelated.has(otherId)) { currentRelated.add(otherId); newLinks = true; }
         }
 
         if (newLinks) {
@@ -180,8 +183,8 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
             lastUpdated: new Date(),
           }).where(eq(offenses.id, offenseId));
 
-          // Add activity note about the cross-case connection
-          await db.insert(offenseActivities).values({
+          // Collect activity for batch insert
+          activityRows.push({
             offenseId,
             activityType: "comment_added",
             description: `Cross-case correlation: artifact ${row.artifact_type} "${row.value}" also found in ${otherIds.length} other offense(s). Offenses linked automatically.`,
@@ -191,11 +194,9 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
               linkedOffenses: otherIds,
               correlationSource: "artifact_lifecycle_engine",
             },
-          } as any).onConflictDoNothing();
+          });
 
           offensesLinked++;
-
-          // Broadcast cross-case link to real-time dashboard
           wsManager.notifyOffenseUpdated(offense.tenantId || row.tenant_id || "", {
             id: offenseId,
             relatedOffenses: Array.from(currentRelated),
@@ -205,6 +206,11 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
           });
         }
       }
+    }
+
+    // Batch insert all activity notes (N inserts → 1)
+    if (activityRows.length > 0) {
+      await db.insert(offenseActivities).values(activityRows as any).onConflictDoNothing();
     }
   } catch (err: any) {
     const _cause = (err as any)?.cause?.message ?? '';
