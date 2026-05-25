@@ -187,11 +187,11 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       );
     }
 
-    // Delete exported logs from PostgreSQL
+    // Delete exported logs from PostgreSQL using a parameterized IN list
     const ids = warmLogs.map((l: any) => l.id);
     await db.execute(sql`
       DELETE FROM security_logs
-      WHERE id = ANY(${ids}::varchar[])
+      WHERE id IN (${sql.join(ids.map((id: string) => sql`${id}`), sql`, `)})
     `);
 
     totalExported += warmLogs.length;

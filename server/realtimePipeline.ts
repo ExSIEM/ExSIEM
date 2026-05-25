@@ -144,7 +144,8 @@ async function refreshCorrelationRules(): Promise<void> {
     });
     rulesLastRefreshed = Date.now();
   } catch (err) {
-    plog.error(" Failed to refresh correlation rules:", err);
+    const _e = err as any;
+    plog.error(` Failed to refresh correlation rules: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });
   }
 }
 
@@ -450,7 +451,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       await Promise.allSettled(
         ruleMatches.map(({ rule, log }) =>
           fireIfThresholdMet(rule, log).catch((err: any) =>
-            plog.error(" Threshold check failed:", err instanceof Error ? err.message : String(err))
+            plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
           )
         )
       );
@@ -646,7 +647,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       await createOffenseFromAlert(alert, tenantId, triggerLog);
     }
   } catch (err: any) {
-    plog.error(" createAlertFromRule error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
+    plog.error(` createAlertFromRule error: ${err?.message ?? String(err)}${(err?.cause?.message) ? ` | cause: ${err.cause.message}` : ""}`, { stack: err?.stack });
   }
 }
 
@@ -723,7 +724,7 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
       enqueueNarrativeGeneration(offense.id, tenantId);
     }
   } catch (err: any) {
-    plog.error(" createOffenseFromAlert error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
+    plog.error(` createOffenseFromAlert error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
   }
 }
 
@@ -883,7 +884,7 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
         plog.warn("WebSocket insight broadcast failed", { error: err instanceof Error ? err.message : String(err) });
       }
     } catch (err: any) {
-      plog.error(" saveAIInsight error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
+      plog.error(` saveAIInsight error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
     }
   }
 }
@@ -903,7 +904,7 @@ export function startRealtimePipeline(): void {
   // Hook into the batch writer's post-flush callback
   batchLogWriter.onFlush((batch, priority) => {
     processFlushBatch(batch, priority).catch(err => {
-      plog.error(" processFlushBatch error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
+      plog.error(` processFlushBatch error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
     });
   });
 
@@ -1009,6 +1010,6 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
       }
     }
   } catch (err: any) {
-    plog.error(" Notification dispatch error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
+    plog.error(` Notification dispatch error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
   }
 }

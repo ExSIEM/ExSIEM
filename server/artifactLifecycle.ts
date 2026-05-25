@@ -73,37 +73,48 @@ function calculateRelevance(createdAt: Date, lastSeen: Date, isMalicious: boolea
 // ── Job 1: Relevance Decay ───────────────────────────────────────────────────
 
 async function updateRelevanceScores(): Promise<number> {
-  let updated = 0;
-
   try {
-    // Get artifacts that haven't been updated in the last hour
-    const staleArtifacts = await db.select().from(offenseArtifacts)
-      .where(
-        sql`${offenseArtifacts.lastRelevanceUpdate} < NOW() - INTERVAL '1 hour'
-            OR ${offenseArtifacts.lastRelevanceUpdate} IS NULL`
-      )
-      .limit(2000);
-
-    for (const artifact of staleArtifacts) {
-      const newScore = calculateRelevance(
-        artifact.createdAt || new Date(),
-        artifact.lastSeen || artifact.createdAt || new Date(),
-        artifact.isMalicious || false,
-        (artifact as any).linkedOffenseCount || 1,
-      );
-
-      await db.update(offenseArtifacts).set({
-        relevanceScore: newScore,
-        lastRelevanceUpdate: new Date(),
-      } as any).where(eq(offenseArtifacts.id, artifact.id));
-
-      updated++;
-    }
+    // Single bulk UPDATE: recalculate relevance in SQL for all stale artifacts.
+    // Mirrors calculateRelevance() — days are derived from GREATEST(created_at, last_seen).
+    const result = await db.execute(sql`
+      UPDATE offense_artifacts
+      SET
+        relevance_score = GREATEST(0, ROUND(CAST(
+          LEAST(100,
+            CASE
+              WHEN d <= 1   THEN 100.0
+              WHEN d <= 7   THEN 100.0 - (d - 1.0) / 6.0 * 30.0
+              WHEN d <= 30  THEN 70.0  - (d - 7.0) / 23.0 * 30.0
+              WHEN d <= 90  THEN 40.0  - (d - 30.0) / 60.0 * 25.0
+              WHEN d <= 365 THEN 15.0  - (d - 90.0) / 275.0 * 14.0
+              ELSE 0.0
+            END
+            * CASE WHEN is_malicious THEN 1.3 ELSE 1.0 END
+            + CASE WHEN linked_offense_count > 1
+                   THEN LOG(2, linked_offense_count::numeric) * 5.0
+                   ELSE 0.0
+              END
+          ) AS numeric) * 10) / 10),
+        last_relevance_update = NOW()
+      FROM (
+        SELECT id,
+               EXTRACT(EPOCH FROM (NOW() - GREATEST(
+                 COALESCE(last_seen, created_at, NOW()),
+                 COALESCE(created_at, NOW())
+               ))) / 86400.0 AS d
+        FROM offense_artifacts
+        WHERE last_relevance_update < NOW() - INTERVAL '1 hour'
+           OR last_relevance_update IS NULL
+        LIMIT 5000
+      ) sub
+      WHERE offense_artifacts.id = sub.id
+    `);
+    return Number((result as any).rowCount ?? 0);
   } catch (err: any) {
-    alog.error(` Relevance update error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    const cause = (err as any)?.cause?.message ?? '';
+    alog.error(` Relevance update error: ${err?.message ?? String(err)}${cause ? ` | cause: ${cause}` : ''}`, { stack: err?.stack });
+    return 0;
   }
-
-  return updated;
 }
 
 // ── Job 2: Cross-Case Correlation ────────────────────────────────────────────
@@ -196,7 +207,8 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
       }
     }
   } catch (err: any) {
-    alog.error(" Cross-case correlation error:", { message: err instanceof Error ? err.message : String(err), stack: err.stack?.split('\n')[1] });
+    const _cause = (err as any)?.cause?.message ?? '';
+    alog.error(` Cross-case correlation error: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
   }
 
   return { correlated, offensesLinked };
@@ -250,7 +262,8 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
       `);
     }
   } catch (err: any) {
-    alog.error(` Retention error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    const _cause2 = (err as any)?.cause?.message ?? '';
+    alog.error(` Retention error: ${err?.message ?? String(err)}${_cause2 ? ` | cause: ${_cause2}` : ''}`, { stack: err?.stack });
   }
 
   return { expired, expiresSet };
@@ -270,7 +283,8 @@ async function runArtifactLifecycle(): Promise<void> {
       );
     }
   } catch (err: any) {
-    alog.error(` Cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    const _cause3 = (err as any)?.cause?.message ?? '';
+    alog.error(` Cycle error: ${err?.message ?? String(err)}${_cause3 ? ` | cause: ${_cause3}` : ''}`, { stack: err?.stack });
   }
 }
 
