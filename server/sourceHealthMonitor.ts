@@ -100,7 +100,8 @@ async function checkSourceHealth(): Promise<void> {
       if (entry.alertedAt < dayAgo) alertedSources.delete(id);
     }
   } catch (err: any) {
-    log.error("Source health check failed", { error: err instanceof Error ? err.message : String(err) });
+    const _cause = (err as any)?.cause?.message ?? '';
+    log.error(`Source health check failed: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
   }
 }
 

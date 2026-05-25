@@ -181,7 +181,7 @@ export async function runSavedSearch(id: string): Promise<RunResult | null> {
 
       log.info("Saved search alert created", { id, name: search.name, results: result.totalCount });
     } catch (err: any) {
-      log.error("Failed to create saved search alert", { error: err instanceof Error ? err.message : String(err), searchId: id });
+      log.error(`Failed to create saved search alert: ${err?.message ?? String(err)}`, { stack: err?.stack, searchId: id });
     }
   }
 
@@ -240,7 +240,7 @@ async function schedulerCycle(): Promise<void> {
       try {
         await runSavedSearch(search.id);
       } catch (err: any) {
-        log.error("Scheduled search failed", { id: search.id, name: search.name, error: err instanceof Error ? err.message : String(err) });
+        log.error(`Scheduled search failed: ${err?.message ?? String(err)}`, { stack: err?.stack, id: search.id, name: search.name });
       }
     }
   }

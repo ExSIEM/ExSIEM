@@ -1235,7 +1235,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           allAnomalies.push(...anomalies);
           detectorsRun++;
         } catch (err: any) {
-          log.error(`Detector ${detector.name} failed`, { error: err instanceof Error ? err.message : String(err), tenantId });
+          log.error(`Detector ${detector.name} failed: ${err?.message ?? String(err)}`, { stack: err?.stack, tenantId });
         }
       }
 
@@ -1331,7 +1331,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
           totalAnomalies++;
         } catch (err: any) {
-          log.error("Failed to write anomaly", { error: err instanceof Error ? err.message : String(err), detector: anomaly.detectorName });
+          log.error(`Failed to write anomaly: ${err?.message ?? String(err)}`, { stack: err?.stack, detector: anomaly.detectorName });
         }
       }
 
@@ -1362,7 +1362,8 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       }
     }
   } catch (err: any) {
-    log.error("BLADE cycle failed", { error: err instanceof Error ? err.message : String(err) });
+    const _cause = (err as any)?.cause?.message ?? '';
+    log.error(`BLADE cycle failed: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
   }
 
   return { anomaliesFound: totalAnomalies, detectorsRun };

@@ -288,7 +288,8 @@ async function runPollCycle(): Promise<void> {
       await Promise.allSettled(batch.map(pollSource));
     }
   } catch (err: any) {
-    log.error("Poll cycle error", { error: err?.message });
+    const _cause = (err as any)?.cause?.message ?? '';
+    log.error(`Poll cycle error: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
   }
 }
 

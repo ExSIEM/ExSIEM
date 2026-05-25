@@ -104,7 +104,8 @@ export function startHuntScheduler() {
         }
       }
     } catch (err) {
-      log.error("Scheduler tick error", { error: (err as any)?.message });
+      const _e = err as any;
+      log.error(`Scheduler tick error: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });
     }
   };
 

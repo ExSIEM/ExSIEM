@@ -309,9 +309,9 @@ export async function pollFeed(feed: ThreatFeed, tenantId: string): Promise<{ in
     return { ingested: normalized.length, matched };
   } catch (err: any) {
     feed.status = "error";
-    log.error("Feed poll error", { feedId: feed.id, error: err instanceof Error ? err.message : String(err) });
+    log.error(`Feed poll error: ${err?.message ?? String(err)}`, { stack: err?.stack, feedId: feed.id });
     feed.lastError = "Feed poll failed";
-    log.error(`Feed poll failed: ${feed.name}`, { error: err instanceof Error ? err.message : String(err) });
+    log.error(`Feed poll failed: ${feed.name}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return { ingested: 0, matched: 0 };
   }
 }
@@ -352,7 +352,7 @@ export async function runThreatIntelCycle(): Promise<{ feeds: number; totalInges
       }
     }
   } catch (err: any) {
-    log.error("Threat intel cycle failed", { error: err instanceof Error ? err.message : String(err) });
+    log.error(`Threat intel cycle failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
   }
 
   if (feedsPolled > 0) {

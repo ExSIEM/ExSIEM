@@ -103,12 +103,12 @@ let _timer: ReturnType<typeof setInterval> | null = null;
 export function startAssetDiscovery(intervalMs: number = 5 * 60 * 1000) {
   if (_timer) return;
   // Run once immediately (5-min lookback), then on the interval
-  discoverFromLogs(intervalMs).catch((e) =>
-    log.error("Initial asset discovery failed", { err: e?.message }),
+  discoverFromLogs(intervalMs).catch((e: any) =>
+    log.error(`Initial asset discovery failed: ${e?.message ?? String(e)}${e?.cause?.message ? ` | cause: ${e.cause.message}` : ''}`, { stack: e?.stack }),
   );
   _timer = setInterval(() => {
-    discoverFromLogs(intervalMs).catch((e) =>
-      log.error("Periodic asset discovery failed", { err: e?.message }),
+    discoverFromLogs(intervalMs).catch((e: any) =>
+      log.error(`Periodic asset discovery failed: ${e?.message ?? String(e)}${e?.cause?.message ? ` | cause: ${e.cause.message}` : ''}`, { stack: e?.stack }),
     );
   }, intervalMs);
   log.info(`Asset auto-discovery started (interval: ${intervalMs / 60000} min)`);

@@ -99,7 +99,7 @@ async function checkHIBP(domain: string): Promise<BreachResult[]> {
       });
     }
   } catch (err: any) {
-    dwlog.error(`HIBP check failed for ${domain}:`, err instanceof Error ? err instanceof Error ? err.message : String(err) : String(err));
+    dwlog.error(`HIBP check failed for ${domain}: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
   }
 
   return results;
