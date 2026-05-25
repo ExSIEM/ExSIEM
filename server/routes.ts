@@ -96,6 +96,7 @@ import { loadAllCollectors, loadCollectorById, createCollector, updateCollector,
 import { applySecurityMiddleware } from './securityHardening';
 import { syslogDropStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
+import { generateReport } from './reportGenerator';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -11798,6 +11799,91 @@ Be specific and concise.`;
         res.status(500).json({ message: "Failed to get stats" });
       }
     });
+
+  // ── Executive Security Reports ────────────────────────────────────────────
+
+  // In-memory report history (last 10 per server restart)
+  const reportHistory: Array<{
+    id: string;
+    tenantId: string;
+    tenantName: string;
+    periodDays: number;
+    generatedBy: string;
+    generatedAt: string;
+    filename: string;
+  }> = [];
+
+  // POST /api/reports/executive — Generate and download report
+  app.post('/api/reports/executive', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId: string = getEffectiveTenantId(req);
+      const { periodDays = 7 } = req.body as { periodDays?: 7 | 30 };
+
+      if (periodDays !== 7 && periodDays !== 30) {
+        return res.status(400).json({ message: 'periodDays must be 7 or 30' });
+      }
+
+      // Resolve tenant name
+      let tenantName = 'Unknown Organization';
+      try {
+        const tenantRow = await db.select({ name: tenantsTable.name })
+          .from(tenantsTable)
+          .where(eq(tenantsTable.id, tenantId))
+          .limit(1);
+        if (tenantRow.length > 0) tenantName = tenantRow[0].name;
+      } catch { /* ignore */ }
+
+      const generatedBy = (req.user as any)?.username || (req.user as any)?.email || 'System';
+      const cacheKey = `exec-report:${tenantId}:${periodDays}`;
+
+      // Check 1-hour cache
+      let pdfBuffer: Buffer | null = cache.get<Buffer>('general', cacheKey);
+
+      if (!pdfBuffer) {
+        pdfBuffer = await generateReport({
+          tenantId,
+          tenantName,
+          periodDays: periodDays as 7 | 30,
+          generatedBy,
+        });
+        cache.set('general', cacheKey, pdfBuffer, 60 * 60 * 1000); // 1 hour
+      }
+
+      // Record in history
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const filename = `security-report-${dateTag}.pdf`;
+      reportHistory.unshift({
+        id: randomUUID(),
+        tenantId,
+        tenantName,
+        periodDays,
+        generatedBy,
+        generatedAt: new Date().toISOString(),
+        filename,
+      });
+      if (reportHistory.length > 10) reportHistory.pop();
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', String(pdfBuffer.length));
+      res.send(pdfBuffer);
+    } catch (err: any) {
+      routeLog.error('POST /api/reports/executive failed', { error: err?.message });
+      res.status(500).json({ message: 'Failed to generate report', error: err?.message });
+    }
+  });
+
+  // GET /api/reports/history — List recently generated reports
+  app.get('/api/reports/history', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId: string = getEffectiveTenantId(req);
+      const tenantReports = reportHistory.filter(r => r.tenantId === tenantId);
+      res.json(tenantReports);
+    } catch (err: any) {
+      routeLog.error('GET /api/reports/history failed', { error: err?.message });
+      res.status(500).json({ message: 'Failed to fetch report history' });
+    }
+  });
 
   const httpServer = createServer(app);
   return httpServer;
