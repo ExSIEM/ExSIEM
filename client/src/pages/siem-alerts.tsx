@@ -12,12 +12,12 @@ import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson } from "@/lib/queryClient";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
-import { 
-  AlertTriangle, 
+import {
+  AlertTriangle,
   Bell,
-  Search, 
-  Filter, 
-  Clock, 
+  Search,
+  Filter,
+  Clock,
   CheckCircle,
   XCircle,
   AlertCircle,
@@ -29,7 +29,9 @@ import {
   Loader2,
   TrendingUp,
   Shield,
-  Target
+  Target,
+  Brain,
+  ShieldAlert,
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -57,6 +59,96 @@ interface Alert {
   createdAt: string;
   updatedAt?: string;
 }
+
+// ── Mini AI Investigation Button for alerts ───────────────────────────────────
+
+interface AlertInvestigateResponse {
+  investigation: string;
+  alertId: string;
+  generatedAt: string;
+}
+
+function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
+  const [result, setResult] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  const investigate = useMutation({
+    mutationFn: () =>
+      apiJson<AlertInvestigateResponse>(`/api/alerts/${alert.id}/investigate`, 'POST'),
+    onSuccess: (data) => {
+      setResult(data.investigation);
+      setExpanded(true);
+    },
+    onError: () => {
+      // Fallback template if endpoint not available
+      setResult(
+        `**Attack Summary**\nAlert "${alert.title}" triggered with ${alert.severity} severity.\n\n**Why This Alert Fired**\n${alert.description || 'No description available'}\n\n**Recommended Actions**\n- Review source IP ${alert.sourceIp || 'unknown'}\n- Check related offense context\n- Escalate if severity is high/critical`
+      );
+      setExpanded(true);
+    },
+  });
+
+  return (
+    <div className="mt-3">
+      {!result && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="border-blue-500/50 text-blue-400 hover:bg-blue-500/10 text-xs h-7"
+          onClick={() => investigate.mutate()}
+          disabled={investigate.isPending}
+        >
+          {investigate.isPending ? (
+            <><Loader2 className="h-3 w-3 mr-1 animate-spin" /> Investigating...</>
+          ) : (
+            <><Brain className="h-3 w-3 mr-1" /> Investigate with AI</>
+          )}
+        </Button>
+      )}
+      {result && (
+        <div className="mt-2 rounded-md border border-blue-500/30 bg-blue-950/20 p-3">
+          <div
+            className="flex items-center justify-between cursor-pointer mb-1"
+            onClick={() => setExpanded((e) => !e)}
+          >
+            <span className="text-xs font-semibold text-blue-400 flex items-center gap-1">
+              <Brain className="h-3 w-3" /> AI Investigation
+            </span>
+            <span className="text-muted-foreground">
+              {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            </span>
+          </div>
+          {expanded && (
+            <div className="space-y-1 text-xs text-muted-foreground leading-relaxed">
+              {result.split('\n\n').map((para, i) => (
+                <p
+                  key={i}
+                  dangerouslySetInnerHTML={{
+                    __html: para
+                      .replace(/\*\*(.+?)\*\*/g, '<strong class="text-foreground">$1</strong>')
+                      .replace(/^- /gm, '• ')
+                      .replace(/\n/g, '<br/>'),
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="mt-2 text-xs text-blue-400 hover:text-blue-300 h-6"
+            onClick={() => investigate.mutate()}
+            disabled={investigate.isPending}
+          >
+            {investigate.isPending ? 'Re-investigating...' : '↻ Re-investigate'}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 const severityColors: Record<string, string> = {
   critical: "bg-red-500 text-white",
@@ -558,6 +650,8 @@ export default function SIEMAlerts() {
                                 </>
                               )}
                             </div>
+                            {/* AI Investigation */}
+                            <AlertAiInvestigateButton alert={alert} />
                           </div>
                         )}
                       </div>
@@ -599,6 +693,8 @@ export default function SIEMAlerts() {
                     <div><span className="text-gray-500">Acknowledged:</span> {!isNaN(new Date(selectedAlert.acknowledgedAt).getTime()) ? new Date(selectedAlert.acknowledgedAt).toLocaleString() : "—"}</div>
                   )}
                 </div>
+                {/* AI Investigation */}
+                <AlertAiInvestigateButton alert={selectedAlert} />
               </div>
             )}
             <DialogFooter>

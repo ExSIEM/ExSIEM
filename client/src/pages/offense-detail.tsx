@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { AiInvestigationPanel } from "@/components/AiInvestigationPanel";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -1826,6 +1827,12 @@ export default function OffenseDetail() {
                   </CardContent>
                 </Card>
               )}
+
+              {/* AI-Powered Investigation */}
+              <AiInvestigationPanel
+                offenseId={offense.id}
+                existingInvestigation={(offense as any).impactAssessment?.startsWith('**') ? (offense as any).impactAssessment : null}
+              />
             </div>
           </div>
 

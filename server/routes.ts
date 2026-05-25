@@ -2542,6 +2542,76 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ── AI-Powered Alert Investigation ──────────────────────────────────────────
+
+  app.post("/api/alerts/:id/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+
+      // Fetch the alert
+      const [alert] = await db
+        .select()
+        .from(alertsTable)
+        .where(and(eq(alertsTable.id, id), eq(alertsTable.tenantId, tenantId)))
+        .limit(1);
+      if (!alert) return res.status(404).json({ error: "Alert not found" });
+
+      const prompt = `You are a senior SOC analyst investigating a security alert in a SIEM system.
+
+ALERT DETAILS:
+- Title: ${alert.title}
+- Severity: ${alert.severity}
+- Status: ${alert.status}
+- Category: ${alert.category || "Unknown"}
+- Description: ${alert.description || "No description"}
+- Threat Score: ${alert.threatScore || "Unknown"}
+- Duplicate Count: ${alert.duplicateCount || 1}
+- MITRE ATT&CK Techniques: ${alert.mitreTechniqueIds?.join(", ") || "Unknown"}
+
+Provide a concise security investigation report with these sections:
+1. **Attack Summary** (2-3 sentences: what happened)
+2. **Attack Stage** (which MITRE ATT&CK stage)
+3. **Threat Actor Profile** (likely threat type: script kiddie/APT/insider/automated scanner/nation-state)
+4. **Why This Alert Fired** (specific trigger conditions, IOCs, patterns detected)
+5. **Recommended Actions** (3-5 bullet points, prioritized by urgency)
+6. **False Positive Assessment** (0-10 confidence this is real, with reasoning)
+
+Be specific, actionable, and concise. Use security terminology.`;
+
+      try {
+        const { default: Anthropic } = await import("@anthropic-ai/sdk");
+        const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+        const response = await anthropic.messages.create({
+          model: "claude-opus-4-7",
+          max_tokens: 1024,
+          messages: [{ role: "user", content: prompt }],
+        });
+
+        const investigation = (response.content[0] as any).text;
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, { alertId: id, action: "ai_investigate" }, req);
+
+        res.json({
+          investigation,
+          alertId: id,
+          generatedAt: new Date().toISOString(),
+        });
+      } catch (err: any) {
+        routeLog.warn("AI alert investigation unavailable, returning template", { error: err?.message });
+        res.json({
+          investigation: `**Attack Summary**\nAlert "${alert.title}" triggered with ${alert.severity} severity. Manual investigation required.\n\n**Why This Alert Fired**\n${alert.description || "No description available"}\n\n**Recommended Actions**\n- Review related log events\n- Check source IP reputation\n- Escalate if severity is high/critical`,
+          alertId: id,
+          generatedAt: new Date().toISOString(),
+          aiUnavailable: true,
+        });
+      }
+    } catch (error: any) {
+      routeLog.error("Error running AI alert investigation:", { error: error?.message });
+      res.status(500).json({ message: "Failed to run AI investigation" });
+    }
+  });
+
   // GET /api/logs/live — Server-Sent Events real-time log stream
   app.get("/api/logs/live", isAuthenticated, apiLimiter, enforceTenantIsolation, (req: any, res) => {
     const tenantId = req.tenantId as string;
@@ -6102,7 +6172,117 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  // Get AI cache statistics 
+  // ── AI-Powered Offense Investigation ────────────────────────────────────────
+
+  app.post("/api/offenses/:id/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+
+      // Fetch the offense with its recent logs
+      const [off] = await db
+        .select()
+        .from(offensesTable)
+        .where(and(eq(offensesTable.id, id), eq(offensesTable.tenantId, tenantId)))
+        .limit(1);
+
+      if (!off) return res.status(404).json({ error: "Offense not found" });
+
+      // Get recent logs related to this offense
+      const recentLogs = await db
+        .select({
+          message: securityLogs.message,
+          source: securityLogs.source,
+          sourceIp: securityLogs.sourceIp,
+          severity: securityLogs.level,
+          category: securityLogs.category,
+          timestamp: securityLogs.timestamp,
+        })
+        .from(securityLogs)
+        .where(
+          and(
+            eq(securityLogs.tenantId, tenantId),
+            gte(securityLogs.timestamp, new Date(Date.now() - 24 * 60 * 60 * 1000))
+          )
+        )
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(20);
+
+      const logSample = recentLogs
+        .map(
+          (l: { timestamp: Date | null; severity: string | null; category: string | null; sourceIp: string | null; message: string | null }) =>
+            `[${l.timestamp?.toISOString()}] ${l.severity?.toUpperCase()} ${l.category} from ${l.sourceIp || "unknown"}: ${l.message?.substring(0, 200)}`
+        )
+        .join("\n");
+
+      const prompt = `You are a senior SOC analyst investigating a security offense in a SIEM system.
+
+OFFENSE DETAILS:
+- Title: ${off.title}
+- Severity: ${off.severity}
+- Status: ${off.status}
+- Category: ${off.category || "Unknown"}
+- Description: ${off.description || "No description"}
+- Alert Count: ${off.iocCount || 1}
+
+RELATED LOG EVENTS (last 24h):
+${logSample || "No related logs found"}
+
+Provide a concise security investigation report with these sections:
+1. **Attack Summary** (2-3 sentences: what happened)
+2. **Attack Stage** (which MITRE ATT&CK stage: Reconnaissance/Initial Access/Execution/Persistence/Privilege Escalation/Defense Evasion/Credential Access/Discovery/Lateral Movement/Collection/Exfiltration/Impact/Command and Control)
+3. **Threat Actor Profile** (likely threat type: script kiddie/APT/insider/automated scanner/nation-state)
+4. **Why This Alert Fired** (specific trigger conditions, IOCs, patterns detected)
+5. **Recommended Actions** (3-5 bullet points, prioritized by urgency)
+6. **False Positive Assessment** (0-10 confidence this is real, with reasoning)
+
+Be specific, actionable, and concise. Use security terminology.`;
+
+      try {
+        const { default: Anthropic } = await import("@anthropic-ai/sdk");
+        const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+        const response = await anthropic.messages.create({
+          model: "claude-opus-4-7",
+          max_tokens: 1024,
+          messages: [{ role: "user", content: prompt }],
+        });
+
+        const investigation = (response.content[0] as any).text;
+
+        // Store investigation result in offense impactAssessment
+        await db
+          .update(offensesTable)
+          .set({
+            impactAssessment: investigation,
+            lastUpdated: new Date(),
+          })
+          .where(and(eq(offensesTable.id, id), eq(offensesTable.tenantId, tenantId)));
+
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, { offenseId: id, action: "ai_investigate" }, req);
+
+        res.json({
+          investigation,
+          offenseId: id,
+          generatedAt: new Date().toISOString(),
+        });
+      } catch (err: any) {
+        routeLog.warn("AI investigation unavailable, returning template", { error: err?.message });
+        // Return a template if AI unavailable
+        res.json({
+          investigation: `**Attack Summary**\nOffense "${off.title}" triggered with ${off.severity} severity. Manual investigation required.\n\n**Why This Alert Fired**\n${off.description || "No description available"}\n\n**Recommended Actions**\n- Review related log events\n- Check source IP reputation\n- Escalate if severity is high/critical`,
+          offenseId: id,
+          generatedAt: new Date().toISOString(),
+          aiUnavailable: true,
+        });
+      }
+    } catch (error: any) {
+      routeLog.error("Error running AI investigation:", { error: error?.message });
+      res.status(500).json({ message: "Failed to run AI investigation" });
+    }
+  });
+
+  // Get AI cache statistics
   app.get("/api/ai-cache-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
