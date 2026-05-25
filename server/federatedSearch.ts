@@ -522,7 +522,7 @@ async function queryLocalData(
 
     return [];
   } catch (err: any) {
-    fedLog.warn("Local data query error", { resultType, error: err?.message });
+    fedLog.warn(`Local data query error (type=${resultType}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     return [];
   }
 }
