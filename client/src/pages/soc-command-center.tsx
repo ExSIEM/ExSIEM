@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo } from "react";
 import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard } from "@/components/RoleGuard";
+import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
@@ -427,6 +428,9 @@ export default function SocCommandCenter() {
             <RefreshCw className={`h-3.5 w-3.5 ${autoRefresh ? "animate-spin [animation-duration:3s]" : ""}`} />
             {autoRefresh ? "Auto" : "Paused"}
           </Button>
+
+          {/* Executive report download */}
+          <ExecutiveReportButton className="h-8 text-xs" />
         </div>
       </SIEMNavigation>
 

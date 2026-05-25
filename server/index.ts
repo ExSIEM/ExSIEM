@@ -49,6 +49,7 @@ import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSea
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
 import { registerBreachCalculatorRoutes } from "./breachCalculator";
+import { registerHuntWorkbenchRoutes } from "./huntWorkbenchRoutes";
 import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
 import { startCommunitySyncCycle } from "./communityThreatNetwork";
 import { registerCommunityRoutes } from "./communityRoutes";
@@ -178,6 +179,7 @@ async function startServer(): Promise<void> {
   registerFederatedRoutes(app);
   registerThreatHuntingRoutes(app);
   registerBreachCalculatorRoutes(app);
+  registerHuntWorkbenchRoutes(app);
   registerSOCGamificationRoutes(app);
   registerCommunityRoutes(app);
   registerMitreCoverageRoutes(app);

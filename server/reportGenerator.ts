@@ -1,0 +1,777 @@
+/**
+ * Executive Security Report Generator
+ * Generates polished PDF security briefings with AI-written narratives
+ */
+
+import PDFDocument from 'pdfkit';
+import Anthropic from '@anthropic-ai/sdk';
+import { db } from './db.js';
+import { alerts, offenses, detectionRules, users } from '@shared/schema';
+import { sql, and, eq, gte, count } from 'drizzle-orm';
+import { createChildLogger } from './logger.js';
+
+const reportLog = createChildLogger('report-generator');
+
+export interface ReportConfig {
+  tenantId: string;
+  tenantName: string;
+  periodDays: 7 | 30;
+  generatedBy: string;
+}
+
+export interface ReportMetrics {
+  totalAlerts: number;
+  criticalAlerts: number;
+  highAlerts: number;
+  resolvedAlerts: number;
+  falsePositiveRate: number;
+  topAttackCategories: { category: string; count: number }[];
+  topSourceIps: { ip: string; count: number }[];
+  epsAverage: number;
+  offenseCount: number;
+  openOffenses: number;
+  closedOffenses: number;
+  mttrHours: number;
+  activeUsers: number;
+  detectionRulesActive: number;
+}
+
+// ── Metric collection ────────────────────────────────────────────────────────
+
+async function collectMetrics(tenantId: string, periodDays: number): Promise<ReportMetrics> {
+  const since = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
+
+  try {
+    // Alert counts
+    const alertRows = await db
+      .select({
+        severity: alerts.severity,
+        status: alerts.status,
+        category: alerts.category,
+      })
+      .from(alerts)
+      .where(
+        and(
+          eq(alerts.tenantId, tenantId),
+          gte(alerts.firstSeenAt, since)
+        )
+      );
+
+    const totalAlerts = alertRows.length;
+    const criticalAlerts = alertRows.filter((a: typeof alertRows[number]) => a.severity === 'critical').length;
+    const highAlerts = alertRows.filter((a: typeof alertRows[number]) => a.severity === 'high').length;
+    const resolvedAlerts = alertRows.filter(
+      (a: typeof alertRows[number]) => a.status === 'resolved' || a.status === 'closed'
+    ).length;
+    const falsePositiveCount = alertRows.filter((a: typeof alertRows[number]) => a.status === 'false_positive').length;
+    const falsePositiveRate =
+      totalAlerts > 0 ? Math.round((falsePositiveCount / totalAlerts) * 100) : 0;
+
+    // Category breakdown
+    const catMap: Record<string, number> = {};
+    for (const a of alertRows) {
+      if (a.category) {
+        catMap[a.category] = (catMap[a.category] ?? 0) + 1;
+      }
+    }
+    const topAttackCategories = Object.entries(catMap)
+      .sort((x, y) => y[1] - x[1])
+      .slice(0, 5)
+      .map(([category, cnt]) => ({ category, count: cnt }));
+
+    // Offense metrics
+    const offenseRows = await db
+      .select({
+        status: offenses.status,
+        createdAt: offenses.createdAt,
+        resolvedAt: offenses.resolvedAt,
+        source: offenses.source,
+      })
+      .from(offenses)
+      .where(
+        and(
+          eq(offenses.tenantId, tenantId),
+          gte(offenses.createdAt, since)
+        )
+      );
+
+    type OffenseRow = typeof offenseRows[number];
+
+    const offenseCount = offenseRows.length;
+    const openOffenses = offenseRows.filter(
+      (o: OffenseRow) => o.status === 'open' || o.status === 'investigating'
+    ).length;
+    const closedOffenses = offenseRows.filter(
+      (o: OffenseRow) => o.status === 'resolved' || o.status === 'closed'
+    ).length;
+
+    // Mean time to resolve (in hours)
+    const resolvedWithTime = offenseRows.filter(
+      (o: OffenseRow) => o.resolvedAt && o.createdAt
+    );
+    const mttrHours =
+      resolvedWithTime.length > 0
+        ? Math.round(
+            resolvedWithTime.reduce((sum: number, o: OffenseRow) => {
+              const diff =
+                (new Date(o.resolvedAt!).getTime() - new Date(o.createdAt!).getTime()) /
+                3_600_000;
+              return sum + Math.max(0, diff);
+            }, 0) / resolvedWithTime.length
+          )
+        : 0;
+
+    // Detection rules active
+    let detectionRulesActive = 0;
+    try {
+      const ruleRows = await db
+        .select({ id: detectionRules.id })
+        .from(detectionRules)
+        .where(
+          and(
+            eq(detectionRules.tenantId, tenantId),
+            eq(detectionRules.isEnabled, true)
+          )
+        );
+      detectionRulesActive = ruleRows.length;
+    } catch {
+      detectionRulesActive = 0;
+    }
+
+    // Active users (users that exist for this tenant)
+    let activeUsers = 0;
+    try {
+      const userRows = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.tenantId, tenantId));
+      activeUsers = userRows.length;
+    } catch {
+      activeUsers = 0;
+    }
+
+    return {
+      totalAlerts,
+      criticalAlerts,
+      highAlerts,
+      resolvedAlerts,
+      falsePositiveRate,
+      topAttackCategories,
+      topSourceIps: [], // No source IP column in alerts table — leave empty
+      epsAverage: Math.round(totalAlerts / Math.max(1, periodDays)), // rough daily avg
+      offenseCount,
+      openOffenses,
+      closedOffenses,
+      mttrHours,
+      activeUsers,
+      detectionRulesActive,
+    };
+  } catch (err: any) {
+    reportLog.warn('Failed to collect some metrics, using defaults', { error: err?.message });
+    return {
+      totalAlerts: 0,
+      criticalAlerts: 0,
+      highAlerts: 0,
+      resolvedAlerts: 0,
+      falsePositiveRate: 0,
+      topAttackCategories: [],
+      topSourceIps: [],
+      epsAverage: 0,
+      offenseCount: 0,
+      openOffenses: 0,
+      closedOffenses: 0,
+      mttrHours: 0,
+      activeUsers: 0,
+      detectionRulesActive: 0,
+    };
+  }
+}
+
+// ── AI narrative ─────────────────────────────────────────────────────────────
+
+async function generateNarrative(
+  metrics: ReportMetrics,
+  periodDays: number,
+  tenantName: string
+): Promise<string> {
+  const resolvedRate =
+    metrics.totalAlerts > 0
+      ? Math.round((metrics.resolvedAlerts / metrics.totalAlerts) * 100)
+      : 0;
+
+  const topCatsText =
+    metrics.topAttackCategories.length > 0
+      ? metrics.topAttackCategories.map(c => `${c.category} (${c.count})`).join(', ')
+      : 'No categories recorded';
+
+  const prompt = `You are the CISO writing an executive security briefing for the board.
+Write a professional 3-paragraph executive summary for a security report covering the last ${periodDays} days for ${tenantName}.
+
+Metrics:
+- Total security alerts: ${metrics.totalAlerts} (${metrics.criticalAlerts} critical, ${metrics.highAlerts} high)
+- Alert resolution rate: ${resolvedRate}%
+- False positive rate: ${metrics.falsePositiveRate}%
+- Active security offenses: ${metrics.openOffenses} open, ${metrics.closedOffenses} closed
+- Mean time to resolve: ${metrics.mttrHours}h
+- Top attack categories: ${topCatsText}
+- Average daily events: ${metrics.epsAverage}
+- Detection rules active: ${metrics.detectionRulesActive}
+
+Write for a non-technical executive audience. Be factual, specific, and include 2-3 actionable recommendations.
+Use professional language. Do not use bullet points — write in paragraph form.`;
+
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    reportLog.info('ANTHROPIC_API_KEY not set — using template narrative');
+    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
+  }
+
+  try {
+    const client = new Anthropic({ apiKey });
+    const message = await client.messages.create({
+      model: 'claude-opus-4-5',
+      max_tokens: 800,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    const content = message.content[0];
+    if (content.type === 'text') {
+      return content.text;
+    }
+    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
+  } catch (err: any) {
+    reportLog.warn('Claude API call failed, falling back to template', { error: err?.message });
+    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
+  }
+}
+
+function generateTemplateNarrative(
+  metrics: ReportMetrics,
+  periodDays: number,
+  tenantName: string,
+  resolvedRate: number
+): string {
+  const topCat =
+    metrics.topAttackCategories[0]?.category ?? 'various threat categories';
+  const riskLevel =
+    metrics.criticalAlerts > 10
+      ? 'elevated'
+      : metrics.criticalAlerts > 3
+      ? 'moderate'
+      : 'manageable';
+
+  return (
+    `During the past ${periodDays} days, ${tenantName}'s security operations center processed ` +
+    `${metrics.totalAlerts} security alerts, of which ${metrics.criticalAlerts} were classified as critical ` +
+    `and ${metrics.highAlerts} as high severity. The overall threat landscape remained at a ${riskLevel} level, ` +
+    `with a ${resolvedRate}% alert resolution rate and a false positive rate of ${metrics.falsePositiveRate}%. ` +
+    `Our detection infrastructure actively monitored the environment with ${metrics.detectionRulesActive} detection rules in deployment.\n\n` +
+    `The security team managed ${metrics.offenseCount} security offenses during the reporting period, with ` +
+    `${metrics.openOffenses} currently under investigation and ${metrics.closedOffenses} successfully closed. ` +
+    `The mean time to resolve incidents stood at ${metrics.mttrHours} hours, reflecting the team's operational efficiency. ` +
+    `The most prevalent attack vector was ${topCat}, which accounted for the largest share of alert volume. ` +
+    `${metrics.activeUsers} users maintained active access to the platform throughout the period.\n\n` +
+    `To further strengthen the security posture, the following recommendations are advised for the next reporting period: ` +
+    `First, prioritize closure of the ${metrics.openOffenses} remaining open offenses by dedicating additional analyst capacity to ` +
+    `high-risk cases. Second, review and tune detection rules to reduce the false positive rate below 5%, ` +
+    `improving operational efficiency and analyst focus on genuine threats. ` +
+    `Third, consider implementing additional threat intelligence feeds targeting ${topCat} activity, ` +
+    `which represents the organization's most significant current exposure.`
+  );
+}
+
+// ── PDF generation ───────────────────────────────────────────────────────────
+
+export async function generateReport(config: ReportConfig): Promise<Buffer> {
+  reportLog.info('Generating executive report', {
+    tenantId: config.tenantId,
+    periodDays: config.periodDays,
+  });
+
+  const metrics = await collectMetrics(config.tenantId, config.periodDays);
+  const narrative = await generateNarrative(metrics, config.periodDays, config.tenantName);
+
+  return buildPdf(config, metrics, narrative);
+}
+
+function buildPdf(
+  config: ReportConfig,
+  metrics: ReportMetrics,
+  narrative: string
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: 'LETTER',
+      margins: { top: 60, bottom: 60, left: 60, right: 60 },
+      info: {
+        Title: `Security Executive Briefing — ${config.tenantName}`,
+        Author: 'ExSIEM Platform',
+        Subject: `${config.periodDays}-Day Security Report`,
+        Creator: 'ExSIEM Report Generator',
+      },
+    });
+
+    const chunks: Buffer[] = [];
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    const DARK_BLUE = '#0f2744';
+    const MID_BLUE = '#1a3a5c';
+    const ACCENT = '#2d7dd2';
+    const WHITE = '#ffffff';
+    const LIGHT_GRAY = '#f4f6fa';
+    const TEXT_DARK = '#1a2540';
+    const TEXT_GRAY = '#4a5568';
+    const RED = '#e53e3e';
+    const ORANGE = '#dd6b20';
+    const GREEN = '#276749';
+
+    const pageW = doc.page.width;
+    const pageH = doc.page.height;
+    const marginL = 60;
+    const marginR = 60;
+    const contentW = pageW - marginL - marginR;
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+
+    // ── COVER PAGE ──────────────────────────────────────────────────────────
+
+    // Header bar
+    doc.rect(0, 0, pageW, 140).fill(DARK_BLUE);
+
+    // ExSIEM wordmark
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(13)
+      .fillColor('#7fb3e8')
+      .text('ExSIEM', marginL, 20);
+
+    doc
+      .font('Helvetica')
+      .fontSize(10)
+      .fillColor('#a0b8d8')
+      .text('Security Information & Event Management', marginL, 36);
+
+    // Divider
+    doc.moveTo(marginL, 55).lineTo(pageW - marginR, 55).strokeColor('#1e3a5f').lineWidth(1).stroke();
+
+    // Main heading
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(22)
+      .fillColor(WHITE)
+      .text('SECURITY EXECUTIVE BRIEFING', marginL, 68, { width: contentW });
+
+    doc
+      .font('Helvetica')
+      .fontSize(11)
+      .fillColor('#a0b8d8')
+      .text(`CONFIDENTIAL — FOR BOARD & EXECUTIVE REVIEW`, marginL, 100);
+
+    // Cover body area
+    doc.rect(0, 140, pageW, pageH - 140).fill(LIGHT_GRAY);
+
+    // Tenant block
+    doc.rect(marginL, 180, contentW, 120).fillAndStroke(WHITE, '#dde2ea');
+
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(18)
+      .fillColor(DARK_BLUE)
+      .text(config.tenantName, marginL + 24, 205, { width: contentW - 48 });
+
+    doc
+      .font('Helvetica')
+      .fontSize(11)
+      .fillColor(TEXT_GRAY)
+      .text(`Reporting Period: Last ${config.periodDays} Days`, marginL + 24, 234);
+
+    doc
+      .font('Helvetica')
+      .fontSize(11)
+      .fillColor(TEXT_GRAY)
+      .text(`Generated: ${dateStr}`, marginL + 24, 254);
+
+    doc
+      .font('Helvetica')
+      .fontSize(11)
+      .fillColor(TEXT_GRAY)
+      .text(`Prepared by: ${config.generatedBy}`, marginL + 24, 274);
+
+    // Summary stat boxes on cover
+    const boxY = 340;
+    const boxW = (contentW - 24) / 3;
+
+    const statBoxes = [
+      {
+        label: 'Total Alerts',
+        value: String(metrics.totalAlerts),
+        sub: `${metrics.criticalAlerts} critical`,
+        color: metrics.criticalAlerts > 5 ? RED : ACCENT,
+      },
+      {
+        label: 'Open Offenses',
+        value: String(metrics.openOffenses),
+        sub: `${metrics.closedOffenses} closed`,
+        color: metrics.openOffenses > 10 ? ORANGE : ACCENT,
+      },
+      {
+        label: 'MTTR',
+        value: `${metrics.mttrHours}h`,
+        sub: 'mean time to resolve',
+        color: metrics.mttrHours > 48 ? ORANGE : GREEN,
+      },
+    ];
+
+    statBoxes.forEach((box, i) => {
+      const bx = marginL + i * (boxW + 12);
+      doc.rect(bx, boxY, boxW, 90).fillAndStroke(WHITE, '#dde2ea');
+      doc.rect(bx, boxY, boxW, 6).fill(box.color);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(28)
+        .fillColor(DARK_BLUE)
+        .text(box.value, bx + 10, boxY + 22, { width: boxW - 20, align: 'center' });
+      doc
+        .font('Helvetica')
+        .fontSize(10)
+        .fillColor(TEXT_GRAY)
+        .text(box.label, bx + 10, boxY + 57, { width: boxW - 20, align: 'center' });
+      doc
+        .font('Helvetica')
+        .fontSize(8)
+        .fillColor('#999')
+        .text(box.sub, bx + 10, boxY + 71, { width: boxW - 20, align: 'center' });
+    });
+
+    // Cover footer
+    doc.rect(0, pageH - 50, pageW, 50).fill(DARK_BLUE);
+    doc
+      .font('Helvetica')
+      .fontSize(8)
+      .fillColor('#7fb3e8')
+      .text(
+        `ExSIEM Platform  •  CONFIDENTIAL  •  ${dateStr}`,
+        marginL,
+        pageH - 32,
+        { width: contentW, align: 'center' }
+      );
+
+    // ── PAGE 2: EXECUTIVE SUMMARY ────────────────────────────────────────────
+
+    doc.addPage();
+
+    // Page header bar
+    doc.rect(0, 0, pageW, 52).fill(DARK_BLUE);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(14)
+      .fillColor(WHITE)
+      .text('EXECUTIVE SUMMARY', marginL, 18);
+    doc
+      .font('Helvetica')
+      .fontSize(9)
+      .fillColor('#a0b8d8')
+      .text(`${config.tenantName}  •  Last ${config.periodDays} Days  •  ${dateStr}`, marginL, 36);
+
+    let y = 78;
+
+    // Section label
+    doc.rect(marginL, y, 4, 20).fill(ACCENT);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(13)
+      .fillColor(DARK_BLUE)
+      .text('Security Posture Overview', marginL + 14, y + 2);
+    y += 32;
+
+    // Narrative text — wrap paragraphs
+    const paragraphs = narrative.split('\n\n').filter(p => p.trim());
+    for (const para of paragraphs) {
+      const textHeight = doc.heightOfString(para.trim(), {
+        width: contentW,
+        align: 'justify',
+      });
+      // Page break if needed
+      if (y + textHeight + 20 > pageH - 80) {
+        addPageHeader(doc, config, dateStr, pageW, pageH, marginL, contentW, DARK_BLUE, WHITE, '#a0b8d8');
+        y = 78;
+      }
+      doc
+        .font('Times-Roman')
+        .fontSize(11)
+        .fillColor(TEXT_DARK)
+        .text(para.trim(), marginL, y, {
+          width: contentW,
+          align: 'justify',
+          lineGap: 3,
+        });
+      y += textHeight + 16;
+    }
+
+    // ── KEY METRICS SECTION ──────────────────────────────────────────────────
+
+    if (y + 200 > pageH - 80) {
+      addPageHeader(doc, config, dateStr, pageW, pageH, marginL, contentW, DARK_BLUE, WHITE, '#a0b8d8');
+      y = 78;
+    }
+
+    y += 12;
+    doc.rect(marginL, y, 4, 20).fill(ACCENT);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(13)
+      .fillColor(DARK_BLUE)
+      .text('Key Metrics', marginL + 14, y + 2);
+    y += 34;
+
+    const metricPairs = [
+      ['Total Alerts', String(metrics.totalAlerts), 'Critical Alerts', String(metrics.criticalAlerts)],
+      ['High Severity', String(metrics.highAlerts), 'Resolved Alerts', String(metrics.resolvedAlerts)],
+      [
+        'False Positive Rate',
+        `${metrics.falsePositiveRate}%`,
+        'Alert Resolution Rate',
+        `${metrics.totalAlerts > 0 ? Math.round((metrics.resolvedAlerts / metrics.totalAlerts) * 100) : 0}%`,
+      ],
+      [
+        'Open Offenses',
+        String(metrics.openOffenses),
+        'Closed Offenses',
+        String(metrics.closedOffenses),
+      ],
+      ['Total Offenses', String(metrics.offenseCount), 'Mean Time to Resolve', `${metrics.mttrHours}h`],
+      [
+        'Detection Rules Active',
+        String(metrics.detectionRulesActive),
+        'Active Users',
+        String(metrics.activeUsers),
+      ],
+      ['Avg Daily Events', String(metrics.epsAverage), 'Reporting Period', `${config.periodDays} days`],
+    ];
+
+    const colW = (contentW - 12) / 2;
+
+    for (const [lLabel, lVal, rLabel, rVal] of metricPairs) {
+      if (y + 44 > pageH - 80) {
+        addPageHeader(doc, config, dateStr, pageW, pageH, marginL, contentW, DARK_BLUE, WHITE, '#a0b8d8');
+        y = 78;
+      }
+
+      // Left cell
+      doc.rect(marginL, y, colW, 36).fillAndStroke(LIGHT_GRAY, '#dde2ea');
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(16)
+        .fillColor(DARK_BLUE)
+        .text(lVal, marginL + 10, y + 4, { width: colW - 20 });
+      doc
+        .font('Helvetica')
+        .fontSize(9)
+        .fillColor(TEXT_GRAY)
+        .text(lLabel, marginL + 10, y + 22, { width: colW - 20 });
+
+      // Right cell
+      const rx = marginL + colW + 12;
+      doc.rect(rx, y, colW, 36).fillAndStroke(LIGHT_GRAY, '#dde2ea');
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(16)
+        .fillColor(DARK_BLUE)
+        .text(rVal, rx + 10, y + 4, { width: colW - 20 });
+      doc
+        .font('Helvetica')
+        .fontSize(9)
+        .fillColor(TEXT_GRAY)
+        .text(rLabel, rx + 10, y + 22, { width: colW - 20 });
+
+      y += 44;
+    }
+
+    // ── TOP THREATS SECTION ──────────────────────────────────────────────────
+
+    if (metrics.topAttackCategories.length > 0) {
+      if (y + 180 > pageH - 80) {
+        addPageHeader(doc, config, dateStr, pageW, pageH, marginL, contentW, DARK_BLUE, WHITE, '#a0b8d8');
+        y = 78;
+      }
+
+      y += 16;
+      doc.rect(marginL, y, 4, 20).fill(RED);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(13)
+        .fillColor(DARK_BLUE)
+        .text('Top Threat Categories', marginL + 14, y + 2);
+      y += 34;
+
+      const maxCount = Math.max(...metrics.topAttackCategories.map(c => c.count), 1);
+      const barMaxW = contentW - 160;
+
+      for (const cat of metrics.topAttackCategories.slice(0, 5)) {
+        if (y + 28 > pageH - 80) {
+          addPageHeader(doc, config, dateStr, pageW, pageH, marginL, contentW, DARK_BLUE, WHITE, '#a0b8d8');
+          y = 78;
+        }
+
+        const barW = Math.max(4, Math.round((cat.count / maxCount) * barMaxW));
+        const catLabel = cat.category.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+
+        doc
+          .font('Helvetica')
+          .fontSize(10)
+          .fillColor(TEXT_DARK)
+          .text(catLabel, marginL, y + 6, { width: 130 });
+
+        doc.rect(marginL + 140, y, barMaxW, 16).fill('#e8edf4');
+        doc.rect(marginL + 140, y, barW, 16).fill(ACCENT);
+
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(9)
+          .fillColor(TEXT_DARK)
+          .text(String(cat.count), marginL + 140 + barMaxW + 8, y + 4);
+
+        y += 26;
+      }
+    }
+
+    // ── RECOMMENDATIONS SECTION ──────────────────────────────────────────────
+
+    if (y + 160 > pageH - 80) {
+      addPageHeader(doc, config, dateStr, pageW, pageH, marginL, contentW, DARK_BLUE, WHITE, '#a0b8d8');
+      y = 78;
+    }
+
+    y += 16;
+    doc.rect(marginL, y, 4, 20).fill(GREEN);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(13)
+      .fillColor(DARK_BLUE)
+      .text('Recommendations', marginL + 14, y + 2);
+    y += 34;
+
+    const recommendations = buildRecommendations(metrics);
+
+    for (let i = 0; i < recommendations.length; i++) {
+      const rec = recommendations[i];
+      const recH = doc.heightOfString(rec, { width: contentW - 40 }) + 8;
+
+      if (y + recH + 10 > pageH - 80) {
+        addPageHeader(doc, config, dateStr, pageW, pageH, marginL, contentW, DARK_BLUE, WHITE, '#a0b8d8');
+        y = 78;
+      }
+
+      // Priority badge
+      doc.rect(marginL, y, 24, 24).fill(ACCENT);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(11)
+        .fillColor(WHITE)
+        .text(String(i + 1), marginL + 8, y + 6);
+
+      doc
+        .font('Helvetica')
+        .fontSize(10)
+        .fillColor(TEXT_DARK)
+        .text(rec, marginL + 34, y + 6, { width: contentW - 40 });
+
+      y += recH + 14;
+    }
+
+    // ── PAGE FOOTERS ─────────────────────────────────────────────────────────
+
+    const pageCount = (doc as any)._pageBuffer?.length ?? 1;
+    for (let i = 0; i < doc.bufferedPageRange().count; i++) {
+      doc.switchToPage(i);
+      doc.rect(0, pageH - 40, pageW, 40).fill(DARK_BLUE);
+      doc
+        .font('Helvetica')
+        .fontSize(8)
+        .fillColor('#7fb3e8')
+        .text(
+          `ExSIEM Platform  •  CONFIDENTIAL  •  ${config.tenantName}  •  Page ${i + 1}`,
+          marginL,
+          pageH - 26,
+          { width: contentW, align: 'center' }
+        );
+    }
+
+    doc.end();
+  });
+}
+
+function addPageHeader(
+  doc: PDFKit.PDFDocument,
+  config: ReportConfig,
+  dateStr: string,
+  pageW: number,
+  _pageH: number,
+  marginL: number,
+  contentW: number,
+  DARK_BLUE: string,
+  WHITE: string,
+  MUTED: string
+): void {
+  doc.addPage();
+  doc.rect(0, 0, pageW, 52).fill(DARK_BLUE);
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(14)
+    .fillColor(WHITE)
+    .text('SECURITY EXECUTIVE BRIEFING', marginL, 18);
+  doc
+    .font('Helvetica')
+    .fontSize(9)
+    .fillColor(MUTED)
+    .text(`${config.tenantName}  •  Last ${config.periodDays} Days  •  ${dateStr}`, marginL, 36);
+}
+
+function buildRecommendations(metrics: ReportMetrics): string[] {
+  const recs: string[] = [];
+
+  if (metrics.openOffenses > 5) {
+    recs.push(
+      `Prioritize the closure of ${metrics.openOffenses} currently open security offenses. Assign senior analysts to high-risk cases and establish a 48-hour SLA target for initial triage.`
+    );
+  } else {
+    recs.push(
+      `Maintain momentum on offense management. Continue enforcing SLA targets and review assignment distribution to ensure analyst workload is balanced.`
+    );
+  }
+
+  if (metrics.falsePositiveRate > 10) {
+    recs.push(
+      `The ${metrics.falsePositiveRate}% false positive rate is above the recommended 5% threshold. Conduct a tuning sprint on the top noisy detection rules to reduce alert fatigue and improve analyst efficiency.`
+    );
+  } else {
+    recs.push(
+      `Detection quality remains strong with a ${metrics.falsePositiveRate}% false positive rate. Continue routine tuning cycles and expand coverage by adding detection rules aligned with the MITRE ATT&CK framework.`
+    );
+  }
+
+  if (metrics.mttrHours > 48) {
+    recs.push(
+      `The mean time to resolve incidents (${metrics.mttrHours}h) exceeds best-practice benchmarks. Invest in SOAR playbook automation for the top recurring offense categories to accelerate response.`
+    );
+  } else {
+    recs.push(
+      `Response efficiency is within acceptable range (MTTR: ${metrics.mttrHours}h). Consider extending automated response coverage via SOAR playbooks to further reduce resolution time for routine incidents.`
+    );
+  }
+
+  if (metrics.topAttackCategories.length > 0) {
+    const topCat = metrics.topAttackCategories[0].category.replace(/_/g, ' ');
+    recs.push(
+      `${topCat.charAt(0).toUpperCase() + topCat.slice(1)} represents the highest-volume threat category. Review and strengthen corresponding controls, and ensure threat intelligence feeds covering this vector are current.`
+    );
+  }
+
+  return recs.slice(0, 4);
+}

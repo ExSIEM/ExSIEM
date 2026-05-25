@@ -11919,7 +11919,11 @@ Be specific and concise.`;
   // POST /api/reports/executive — Generate and download report
   app.post('/api/reports/executive', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = getEffectiveTenantId(req);
+      const rawTenantId = getEffectiveTenantId(req);
+      if (!rawTenantId) {
+        return res.status(403).json({ message: 'Tenant context required' });
+      }
+      const tenantId: string = rawTenantId;
       const { periodDays = 7 } = req.body as { periodDays?: 7 | 30 };
 
       if (periodDays !== 7 && periodDays !== 30) {
@@ -11938,9 +11942,10 @@ Be specific and concise.`;
 
       const generatedBy = (req.user as any)?.username || (req.user as any)?.email || 'System';
       const cacheKey = `exec-report:${tenantId}:${periodDays}`;
+      const reportCache = CacheService.getInstance();
 
       // Check 1-hour cache
-      let pdfBuffer: Buffer | null = cache.get<Buffer>('general', cacheKey);
+      let pdfBuffer: Buffer | null = reportCache.get<Buffer>('general', cacheKey);
 
       if (!pdfBuffer) {
         pdfBuffer = await generateReport({
@@ -11949,7 +11954,7 @@ Be specific and concise.`;
           periodDays: periodDays as 7 | 30,
           generatedBy,
         });
-        cache.set('general', cacheKey, pdfBuffer, 60 * 60 * 1000); // 1 hour
+        reportCache.set('general', cacheKey, pdfBuffer, 60 * 60 * 1000); // 1 hour
       }
 
       // Record in history
@@ -11979,7 +11984,11 @@ Be specific and concise.`;
   // GET /api/reports/history — List recently generated reports
   app.get('/api/reports/history', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = getEffectiveTenantId(req);
+      const rawTenantId = getEffectiveTenantId(req);
+      if (!rawTenantId) {
+        return res.status(403).json({ message: 'Tenant context required' });
+      }
+      const tenantId: string = rawTenantId;
       const tenantReports = reportHistory.filter(r => r.tenantId === tenantId);
       res.json(tenantReports);
     } catch (err: any) {

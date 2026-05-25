@@ -1,6 +1,7 @@
 // INTEGRATION: import ExecutiveDashboard from "@/pages/executive-dashboard";
 import { RoleGuard } from "@/components/RoleGuard";
 // <Route path="/executive-dashboard" component={ExecutiveDashboard} />
+import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -472,6 +473,7 @@ export default function ExecutiveDashboard() {
               <FileText className="h-4 w-4 mr-2" />
               Generate Board Report
             </Button>
+            <ExecutiveReportButton className="ml-auto" />
           </div>
         </SIEMNavigation>
 

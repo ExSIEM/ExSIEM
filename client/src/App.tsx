@@ -99,6 +99,7 @@ const CustomDashboards    = lazy(() => import("@/pages/custom-dashboards"));
 const DataExport          = lazy(() => import("@/pages/data-export"));
 const EdrIntegrations     = lazy(() => import("@/pages/edr-integrations"));
 const BrandingPage        = lazy(() => import("@/pages/branding"));
+const HuntWorkbench       = lazy(() => import("@/pages/hunt-workbench"));
 
 function PageLoader() {
   return (
@@ -263,6 +264,7 @@ function Router() {
       <Route path="/attack-chains" component={AttackChains} />
       <Route path="/purple-team" component={PurpleTeam} />
       <Route path="/threat-hunting" component={ThreatHunting} />
+      <Route path="/hunt-workbench" component={HuntWorkbench} />
       <Route path="/breach-calculator" component={BreachCalculator} />
       <Route path="/soc-metrics" component={SOCMetrics} />
       <Route path="/community-intel" component={CommunityIntel} />

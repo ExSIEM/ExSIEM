@@ -10,7 +10,7 @@ import {
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
   FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
-  Plug, Paintbrush,
+  Plug, Paintbrush, Crosshair,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -72,6 +72,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { icon: Brain,      label: "AI Analyst",             href: "/ai-analyst" },
       { icon: Search,     label: "Threat Hunting",          href: "/threat-hunting" },
+      { icon: Crosshair,  label: "Hunt Workbench",          href: "/hunt-workbench" },
       { icon: FolderOpen, label: "Case Management",         href: "/cases" },
       { icon: Bot,        label: "Autonomous Investigator", href: "/offenses" },
     ],
