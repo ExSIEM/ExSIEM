@@ -157,7 +157,8 @@ async function countMatchingLogs(
       ) _zt_match
     `);
     return parseInt((result.rows?.[0] as any)?.cnt ?? "0", 10);
-  } catch {
+  } catch (err: any) {
+    log.debug(`Zero trust log-count query failed: ${err?.message ?? String(err)}`);
     return 0;
   }
 }

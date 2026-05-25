@@ -289,8 +289,8 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
         confidence = Math.max(confidence, 40);
         tags.push('scan-activity');
       }
-    } catch {
-      // Non-fatal: DB query failed
+    } catch (err: any) {
+      log.debug(`IOC heuristic scan-count query failed (non-fatal): ${err?.message ?? String(err)}`);
     }
   }
 

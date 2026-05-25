@@ -140,8 +140,8 @@ async function checkPublicBreachDatabases(domain: string): Promise<BreachResult[
           severity: "medium",
         });
       }
-    } catch {
-      // Non-fatal — continue with other sources
+    } catch (err: any) {
+      dwlog.debug(`Dark web source scan failed (non-fatal): ${err?.message ?? String(err)}`);
     }
   }
 

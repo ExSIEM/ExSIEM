@@ -386,7 +386,8 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             ON CONFLICT (tenant_id, value) DO UPDATE SET last_seen = NOW(), confidence = GREATEST(ioc_entries.confidence, 80)
           `);
           output = { action: "added_to_watchlist", ioc, iocType };
-        } catch {
+        } catch (err: any) {
+          slog.debug(`SOAR watchlist upsert failed for IOC ${ioc}: ${err?.message ?? String(err)}`);
           output = { action: "watchlist_update_skipped", ioc, note: "IOC table may not support ON CONFLICT — IOC noted in context" };
           context.watchlist = [...(context.watchlist || []), { ioc, iocType }];
         }
