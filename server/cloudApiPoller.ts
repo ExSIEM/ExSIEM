@@ -262,7 +262,7 @@ async function pollSource(source: any): Promise<void> {
 
 async function runPollCycle(): Promise<void> {
   try {
-    const now = new Date();
+    const now = new Date().toISOString();
 
     // Find cloud_api sources that are enabled and due for polling
     // A source is due when: lastPolledAt IS NULL OR lastPolledAt + pollIntervalMinutes <= now

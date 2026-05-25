@@ -128,7 +128,9 @@ const PILLAR_MAX: PillarScores = {
 
 // ── Log Analysis Helpers ───────────────────────────────────────────────────────
 
-/** Count logs matching a keyword in the message or source, last N days */
+/** Count logs matching a keyword in the message or source, last N days.
+ *  Uses ILIKE (compatible with GIN trigram indexes) and caps scan at 101 rows
+ *  since all scoring thresholds max out at 100. Returns 0 on query error. */
 async function countMatchingLogs(
   tenantId: string,
   patterns: string[],
@@ -136,20 +138,27 @@ async function countMatchingLogs(
 ): Promise<number> {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
-  // Build OR conditions for each pattern (case-insensitive search in message)
+  // ILIKE is equivalent to LOWER(x) LIKE LOWER(pattern) and works with gin_trgm_ops
   const conditions = patterns.map(
-    p => sql`(LOWER(message) LIKE ${`%${escapeLike(p.toLowerCase())}%`} OR LOWER(source) LIKE ${`%${escapeLike(p.toLowerCase())}%`})`
+    p => sql`(message ILIKE ${`%${escapeLike(p)}%`} OR source ILIKE ${`%${escapeLike(p)}%`})`
   );
 
-  const result = await db.execute(sql`
-    SELECT COUNT(*) AS cnt
-    FROM security_logs
-    WHERE tenant_id = ${tenantId}
-      AND timestamp >= ${since}
-      AND (${sql.join(conditions, sql` OR `)})
-  `);
-
-  return parseInt((result.rows?.[0] as any)?.cnt ?? "0", 10);
+  try {
+    // Cap at 101 rows: all scoring thresholds top out at 100, stopping early
+    // reduces full-table-scan cost when patterns match.
+    const result = await db.execute(sql`
+      SELECT COUNT(*) AS cnt FROM (
+        SELECT 1 FROM security_logs
+        WHERE tenant_id = ${tenantId}
+          AND timestamp >= ${since}
+          AND (${sql.join(conditions, sql` OR `)})
+        LIMIT 101
+      ) _zt_match
+    `);
+    return parseInt((result.rows?.[0] as any)?.cnt ?? "0", 10);
+  } catch {
+    return 0;
+  }
 }
 
 /** Count distinct log sources seen in the last N days */
