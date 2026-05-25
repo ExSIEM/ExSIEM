@@ -73,7 +73,8 @@ async function ensureTableExists(): Promise<void> {
       )
     `);
   } catch (err) {
-    log.error("Failed to ensure zero_trust_assessments table:", { error: (err as any)?.message });
+    const _e = err as any;
+    log.error(`Failed to ensure zero_trust_assessments table: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });
   }
 }
 

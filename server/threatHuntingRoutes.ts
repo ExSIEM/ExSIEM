@@ -86,7 +86,8 @@ async function ensureTableExists() {
       )
     `);
   } catch (err) {
-    log.error("Failed to ensure threat_hunts table:", { error: (err as any)?.message });
+    const _e = err as any;
+    log.error(`Failed to ensure threat_hunts table: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });
   }
 }
 

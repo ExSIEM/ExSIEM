@@ -234,7 +234,8 @@ export function scheduleAssetRiskScoring(): void {
         );
       }
     } catch (err: any) {
-      log.error("Asset risk scoring cycle failed", { err: err?.message });
+      const _cause = (err as any)?.cause?.message ?? '';
+      log.error(`Asset risk scoring cycle failed: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
     }
   }
 

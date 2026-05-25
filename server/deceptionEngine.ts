@@ -513,7 +513,8 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
     }
     log.info(`Deception engine initialized — ${active.length} trap(s) active`);
   } catch (err: any) {
-    log.error("Failed to load active honeypots", { error: err?.message });
+    const _cause = (err as any)?.cause?.message ?? '';
+    log.error(`Failed to load active honeypots: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
   }
 }
 

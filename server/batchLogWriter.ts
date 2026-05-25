@@ -116,7 +116,7 @@ class BatchLogWriter {
     this.running = true;
     for (const [priority, lane] of Object.entries(this.lanes) as [LogPriority, PriorityLane][]) {
       lane.timer = setInterval(() => {
-        this.flush(priority).catch(err => writerLog.error(`[BatchWriter] setInterval flush error (${priority}):`, { error: (err as any)?.message }));
+        this.flush(priority).catch(err => writerLog.error(`[BatchWriter] setInterval flush error (${priority}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
       }, lane.flushIntervalMs);
       if (lane.timer.unref) lane.timer.unref();
     }
@@ -168,7 +168,7 @@ class BatchLogWriter {
 
     // Eager flush when buffer hits half capacity to avoid tail-latency spikes
     if (lane.buffer.length >= lane.maxSize * 0.5) {
-      setImmediate(() => this.flush(priority).catch(err => writerLog.error(`[BatchWriter] eager flush error (${priority}):`, { error: (err as any)?.message })));
+      setImmediate(() => this.flush(priority).catch(err => writerLog.error(`[BatchWriter] eager flush error (${priority}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })));
     }
 
     return true;
@@ -357,12 +357,13 @@ class BatchLogWriter {
       if (!FAST_LANE && this.onFlushCallback) {
         setImmediate(() => {
           Promise.resolve(this.onFlushCallback!(batch, priority)).catch(err =>
-            writerLog.error(`[BatchWriter] onFlushCallback error (${priority}):`, { error: (err as any)?.message })
+            writerLog.error(`[BatchWriter] onFlushCallback error (${priority}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
           );
         });
       }
     } catch (err: any) {
-      writerLog.error(`[BatchWriter] Flush error (${priority}):`, { error: err instanceof Error ? err.message : String(err) });
+      const _cause = (err as any)?.cause?.message ?? '';
+      writerLog.error(`[BatchWriter] Flush error (${priority}): ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
       // Re-queue failed batch (best-effort, capped to prevent memory explosion)
       const requeued = Math.min(batch.length, lane.maxSize - lane.buffer.length);
       if (requeued > 0) {

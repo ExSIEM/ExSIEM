@@ -44,7 +44,8 @@ export async function initReportScheduler(): Promise<void> {
     await rescheduleAll();
     log.info("Report scheduler initialized");
   } catch (err: any) {
-    log.error("Report scheduler init failed", { error: err.message });
+    const _cause = (err as any)?.cause?.message ?? '';
+    log.error(`Report scheduler init failed: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
   }
 }
 
