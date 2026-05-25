@@ -82,9 +82,11 @@ if (isNeon) {
 // In cluster mode, divide across workers so total = COPY_POOL_SIZE:
 //   COPY_POOL_SIZE=16, 4 workers → 4 per worker = 16 total
 // Default 16 total / 1 worker = 16 per single-process (dev); set explicitly for cluster.
+// Minimum 8 per worker: 4 batchLogWriter lanes + up to 4 overlapping COPYs
+// (medium lane at 500k EPS can have 2 in flight + headroom for other lanes).
 const COPY_POOL_SIZE = Math.max(
-  4,
-  Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "16", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
+  8,
+  Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "32", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
 );
 let copyPool: any;
 if (isNeon) {
