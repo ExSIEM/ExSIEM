@@ -94,6 +94,8 @@ import { gte } from 'drizzle-orm';
 import { resolve as pathResolve } from 'path';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import { applySecurityMiddleware } from './securityHardening';
+import { syslogDropStats } from './syslogServer';
+import { getStagingStats } from './stagingFlusher';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -2036,6 +2038,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // No DB record yet — return live pipeline stats as a sensible default
         const w = batchLogWriter.getStats();
         const p = getPipelineStats();
+        const cluster = getClusterStats();
         res.json({
           id: "live",
           eps: w.eventsPerSecond,
@@ -2043,6 +2046,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           totalWritten: w.totalWritten,
           totalDropped: w.totalDropped,
           pipeline: p,
+          cluster: {
+            workers: cluster.workerCount,
+            totalEps: cluster.totalEps,
+            totalWritten: cluster.totalWritten,
+            totalDropped: cluster.totalDropped,
+          },
+          syslogDrops: { ...syslogDropStats },
+          stagingFlusher: getStagingStats(),
           recordedAt: new Date(),
         });
       }
