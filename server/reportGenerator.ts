@@ -104,7 +104,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
         WHERE tenant_id = ${tenantId} AND is_enabled = true
       `);
       detectionRulesActive = Number(((ruleAgg.rows ?? ruleAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
-    } catch { detectionRulesActive = 0; }
+    } catch (err: any) { reportLog.debug(`detection rules count failed: ${err?.message ?? String(err)}`); detectionRulesActive = 0; }
 
     // Active users
     let activeUsers = 0;
@@ -113,7 +113,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
         SELECT COUNT(*) AS cnt FROM users WHERE tenant_id = ${tenantId}
       `);
       activeUsers = Number(((userAgg.rows ?? userAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
-    } catch { activeUsers = 0; }
+    } catch (err: any) { reportLog.debug(`users count failed: ${err?.message ?? String(err)}`); activeUsers = 0; }
 
     return {
       totalAlerts,
