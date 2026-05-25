@@ -306,7 +306,10 @@ async function processBatch(rawLines: string[], sourceIp: string): Promise<void>
 
 const MAX_MSG_BYTES = 65536;
 
-const UDP_IP_RATE_LIMIT = 10_000;
+// Per-IP UDP rate limit (messages/sec). Default 50k — high enough for syslog aggregators
+// sending from a single IP on behalf of many devices. Set to 0 to disable.
+// Env: SYSLOG_IP_RATE_LIMIT (e.g. SYSLOG_IP_RATE_LIMIT=0 for benchmarks)
+const UDP_IP_RATE_LIMIT = parseInt(process.env.SYSLOG_IP_RATE_LIMIT ?? "50000", 10);
 const TCP_IP_MAX_CONNS  = 100;
 
 const _udpIpCounters = new Map<string, { count: number; resetAt: number }>();
@@ -319,8 +322,8 @@ setInterval(() => {
 
 // ── Time-window accumulation buffer ──────────────────────────────────────────
 // Coalesces all datagrams arriving within DRAIN_MS into a single processBatch
-// call per source IP. This prevents the event loop from being overwhelmed by
-// 1000s of simultaneous Piscina completion callbacks during traffic bursts.
+// call per source IP. In FAST_LANE mode, all IPs are merged into ONE call to
+// avoid the N×Piscina overhead when 500+ sources send simultaneously.
 const DRAIN_MS = parseInt(process.env.SYSLOG_DRAIN_MS ?? "10", 10);
 const _accBuf  = new Map<string, string[]>();
 let   _accTimer: ReturnType<typeof setTimeout> | null = null;
@@ -337,6 +340,22 @@ function drainAccBuf(): void {
   if (_accBuf.size === 0) return;
   const snapshot = [..._accBuf.entries()];
   _accBuf.clear();
+
+  if (FAST_LANE && snapshot.length > 1) {
+    // FAST_LANE: merge ALL source-IP buffers into one processBatch call.
+    // Avoids N Piscina pool.run() calls (each ~0.5ms overhead) when
+    // hundreds of source IPs are sending simultaneously.
+    // Source IP per line is embedded in the syslog header — workers parse it.
+    const allLines: string[] = [];
+    for (const [, lines] of snapshot) for (const l of lines) allLines.push(l);
+    // Use the first source IP for the merged batch (tenantId lookup key)
+    const primaryIp = snapshot[0][0];
+    processBatch(allLines, primaryIp).catch((err: any) => {
+      sysLog.error(`[Syslog] processBatch (merged) error: ${err?.message ?? err}`);
+    });
+    return;
+  }
+
   for (const [ip, lines] of snapshot) {
     processBatch(lines, ip).catch((err: any) => {
       sysLog.error(`[Syslog] processBatch error from ${ip}: ${err?.message ?? err}`);
@@ -345,6 +364,7 @@ function drainAccBuf(): void {
 }
 
 function checkUdpIpRate(ip: string): boolean {
+  if (UDP_IP_RATE_LIMIT === 0) return true; // disabled
   const now = Date.now();
   const e = _udpIpCounters.get(ip);
   if (!e || now >= e.resetAt) {
