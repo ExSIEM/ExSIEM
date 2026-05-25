@@ -471,7 +471,7 @@ export class PerformanceMonitor {
       try {
         callback(alert);
       } catch (error) {
-        perfLog.error('Error in performance alert callback:', { error: (error as any)?.message });
+        perfLog.error(`Error in performance alert callback:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       }
     });
   }
@@ -800,7 +800,7 @@ export function initSystemMetricsPersistence(deps: {
         await db.insert(schema.systemHealthMetrics).values(comp);
       }
     } catch (err: any) {
-      perfLog.warn('System metrics persistence failed', { error: err?.message });
+      perfLog.warn(`System metrics persistence failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
@@ -848,7 +848,7 @@ export function initSystemMetricsPersistence(deps: {
         }
       }
     } catch (err: any) {
-      perfLog.warn('AI model health persistence failed', { error: err?.message });
+      perfLog.warn(`AI model health persistence failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
@@ -866,7 +866,7 @@ export function initSystemMetricsPersistence(deps: {
         sourceLogIds: [],
       });
     } catch (err: any) {
-      perfLog.warn('Failed to persist performance alert to DB', { error: err?.message });
+      perfLog.warn(`Failed to persist performance alert to DB: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   });
 

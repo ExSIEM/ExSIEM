@@ -132,7 +132,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
       detectionRulesActive,
     };
   } catch (err: any) {
-    reportLog.warn('Failed to collect some metrics, using defaults', { error: err?.message });
+    reportLog.warn(`Failed to collect some metrics, using defaults: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return {
       totalAlerts: 0,
       criticalAlerts: 0,
@@ -205,7 +205,7 @@ Use professional language. Do not use bullet points — write in paragraph form.
     }
     return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
   } catch (err: any) {
-    reportLog.warn('Claude API call failed, falling back to template', { error: err?.message });
+    reportLog.warn(`Claude API call failed, falling back to template: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
   }
 }

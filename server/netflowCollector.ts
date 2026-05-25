@@ -670,7 +670,7 @@ export function startNetflowCollector(): void {
       db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_anomalous ON network_flows(is_anomalous)`),
       db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_created  ON network_flows(created_at)`),
     ]);
-  }).catch((err: any) => nfLog.warn("Table init warning", { error: err?.message }));
+  }).catch((err: any) => nfLog.warn(`Table init warning: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
   sock2055 = createSocket(NETFLOW_PORT, "NetFlow v5/v9");
   sock4739 = createSocket(IPFIX_PORT,   "IPFIX/v10");

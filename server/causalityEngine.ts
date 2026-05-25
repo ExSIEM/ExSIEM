@@ -558,7 +558,7 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
 
   // Link chain to offense
   if (chainId) {
-    await db.update(attackPaths).set({ offenseId }).where(eq(attackPaths.id, chainId)).catch((e: unknown) => log.warn("Failed to link attack path to offense", { error: (e as any)?.message }));
+    await db.update(attackPaths).set({ offenseId }).where(eq(attackPaths.id, chainId)).catch((e: unknown) => log.warn(`Failed to link attack path to offense: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }));
   }
 
   return {

@@ -475,7 +475,7 @@ export function startEnrichmentWorker(): void {
         log.debug(`Enrichment worker processed ${pending.length} indicators`);
       }
     } catch (err: any) {
-      log.warn('Enrichment worker cycle error', { error: err?.message });
+      log.warn(`Enrichment worker cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }, 10_000);
 

@@ -375,7 +375,7 @@ async function llmParse(rawLine: string, tenantId: string): Promise<RuleResult |
       category: fields["category"] ?? "",
     };
   } catch (err) {
-    log.warn("LLM parse failed", { error: (err as Error).message });
+    log.warn(`LLM parse failed: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack });
     return null;
   }
 }

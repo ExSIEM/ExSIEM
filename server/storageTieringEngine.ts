@@ -183,7 +183,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         parser_used: "raw",
       }));
       await clickhouse.insertLogs(chLogs).catch((err: any) =>
-        tlog.warn("ClickHouse cold-tier insert failed", { error: err?.message })
+        tlog.warn(`ClickHouse cold-tier insert failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
     }
 

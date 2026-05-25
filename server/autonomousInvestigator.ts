@@ -294,7 +294,7 @@ async function runAIAnalysis(
     if (!parsed.summary || !parsed.rootCause) return null;
     return parsed;
   } catch (err: any) {
-    log.warn("AI analysis failed, using rule-based fallback", { error: err instanceof Error ? err.message : String(err) });
+    log.warn(`AI analysis failed, using rule-based fallback: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return null;
   }
 }
@@ -624,7 +624,7 @@ async function runInvestigation(
         tenantId,
       } as any);
     } catch (persistErr: any) {
-      log.warn("Failed to persist report to aiInsights", { error: persistErr.message });
+      log.warn(`Failed to persist report to aiInsights: ${persistErr?.message ?? String(persistErr)}`, { stack: persistErr?.stack });
     }
 
     // ── Step 11: Auto-action for high-confidence critical incidents ────────

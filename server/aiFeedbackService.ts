@@ -77,7 +77,7 @@ export async function submitFeedback(feedback: FeedbackInput): Promise<AiFeedbac
 
   // Async — don't await
   generateRecommendations(feedback.tenantId).catch((err) =>
-    log.warn("generateRecommendations failed", { error: (err as Error).message })
+    log.warn(`generateRecommendations failed: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack })
   );
 
   return row as AiFeedbackEvent;
@@ -94,7 +94,7 @@ export async function generateRecommendations(tenantId: string): Promise<void> {
     await checkRepeatedInvalidJson(tenantId);
     await checkOverScoring(tenantId);
   } catch (err) {
-    log.warn("Recommendation generation error", { error: (err as Error).message });
+    log.warn(`Recommendation generation error: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack });
   }
 }
 

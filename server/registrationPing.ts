@@ -43,7 +43,7 @@ export async function scheduleRegistrationPing(user: PingUser): Promise<void> {
       .returning({ id: installationRegistrations.id });
     recordId = row.id;
   } catch (err: any) {
-    log.warn("Failed to insert registration record", { error: err?.message });
+    log.warn(`Failed to insert registration record: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return;
   }
 

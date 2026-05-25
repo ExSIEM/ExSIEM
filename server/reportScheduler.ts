@@ -67,7 +67,7 @@ async function rescheduleAll(): Promise<void> {
       log.info(`Rescheduled ${count} active report(s) on startup`);
     }
   } catch (err: any) {
-    log.warn("Failed to reschedule reports on startup", { error: err.message });
+    log.warn(`Failed to reschedule reports on startup: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 

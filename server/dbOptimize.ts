@@ -172,7 +172,7 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
       `));
       dlog.info("security_logs_staging UNLOGGED table ready (SYSLOG_STAGING_TABLE mode)");
     } catch (err: any) {
-      dlog.warn("Could not create security_logs_staging:", { error: err?.message });
+      dlog.warn(`Could not create security_logs_staging:: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 

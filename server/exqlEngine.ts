@@ -3603,7 +3603,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
             const chTotal = chSettled.status === "fulfilled" ? chSettled.value.total : 0;
 
             if (chSettled.status === "rejected") {
-              log.warn("ClickHouse fan-out failed", { error: String((chSettled as PromiseRejectedResult).reason) });
+              log.warn(`ClickHouse fan-out failed: ${String((chSettled as PromiseRejectedResult).reason)}`);
             }
 
             // Merge: PG rows first (newest), CH rows appended (older), respect overall limit

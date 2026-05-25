@@ -112,7 +112,7 @@ async function logHealthEvent(
       success,
     });
   } catch (err) {
-    log.warn("Failed to write health event", { error: (err as Error).message });
+    log.warn(`Failed to write health event: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack });
   }
 }
 

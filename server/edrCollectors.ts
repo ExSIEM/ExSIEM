@@ -123,7 +123,7 @@ async function ensureSchema(): Promise<void> {
       `ALTER TABLE edr_collectors DROP CONSTRAINT IF EXISTS edr_collectors_platform_check`
     ));
   } catch (err: any) {
-    log.warn("EDR collectors table setup warning", { error: err?.message });
+    log.warn(`EDR collectors table setup warning: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -1416,10 +1416,10 @@ export function startEdrCollectors(): void {
       for (const c of collectors) scheduleCollector(c);
       log.info(`[EDR] Started ${collectors.length} collector(s)`);
     } catch (err: any) {
-      log.warn("[EDR] Failed to load collectors on startup", { error: err?.message });
+      log.warn(`[EDR] Failed to load collectors on startup: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }).catch((err: any) => {
-    log.warn("[EDR] Schema setup failed", { error: err?.message });
+    log.warn(`[EDR] Schema setup failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   });
 }
 

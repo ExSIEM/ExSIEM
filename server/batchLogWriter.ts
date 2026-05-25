@@ -345,7 +345,7 @@ class BatchLogWriter {
               ];
             })
           ).catch((healthErr: any) => {
-            writerLog.warn("Source health update failed", { error: healthErr?.message });
+            writerLog.warn(`Source health update failed: ${healthErr?.message ?? String(healthErr)}`, { stack: healthErr?.stack });
           });
         });
       }

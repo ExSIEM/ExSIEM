@@ -111,11 +111,11 @@ async function startServer(): Promise<void> {
 
   // Apply lightweight schema migrations that add columns to existing tables
   db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT false"))
-    .catch((e: any) => startLog.warn("tenants mfa_required column migration skipped", { error: e?.message }));
+    .catch((e: any) => startLog.warn(`tenants mfa_required column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {
-    clickhouse.initSchema().catch((err: any) => startLog.warn("ClickHouse schema init failed", { error: err?.message }));
+    clickhouse.initSchema().catch((err: any) => startLog.warn(`ClickHouse schema init failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
   }
 
   const app = express();
@@ -280,19 +280,19 @@ async function startServer(): Promise<void> {
     // Seed AI harness task policies (no-op if already present) and warm hardware cache
     if (workerId() <= 1) {
       seedDefaultPolicies().catch((err: any) =>
-        startLog.warn("[AI Harness] Policy seeding skipped", { error: err?.message })
+        startLog.warn(`[AI Harness] Policy seeding skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
       getHardwareProfile().catch((err: any) =>
-        startLog.warn("[AI Harness] Hardware profile warm-up skipped", { error: err?.message })
+        startLog.warn(`[AI Harness] Hardware profile warm-up skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
 
       // Initialize scheduled report delivery system
       initReportScheduler().catch((err: any) =>
-        startLog.warn("[Report Scheduler] Init skipped", { error: err?.message })
+        startLog.warn(`[Report Scheduler] Init skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
 
       // TimescaleDB hypertable (non-fatal if extension not installed)
-      setupTimescaleDB().catch(err => startLog.warn("TimescaleDB setup skipped", { error: err?.message }));
+      setupTimescaleDB().catch(err => startLog.warn(`TimescaleDB setup skipped: ${err?.message ?? String(err)}`, { stack: err?.stack }));
     }
 
     // Detect hardware (cached) then auto-discover all local AI servers

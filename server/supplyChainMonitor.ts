@@ -582,7 +582,7 @@ async function createAlertForRisk(
     `);
     return (result.rows?.[0] as any)?.id ?? null;
   } catch (err) {
-    log.warn("Failed to create alert for supply chain risk:", { error: (err as any)?.message });
+    log.warn(`Failed to create alert for supply chain risk: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
     return null;
   }
 }

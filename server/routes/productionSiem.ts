@@ -783,7 +783,7 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
           updatedAt: now,
         })
         .where(and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, source.tenantId)))
-        .catch((err: any) => siemLog.warn("Source stat update failed:", { error: err?.message }));
+        .catch((err: any) => siemLog.warn(`Source stat update failed:: ${err?.message ?? String(err)}`, { stack: err?.stack }));
     }
 
     res.json({
@@ -4750,7 +4750,7 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
       .where(and(
         eq(securityLogs.tenantId, effectiveTenant),
         gte(securityLogs.createdAt, since30d),
-        sql`LOWER(${securityLogs.message}) LIKE '%failed%login%' OR LOWER(${securityLogs.message}) LIKE '%authentication failure%' OR LOWER(${securityLogs.message}) LIKE '%bad password%'`,
+        sql`${securityLogs.message} ILIKE '%failed%login%' OR ${securityLogs.message} ILIKE '%authentication failure%' OR ${securityLogs.message} ILIKE '%bad password%'`,
       ));
 
     // Correlation rules (log source count proxy)

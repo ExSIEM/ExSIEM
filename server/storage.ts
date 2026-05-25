@@ -1221,7 +1221,7 @@ export class DatabaseStorage implements IStorage {
       }
       return [];
     } catch (copyErr: any) {
-      dbLog.warn('[createSecurityLogBatch] COPY failed, falling back to unnest', { error: copyErr?.message });
+      dbLog.warn(`[createSecurityLogBatch] COPY failed, falling back to unnest: ${copyErr?.message ?? String(copyErr)}`, { stack: copyErr?.stack });
     }
 
     // Unnest fallback: single round-trip for any batch size
@@ -1285,7 +1285,7 @@ export class DatabaseStorage implements IStorage {
       `, [ids, timestamps, sources, levels, messages, sourceIps, destIps, ports, protocols, actions, users, categories, threatScores, iocArrays, tenantIds, storageTiers, objectKeys, encKeyIds, compFmts, aiScores, isSecRel, aiModels, aiTriagedAts, agentTypes, agentIds, batchIds, rawPayloads, normPayloads, createdAts]);
       return [];
     } catch (err: any) {
-      dbLog.warn('[createSecurityLogBatch] unnest failed, falling back to chunked insert', { error: err?.message });
+      dbLog.warn(`[createSecurityLogBatch] unnest failed, falling back to chunked insert: ${err?.message ?? String(err)}`, { stack: err?.stack });
       const CHUNK = 1500;
       if (logs.length <= CHUNK) {
         await db.insert(securityLogs).values(logs);

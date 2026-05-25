@@ -281,7 +281,7 @@ async function executeHuntQuery(
 export function registerThreatHuntingRoutes(app: any) {
   // Ensure table exists on startup (only worker 1 to avoid DDL races)
   if (workerId() <= 1) {
-    ensureTableExists().catch((err) => log.warn("threat_hunts table init deferred to worker 1:", { error: (err as any)?.message }));
+    ensureTableExists().catch((err) => log.warn(`threat_hunts table init deferred to worker 1:: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }
 
   // GET /api/threat-hunts

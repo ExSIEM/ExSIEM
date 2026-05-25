@@ -157,7 +157,7 @@ export class LogManager {
         percentage
       };
     } catch (error) {
-      logger.warn('Failed to get disk usage', { error: error instanceof Error ? error.message : String(error) });
+      logger.warn(`Failed to get disk usage: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       return { total: 0, used: 0, available: 0, percentage: 0 };
     }
   }
@@ -257,7 +257,7 @@ export class LogManager {
       );
 
     } catch (error) {
-      logger.error('Failed to archive logs', { error: error instanceof Error ? error.message : String(error), archivePath });
+      logger.error(`Failed to archive logs: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       throw error;
     }
 
@@ -432,7 +432,7 @@ export async function scheduledLogMaintenance(): Promise<void> {
     }
 
   } catch (error) {
-    logger.error('Scheduled log maintenance failed', { error: error instanceof Error ? error.message : String(error) });
+    logger.error(`Scheduled log maintenance failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
   }
 }
 
@@ -464,7 +464,7 @@ export async function emergencyLogCleanup(): Promise<void> {
     });
 
   } catch (error) {
-    logger.error('Emergency log cleanup failed', { error: error instanceof Error ? error.message : String(error) });
+    logger.error(`Emergency log cleanup failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     throw error;
   }
 }

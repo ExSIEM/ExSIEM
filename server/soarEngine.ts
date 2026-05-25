@@ -752,6 +752,6 @@ export async function cleanupOrphanedExecutions(): Promise<void> {
     const fixed = (result as any).rowCount ?? 0;
     if (fixed > 0) slog.warn(`Cleaned up ${fixed} orphaned SOAR execution(s)`);
   } catch (err: any) {
-    slog.warn("Orphaned SOAR execution cleanup failed", { error: err?.message });
+    slog.warn(`Orphaned SOAR execution cleanup failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }

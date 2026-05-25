@@ -392,7 +392,7 @@ async function flushAIBatch(): Promise<void> {
     verdicts = await classifyBatchWithAI(batch.map(p => p.raw));
     gateStats.aiClassified += batch.length;
   } catch (err) {
-    glog.warn('AI gate batch failed — storing unknowns', { error: (err as any)?.message, count: batch.length });
+    glog.warn(`AI gate batch failed — storing unknowns: ${(err as any)?.message ?? String(err)}`, { count: batch.length, stack: (err as any)?.stack });
     verdicts = batch.map(() => ({ keep: true, reason: 'ai-failure-fallback' }));
   }
 

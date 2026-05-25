@@ -467,7 +467,7 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
       await db.execute(sql.raw(ddl)).catch(() => {});
     }
   } catch (err: any) {
-    log.warn("Table creation skipped (may already exist)", { error: err?.message });
+    log.warn(`Table creation skipped (may already exist): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   // Seed built-in traps per tenant (if none exist)
@@ -492,7 +492,7 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
       }
     }
   } catch (err: any) {
-    log.warn("Trap seeding error (non-fatal)", { error: err?.message });
+    log.warn(`Trap seeding error (non-fatal): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   // Load all active HTTP-style honeypots and register routes

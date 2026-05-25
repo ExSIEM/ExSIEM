@@ -482,7 +482,7 @@ export async function investigate(query: string, context: InvestigationContext):
       log.info("LLM plan", { actions: plan.length, model: modelUsed });
     }
   } catch (err: any) {
-    log.warn("LLM planning failed, regex fallback", { error: err instanceof Error ? err.message : String(err) });
+    log.warn(`LLM planning failed, regex fallback: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   if (plan.length === 0) plan = regexFallback(query, context);
@@ -515,7 +515,7 @@ export async function investigate(query: string, context: InvestigationContext):
     );
     if (synth?.content) { synthesizedReport = synth.content; if (!modelUsed) modelUsed = synth.modelUsed; }
   } catch (err: any) {
-    log.warn("LLM synthesis failed", { error: err instanceof Error ? err.message : String(err) });
+    log.warn(`LLM synthesis failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   if (!synthesizedReport) synthesizedReport = buildFallbackReport(query, results);

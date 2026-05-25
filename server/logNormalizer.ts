@@ -452,7 +452,7 @@ export function normalizeLog(raw: Record<string, unknown>): NormalizedLogResult 
     return doNormalize(raw);
   } catch (err: any) {
     if (process.env.NODE_ENV !== 'test') {
-      normLog.warn("normalize error", { error: err?.message });
+      normLog.warn(`normalize error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
     return {
       rawPayload: raw,

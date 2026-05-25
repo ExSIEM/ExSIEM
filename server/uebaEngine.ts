@@ -1311,7 +1311,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
                 mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
               } as any);
             } catch (alertErr: any) {
-              log.warn("Failed to create alert from BLADE anomaly", { error: alertErr.message });
+              log.warn(`Failed to create alert from BLADE anomaly: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack });
             }
           }
 

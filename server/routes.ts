@@ -12047,7 +12047,7 @@ Be specific and concise.`;
       res.setHeader('Content-Length', String(pdfBuffer.length));
       res.send(pdfBuffer);
     } catch (err: any) {
-      routeLog.error('POST /api/reports/executive failed', { error: err?.message });
+      routeLog.error(`POST /api/reports/executive failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: 'Failed to generate report', error: err?.message });
     }
   });
@@ -12063,7 +12063,7 @@ Be specific and concise.`;
       const tenantReports = reportHistory.filter(r => r.tenantId === tenantId);
       res.json(tenantReports);
     } catch (err: any) {
-      routeLog.error('GET /api/reports/history failed', { error: err?.message });
+      routeLog.error(`GET /api/reports/history failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: 'Failed to fetch report history' });
     }
   });

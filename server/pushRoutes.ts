@@ -25,7 +25,7 @@ export async function initPushSchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_push_subs_tenant ON push_subscriptions(tenant_id)
     `);
   } catch (err: any) {
-    pushLog.warn("push_subscriptions schema init skipped", { error: err?.message });
+    pushLog.warn(`push_subscriptions schema init skipped: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 

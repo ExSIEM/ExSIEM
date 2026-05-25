@@ -78,6 +78,6 @@ export async function setupTimescaleDB(): Promise<void> {
     });
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error(String(err));
-    log.warn("TimescaleDB setup failed (non-fatal)", { error: error.message });
+    log.warn(`TimescaleDB setup failed (non-fatal): ${error?.message ?? String(error)}`, { stack: error?.stack });
   }
 }

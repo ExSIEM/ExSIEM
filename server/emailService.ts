@@ -182,7 +182,7 @@ Please review these threats in your ExSIEM dashboard immediately.
     emailLog.info(`Threat alert email sent to ${tenant.contactEmail} for ${insights.length} threats`);
     return true;
   } catch (error) {
-    emailLog.error('Failed to send threat alert email:', { error: (error as any)?.message });
+    emailLog.error(`Failed to send threat alert email:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     return false;
   }
 }
@@ -281,7 +281,7 @@ export async function sendWeeklyThreatReport(
 
     return true;
   } catch (error) {
-    emailLog.error('Failed to send weekly threat report:', { error: (error as any)?.message });
+    emailLog.error(`Failed to send weekly threat report:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     return false;
   }
 }

@@ -46,7 +46,7 @@ export class AiCacheService {
       
       return cached;
     } catch (error) {
-      cacheLog.error('Error retrieving cached AI response:', { error: (error as any)?.message });
+      cacheLog.error(`Error retrieving cached AI response:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       return null;
     }
   }
@@ -91,7 +91,7 @@ export class AiCacheService {
     try {
       await this.storage.createCachedAiQuery(cacheData);
     } catch (error) {
-      cacheLog.error('Error caching AI response:', { error: (error as any)?.message });
+      cacheLog.error(`Error caching AI response:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       // Don't throw error - caching failure shouldn't break the main flow
     }
   }
@@ -119,7 +119,7 @@ export class AiCacheService {
     try {
       return await this.storage.clearExpiredAiCache(tenantId);
     } catch (error) {
-      cacheLog.error('Error clearing expired cache:', { error: (error as any)?.message });
+      cacheLog.error(`Error clearing expired cache:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       return 0;
     }
   }
@@ -144,7 +144,7 @@ export class AiCacheService {
       const stats = await this.storage.getCacheStats(tenantId, days);
       return stats;
     } catch (error) {
-      cacheLog.error('Error getting cache stats:', { error: (error as any)?.message });
+      cacheLog.error(`Error getting cache stats:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       return {
         totalQueries: 0,
         cacheHits: 0,
@@ -163,7 +163,7 @@ export class AiCacheService {
     try {
       await this.storage.invalidateContextCache(contextType, contextId, tenantId);
     } catch (error) {
-      cacheLog.error('Error invalidating context cache:', { error: (error as any)?.message });
+      cacheLog.error(`Error invalidating context cache:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     }
   }
 }

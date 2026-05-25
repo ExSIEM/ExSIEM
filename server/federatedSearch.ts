@@ -314,7 +314,7 @@ export async function federatedSearch(
         })),
       )
       .catch((e: any) =>
-        fedLog.warn("Failed to persist federated results", { error: e?.message }),
+        fedLog.warn(`Failed to persist federated results: ${e?.message ?? String(e)}`, { stack: e?.stack }),
       );
   }
 
@@ -379,7 +379,7 @@ export function startFederatedPingCycle(): void {
         await pingInstance(inst).catch(() => {});
       }
     } catch (err: any) {
-      fedLog.warn("Ping cycle error", { error: err?.message });
+      fedLog.warn(`Ping cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   };
 

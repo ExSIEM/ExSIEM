@@ -112,7 +112,7 @@ async function refreshIocCache(): Promise<void> {
     }));
     iocCacheRefreshed = Date.now();
   } catch (err: any) {
-    plog.warn("IOC cache refresh failed — will retry in 60s", { error: err?.message });
+    plog.warn(`IOC cache refresh failed — will retry in 60s: ${err?.message ?? String(err)}`, { stack: err?.stack });
     // Back-off: retry after 60s rather than on every batch (avoids hammering a broken DB)
     iocCacheRefreshed = Date.now() - IOC_CACHE_TTL + 60_000;
   }
@@ -426,13 +426,13 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   if (!rulesRefreshInProgress && Date.now() - rulesLastRefreshed > RULES_REFRESH_INTERVAL) {
     rulesRefreshInProgress = true;
     refreshCorrelationRules()
-      .catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }))
+      .catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }))
       .finally(() => { rulesRefreshInProgress = false; });
   }
 
   // Refresh IOC cache if stale
   if (Date.now() - iocCacheRefreshed > IOC_CACHE_TTL) {
-    refreshIocCache().catch(err => plog.warn("IOC cache refresh error", { error: (err as any)?.message }));
+    refreshIocCache().catch(err => plog.warn(`IOC cache refresh error: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }
 
   // ── 1. Correlation rule evaluation — all matching rules run simultaneously ──
@@ -552,7 +552,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
           return;
         }
       }
-    } catch (err: any) { plog.warn("Correlation suppression check failed", { error: err?.message }); }
+    } catch (err: any) { plog.warn(`Correlation suppression check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
 
     // ── Check alert-level suppression rules ──────────────────────────────────
     try {
@@ -576,7 +576,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
           return;
         }
       }
-    } catch (err: any) { plog.warn("Alert-level suppression check failed", { error: err?.message }); }
+    } catch (err: any) { plog.warn(`Alert-level suppression check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
 
     const fingerprint = alertFingerprint(rule, triggerLog);
 
@@ -626,7 +626,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     try {
       wsManager.broadcastToTenant(tenantId, "alert_created", alert);
     } catch (err: any) {
-      plog.warn("WebSocket alert broadcast failed", { error: err instanceof Error ? err.message : String(err) });
+      plog.warn(`WebSocket alert broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
 
     // Check SOAR playbook triggers — enrich alert with trigger log fields for variable resolution
@@ -638,10 +638,10 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       source_ip: triggerLog.sourceIp || triggerLog.source,
       network_destination: triggerLog.destinationIp,
     };
-    checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn("SOAR trigger failed", { error: (err as any)?.message }));
+    checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn(`SOAR trigger failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
 
     // Dispatch notifications for this alert
-    dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn("Notification dispatch failed", { error: (err as any)?.message }));
+    dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn(`Notification dispatch failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
 
     // Auto-create offense for critical/high alerts
     if (rule.severity === "critical" || rule.severity === "high") {
@@ -717,7 +717,7 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
     try {
       wsManager.broadcastToTenant(tenantId, "offense_created", offense);
     } catch (err: any) {
-      plog.warn("WebSocket offense broadcast failed", { error: err instanceof Error ? err.message : String(err) });
+      plog.warn(`WebSocket offense broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
 
     // Enqueue AI narrative generation for high/critical offenses
@@ -779,7 +779,7 @@ async function analyzeLogWithAI(log: BatchLogEntry): Promise<void> {
     }
   } catch (err: any) {
     pipelineStats.aiErrors++;
-    plog.warn("AI log analysis failed", { error: err?.message });
+    plog.warn(`AI log analysis failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -882,7 +882,7 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
       try {
         wsManager.broadcastToTenant(tenantId, "ai_insight", insight);
       } catch (err: any) {
-        plog.warn("WebSocket insight broadcast failed", { error: err instanceof Error ? err.message : String(err) });
+        plog.warn(`WebSocket insight broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       }
     } catch (err: any) {
       plog.error(` saveAIInsight error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
@@ -894,12 +894,12 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
 
 export function startRealtimePipeline(): void {
   // Load initial rules and IOC cache
-  refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
-  refreshIocCache().catch(err => plog.warn("IOC cache refresh failed on startup", { error: (err as any)?.message }));
+  refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+  refreshIocCache().catch(err => plog.warn(`IOC cache refresh failed on startup: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
 
   // Sub-second path: evaluate single-event rules synchronously before any batch delay
   batchLogWriter.onPreWrite((entry) => {
-    try { evaluateLogImmediate(entry); } catch (err: any) { plog.warn("evaluateLogImmediate failed", { error: err?.message }); }
+    try { evaluateLogImmediate(entry); } catch (err: any) { plog.warn(`evaluateLogImmediate failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
   });
 
   // Hook into the batch writer's post-flush callback
@@ -911,7 +911,7 @@ export function startRealtimePipeline(): void {
 
   // Periodically refresh rules
   const ruleRefreshTimer = setInterval(() => {
-    refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
+    refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }, RULES_REFRESH_INTERVAL);
   ruleRefreshTimer.unref();
 

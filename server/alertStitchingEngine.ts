@@ -359,7 +359,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             analyzeOffense(offense.id, alert.tenantId || "")
               .catch((e: any) => log.warn("Causality analysis failed for offense", { offenseId: offense.id, error: e?.message }))
               .finally(() => { causalityInFlight--; });
-          } catch (e) { log.warn("Failed to load causalityEngine", { error: (e as any)?.message }); }
+          } catch (e) { log.warn(`Failed to load causalityEngine: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }); }
         }
       }
     }
@@ -579,7 +579,7 @@ async function seedStitchIndex(): Promise<void> {
     }
     log.info("Stitch index seeded from DB", { entries: stitchIndex.size });
   } catch (e: any) {
-    log.warn("Failed to seed stitch index", { error: e?.message });
+    log.warn(`Failed to seed stitch index: ${e?.message ?? String(e)}`, { stack: e?.stack });
   }
 }
 

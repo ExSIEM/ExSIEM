@@ -30,7 +30,7 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
 
     return res.json(sanitizedConnectors);
   } catch (error: any) {
-    intRouteLog.error('Error fetching integrations:', { error: (error as any)?.message });
+    intRouteLog.error(`Error fetching integrations:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`GET / failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch integrations' });
   }
@@ -58,7 +58,7 @@ router.get('/:id', isAuthenticated, async (req: Request, res: Response) => {
       config: sanitizeConfig(connector.config as Record<string, any>, connector.provider),
     });
   } catch (error: any) {
-    intRouteLog.error('Error fetching integration:', { error: (error as any)?.message });
+    intRouteLog.error(`Error fetching integration:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`GET /:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to fetch integration' });
   }
@@ -101,7 +101,7 @@ router.post('/', isAuthenticated, async (req: Request, res: Response) => {
 
     return res.status(201).json(connector);
   } catch (error: any) {
-    intRouteLog.error('Error creating integration:', { error: (error as any)?.message });
+    intRouteLog.error(`Error creating integration:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST / failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to create integration' });
   }
@@ -166,7 +166,7 @@ router.delete('/:id', isAuthenticated, async (req: Request, res: Response) => {
 
     return res.json({ success: true, id: deleted.id });
   } catch (error: any) {
-    intRouteLog.error('Error deleting integration:', { error: (error as any)?.message });
+    intRouteLog.error(`Error deleting integration:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`DELETE /:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to delete integration' });
   }
@@ -207,7 +207,7 @@ router.post('/:id/test', isAuthenticated, async (req: Request, res: Response) =>
 
     return res.json(result);
   } catch (error: any) {
-    intRouteLog.error('Error testing integration:', { error: (error as any)?.message });
+    intRouteLog.error(`Error testing integration:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST /:id/test failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to test integration' });
   }
@@ -237,7 +237,7 @@ router.post('/:id/toggle', isAuthenticated, async (req: Request, res: Response) 
 
     return res.json(updated);
   } catch (error: any) {
-    intRouteLog.error('Error toggling integration:', { error: (error as any)?.message });
+    intRouteLog.error(`Error toggling integration:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST /:id/toggle failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to toggle integration' });
   }
@@ -281,7 +281,7 @@ router.post('/broadcast', isAuthenticated, async (req: Request, res: Response) =
       failed: results.filter(r => !r.success).length,
     });
   } catch (error: any) {
-    intRouteLog.error('Error broadcasting notification:', { error: (error as any)?.message });
+    intRouteLog.error(`Error broadcasting notification:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST /broadcast failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to broadcast notification' });
   }

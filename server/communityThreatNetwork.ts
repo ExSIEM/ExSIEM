@@ -427,7 +427,7 @@ async function ensureTables(): Promise<void> {
         ON community_shares (tenant_id, is_received)
     `);
   } catch (err: any) {
-    log.warn("ensureTables partial error (likely already exists):", { error: err?.message });
+    log.warn(`ensureTables partial error (likely already exists):: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -621,7 +621,7 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
 
     log.debug(`Shared IOC ${iocType}:${anonValue} to community`);
   } catch (err: any) {
-    log.warn("shareIOC error:", { error: err?.message });
+    log.warn(`shareIOC error:: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -775,7 +775,7 @@ export async function enrichWithCommunityData(iocValue: string): Promise<{
       tags: (row.tags as string[]) ?? [],
     };
   } catch (err: any) {
-    log.warn("enrichWithCommunityData error:", { error: err?.message });
+    log.warn(`enrichWithCommunityData error:: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return defaultResult;
   }
 }
@@ -811,7 +811,7 @@ export function startCommunitySyncCycle(): void {
         log.info(`Community sync cycle completed for ${tenantIds.length} tenant(s)`);
       }
     } catch (err: any) {
-      log.warn("Community sync cycle error:", { error: err?.message });
+      log.warn(`Community sync cycle error:: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
