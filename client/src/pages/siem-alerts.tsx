@@ -32,9 +32,11 @@ import {
   Target,
   Brain,
   ShieldAlert,
+  Layers,
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { AlertClusterView } from "@/components/AlertClusterView";
 
 interface Alert {
   id: string;
@@ -167,6 +169,7 @@ const statusColors: Record<string, string> = {
 };
 
 export default function SIEMAlerts() {
+  const [mode, setMode] = useState<"raw" | "clustered">("raw");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [severityFilter, setSeverityFilter] = useState("all");
@@ -405,6 +408,26 @@ export default function SIEMAlerts() {
             <Card className="mb-6" data-testid="card-filters">
               <CardContent className="pt-6">
                 <div className="flex items-center gap-4">
+                  {/* Raw / Clustered toggle */}
+                  <div className="flex items-center gap-1 rounded-lg border border-white/10 p-0.5 shrink-0">
+                    <Button
+                      size="sm"
+                      variant={mode === "raw" ? "default" : "ghost"}
+                      onClick={() => setMode("raw")}
+                      data-testid="btn-mode-raw"
+                    >
+                      Raw
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={mode === "clustered" ? "default" : "ghost"}
+                      onClick={() => setMode("clustered")}
+                      data-testid="btn-mode-clustered"
+                    >
+                      <Layers className="h-3 w-3 mr-1" /> Clustered
+                    </Button>
+                  </div>
+
                   <div className="relative flex-1">
                     <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
                     <Input
@@ -449,10 +472,28 @@ export default function SIEMAlerts() {
 
             <Card data-testid="card-alerts-list">
               <CardHeader>
-                <CardTitle>Alerts ({filteredAlerts.length})</CardTitle>
-                <CardDescription>Security alerts from correlation rules and detection engines</CardDescription>
+                <CardTitle>
+                  {mode === "clustered" ? "Clustered Alerts" : `Alerts (${filteredAlerts.length})`}
+                </CardTitle>
+                <CardDescription>
+                  {mode === "clustered"
+                    ? "Alerts grouped by pattern — identical noise collapsed into single rows"
+                    : "Security alerts from correlation rules and detection engines"}
+                </CardDescription>
               </CardHeader>
               <CardContent>
+                {/* Clustered view */}
+                {mode === "clustered" && (
+                  <AlertClusterView
+                    severityFilter={severityFilter !== "all" ? severityFilter : undefined}
+                    hours={1}
+                    limit={50}
+                  />
+                )}
+
+                {/* Raw view (existing content) — hidden when clustered */}
+                {mode === "raw" && (
+                <>
                 {/* Bulk action bar */}
                 {selectedAlertIds.size > 0 && (
                   <div className="mb-4 flex items-center gap-2 p-3 rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
@@ -655,6 +696,8 @@ export default function SIEMAlerts() {
                       </div>
                     ))}
                   </div>
+                )}
+                </>
                 )}
               </CardContent>
             </Card>
