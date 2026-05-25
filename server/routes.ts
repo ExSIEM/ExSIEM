@@ -91,7 +91,7 @@ import { getIpReputation, batchIpReputation } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
-import { soarActions } from '@shared/schema';
+import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve } from 'path';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
@@ -261,30 +261,35 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
     const existingIocs = await storage.getIocEntries(tenantId);
     const existingIocSet = new Set(existingIocs.map((e: any) => `${e.type}:${e.value}`));
 
+    // Build insert rows in-memory (no DB calls per attribute)
+    const newIocRows: any[] = [];
     for (const attribute of attributes) {
+      const iocData = MispService.mispAttributeToIoc(attribute, tenantId, userId);
+      if (!iocData) {
+        unsupportedCount++;
+        unsupportedTypes.add(attribute.type);
+        routeLog.warn(`Skipped unsupported MISP attribute type: ${attribute.type} (value: ${attribute.value})`);
+        continue;
+      }
+      const iocKey = `${iocData.type}:${iocData.value}`;
+      if (existingIocSet.has(iocKey)) {
+        skippedCount++;
+        continue;
+      }
+      existingIocSet.add(iocKey); // prevent within-batch duplicates
+      newIocRows.push({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
+    }
+
+    // Single batch insert for all new IOCs (N inserts → 1)
+    if (newIocRows.length > 0) {
       try {
-        const iocData = MispService.mispAttributeToIoc(attribute, tenantId, userId);
-
-        // Track and skip unsupported attribute types
-        if (!iocData) {
-          unsupportedCount++;
-          unsupportedTypes.add(attribute.type);
-          routeLog.warn(`Skipped unsupported MISP attribute type: ${attribute.type} (value: ${attribute.value})`);
-          continue;
+        const CHUNK = 500;
+        for (let i = 0; i < newIocRows.length; i += CHUNK) {
+          const result = await db.insert(iocEntriesTable).values(newIocRows.slice(i, i + CHUNK)).onConflictDoNothing();
+          syncedCount += Number((result as any).rowCount ?? newIocRows.slice(i, i + CHUNK).length);
         }
-
-        // Check if IOC already exists (O(1) Set lookup)
-        const iocKey = `${iocData.type}:${iocData.value}`;
-        if (existingIocSet.has(iocKey)) {
-          skippedCount++;
-          continue;
-        }
-
-        await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
-        existingIocSet.add(iocKey); // prevent within-batch duplicates
-        syncedCount++;
       } catch (error: any) {
-        errors.push(`Failed to create IOC ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
+        errors.push(`Batch IOC insert failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
 
@@ -9928,10 +9933,17 @@ Be specific and concise.`;
       const avgDurationMs = executions.length > 0
         ? executions.reduce((sum: number, e: any) => sum + (e.duration || 0), 0) / executions.length
         : 0;
+      // Batch-fetch all steps for all playbooks in one query (N+1 → 1)
       const actionTypeCounts: Record<string, number> = {};
-      for (const p of playbooks) {
-        const steps = await storage.getSoarPlaybookSteps(p.id);
-        for (const s of steps) actionTypeCounts[(s as any).actionType] = (actionTypeCounts[(s as any).actionType] || 0) + 1;
+      if (playbooks.length > 0) {
+        const playbookIds = playbooks.map((p: any) => p.id);
+        const allSteps = await db.select({ actionType: soarPlaybookStepsTable.actionType })
+          .from(soarPlaybookStepsTable)
+          .where(inArray(soarPlaybookStepsTable.playbookId, playbookIds));
+        for (const s of allSteps) {
+          const t = (s.actionType as string) || "unknown";
+          actionTypeCounts[t] = (actionTypeCounts[t] || 0) + 1;
+        }
       }
       res.json({
         totalPlaybooks, enabledPlaybooks, totalExecutions, successfulExecutions,

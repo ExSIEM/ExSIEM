@@ -467,22 +467,25 @@ router.post("/iocs/bulk/import", isAuthenticated, enforceTenantIsolation, async 
     if (!Array.isArray(iocs)) return res.status(400).json({ error: "iocs array required" });
     if (iocs.length > 50000) return res.status(400).json({ error: "Max 50,000 IOCs per batch" });
 
+    // Filter valid entries and build rows
+    const validRows = iocs
+      .filter((ioc: any) => ioc.value && ioc.type)
+      .map((ioc: any) => ({
+        tenantId, value: ioc.value, type: ioc.type,
+        threatLevel: ioc.threatLevel || "medium",
+        source: ioc.source || "bulk-import",
+        isActive: true,
+        description: ioc.description,
+        tags: ioc.tags,
+      } as any));
+
+    // Insert in batches of 1000 to stay within PG parameter limits
+    const CHUNK = 1000;
     let imported = 0;
-    for (const ioc of iocs) {
-      if (!ioc.value || !ioc.type) continue;
-      try {
-        await db.insert(iocEntries).values({
-          tenantId, value: ioc.value, type: ioc.type,
-          threatLevel: ioc.threatLevel || "medium",
-          source: ioc.source || "bulk-import",
-          isActive: true,
-          description: ioc.description,
-          tags: ioc.tags,
-        } as any).onConflictDoNothing();
-        imported++;
-      } catch (iocErr: any) {
-        log.debug(`Bulk IOC import: skipping entry (${ioc.value}): ${iocErr?.message ?? String(iocErr)}`);
-      }
+    for (let i = 0; i < validRows.length; i += CHUNK) {
+      const chunk = validRows.slice(i, i + CHUNK);
+      const result = await db.insert(iocEntries).values(chunk).onConflictDoNothing();
+      imported += Number((result as any).rowCount ?? chunk.length);
     }
 
     log.info("Bulk IOC import", { tenantId, imported, total: iocs.length });

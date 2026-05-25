@@ -4235,14 +4235,10 @@ router.post("/data-fields/seed", isAuthenticated, enforceTenantIsolation, async 
       { fieldName: "labels", displayName: "Labels", description: "Key-value labels for the event", category: "system", dataType: "object", schemaStandard: "ecs", ecsFieldPath: "labels", isBuiltIn: true, detectedBy: "system" }
     ];
     
-    // Insert all seed fields
-    for (const field of seedFields) {
-      await db.insert(dataFields).values({
-        ...field,
-        tenantId,
-        sampleValues: field.sampleValues || null
-      } as any);
-    }
+    // Insert all seed fields in a single batch
+    await db.insert(dataFields).values(
+      seedFields.map(field => ({ ...field, tenantId, sampleValues: field.sampleValues || null } as any))
+    ).onConflictDoNothing();
     
     res.json({ 
       success: true, 
@@ -4267,20 +4263,27 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    const [alertTotal] = await db.select({ n: count() }).from(alerts).where(eq(alerts.tenantId, tenantId));
-    const [alertToday] = await db.select({ n: count() }).from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, today)));
-    const [alertWeek] = await db.select({ n: count() }).from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, weekAgo)));
-    const [alertCritical] = await db.select({ n: count() }).from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), eq(alerts.severity, "critical"), eq(alerts.status, "new")));
-    const [alertOpen] = await db.select({ n: count() }).from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.status} IN ('new','acknowledged','investigating')`));
-
-    const [ruleCount] = await db.select({ n: count() }).from(correlationRules).where(eq(correlationRules.tenantId, tenantId));
-    const [srcCount]  = await db.select({ n: count() }).from(logIngestionSources).where(eq(logIngestionSources.tenantId, tenantId));
-    const [connCount] = await db.select({ n: count() }).from(integrationConnectors).where(eq(integrationConnectors.tenantId, tenantId));
-    const [slaCount]  = await db.select({ n: count() }).from(slaConfigurations).where(eq(slaConfigurations.tenantId, tenantId));
+    // Single conditional-aggregation for all alert counts (5 queries → 1)
+    const [[alertAgg], [ruleCount], [srcCount], [connCount], [slaCount]] = await Promise.all([
+      db.execute(sql`
+        SELECT
+          COUNT(*)::int                                                                   AS total,
+          COUNT(*) FILTER (WHERE created_at >= ${today})::int                            AS today,
+          COUNT(*) FILTER (WHERE created_at >= ${weekAgo})::int                          AS this_week,
+          COUNT(*) FILTER (WHERE severity = 'critical' AND status = 'new')::int          AS critical,
+          COUNT(*) FILTER (WHERE status IN ('new','acknowledged','investigating'))::int   AS open
+        FROM alerts WHERE tenant_id = ${tenantId}
+      `).then((r: any) => r.rows ?? [{}]),
+      db.select({ n: count() }).from(correlationRules).where(eq(correlationRules.tenantId, tenantId)),
+      db.select({ n: count() }).from(logIngestionSources).where(eq(logIngestionSources.tenantId, tenantId)),
+      db.select({ n: count() }).from(integrationConnectors).where(eq(integrationConnectors.tenantId, tenantId)),
+      db.select({ n: count() }).from(slaConfigurations).where(eq(slaConfigurations.tenantId, tenantId)),
+    ]);
+    const alertTotal    = Number((alertAgg as any)?.total    || 0);
+    const alertToday    = Number((alertAgg as any)?.today    || 0);
+    const alertWeek     = Number((alertAgg as any)?.this_week || 0);
+    const alertCritical = Number((alertAgg as any)?.critical  || 0);
+    const alertOpen     = Number((alertAgg as any)?.open      || 0);
 
     const bwStats = batchLogWriter.getStats();
     const uptimeSec = Math.round(process.uptime());
@@ -4288,25 +4291,25 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
     res.json({
       timestamp: now.toISOString(),
       cards: [
-        { id: "total-alerts",    title: "Total Alerts",     value: Number(alertTotal?.n   || 0), trend: "+0%", icon: "alert-triangle", color: "red"    },
-        { id: "open-alerts",     title: "Open Alerts",      value: Number(alertOpen?.n    || 0), trend: "+0%", icon: "bell",           color: "orange" },
-        { id: "alerts-today",    title: "Alerts Today",     value: Number(alertToday?.n   || 0), trend: "+0%", icon: "activity",       color: "blue"   },
-        { id: "log-sources",     title: "Log Sources",      value: Number(srcCount?.n     || 0), trend: "+0%", icon: "plug",           color: "purple" },
-        { id: "rules-active",    title: "Active Rules",     value: Number(ruleCount?.n    || 0), trend: "+0%", icon: "git-branch",     color: "indigo" },
-        { id: "eps",             title: "Events/Sec",       value: bwStats.eventsPerSecond,       trend: "+0%", icon: "server",         color: "green"  },
+        { id: "total-alerts",    title: "Total Alerts",     value: alertTotal,             trend: "+0%", icon: "alert-triangle", color: "red"    },
+        { id: "open-alerts",     title: "Open Alerts",      value: alertOpen,              trend: "+0%", icon: "bell",           color: "orange" },
+        { id: "alerts-today",    title: "Alerts Today",     value: alertToday,             trend: "+0%", icon: "activity",       color: "blue"   },
+        { id: "log-sources",     title: "Log Sources",      value: Number(srcCount?.n  || 0), trend: "+0%", icon: "plug",        color: "purple" },
+        { id: "rules-active",    title: "Active Rules",     value: Number(ruleCount?.n || 0), trend: "+0%", icon: "git-branch",  color: "indigo" },
+        { id: "eps",             title: "Events/Sec",       value: bwStats.eventsPerSecond,   trend: "+0%", icon: "server",      color: "green"  },
       ],
       alerts: {
-        total:    Number(alertTotal?.n   || 0),
-        today:    Number(alertToday?.n   || 0),
-        thisWeek: Number(alertWeek?.n    || 0),
-        critical: Number(alertCritical?.n || 0),
-        open:     Number(alertOpen?.n    || 0),
+        total:    alertTotal,
+        today:    alertToday,
+        thisWeek: alertWeek,
+        critical: alertCritical,
+        open:     alertOpen,
       },
       infrastructure: {
-        correlationRules:  Number(ruleCount?.n   || 0),
-        logSources:        Number(srcCount?.n    || 0),
-        integrations:      Number(connCount?.n   || 0),
-        slaConfigs:        Number(slaCount?.n    || 0),
+        correlationRules:  Number(ruleCount?.n  || 0),
+        logSources:        Number(srcCount?.n   || 0),
+        integrations:      Number(connCount?.n  || 0),
+        slaConfigs:        Number(slaCount?.n   || 0),
         complianceReports: 0,
       },
       health: { status: "healthy", uptime: uptimeSec },
