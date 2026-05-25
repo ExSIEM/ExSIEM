@@ -480,7 +480,9 @@ router.post("/iocs/bulk/import", isAuthenticated, enforceTenantIsolation, async 
           tags: ioc.tags,
         } as any).onConflictDoNothing();
         imported++;
-      } catch {}
+      } catch (iocErr: any) {
+        log.debug(`Bulk IOC import: skipping entry (${ioc.value}): ${iocErr?.message ?? String(iocErr)}`);
+      }
     }
 
     log.info("Bulk IOC import", { tenantId, imported, total: iocs.length });

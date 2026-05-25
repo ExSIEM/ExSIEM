@@ -273,7 +273,9 @@ async function buildUserProfiles(tenantId: string): Promise<void> {
           lastActivityAt: new Date(userLogs[userLogs.length - 1]?.timestamp || Date.now()),
         } as any);
       }
-    } catch {}
+    } catch (err: any) {
+      log.debug(`UEBA: failed to persist baseline for user ${userId}: ${err?.message ?? String(err)}`);
+    }
   }
 }
 

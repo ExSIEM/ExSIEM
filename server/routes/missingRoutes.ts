@@ -424,7 +424,9 @@ router.get("/ai/network-hierarchy", isAuthenticated, enforceTenantIsolation, asy
       segments = await db.select().from(networkSegments)
         .where(eq(networkSegments.tenantId, tenantId))
         .limit(100);
-    } catch {}
+    } catch (segErr: any) {
+      missingLog.debug(`networkSegments query failed (non-fatal): ${segErr?.message ?? String(segErr)}`);
+    }
 
     res.json({ assets, segments });
   } catch (error: any) {

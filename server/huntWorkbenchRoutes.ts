@@ -109,7 +109,7 @@ export function startHuntScheduler() {
     }
   };
 
-  setInterval(tick, CHECK_INTERVAL);
+  setInterval(tick, CHECK_INTERVAL).unref();
   log.info("Hunt scheduler started (5-minute check interval)");
 }
 

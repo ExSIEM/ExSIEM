@@ -1875,6 +1875,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Admin access required" });
       }
 
+      const _hCache = CacheService.getInstance();
+      const _hCacheKey = `health:${callerUser?.role === 'superadmin' ? 'all' : req.tenantId}`;
+      const _hCached = _hCache.get<any[]>('query', _hCacheKey);
+      if (_hCached) {
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        return res.json(_hCached);
+      }
+
       let tenantList: { id: string }[];
       if (callerUser?.role === 'superadmin') {
         tenantList = await db.select({ id: tenantsTable.id }).from(tenantsTable).limit(500);
@@ -1913,6 +1921,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         };
       });
 
+      _hCache.set('query', _hCacheKey, health, 30_000);
+      res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
       res.json(health);
     } catch (error: any) {
       const _hc = error?.cause?.message ?? '';

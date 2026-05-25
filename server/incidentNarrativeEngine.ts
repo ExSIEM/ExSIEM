@@ -16,12 +16,17 @@ const log = createChildLogger("narrative-engine");
 
 // ── Queue ────────────────────────────────────────────────────────────────────
 
+const MAX_NARRATIVE_QUEUE = 200;
 let narrativeQueue: Array<{ offenseId: string; tenantId: string }> = [];
 let narrativeRunning = false;
 
 export function enqueueNarrativeGeneration(offenseId: string, tenantId: string): void {
+  if (narrativeQueue.length >= MAX_NARRATIVE_QUEUE) {
+    log.debug(`Narrative queue full (${MAX_NARRATIVE_QUEUE}) — dropping offense ${offenseId}`);
+    return;
+  }
   narrativeQueue.push({ offenseId, tenantId });
-  if (!narrativeRunning) processNarrativeQueue();
+  if (!narrativeRunning) processNarrativeQueue().catch(err => log.error(`Narrative queue error: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
 }
 
 async function processNarrativeQueue(): Promise<void> {
@@ -33,10 +38,7 @@ async function processNarrativeQueue(): Promise<void> {
       try {
         await generateOffenseNarrative(item.offenseId, item.tenantId);
       } catch (err: unknown) {
-        log.error("Failed to generate narrative", {
-          offenseId: item.offenseId,
-          error: (err as Error)?.message ?? String(err),
-        });
+        log.error(`Failed to generate narrative for offense ${item.offenseId}: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack });
       }
       // Narrative generation is expensive — 2s delay between items
       if (narrativeQueue.length > 0) await new Promise(r => setTimeout(r, 2000));
@@ -151,23 +153,20 @@ export async function generateOffenseNarrative(offenseId: string, tenantId: stri
     .limit(1);
 
   if (!offense) {
-    log.warn("Offense not found — skipping narrative", { offenseId, tenantId });
+    log.warn(`Offense ${offenseId} not found (tenant=${tenantId}) — skipping narrative`);
     return;
   }
 
   // 2. Only generate for high/critical severities
   if (offense.severity !== "critical" && offense.severity !== "high") {
-    log.info("Offense below threshold — skipping narrative", {
-      offenseId,
-      severity: offense.severity,
-    });
+    log.debug(`Offense ${offenseId} below threshold (${offense.severity}) — skipping narrative`);
     return;
   }
 
   // 3. Skip if authorId would be null (no one to attribute it to)
   const authorId: string | null = offense.createdBy ?? offense.assignedTo ?? null;
   if (!authorId) {
-    log.info("No authorId available for offense — skipping narrative", { offenseId });
+    log.debug(`Offense ${offenseId} has no authorId — skipping narrative`);
     return;
   }
 
@@ -184,7 +183,7 @@ export async function generateOffenseNarrative(offenseId: string, tenantId: stri
     .limit(1);
 
   if (existing) {
-    log.info("Narrative already exists — skipping", { offenseId, noteId: existing.id });
+    log.debug(`Narrative already exists for offense ${offenseId} — skipping`);
     return;
   }
 
@@ -252,7 +251,7 @@ Respond with ONLY the JSON object, no markdown code fences.`;
     );
 
     if (!result) {
-      log.warn("No AI result for narrative — no models configured", { offenseId });
+      log.warn(`No AI result for narrative on offense ${offenseId} — no models configured`);
       return;
     }
 
@@ -265,14 +264,11 @@ Respond with ONLY the JSON object, no markdown code fences.`;
       const parsed = JSON.parse(rawText) as NarrativeJson;
       narrativeContent = formatNarrativeMarkdown(parsed, offense.title);
     } catch {
-      log.warn("Narrative JSON parse failed — storing raw text", { offenseId });
+      log.warn(`Narrative JSON parse failed for offense ${offenseId} — storing raw text`);
       narrativeContent = `## AI Incident Narrative\n\n${rawText}`;
     }
   } catch (err: unknown) {
-    log.error("AI call failed for narrative", {
-      offenseId,
-      error: (err as Error)?.message ?? String(err),
-    });
+    log.error(`AI call failed for narrative on offense ${offenseId}: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack });
     return;
   }
 
@@ -290,5 +286,5 @@ Respond with ONLY the JSON object, no markdown code fences.`;
     aiAccessible: true,
   });
 
-  log.info("Narrative generated and stored", { offenseId, tenantId });
+  log.info(`Narrative generated and stored for offense ${offenseId} (tenant=${tenantId})`);
 }

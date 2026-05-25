@@ -273,7 +273,9 @@ export async function optimizeArtifactIndexes(): Promise<void> {
   for (const stmt of ARTIFACT_INDEXES) {
     try {
       await db.execute(sql.raw(stmt));
-    } catch {}
+    } catch (err: any) {
+      dlog.debug(`optimizeArtifactIndexes: ${err?.message ?? String(err)}`);
+    }
   }
 }
 
@@ -287,7 +289,9 @@ const BRIN_INDEXES = [
 
 export async function optimizeBrinIndexes(): Promise<void> {
   for (const stmt of BRIN_INDEXES) {
-    try { await db.execute(sql.raw(stmt)); } catch {}
+    try { await db.execute(sql.raw(stmt)); } catch (err: any) {
+      dlog.debug(`optimizeBrinIndexes: ${err?.message ?? String(err)}`);
+    }
   }
 }
 

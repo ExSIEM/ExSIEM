@@ -103,7 +103,8 @@ async function refreshIocCache(): Promise<void> {
       description: iocEntries.description,
       tenantId: iocEntries.tenantId,
     }).from(iocEntries)
-      .where(inArray(iocEntries.type, ["IP", "Domain"]));
+      .where(inArray(iocEntries.type, ["IP", "Domain"]))
+      .limit(500_000);
     iocCache = rows.map((r: any) => ({
       value: (r.value || "").toLowerCase(),
       severity: (r.threatLevel as string) || "medium",
