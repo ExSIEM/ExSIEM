@@ -427,7 +427,17 @@ export function startSyslogServer(): void {
 
   udpServer.bind(SYSLOG_PORT, "0.0.0.0", () => {
     try { (udpServer as any).setRecvBufferSize?.(64 * 1024 * 1024); } catch {}
-    sysLog.info(`[Syslog] UDP listener on port ${SYSLOG_PORT}`);
+    sysLog.info(
+      `[Syslog] UDP listener on port ${SYSLOG_PORT} ` +
+      `(fast_lane=${FAST_LANE} workers=${WORKER_COUNT} drain=${DRAIN_MS}ms ` +
+      `ipLimit=${UDP_IP_RATE_LIMIT === 0 ? 'disabled' : UDP_IP_RATE_LIMIT + '/s'})`
+    );
+    if (FAST_LANE) {
+      sysLog.info(
+        '[Syslog] 500K EPS env: SYSLOG_FAST_LANE=true SYSLOG_STAGING_TABLE=true ' +
+        'SYSLOG_IP_RATE_LIMIT=0 CLUSTER_WORKERS=4 (net.core.rmem_max=134217728)'
+      );
+    }
   });
 
   // ── TCP ──────────────────────────────────────────────────────────────────
