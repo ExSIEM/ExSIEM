@@ -29,7 +29,7 @@ import { createHash } from "crypto";
 import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
-import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping } from "@shared/schema";
+import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping, aiInsights as aiInsightsTable } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
@@ -829,56 +829,65 @@ ${log.level === "error" ? "\nNote: ERROR-level log — evaluate with higher scru
 
 async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEntry): Promise<void> {
   const tenantId = log.tenantId;
-  if (!tenantId) return;
+  if (!tenantId || threats.length === 0) return;
 
-  // Also extract IOCs from the original log message for enrichment
   const logIocs = extractIOCs(log.message || "");
+  const iocCount = Object.values(logIocs).reduce((sum, arr) => sum + arr.length, 0);
 
-  for (const threat of threats) {
+  // Build all insight rows in-memory then batch-insert (N inserts → 1)
+  const insightRows = threats.map(threat => ({
+    title: threat.title || "AI Threat Detection",
+    description: threat.description || "",
+    category: threat.category || "threat_detection",
+    severity: threat.severity || "medium",
+    confidence: threat.confidence || "75.0",
+    threatScore: threat.threatScore || "5.0",
+    iocCount: threat.iocCount || iocCount,
+    mispTags: [
+      ...(threat.mispTags || []),
+      ...(threat.mitreTacticId ? [threat.mitreTacticId] : []),
+      ...(threat.mitreTechniqueId ? [threat.mitreTechniqueId] : []),
+    ],
+    aiModel: modelName,
+    tenantId,
+    emailSent: false,
+  } as any));
+
+  let insertedInsights: any[] = [];
+  try {
+    insertedInsights = await db.insert(aiInsightsTable).values(insightRows).returning();
+  } catch (err: any) {
+    plog.error(`saveAIInsights batch insert error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return;
+  }
+
+  // Handle per-threat side effects (offense creation + broadcast) using returned rows
+  const tenant = await getCachedTenant(tenantId);
+  const threshold = tenant?.autoOffenseThreshold || 8.0;
+  for (let i = 0; i < insertedInsights.length; i++) {
+    const insight = insertedInsights[i];
+    const threat = threats[i];
     try {
-      const insight = await storage.createAiInsight({
-        title: threat.title || "AI Threat Detection",
-        description: threat.description || "",
-        category: threat.category || "threat_detection",
-        severity: threat.severity || "medium",
-        confidence: threat.confidence || "75.0",
-        threatScore: threat.threatScore || "5.0",
-        iocCount: threat.iocCount || Object.values(logIocs).reduce((sum, arr) => sum + arr.length, 0),
-        mispTags: [
-          ...(threat.mispTags || []),
-          ...(threat.mitreTacticId ? [threat.mitreTacticId] : []),
-          ...(threat.mitreTechniqueId ? [threat.mitreTechniqueId] : []),
-        ],
-        aiModel: modelName,
-        tenantId,
-        emailSent: false,
-      } as any);
-
       // Auto-create offense for high-severity threats
       const score = parseFloat(threat.threatScore || "0");
-      if (threat.severity === "critical" || score >= 8.0) {
-        const tenant = await getCachedTenant(tenantId);
-        const threshold = tenant?.autoOffenseThreshold || 8.0;
-        if (threat.severity === "critical" || score >= threshold) {
-          const aiOffense = await storage.createOffense({
-            tenantId,
-            title: `AI: ${threat.title}`,
-            description: `${threat.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
-            severity: threat.severity,
-            status: "open",
-            source: `ai/${modelName}`,
-            category: threat.category || "other",
-            lastUpdated: new Date(),
-          } as any);
-          if (aiOffense) {
-            pipelineStats.offensesCreated++;
-            if (aiOffense.severity === "critical" || aiOffense.severity === "high") {
-              enqueueNarrativeGeneration(aiOffense.id, tenantId);
-            }
+      if (threat.severity === "critical" || score >= threshold) {
+        const aiOffense = await storage.createOffense({
+          tenantId,
+          title: `AI: ${threat.title}`,
+          description: `${threat.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
+          severity: threat.severity,
+          status: "open",
+          source: `ai/${modelName}`,
+          category: threat.category || "other",
+          lastUpdated: new Date(),
+        } as any);
+        if (aiOffense) {
+          pipelineStats.offensesCreated++;
+          if (aiOffense.severity === "critical" || aiOffense.severity === "high") {
+            enqueueNarrativeGeneration(aiOffense.id, tenantId);
           }
         }
       }
-
       // Broadcast insight
       try {
         wsManager.broadcastToTenant(tenantId, "ai_insight", insight);
@@ -886,7 +895,7 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
         plog.warn(`WebSocket insight broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       }
     } catch (err: any) {
-      plog.error(` saveAIInsight error: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
+      plog.error(`saveAIInsight side-effect error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 }

@@ -201,10 +201,16 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
       entityTypes: typesToProcess,
     };
 
+    // Pre-fetch once outside the loop to avoid N redundant DB calls per entity type
+    const [allArtifacts, allIocEntries] = await Promise.all([
+      storage.getAllArtifacts(tenantId),
+      storage.getIocEntries(tenantId),
+    ]);
+
     for (const entityType of typesToProcess) {
       const entityMap = new Map<string, { sources: any[]; severity: string; confidence: number }>();
 
-      const artifacts = await storage.getAllArtifacts(tenantId);
+      const artifacts = allArtifacts;
       const typeMapping: Record<string, string> = {
         ip_address: "ip_address",
         domain: "domain",
@@ -242,7 +248,7 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
       };
 
       if (iocTypeMapping[entityType]) {
-        const iocs = await storage.getIocEntries(tenantId);
+        const iocs = allIocEntries;
         for (const ioc of iocs) {
           if (ioc.type === iocTypeMapping[entityType]) {
             const normalizedValue = ioc.value.toLowerCase().trim();

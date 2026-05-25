@@ -160,29 +160,32 @@ async function scanDomain(domainRecord: any): Promise<number> {
     ...(await checkPublicBreachDatabases(domain)),
   ];
 
-  // Deduplicate in-memory by (breachSource, email) before hitting the DB
+  // Deduplicate in-memory by (breachSource, emailHash) before hitting the DB
   const seen = new Set<string>();
+  const deduped: any[] = [];
   for (const breach of allBreaches) {
     const emailHash = createHash("sha256").update(breach.email.toLowerCase()).digest("hex");
     const key = `${breach.breachSource}:${emailHash}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    deduped.push({ emailHash, ...breach });
+  }
 
-    // Atomic upsert — ON CONFLICT prevents duplicate rows even under concurrent workers.
-    // We never store the raw email address; only the SHA-256 hash is persisted.
-    const result = await db.insert(credentialBreaches).values({
+  // Batch insert all new breaches in one query (N inserts → 1)
+  if (deduped.length > 0) {
+    const rows = deduped.map(breach => ({
       tenantId: domainRecord.tenantId,
       domainId: domainRecord.id,
-      emailHash,
+      emailHash: breach.emailHash,
       breachSource: breach.breachSource,
       breachDate: breach.breachDate,
       dataTypesExposed: breach.dataTypesExposed,
       passwordIncluded: breach.passwordIncluded,
       severity: breach.severity,
       status: "new",
-    } as any).onConflictDoNothing().returning({ id: credentialBreaches.id });
-
-    if (result.length > 0) newBreachCount++;
+    } as any));
+    const result = await db.insert(credentialBreaches).values(rows).onConflictDoNothing().returning({ id: credentialBreaches.id });
+    newBreachCount = result.length;
   }
 
   // Update domain record

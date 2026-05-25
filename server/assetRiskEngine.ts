@@ -161,49 +161,98 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
     )
   `);
 
-  // Fetch asset IDs for this tenant in batches to avoid loading all rows into memory
-  const BATCH_SIZE = 500;
-  let offset = 0;
-  const assets: { id: string }[] = [];
-  while (true) {
-    const batch = await db
-      .select({ id: networkAssets.id })
-      .from(networkAssets)
-      .where(eq(networkAssets.tenantId, tenantId))
-      .limit(BATCH_SIZE)
-      .offset(offset);
-    assets.push(...batch);
-    if (batch.length < BATCH_SIZE) break;
-    offset += BATCH_SIZE;
+  // Fetch all assets (id, criticality, ipAddress) for this tenant in one pass
+  const allAssets: { id: string; criticality: string | null; ipAddress: string | null }[] = [];
+  {
+    const BATCH_SIZE = 500;
+    let offset = 0;
+    while (true) {
+      const batch = await db
+        .select({ id: networkAssets.id, criticality: networkAssets.criticality, ipAddress: networkAssets.ipAddress })
+        .from(networkAssets)
+        .where(eq(networkAssets.tenantId, tenantId))
+        .limit(BATCH_SIZE)
+        .offset(offset);
+      allAssets.push(...batch);
+      if (batch.length < BATCH_SIZE) break;
+      offset += BATCH_SIZE;
+    }
   }
 
+  if (allAssets.length === 0) return;
+
+  // Batch-fetch security_log counts for ALL asset IPs in one query (N SELECT → 1)
+  const allIps = [...new Set(allAssets.map(a => a.ipAddress).filter(Boolean))] as string[];
+  const logCountMap = new Map<string, { critical: number; high: number; medium: number; low: number }>();
+  if (allIps.length > 0) {
+    const rows = await db.execute(sql`
+      SELECT
+        ip_addr,
+        COALESCE(level, 'low') AS severity,
+        COUNT(*) AS cnt
+      FROM security_logs
+      CROSS JOIN LATERAL (VALUES (source_ip), (destination_ip)) AS t(ip_addr)
+      WHERE tenant_id = ${tenantId}
+        AND timestamp > NOW() - INTERVAL '30 days'
+        AND ip_addr = ANY(${allIps})
+      GROUP BY ip_addr, COALESCE(level, 'low')
+    `);
+    for (const row of (rows.rows as Array<{ ip_addr: string; severity: string; cnt: string }>) ) {
+      const ip = row.ip_addr;
+      if (!logCountMap.has(ip)) logCountMap.set(ip, { critical: 0, high: 0, medium: 0, low: 0 });
+      const entry = logCountMap.get(ip)!;
+      const sev = row.severity?.toLowerCase() ?? "";
+      const cnt = parseInt(row.cnt ?? "0", 10);
+      if (sev === "critical") entry.critical += cnt;
+      else if (sev === "high" || sev === "error") entry.high += cnt;
+      else if (sev === "warn" || sev === "warning") entry.medium += cnt;
+      else entry.low += cnt;
+    }
+  }
+
+  // Calculate scores in-memory and collect upsert rows
+  const upsertRows: Array<{ id: string; riskScore: number; riskCategory: string; breakdown: string }> = [];
+  for (const asset of allAssets) {
+    const criticalityWeight = CRITICALITY_WEIGHTS[asset.criticality ?? "unknown"] ?? 1.0;
+    const exposureMultiplier = isPublicIp(asset.ipAddress) ? 2.0 : 1.0;
+    const breakdown = asset.ipAddress
+      ? (logCountMap.get(asset.ipAddress) ?? { critical: 0, high: 0, medium: 0, low: 0 })
+      : { critical: 0, high: 0, medium: 0, low: 0 };
+    const alertScore = breakdown.critical * 10 + breakdown.high * 7 + breakdown.medium * 3 + breakdown.low;
+    const rawScore = criticalityWeight * alertScore * exposureMultiplier;
+    const riskScore = Math.min(100, Math.round(rawScore / 5));
+    upsertRows.push({
+      id: asset.id,
+      riskScore,
+      riskCategory: riskCategory(riskScore),
+      breakdown: JSON.stringify({ ...breakdown, criticalityWeight, exposureMultiplier }),
+    });
+  }
+
+  // Batch UPSERT using UNNEST (N queries → ceil(N/500))
+  const UPSERT_CHUNK = 500;
   let updated = 0;
-  for (const { id } of assets) {
+  for (let i = 0; i < upsertRows.length; i += UPSERT_CHUNK) {
+    const chunk = upsertRows.slice(i, i + UPSERT_CHUNK);
     try {
-      const result = await calcAssetRiskScore(id, tenantId);
       await db.execute(sql`
         INSERT INTO asset_risk_scores (asset_id, tenant_id, risk_score, risk_category, breakdown, calculated_at)
-        VALUES (
-          ${id},
+        SELECT
+          unnest(${chunk.map(r => r.id)}::text[]),
           ${tenantId},
-          ${result.riskScore},
-          ${result.riskCategory},
-          ${JSON.stringify({
-            ...result.alertBreakdown,
-            criticalityWeight: result.criticalityWeight,
-            exposureMultiplier: result.exposureMultiplier,
-          })}::jsonb,
+          unnest(${chunk.map(r => r.riskScore)}::int[]),
+          unnest(${chunk.map(r => r.riskCategory)}::text[]),
+          unnest(${chunk.map(r => r.breakdown)}::text[])::jsonb,
           NOW()
-        )
         ON CONFLICT (asset_id, tenant_id) DO UPDATE
           SET risk_score    = EXCLUDED.risk_score,
               risk_category = EXCLUDED.risk_category,
               breakdown     = EXCLUDED.breakdown,
               calculated_at = EXCLUDED.calculated_at
       `);
-      updated++;
+      updated += chunk.length;
     } catch (err: any) {
-      log.warn(`Failed to score asset ${id} (tenant=${tenantId}): ${err?.message ?? String(err)}`, { stack: err?.stack });
+      log.warn(`Batch upsert failed for chunk starting at ${i}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
