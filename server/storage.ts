@@ -156,7 +156,7 @@ import {
   type EntitySighting, type InsertEntitySighting, entitySightings,
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
 } from "@shared/schema";
-import { db, pool } from "./db";
+import { db, pool, copyPool } from "./db";
 import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import { from as pgCopyFrom } from 'pg-copy-streams';
@@ -1200,7 +1200,9 @@ export class DatabaseStorage implements IStorage {
       const targetTable = process.env.SYSLOG_STAGING_TABLE === "true"
         ? "security_logs_staging"
         : "security_logs";
-      const client = await pool.connect();
+      // Use dedicated COPY pool — never competes with API route connections.
+      // This eliminates the 400ms pool-wait overhead when the main pool is busy.
+      const client = await copyPool.connect();
       try {
         // synchronous_commit=off skips WAL fsync — safe for SIEM (source retransmits on crash)
         await client.query("SET synchronous_commit = 'off'");

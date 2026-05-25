@@ -76,7 +76,35 @@ if (isNeon) {
   dbConnLog.info(`[DB] Standard pg (pool ${POOL_PER_WORKER}/worker × ${RESOLVED_WORKER_COUNT} workers = ${POOL_PER_WORKER * RESOLVED_WORKER_COUNT} total)`);
 }
 
-export { pool, db };
+// Dedicated COPY pool for batchLogWriter — never shared with API routes.
+// Ensures high-throughput ingest (COPY FROM STDIN) always has an available
+// connection instead of competing with Express route handlers.
+// Size: COPY_POOL_SIZE concurrent COPY operations (one per priority lane).
+const COPY_POOL_SIZE = parseInt(process.env.COPY_POOL_SIZE ?? "8", 10);
+let copyPool: any;
+if (isNeon) {
+  const { Pool: NeonPool } = await import('@neondatabase/serverless');
+  copyPool = new NeonPool({
+    connectionString: process.env.DATABASE_URL,
+    max: COPY_POOL_SIZE,
+    min: 1,
+    connectionTimeoutMillis: 5_000,
+  });
+} else {
+  const { Pool: PgPool } = await import('pg');
+  copyPool = new PgPool({
+    connectionString: process.env.DATABASE_URL,
+    max: COPY_POOL_SIZE,
+    min: 1,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 60_000,
+  });
+  copyPool.on('connect', (client: any) => {
+    client.query("SET synchronous_commit = 'off'").catch(() => {});
+  });
+}
+
+export { pool, db, copyPool };
 
 /**
  * Warm up the connection pool by establishing POOL_MIN connections immediately

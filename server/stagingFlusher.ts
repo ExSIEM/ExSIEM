@@ -11,7 +11,7 @@
  * visibility lags by at most STAGING_FLUSH_MS (default 2000ms).
  */
 
-import { pool } from "./db";
+import { copyPool } from "./db";
 import { createChildLogger } from "./logger";
 
 const flog = createChildLogger("staging-flusher");
@@ -28,7 +28,7 @@ let _flushCount = 0;
 async function flush(): Promise<void> {
   if (_running) return;
   _running = true;
-  const client = await pool.connect();
+  const client = await copyPool.connect();
   try {
     // Use a CTE to atomically move up to BATCH_MAX rows: read IDs, insert, delete.
     // ctid-based batching avoids a sequence column on the staging table.
