@@ -83,7 +83,7 @@ async function checkSourceHealth(): Promise<void> {
             severity,
           });
         } catch (err: any) {
-          log.error("Failed to create source health alert", { error: err instanceof Error ? err.message : String(err) });
+          log.error(`Failed to create source health alert: ${err?.message ?? String(err)}`, { stack: err?.stack });
         }
       }
 

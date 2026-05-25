@@ -224,7 +224,7 @@ async function schedulerCycle(): Promise<void> {
       .limit(1000);
     searches = rows.map(rowToSearch);
   } catch (err: any) {
-    log.error("Scheduler failed to load searches", { error: err?.message });
+    log.error(`Scheduler failed to load searches: ${err?.message ?? String(err)}${err?.cause?.message ? ` | cause: ${err.cause.message}` : ''}`, { stack: err?.stack });
     return;
   }
 

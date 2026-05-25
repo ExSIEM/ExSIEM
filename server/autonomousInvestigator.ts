@@ -662,7 +662,7 @@ async function runInvestigation(
       durationMs: Date.now() - t0,
     };
     storeReport(reportId, failed);
-    log.error("Investigation failed", { reportId, error: err instanceof Error ? err.message : String(err) });
+    log.error(`Investigation failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack, reportId });
     return failed;
   }
 }
