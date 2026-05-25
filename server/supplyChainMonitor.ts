@@ -701,11 +701,7 @@ export function startSupplyChainMonitor(): void {
           try {
             const result = await scanForSupplyChainRisks(tenant.id);
             if (result.risksFound > 0) {
-              log.warn(`Supply chain scan: ${result.risksFound} new risks found`, {
-                tenantId: tenant.id,
-                logsAnalyzed: result.logsAnalyzed,
-                durationMs: result.durationMs,
-              });
+              log.warn(`Supply chain scan for tenant ${tenant.id}: ${result.risksFound} new risks found (${result.logsAnalyzed} logs analyzed, ${result.durationMs}ms)`);
             }
           } catch (err: any) {
             const _c = err?.cause?.message ?? '';

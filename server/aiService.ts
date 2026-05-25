@@ -275,7 +275,7 @@ export async function callAIForAnalysis(
 
   } catch (error: any) {
     const msg = error instanceof Error ? error.message : String(error);
-    aiLog.error("callAIForAnalysis failed", { modelType, model: model.name, error: msg });
+    aiLog.error(`callAIForAnalysis failed (${modelType}/${model.name}): ${msg}`, { stack: error instanceof Error ? error.stack : undefined });
     return { success: false, threats: [], error: msg };
   }
 }
