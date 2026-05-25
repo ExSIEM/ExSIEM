@@ -307,7 +307,7 @@ async function startServer(): Promise<void> {
     autoDiscoverLocalAi().then(r => {
       if (r.serversFound > 0)
         startLog.info(`Local AI: ${r.serversFound} server(s), ${r.modelsRegistered} model(s) registered`);
-    }).catch((e: any) => startLog.info("Local AI discovery skipped", { error: e?.message }));
+    }).catch((e: any) => startLog.info(`Local AI discovery skipped: ${e?.message ?? String(e)}`));
 
     // Start custom parser engine (loads user-defined parsers, hooks into log pipeline)
     setCustomParserHook(tryCustomParsers, isBuiltInOverridden);

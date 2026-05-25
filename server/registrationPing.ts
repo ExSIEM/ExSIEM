@@ -96,7 +96,7 @@ export async function sendNow(recordId: string): Promise<void> {
       .set({ status: "failed", error: msg })
       .where(eq(installationRegistrations.id, recordId))
       .catch(() => {});
-    log.debug("Registration ping failed (will retry on next startup)", { error: msg });
+    log.debug(`Registration ping failed (will retry on next startup): ${msg}`);
   }
 }
 
@@ -126,6 +126,6 @@ export async function retryPendingPings(): Promise<void> {
       log.info(`Retried ${pending.length} pending registration ping(s)`);
     }
   } catch (err: any) {
-    log.debug("retryPendingPings error", { error: err?.message });
+    log.debug(`retryPendingPings error: ${err?.message ?? String(err)}`);
   }
 }

@@ -498,7 +498,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
           DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
         `)
           .then(() => { pipelineStats.alertsCreated++; })
-          .catch((err: any) => plog.debug("IOC alert creation failed", { error: err instanceof Error ? err.message : String(err) }));
+          .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
       }
     }
   }
