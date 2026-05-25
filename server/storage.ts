@@ -1204,8 +1204,6 @@ export class DatabaseStorage implements IStorage {
       // This eliminates the 400ms pool-wait overhead when the main pool is busy.
       const client = await copyPool.connect();
       try {
-        // synchronous_commit=off skips WAL fsync — safe for SIEM (source retransmits on crash)
-        await client.query("SET synchronous_commit = 'off'");
         const copyStream = client.query(pgCopyFrom(
           `COPY ${targetTable} (
             id, timestamp, source, level, message,
