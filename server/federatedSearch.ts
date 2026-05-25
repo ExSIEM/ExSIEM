@@ -464,7 +464,7 @@ async function queryLocalData(
         .where(
           and(
             eq(securityLogs.tenantId, tenantId),
-            sql`LOWER(message) LIKE ${"%" + q + "%"}`,
+            sql`message ILIKE ${"%" + q + "%"}`,
           ),
         )
         .orderBy(desc(securityLogs.timestamp))
@@ -480,7 +480,7 @@ async function queryLocalData(
         .where(
           and(
             eq(alerts.tenantId, tenantId),
-            sql`LOWER(name) LIKE ${"%" + q + "%"}`,
+            sql`name ILIKE ${"%" + q + "%"}`,
           ),
         )
         .orderBy(desc(alerts.createdAt))
@@ -496,7 +496,7 @@ async function queryLocalData(
         .where(
           and(
             eq(offenses.tenantId, tenantId),
-            sql`LOWER(description) LIKE ${"%" + q + "%"}`,
+            sql`description ILIKE ${"%" + q + "%"}`,
           ),
         )
         .orderBy(desc(offenses.createdAt))
@@ -512,7 +512,7 @@ async function queryLocalData(
         .where(
           and(
             eq(iocEntries.tenantId, tenantId),
-            sql`LOWER(value) LIKE ${"%" + q + "%"}`,
+            sql`value ILIKE ${"%" + q + "%"}`,
           ),
         )
         .orderBy(desc(iocEntries.createdAt))

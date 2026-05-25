@@ -11569,8 +11569,8 @@ Be specific and concise.`;
             rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val} ORDER BY timestamp DESC LIMIT 5`;
           } else if (c.operator === "contains") {
             const likeVal = `%${val}%`;
-            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND LOWER(${colSql}) LIKE LOWER(${likeVal})`;
-            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND LOWER(${colSql}) LIKE LOWER(${likeVal}) ORDER BY timestamp DESC LIMIT 5`;
+            cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ILIKE ${likeVal}`;
+            rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ILIKE ${likeVal} ORDER BY timestamp DESC LIMIT 5`;
           } else {
             cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} = ${val}`;
             rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} = ${val} ORDER BY timestamp DESC LIMIT 5`;

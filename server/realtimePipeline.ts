@@ -180,7 +180,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
   const firstCond = rule.conditions[0];
   const patternClause = firstCond?.regex
     ? sql`AND message ~* ${firstCond.regex.source}`
-    : sql`AND LOWER(message) LIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'}`;
+    : sql`AND message ILIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'}`;
 
   // If groupBy is set, restrict the count to events from the same source/host value
   let groupByClause = sql``;

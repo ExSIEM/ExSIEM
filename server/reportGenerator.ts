@@ -655,17 +655,18 @@ function buildPdf(
 
     // Snapshot count before loop — doc.text() near the page bottom can trigger
     // PDFKit to add a new page, which would increment bufferedPageRange().count
-    // and cause an infinite loop.
-    const totalPages = doc.bufferedPageRange().count;
-    for (let i = 0; i < totalPages; i++) {
-      doc.switchToPage(i);
+    // and cause an infinite loop. switchToPage takes absolute 0-based index, so
+    // we must add range.start to handle reports that don't begin at page 0.
+    const range = doc.bufferedPageRange();
+    for (let i = 0; i < range.count; i++) {
+      doc.switchToPage(range.start + i);
       doc.rect(0, pageH - 40, pageW, 40).fill(DARK_BLUE);
       doc
         .font('Helvetica')
         .fontSize(8)
         .fillColor('#7fb3e8')
         .text(
-          `ExSIEM Platform  •  CONFIDENTIAL  •  ${config.tenantName}  •  Page ${i + 1}`,
+          `ExSIEM Platform  •  CONFIDENTIAL  •  ${config.tenantName}  •  Page ${range.start + i + 1}`,
           marginL,
           pageH - 26,
           { width: contentW, align: 'center' }

@@ -368,7 +368,8 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
     scored = await updateSmartScores();
 
   } catch (err: any) {
-    log.error(`Alert stitching error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    const _cause = err?.cause?.message ?? '';
+    log.error(`Alert stitching error: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
   }
 
   return { stitched, newOffenses, scored };
@@ -588,7 +589,10 @@ export function startAlertStitching(): void {
       if (result.stitched > 0 || result.newOffenses > 0) {
         log.info(`Stitched ${result.stitched} alerts into existing offenses, created ${result.newOffenses} new offenses, scored ${result.scored}`);
       }
-    }).catch(e => log.error("Alert stitching cycle error", { error: (e as any)?.message }));
+    }).catch((e: any) => {
+      const _c = e?.cause?.message ?? '';
+      log.error(`Alert stitching cycle error: ${e?.message ?? String(e)}${_c ? ` | cause: ${_c}` : ''}`, { stack: e?.stack });
+    });
   }
 
   // Seed in-memory index from DB before first cycle to prevent post-restart duplicates
