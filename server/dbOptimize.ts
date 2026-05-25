@@ -30,8 +30,10 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_value ON ioc_entries (value)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_type ON ioc_entries (type)`,
 
-  // Correlation rules
+  // Correlation rules — two complementary indexes:
+  // 1. Composite for tenant-scoped queries  2. Partial for global enabled-only scan (realtime pipeline)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_tenant_enabled ON correlation_rules (tenant_id, is_enabled) WHERE is_enabled = true`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_enabled_only ON correlation_rules (id) WHERE is_enabled = true`,
 
   // Attack chains / paths (causalityEngine queries by tenant)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_chains_tenant ON attack_chains (tenant_id, last_activity_at DESC)`,
@@ -108,6 +110,28 @@ const CRITICAL_INDEXES = [
 
   // Offenses: status for dashboard COUNT queries
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_tenant_status ON offenses (tenant_id, status, created_at DESC)`,
+
+  // log_offense_mapping — queried by offense_id and log_id (no index previously)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_offense_map_offense ON log_offense_mapping (offense_id)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_offense_map_log ON log_offense_mapping (log_id)`,
+
+  // ai_models — queried by tenant_id + is_enabled (no index previously)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_models_tenant_enabled ON ai_models (tenant_id, is_enabled)`,
+
+  // detection_rules — queried by tenant_id + is_enabled
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_detection_rules_tenant_enabled ON detection_rules (tenant_id, is_enabled)`,
+
+  // cluster_nodes — queried by status + heartbeat
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cluster_nodes_status ON cluster_nodes (status, last_heartbeat DESC)`,
+
+  // custom_parsers — queried by tenant + enabled
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_custom_parsers_tenant_enabled ON custom_parsers (tenant_id, is_enabled)`,
+
+  // supply_chain_allowlist — queried by tenant
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_supply_chain_allowlist_tenant ON supply_chain_allowlist (tenant_id)`,
+
+  // roles — queried by tenant_id
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_roles_tenant ON roles (tenant_id)`,
 ];
 
 // GIN trigram indexes for text search (ILIKE / ExQL free-text).
