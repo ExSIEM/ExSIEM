@@ -422,7 +422,7 @@ export function decryptField(encryptedStr: string): string {
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch (err: any) {
-    _fieldLog.error("decryptField failed — possible key rotation mismatch or corrupt ciphertext", { err: err?.message });
+    _fieldLog.error(`decryptField failed — possible key rotation mismatch or corrupt ciphertext: ${err?.message ?? String(err)}`, { stack: err?.stack });
     throw new Error("Field decryption failed");
   }
 }

@@ -70,7 +70,7 @@ async function ensureFederatedTables(): Promise<void> {
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_tenant ON federated_search_results(tenant_id)`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_fed_results_instance ON federated_search_results(instance_id)`);
   } catch (err) {
-    fedLog.warn("ensureFederatedTables error (non-fatal)", { err: String(err) });
+    fedLog.warn(`ensureFederatedTables error (non-fatal): ${String(err)}`);
   }
 }
 
