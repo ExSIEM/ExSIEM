@@ -2934,14 +2934,14 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string): Promise<SoarPlaybookExecution[]> {
+  async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string, limit = 500): Promise<SoarPlaybookExecution[]> {
     if (playbookId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
     }
-    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt));
+    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
   }
 
 
@@ -3094,14 +3094,14 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getCredentialBreaches(tenantId?: string, status?: string): Promise<CredentialBreach[]> {
+  async getCredentialBreaches(tenantId?: string, status?: string, limit = 1000): Promise<CredentialBreach[]> {
     if (tenantId && status) {
-      return await db.select().from(credentialBreaches).where(and(eq(credentialBreaches.tenantId, tenantId), eq(credentialBreaches.status, status))).orderBy(desc(credentialBreaches.discoveredAt));
+      return await db.select().from(credentialBreaches).where(and(eq(credentialBreaches.tenantId, tenantId), eq(credentialBreaches.status, status))).orderBy(desc(credentialBreaches.discoveredAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(credentialBreaches).where(eq(credentialBreaches.tenantId, tenantId)).orderBy(desc(credentialBreaches.discoveredAt));
+      return await db.select().from(credentialBreaches).where(eq(credentialBreaches.tenantId, tenantId)).orderBy(desc(credentialBreaches.discoveredAt)).limit(limit);
     }
-    return await db.select().from(credentialBreaches).orderBy(desc(credentialBreaches.discoveredAt));
+    return await db.select().from(credentialBreaches).orderBy(desc(credentialBreaches.discoveredAt)).limit(limit);
   }
 
 
@@ -3117,14 +3117,14 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getDarkWebMentions(tenantId?: string, status?: string): Promise<DarkWebMention[]> {
+  async getDarkWebMentions(tenantId?: string, status?: string, limit = 1000): Promise<DarkWebMention[]> {
     if (tenantId && status) {
-      return await db.select().from(darkWebMentions).where(and(eq(darkWebMentions.tenantId, tenantId), eq(darkWebMentions.status, status))).orderBy(desc(darkWebMentions.discoveredAt));
+      return await db.select().from(darkWebMentions).where(and(eq(darkWebMentions.tenantId, tenantId), eq(darkWebMentions.status, status))).orderBy(desc(darkWebMentions.discoveredAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(darkWebMentions).where(eq(darkWebMentions.tenantId, tenantId)).orderBy(desc(darkWebMentions.discoveredAt));
+      return await db.select().from(darkWebMentions).where(eq(darkWebMentions.tenantId, tenantId)).orderBy(desc(darkWebMentions.discoveredAt)).limit(limit);
     }
-    return await db.select().from(darkWebMentions).orderBy(desc(darkWebMentions.discoveredAt));
+    return await db.select().from(darkWebMentions).orderBy(desc(darkWebMentions.discoveredAt)).limit(limit);
   }
 
 
@@ -4664,14 +4664,14 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string): Promise<SoarPlaybookExecution[]> {
+  async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string, limit = 500): Promise<SoarPlaybookExecution[]> {
     if (playbookId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
     }
-    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt));
+    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
   }
 
   async updateSoarPlaybookExecution(id: string, execution: Partial<SoarPlaybookExecution>): Promise<SoarPlaybookExecution> {
@@ -4800,14 +4800,14 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getCredentialBreaches(tenantId?: string, status?: string): Promise<CredentialBreach[]> {
+  async getCredentialBreaches(tenantId?: string, status?: string, limit = 1000): Promise<CredentialBreach[]> {
     if (tenantId && status) {
-      return await db.select().from(credentialBreaches).where(and(eq(credentialBreaches.tenantId, tenantId), eq(credentialBreaches.status, status))).orderBy(desc(credentialBreaches.discoveredAt));
+      return await db.select().from(credentialBreaches).where(and(eq(credentialBreaches.tenantId, tenantId), eq(credentialBreaches.status, status))).orderBy(desc(credentialBreaches.discoveredAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(credentialBreaches).where(eq(credentialBreaches.tenantId, tenantId)).orderBy(desc(credentialBreaches.discoveredAt));
+      return await db.select().from(credentialBreaches).where(eq(credentialBreaches.tenantId, tenantId)).orderBy(desc(credentialBreaches.discoveredAt)).limit(limit);
     }
-    return await db.select().from(credentialBreaches).orderBy(desc(credentialBreaches.discoveredAt));
+    return await db.select().from(credentialBreaches).orderBy(desc(credentialBreaches.discoveredAt)).limit(limit);
   }
 
   async updateCredentialBreach(id: string, breach: Partial<CredentialBreach>): Promise<CredentialBreach> {
@@ -4820,14 +4820,14 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getDarkWebMentions(tenantId?: string, status?: string): Promise<DarkWebMention[]> {
+  async getDarkWebMentions(tenantId?: string, status?: string, limit = 1000): Promise<DarkWebMention[]> {
     if (tenantId && status) {
-      return await db.select().from(darkWebMentions).where(and(eq(darkWebMentions.tenantId, tenantId), eq(darkWebMentions.status, status))).orderBy(desc(darkWebMentions.discoveredAt));
+      return await db.select().from(darkWebMentions).where(and(eq(darkWebMentions.tenantId, tenantId), eq(darkWebMentions.status, status))).orderBy(desc(darkWebMentions.discoveredAt)).limit(limit);
     }
     if (tenantId) {
-      return await db.select().from(darkWebMentions).where(eq(darkWebMentions.tenantId, tenantId)).orderBy(desc(darkWebMentions.discoveredAt));
+      return await db.select().from(darkWebMentions).where(eq(darkWebMentions.tenantId, tenantId)).orderBy(desc(darkWebMentions.discoveredAt)).limit(limit);
     }
-    return await db.select().from(darkWebMentions).orderBy(desc(darkWebMentions.discoveredAt));
+    return await db.select().from(darkWebMentions).orderBy(desc(darkWebMentions.discoveredAt)).limit(limit);
   }
 
   async updateDarkWebMention(id: string, mention: Partial<DarkWebMention>): Promise<DarkWebMention> {
