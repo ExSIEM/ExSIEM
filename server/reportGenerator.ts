@@ -6,8 +6,7 @@
 import PDFDocument from 'pdfkit';
 import Anthropic from '@anthropic-ai/sdk';
 import { db } from './db.js';
-import { alerts, offenses, detectionRules, users } from '@shared/schema';
-import { sql, and, eq, gte, count } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { createChildLogger } from './logger.js';
 
 const reportLog = createChildLogger('report-generator');
@@ -42,113 +41,79 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
   const since = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
 
   try {
-    // Alert counts
-    const alertRows = await db
-      .select({
-        severity: alerts.severity,
-        status: alerts.status,
-        category: alerts.category,
-      })
-      .from(alerts)
-      .where(
-        and(
-          eq(alerts.tenantId, tenantId),
-          gte(alerts.firstSeenAt, since)
-        )
-      );
+    // Alert counts — single aggregate query instead of fetching all rows
+    const alertAgg = await db.execute(sql`
+      SELECT
+        COUNT(*)                                                      AS total,
+        COUNT(*) FILTER (WHERE severity = 'critical')                AS critical,
+        COUNT(*) FILTER (WHERE severity = 'high')                    AS high,
+        COUNT(*) FILTER (WHERE status IN ('resolved','closed'))      AS resolved,
+        COUNT(*) FILTER (WHERE status = 'false_positive')            AS false_positive
+      FROM alerts
+      WHERE tenant_id = ${tenantId}
+        AND first_seen_at >= ${since}
+    `);
+    const agg = (alertAgg.rows ?? alertAgg)[0] as Record<string, unknown>;
+    const totalAlerts       = Number(agg.total        ?? 0);
+    const criticalAlerts    = Number(agg.critical      ?? 0);
+    const highAlerts        = Number(agg.high          ?? 0);
+    const resolvedAlerts    = Number(agg.resolved      ?? 0);
+    const falsePositiveCount = Number(agg.false_positive ?? 0);
+    const falsePositiveRate  = totalAlerts > 0 ? Math.round((falsePositiveCount / totalAlerts) * 100) : 0;
 
-    const totalAlerts = alertRows.length;
-    const criticalAlerts = alertRows.filter((a: typeof alertRows[number]) => a.severity === 'critical').length;
-    const highAlerts = alertRows.filter((a: typeof alertRows[number]) => a.severity === 'high').length;
-    const resolvedAlerts = alertRows.filter(
-      (a: typeof alertRows[number]) => a.status === 'resolved' || a.status === 'closed'
-    ).length;
-    const falsePositiveCount = alertRows.filter((a: typeof alertRows[number]) => a.status === 'false_positive').length;
-    const falsePositiveRate =
-      totalAlerts > 0 ? Math.round((falsePositiveCount / totalAlerts) * 100) : 0;
+    // Top categories — aggregate in SQL
+    const catRows = await db.execute(sql`
+      SELECT category, COUNT(*) AS cnt
+      FROM alerts
+      WHERE tenant_id = ${tenantId}
+        AND first_seen_at >= ${since}
+        AND category IS NOT NULL
+      GROUP BY category
+      ORDER BY cnt DESC
+      LIMIT 5
+    `);
+    const topAttackCategories = ((catRows.rows ?? catRows) as Array<Record<string, unknown>>)
+      .map(r => ({ category: String(r.category), count: Number(r.cnt) }));
 
-    // Category breakdown
-    const catMap: Record<string, number> = {};
-    for (const a of alertRows) {
-      if (a.category) {
-        catMap[a.category] = (catMap[a.category] ?? 0) + 1;
-      }
-    }
-    const topAttackCategories = Object.entries(catMap)
-      .sort((x, y) => y[1] - x[1])
-      .slice(0, 5)
-      .map(([category, cnt]) => ({ category, count: cnt }));
-
-    // Offense metrics
-    const offenseRows = await db
-      .select({
-        status: offenses.status,
-        createdAt: offenses.createdAt,
-        resolvedAt: offenses.resolvedAt,
-        source: offenses.source,
-      })
-      .from(offenses)
-      .where(
-        and(
-          eq(offenses.tenantId, tenantId),
-          gte(offenses.createdAt, since)
-        )
-      );
-
-    type OffenseRow = typeof offenseRows[number];
-
-    const offenseCount = offenseRows.length;
-    const openOffenses = offenseRows.filter(
-      (o: OffenseRow) => o.status === 'open' || o.status === 'investigating'
-    ).length;
-    const closedOffenses = offenseRows.filter(
-      (o: OffenseRow) => o.status === 'resolved' || o.status === 'closed'
-    ).length;
-
-    // Mean time to resolve (in hours)
-    const resolvedWithTime = offenseRows.filter(
-      (o: OffenseRow) => o.resolvedAt && o.createdAt
-    );
-    const mttrHours =
-      resolvedWithTime.length > 0
-        ? Math.round(
-            resolvedWithTime.reduce((sum: number, o: OffenseRow) => {
-              const diff =
-                (new Date(o.resolvedAt!).getTime() - new Date(o.createdAt!).getTime()) /
-                3_600_000;
-              return sum + Math.max(0, diff);
-            }, 0) / resolvedWithTime.length
-          )
-        : 0;
+    // Offense metrics — aggregate in SQL
+    const offAgg = await db.execute(sql`
+      SELECT
+        COUNT(*)                                                            AS total,
+        COUNT(*) FILTER (WHERE status IN ('open','investigating'))          AS open_cnt,
+        COUNT(*) FILTER (WHERE status IN ('resolved','closed'))             AS closed_cnt,
+        COALESCE(
+          AVG(EXTRACT(EPOCH FROM (resolved_at - created_at)) / 3600)
+            FILTER (WHERE resolved_at IS NOT NULL AND created_at IS NOT NULL),
+          0
+        )                                                                   AS mttr_hours
+      FROM offenses
+      WHERE tenant_id = ${tenantId}
+        AND created_at >= ${since}
+    `);
+    const oa = ((offAgg.rows ?? offAgg) as Array<Record<string, unknown>>)[0] ?? {};
+    const offenseCount  = Number(oa.total      ?? 0);
+    const openOffenses  = Number(oa.open_cnt   ?? 0);
+    const closedOffenses = Number(oa.closed_cnt ?? 0);
+    const mttrHours     = Math.round(Number(oa.mttr_hours ?? 0));
 
     // Detection rules active
     let detectionRulesActive = 0;
     try {
-      const ruleRows = await db
-        .select({ id: detectionRules.id })
-        .from(detectionRules)
-        .where(
-          and(
-            eq(detectionRules.tenantId, tenantId),
-            eq(detectionRules.isEnabled, true)
-          )
-        );
-      detectionRulesActive = ruleRows.length;
-    } catch {
-      detectionRulesActive = 0;
-    }
+      const ruleAgg = await db.execute(sql`
+        SELECT COUNT(*) AS cnt FROM detection_rules
+        WHERE tenant_id = ${tenantId} AND is_enabled = true
+      `);
+      detectionRulesActive = Number(((ruleAgg.rows ?? ruleAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
+    } catch { detectionRulesActive = 0; }
 
-    // Active users (users that exist for this tenant)
+    // Active users
     let activeUsers = 0;
     try {
-      const userRows = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.tenantId, tenantId));
-      activeUsers = userRows.length;
-    } catch {
-      activeUsers = 0;
-    }
+      const userAgg = await db.execute(sql`
+        SELECT COUNT(*) AS cnt FROM users WHERE tenant_id = ${tenantId}
+      `);
+      activeUsers = Number(((userAgg.rows ?? userAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
+    } catch { activeUsers = 0; }
 
     return {
       totalAlerts,
@@ -157,8 +122,8 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
       resolvedAlerts,
       falsePositiveRate,
       topAttackCategories,
-      topSourceIps: [], // No source IP column in alerts table — leave empty
-      epsAverage: Math.round(totalAlerts / Math.max(1, periodDays)), // rough daily avg
+      topSourceIps: [],
+      epsAverage: Math.round(totalAlerts / Math.max(1, periodDays)),
       offenseCount,
       openOffenses,
       closedOffenses,
@@ -303,6 +268,7 @@ function buildPdf(
     const doc = new PDFDocument({
       size: 'LETTER',
       margins: { top: 60, bottom: 60, left: 60, right: 60 },
+      bufferPages: true,
       info: {
         Title: `Security Executive Briefing — ${config.tenantName}`,
         Author: 'ExSIEM Platform',
@@ -687,8 +653,11 @@ function buildPdf(
 
     // ── PAGE FOOTERS ─────────────────────────────────────────────────────────
 
-    const pageCount = (doc as any)._pageBuffer?.length ?? 1;
-    for (let i = 0; i < doc.bufferedPageRange().count; i++) {
+    // Snapshot count before loop — doc.text() near the page bottom can trigger
+    // PDFKit to add a new page, which would increment bufferedPageRange().count
+    // and cause an infinite loop.
+    const totalPages = doc.bufferedPageRange().count;
+    for (let i = 0; i < totalPages; i++) {
       doc.switchToPage(i);
       doc.rect(0, pageH - 40, pageW, 40).fill(DARK_BLUE);
       doc
