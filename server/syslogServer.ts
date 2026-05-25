@@ -331,7 +331,7 @@ let   _accTimer: ReturnType<typeof setTimeout> | null = null;
 function addToAccBuf(lines: string[], sourceIp: string): void {
   const existing = _accBuf.get(sourceIp);
   if (existing) { for (const l of lines) existing.push(l); }
-  else           { _accBuf.set(sourceIp, lines.slice()); }
+  else           { _accBuf.set(sourceIp, lines); }  // no slice — caller doesn't reuse the array
   if (!_accTimer) _accTimer = setTimeout(drainAccBuf, DRAIN_MS);
 }
 
@@ -346,8 +346,9 @@ function drainAccBuf(): void {
     // Avoids N Piscina pool.run() calls (each ~0.5ms overhead) when
     // hundreds of source IPs are sending simultaneously.
     // Source IP per line is embedded in the syslog header — workers parse it.
-    const allLines: string[] = [];
-    for (const [, lines] of snapshot) for (const l of lines) allLines.push(l);
+    // Use flat() instead of push-in-loop: native implementation is faster for
+    // arrays that are already allocated (avoids repeated .push bounds checks).
+    const allLines: string[] = ([] as string[]).concat(...snapshot.map(([, lines]) => lines));
     // Use the first source IP for the merged batch (tenantId lookup key)
     const primaryIp = snapshot[0][0];
     processBatch(allLines, primaryIp).catch((err: any) => {
@@ -390,16 +391,28 @@ function releaseTcpIpSlot(ip: string): void {
 
 function handleRawMessage(data: Buffer, sourceIp: string): void {
   if (!checkUdpIpRate(sourceIp)) return;
-  const text  = data.toString("utf8");
-  const lines = text.split(/\r?\n/).filter(l => {
+  const text = data.toString("utf8");
+
+  // Fast path for single-line UDP datagrams (the common syslog case).
+  // Avoids regex split + filter allocation when the message has no newlines.
+  const nl = text.indexOf('\n');
+  if (nl === -1) {
+    const t = text.trim();
+    if (!t) return;
+    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; return; }
+    addToAccBuf([t], sourceIp);
+    return;
+  }
+
+  // Multi-line payload (rare for UDP): fall back to split+filter.
+  const lines: string[] = [];
+  for (const l of text.split(/\r?\n/)) {
     const t = l.trim();
-    if (!t) return false;
-    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; return false; }
-    return true;
-  });
-  if (lines.length === 0) return;
-  // Accumulate into 10ms window; drainAccBuf() submits one processBatch per IP
-  addToAccBuf(lines, sourceIp);
+    if (!t) continue;
+    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
+    lines.push(t);
+  }
+  if (lines.length > 0) addToAccBuf(lines, sourceIp);
 }
 
 let udpServer: dgram.Socket | null = null;
