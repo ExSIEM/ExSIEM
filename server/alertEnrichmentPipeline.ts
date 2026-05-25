@@ -145,7 +145,7 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
         .where(and(
           eq(iocEntries.tenantId, tenantId),
           eq(iocEntries.isActive, true),
-          sql`${iocEntries.value} = ANY(${ips})`,
+          sql`${iocEntries.value} IN (${sql.join(ips.map((ip: string) => sql`${ip}`), sql`, `)})`,
         ))
         .limit(5);
 
@@ -164,7 +164,7 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
         eq(alerts.tenantId, tenantId),
         sql`${alerts.id} != ${alertId}`,
         sql`${alerts.createdAt} >= NOW() - INTERVAL '24 hours'`,
-        sql`${alerts.description} LIKE ANY(${ips.map(ip => `%${ip}%`)})`
+        sql`(${sql.join(ips.map((ip: string) => sql`${alerts.description} ILIKE ${`%${ip}%`}`), sql` OR `)})`
       ))
       .orderBy(desc(alerts.createdAt))
       .limit(5)

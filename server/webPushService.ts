@@ -96,7 +96,8 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
   if (stale.length > 0) {
     try {
       await db.execute(sql`
-        DELETE FROM push_subscriptions WHERE endpoint = ANY(${stale})
+        DELETE FROM push_subscriptions
+        WHERE endpoint IN (${sql.join(stale.map((e: string) => sql`${e}`), sql`, `)})
       `);
     } catch { /* non-fatal */ }
   }
