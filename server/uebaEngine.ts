@@ -41,7 +41,7 @@ import { db } from "./db";
 import {
   uebaUserProfiles, uebaAnomalies, securityLogs, tenants, alerts,
 } from "@shared/schema";
-import { eq, and, desc, sql, gte, count } from "drizzle-orm";
+import { eq, and, desc, sql, gte, count, inArray } from "drizzle-orm";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 
@@ -1241,99 +1241,124 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
         }
       }
 
-      // Phase 4: Write anomalies to DB (capped per cycle)
+      // Phase 4: Write anomalies to DB (capped per cycle) — batched to minimize round-trips
       const toWrite = allAnomalies.slice(0, CONFIG.MAX_ANOMALIES_PER_CYCLE);
 
-      for (const anomaly of toWrite) {
+      if (toWrite.length > 0) {
         try {
-          // Find or create user profile
-          let [profile] = await db.select().from(uebaUserProfiles)
+          // Step 4a: Batch upsert all profiles needed this cycle (1 query)
+          const uniqueUsernames = [...new Set(toWrite.map(a => a.entityId))];
+          await db.insert(uebaUserProfiles)
+            .values(uniqueUsernames.map(username => ({
+              tenantId,
+              username,
+              riskScore: 0,
+              riskLevel: "low",
+            } as any)))
+            .onConflictDoNothing();
+
+          // Step 4b: Fetch all relevant profiles in one query
+          const existingProfiles = await db.select().from(uebaUserProfiles)
             .where(and(
               eq(uebaUserProfiles.tenantId, tenantId),
-              eq(uebaUserProfiles.username, anomaly.entityId),
+              inArray(uebaUserProfiles.username, uniqueUsernames),
             ));
+          const profileMap = new Map<string, typeof existingProfiles[0]>();
+          for (const p of existingProfiles) profileMap.set(p.username, p);
 
-          if (!profile) {
-            [profile] = await db.insert(uebaUserProfiles).values({
-              tenantId,
-              username: anomaly.entityId,
-              riskScore: 0, riskLevel: "low",
-            } as any).returning();
-          }
-
-          if (!profile) continue;
-
-          // Insert anomaly — skip if identical anomaly already recorded in the last 5 min (dedup)
+          // Step 4c: Batch dedup — fetch existing anomalies in this window for these profiles
+          const profileIds = existingProfiles.map((p: typeof existingProfiles[0]) => p.id);
           const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
-          const [existing] = await db.select({ id: uebaAnomalies.id })
-            .from(uebaAnomalies)
-            .where(and(
-              eq(uebaAnomalies.tenantId, tenantId),
-              eq(uebaAnomalies.userProfileId, profile.id),
-              eq(uebaAnomalies.anomalyType, anomaly.detectorName),
-              gte(uebaAnomalies.detectedAt as any, cycleStart),
-            ))
-            .limit(1);
-          if (existing) continue;
+          const recentAnomalies = profileIds.length > 0
+            ? await db.select({ profileId: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType })
+                .from(uebaAnomalies)
+                .where(and(
+                  eq(uebaAnomalies.tenantId, tenantId),
+                  inArray(uebaAnomalies.userProfileId, profileIds),
+                  gte(uebaAnomalies.detectedAt as any, cycleStart),
+                ))
+            : [];
+          const dupSet = new Set(recentAnomalies.map((r: { profileId: string | null; type: string | null }) => `${r.profileId}:${r.type}`));
 
-          await db.insert(uebaAnomalies).values({
-            tenantId,
-            userProfileId: profile.id,
-            anomalyType: anomaly.detectorName,
-            anomalyCategory: anomaly.mitreTactic,
-            severity: anomaly.severity,
-            riskContribution: riskContribution(anomaly.severity),
-            description: anomaly.description,
-            baselineDeviation: anomaly.baselineDeviation,
-            evidenceData: {
-              ...anomaly.evidence,
-              mitreTechniqueId: anomaly.mitreTechniqueId,
-              mitreTechniqueName: anomaly.mitreTechniqueName,
-              detectorName: anomaly.detectorName,
-            } as any,
-            sourceIp: anomaly.sourceIp,
-            actionType: anomaly.detectorName,
-            relatedLogIds: anomaly.relatedLogIds,
-            status: "new",
-          } as any);
+          // Step 4d: Build and filter anomaly rows, accumulate risk deltas
+          const anomalyRows: any[] = [];
+          const alertRows: any[] = [];
+          const riskDeltas = new Map<string, { profileId: string; delta: number; profile: typeof existingProfiles[0] }>();
 
-          // AUTO-ESCALATE: Create alert from anomaly so it flows into offense stitching.
-          // This is the key integration — BLADE detections become alerts, alerts stitch
-          // into offenses, offenses get causality analysis. One unified pipeline.
-          if (anomaly.severity === "critical" || anomaly.severity === "high") {
-            try {
-              await db.insert(alerts).values({
+          for (const anomaly of toWrite) {
+            const profile = profileMap.get(anomaly.entityId);
+            if (!profile) continue;
+            if (dupSet.has(`${profile.id}:${anomaly.detectorName}`)) continue;
+
+            anomalyRows.push({
+              tenantId,
+              userProfileId: profile.id,
+              anomalyType: anomaly.detectorName,
+              anomalyCategory: anomaly.mitreTactic,
+              severity: anomaly.severity,
+              riskContribution: riskContribution(anomaly.severity),
+              description: anomaly.description,
+              baselineDeviation: anomaly.baselineDeviation,
+              evidenceData: {
+                ...anomaly.evidence,
+                mitreTechniqueId: anomaly.mitreTechniqueId,
+                mitreTechniqueName: anomaly.mitreTechniqueName,
+                detectorName: anomaly.detectorName,
+              },
+              sourceIp: anomaly.sourceIp,
+              actionType: anomaly.detectorName,
+              relatedLogIds: anomaly.relatedLogIds,
+              status: "new",
+            });
+
+            if (anomaly.severity === "critical" || anomaly.severity === "high") {
+              alertRows.push({
                 tenantId,
                 title: `BLADE: ${anomaly.detectorName.replace(/_/g, " ")}`,
                 description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
                 severity: anomaly.severity,
                 status: "new",
-                category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion") as any,
+                category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion"),
                 sourceLogIds: anomaly.relatedLogIds || [],
                 mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
-              } as any);
-            } catch (alertErr: any) {
-              log.warn(`Failed to create alert from BLADE anomaly: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack });
+              });
+            }
+
+            // Accumulate risk delta per profile
+            const contrib = riskContribution(anomaly.severity);
+            const existing = riskDeltas.get(profile.id);
+            if (existing) {
+              existing.delta += contrib;
+            } else {
+              riskDeltas.set(profile.id, { profileId: profile.id, delta: contrib, profile });
             }
           }
 
-          // Update risk score
-          const newRisk = Math.min(100,
-            (profile.riskScore || 0) + riskContribution(anomaly.severity)
-          );
-          const riskLevel = newRisk >= 80 ? "critical" : newRisk >= 60 ? "high" : newRisk >= 30 ? "medium" : "low";
+          // Step 4e: Batch insert anomalies and alerts (2 queries)
+          if (anomalyRows.length > 0) {
+            await db.insert(uebaAnomalies).values(anomalyRows as any[]);
+            totalAnomalies += anomalyRows.length;
+          }
+          if (alertRows.length > 0) {
+            await db.insert(alerts).values(alertRows as any[]).catch((alertErr: any) =>
+              log.warn(`Failed to batch-insert BLADE alerts: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack })
+            );
+          }
 
-          await db.update(uebaUserProfiles).set({
-            riskScore: newRisk,
-            riskLevel,
-            lastAnomalyAt: new Date(),
-            anomalyCount30Days: sql`COALESCE(anomaly_count_30_days, 0) + 1`,
-            updatedAt: new Date(),
-          }).where(and(eq(uebaUserProfiles.id, profile.id), eq(uebaUserProfiles.tenantId, tenantId)));
-
-          totalAnomalies++;
+          // Step 4f: Apply risk score updates (one per affected profile — these are few)
+          for (const { profileId, delta, profile } of riskDeltas.values()) {
+            const newRisk = Math.min(100, (profile.riskScore || 0) + delta);
+            const riskLevel = newRisk >= 80 ? "critical" : newRisk >= 60 ? "high" : newRisk >= 30 ? "medium" : "low";
+            await db.update(uebaUserProfiles).set({
+              riskScore: newRisk,
+              riskLevel,
+              lastAnomalyAt: new Date(),
+              anomalyCount30Days: sql`COALESCE(anomaly_count_30_days, 0) + 1`,
+              updatedAt: new Date(),
+            }).where(and(eq(uebaUserProfiles.id, profileId), eq(uebaUserProfiles.tenantId, tenantId)));
+          }
         } catch (err: any) {
-          log.error(`Failed to write anomaly: ${err?.message ?? String(err)}`, { stack: err?.stack, detector: anomaly.detectorName });
+          log.error(`Failed to write UEBA anomalies batch: ${err?.message ?? String(err)}`, { stack: err?.stack });
         }
       }
 
