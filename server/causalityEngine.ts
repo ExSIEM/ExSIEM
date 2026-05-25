@@ -478,19 +478,24 @@ export async function runCausalityAnalysis(tenantId?: string): Promise<{
       // Discover chains using entity correlation
       const chains = buildChains(events);
 
+      // Batch dedup check: fetch all existing chain names for this tenant in one query (N queries → 1)
+      const candidateNames = chains.map(c => `Chain: ${c.rootCause.title}`);
+      const existingNames = candidateNames.length > 0
+        ? await db.select({ name: attackPaths.name })
+            .from(attackPaths)
+            .where(and(
+              eq(attackPaths.tenantId, tenant.id),
+              inArray(attackPaths.name, candidateNames),
+              sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
+            ))
+        : [];
+      const existingNameSet = new Set(existingNames.map((r: { name: string | null }) => r.name));
+
       // Persist chains to DB
       for (const chain of chains) {
         // CRIT-1: Skip duplicate chains created within the last hour
         const chainName = `Chain: ${chain.rootCause.title}`;
-        const existing = await db.select({ id: attackPaths.id })
-          .from(attackPaths)
-          .where(and(
-            eq(attackPaths.tenantId, tenant.id),
-            eq(attackPaths.name, chainName),
-            sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
-          ))
-          .limit(1);
-        if (existing.length > 0) continue; // skip duplicate
+        if (existingNameSet.has(chainName)) continue; // skip duplicate
 
         const chainId = await persistChain(chain, tenant.id);
 

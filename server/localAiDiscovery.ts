@@ -25,7 +25,7 @@
 
 import { db } from './db';
 import { aiModels } from '@shared/schema';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { detectHardware } from './hardwareDetector';
 
@@ -270,18 +270,23 @@ export async function registerDiscoveredModels(
   let registered = 0;
   let skipped = 0;
 
+  // Batch dedup check: one query for all discovered model names (N queries → 1)
+  const allModelNames = servers.flatMap(s => s.models);
+  if (allModelNames.length === 0) return { registered, skipped };
+
+  const existingRows = await db.select({ name: aiModels.name })
+    .from(aiModels)
+    .where(inArray(aiModels.name, allModelNames));
+  const existingSet = new Set(existingRows.map((r: { name: string }) => r.name));
+
+  const gpuAccelerated = hw.hasGpu;
+  const newRows: any[] = [];
+  const newRowMeta: Array<{ model: string; server: string; endpoint: string }> = [];
+
   for (const server of servers) {
     for (const modelName of server.models) {
-      const [existing] = await db.select()
-        .from(aiModels)
-        .where(eq(aiModels.name, modelName))
-        .limit(1);
-
-      if (existing) { skipped++; continue; }
-
-      const gpuAccelerated = hw.hasGpu;
-
-      await db.insert(aiModels).values({
+      if (existingSet.has(modelName)) { skipped++; continue; }
+      newRows.push({
         name: modelName,
         displayName: `${server.serverType}: ${modelName}`,
         modelType: server.modelType,
@@ -293,10 +298,16 @@ export async function registerDiscoveredModels(
         description: `Auto-discovered via ${server.serverType} at ${server.endpoint}`,
         gpuAccelerated,
         gpuLayers: gpuAccelerated ? -1 : 0,
-      } as any).onConflictDoNothing();
+      });
+      newRowMeta.push({ model: modelName, server: server.serverType, endpoint: server.endpoint });
+    }
+  }
 
-      registered++;
-      log.info('Registered model', { model: modelName, server: server.serverType, endpoint: server.endpoint, gpuAccelerated });
+  if (newRows.length > 0) {
+    await db.insert(aiModels).values(newRows).onConflictDoNothing();
+    registered = newRows.length;
+    for (const meta of newRowMeta) {
+      log.info('Registered model', { model: meta.model, server: meta.server, endpoint: meta.endpoint, gpuAccelerated });
     }
   }
 
