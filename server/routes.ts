@@ -1814,11 +1814,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenant = await storage.createTenant(tenantData);
       // Seed default detection rules for the new tenant (fire-and-forget)
       seedDefaultDetectionRules(tenant.id).catch((e: any) =>
-        routeLog.warn("Detection rule seeding skipped for new tenant", { tenantId: tenant.id, error: e?.message })
+        routeLog.warn(`Detection rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
       );
       // Seed cloud detection rules for the new tenant (fire-and-forget)
       seedCloudDetectionRules(tenant.id).catch((e: any) =>
-        routeLog.warn("Cloud detection rule seeding skipped for new tenant", { tenantId: tenant.id, error: e?.message })
+        routeLog.warn(`Cloud detection rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
       );
       CacheService.getInstance().delete('query', 'tenants:all');
       res.status(201).json(tenant);
@@ -5106,7 +5106,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         enqueueNarrativeGeneration(offense.id, (req as any).tenantId);
         // Auto-create a linked case for high/critical offenses
         autoCreateCaseForOffense(offense.id, (req as any).tenantId, offense.severity!).catch((err: any) =>
-          routeLog.warn("Auto case creation failed", { offenseId: offense.id, error: err?.message })
+          routeLog.warn(`Auto case creation failed for offense ${offense.id}: ${err?.message ?? String(err)}`, { stack: err?.stack })
         );
       }
 
@@ -5979,7 +5979,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (updateData.severity === "critical" || updateData.severity === "high") {
         const tenantId: string = (existingOffense as any).tenantId;
         autoCreateCaseForOffense(id, tenantId, updateData.severity).catch((err: any) =>
-          routeLog.warn("Auto case creation failed on escalation", { offenseId: id, error: err?.message })
+          routeLog.warn(`Auto case creation failed on escalation for offense ${id}: ${err?.message ?? String(err)}`, { stack: err?.stack })
         );
       }
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);

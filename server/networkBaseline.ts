@@ -84,7 +84,7 @@ export async function computeIpBaseline(ip: string, tenantId: string): Promise<N
       sampleDays: byDay.size,
     };
   } catch (err: any) {
-    log.error('Failed to compute baseline', { ip, error: err.message });
+    log.error(`Failed to compute baseline for ${ip}: ${err.message ?? String(err)}`, { stack: err.stack });
     return null;
   }
 }

@@ -176,7 +176,7 @@ async function queryAbuseIPDB(ip: string): Promise<Partial<EnrichmentResult> | n
       country,
     };
   } catch (err: any) {
-    log.warn('AbuseIPDB query error', { ip, error: err?.message });
+    log.warn(`AbuseIPDB query error for ${ip}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return null;
   } finally {
     releaseSemaphore();
@@ -247,7 +247,7 @@ async function queryVirusTotal(indicator: string, type: 'ip' | 'domain' | 'hash'
       asn,
     };
   } catch (err: any) {
-    log.warn('VirusTotal query error', { indicator, error: err?.message });
+    log.warn(`VirusTotal query error for ${indicator}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return null;
   } finally {
     releaseSemaphore();
