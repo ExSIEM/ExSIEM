@@ -155,6 +155,9 @@ const CRITICAL_INDEXES = [
 
   // soar_playbook_executions — by playbook_id for audit history
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_exec_playbook ON soar_playbook_executions (playbook_id, created_at DESC)`,
+
+  // ai_model_status — unique per model_id so health upserts are O(1)
+  `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_model_status_model_id ON ai_model_status (model_id)`,
 ];
 
 // GIN trigram indexes for text search (ILIKE / ExQL free-text).

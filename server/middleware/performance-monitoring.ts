@@ -728,12 +728,12 @@ export function initializePerformanceMonitoring(workerId?: number) {
   // Collect in-memory metrics every minute (all workers)
   setInterval(() => {
     PerformanceMonitor.collectSystemMetrics();
-  }, 60000);
+  }, 60000).unref();
 
   // Start performance regression detection
   setInterval(() => {
     PerformanceMonitor.detectPerformanceRegressions();
-  }, 300000);
+  }, 300000).unref();
 
   // Alert handler — log warning (DB persistence is handled by initSystemMetricsPersistence in index.ts)
   PerformanceMonitor.onAlert((alert) => {
@@ -832,20 +832,13 @@ export function initSystemMetricsPersistence(deps: {
           processingRate: (health as any).requestCount ?? 0,
         };
 
-        // Upsert: update if exists, insert if new
-        const existing = await db
-          .select({ id: schema.aiModelStatus.id })
-          .from(schema.aiModelStatus)
-          .where(sql`model_id = ${modelId}`)
-          .limit(1);
-
-        if (existing.length > 0) {
-          await db.update(schema.aiModelStatus)
-            .set({ ...row, updatedAt: new Date() } as any)
-            .where(sql`model_id = ${modelId}`);
-        } else {
-          await db.insert(schema.aiModelStatus).values(row as any);
-        }
+        // Upsert using the unique index on model_id
+        await db.insert(schema.aiModelStatus)
+          .values(row as any)
+          .onConflictDoUpdate({
+            target: schema.aiModelStatus.modelId,
+            set: { ...row, updatedAt: new Date() } as any,
+          });
       }
     } catch (err: any) {
       perfLog.warn(`AI model health persistence failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
