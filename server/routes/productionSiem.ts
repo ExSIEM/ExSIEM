@@ -1046,6 +1046,73 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
   }
 });
 
+// GET /api/siem/alerts/clustered — ML-based alert deduplication / clustering view
+// Query params: severity?, limit=50, hours=1
+// Returns AlertCluster[] sorted by count desc, then lastSeen desc.
+// Clusters alerts by normalised message pattern + category; cached 30 s.
+router.get("/alerts/clustered", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId as string | undefined;
+    if (!tenantId) {
+      return res.status(400).json({ error: "Tenant context required" });
+    }
+
+    const limitParam = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
+    const hoursParam = Math.min(Math.max(parseFloat(req.query.hours as string) || 1, 0.1), 24);
+    const severityFilter = req.query.severity as string | undefined;
+
+    const cacheKey = `clustered:${tenantId}:${severityFilter ?? "all"}:${hoursParam}`;
+    const cached = CacheService.getInstance().get<import("../alertClusterService").AlertCluster[]>("query", cacheKey);
+    if (cached) {
+      return res.json(cached.slice(0, limitParam));
+    }
+
+    // Fetch raw alerts within the time window
+    const since = new Date(Date.now() - hoursParam * 60 * 60 * 1000);
+
+    const conditions: any[] = [
+      eq(alerts.tenantId, tenantId),
+      gte(alerts.createdAt, since),
+    ];
+    if (severityFilter && severityFilter !== "all") {
+      conditions.push(eq(alerts.severity, severityFilter as any));
+    }
+
+    const rows = await db
+      .select({
+        id: alerts.id,
+        tenantId: alerts.tenantId,
+        title: alerts.title,
+        description: alerts.description,
+        severity: alerts.severity,
+        category: alerts.category,
+        sourceIp: sql<string | null>`null`,  // alerts table has no sourceIp; extracted elsewhere
+        createdAt: alerts.createdAt,
+      })
+      .from(alerts)
+      .where(and(...conditions))
+      .orderBy(desc(alerts.createdAt))
+      .limit(2000);
+
+    // For sourceIp: attempt to extract from description (same heuristic as raw alerts endpoint)
+    const rawRows = rows.map((r: any) => {
+      const ips = (r.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) ?? [];
+      return { ...r, sourceIp: ips[0] ?? null };
+    });
+
+    const { clusterAlerts } = await import("../alertClusterService");
+    const clusters = clusterAlerts(rawRows);
+
+    // Cache for 30 seconds
+    CacheService.getInstance().set("query", cacheKey, clusters, 30_000);
+
+    return res.json(clusters.slice(0, limitParam));
+  } catch (error: any) {
+    siemLog.error("GET /siem/alerts/clustered failed", { error: error?.message });
+    return res.status(500).json({ error: "Failed to fetch clustered alerts" });
+  }
+});
+
 router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
