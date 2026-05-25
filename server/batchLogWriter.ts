@@ -70,14 +70,14 @@ interface BatchWriterStats {
 class BatchLogWriter {
   private static instance: BatchLogWriter;
 
-  // In FAST_LANE mode, use larger flush intervals to accumulate bigger COPY batches.
-  // Fewer, larger COPY calls = less PostgreSQL index overhead per row.
-  // BATCH_FLUSH_MS env can override per-priority flush intervals when needed.
+  // In FAST_LANE mode: larger buffers (absorb multi-second bursts) and larger flush
+  // intervals (accumulate 50k-200k row batches for maximum COPY throughput).
+  // GLOBAL_QUEUE_MAX gates total in-memory usage across all lanes.
   private lanes: Record<LogPriority, PriorityLane> = {
-    critical: { buffer: [], maxSize: 50_000,  flushIntervalMs: FAST_LANE ? 50  : 10,  timer: null, lastFlushedAt: 0 },
-    high:     { buffer: [], maxSize: 100_000, flushIntervalMs: FAST_LANE ? 100 : 25,  timer: null, lastFlushedAt: 0 },
-    medium:   { buffer: [], maxSize: 250_000, flushIntervalMs: FAST_LANE ? 200 : 50,  timer: null, lastFlushedAt: 0 },
-    low:      { buffer: [], maxSize: 500_000, flushIntervalMs: FAST_LANE ? 500 : 100, timer: null, lastFlushedAt: 0 },
+    critical: { buffer: [], maxSize: FAST_LANE ? 200_000 : 50_000,  flushIntervalMs: FAST_LANE ? 100  : 10,  timer: null, lastFlushedAt: 0 },
+    high:     { buffer: [], maxSize: FAST_LANE ? 400_000 : 100_000, flushIntervalMs: FAST_LANE ? 200  : 25,  timer: null, lastFlushedAt: 0 },
+    medium:   { buffer: [], maxSize: FAST_LANE ? 800_000 : 250_000, flushIntervalMs: FAST_LANE ? 500  : 50,  timer: null, lastFlushedAt: 0 },
+    low:      { buffer: [], maxSize: FAST_LANE ? 800_000 : 500_000, flushIntervalMs: FAST_LANE ? 1000 : 100, timer: null, lastFlushedAt: 0 },
   };
 
   private stats: BatchWriterStats = {
@@ -139,7 +139,9 @@ class BatchLogWriter {
     return Object.values(this.lanes).reduce((sum, l) => sum + l.buffer.length, 0);
   }
 
-  private static readonly GLOBAL_QUEUE_MAX = 900_000;
+  // In FAST_LANE mode, allow a larger global queue to absorb bursts while COPY
+  // drains catch up. At 500k EPS the medium lane fills in ~3s at this limit.
+  private static readonly GLOBAL_QUEUE_MAX = FAST_LANE ? 3_000_000 : 900_000;
 
   enqueue(entry: BatchLogEntry): boolean {
     const priority = this.classifyPriority(entry);
@@ -154,8 +156,10 @@ class BatchLogWriter {
     if (!entry.id) (entry as any).id = randomUUID();
     if (!entry.timestamp) entry.timestamp = new Date();
 
-    // Pre-write hook: fires immediately for streaming correlation (sub-100ms detection)
-    if (this.preWriteCallback) this.preWriteCallback(entry);
+    // Pre-write hook: fires immediately for streaming correlation (sub-100ms detection).
+    // Skipped in FAST_LANE — at 500k EPS the correlation overhead (even early-return)
+    // would consume a meaningful fraction of the event loop budget.
+    if (!FAST_LANE && this.preWriteCallback) this.preWriteCallback(entry);
 
     lane.buffer.push(entry);
     this.stats.totalEnqueued++;
