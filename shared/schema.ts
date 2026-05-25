@@ -3313,3 +3313,59 @@ export const insertSavedSearchSchema = createInsertSchema(savedSearches).omit({
 
 export type InsertSavedSearch = z.infer<typeof insertSavedSearchSchema>;
 export type SavedSearchRecord = typeof savedSearches.$inferSelect;
+
+// ── Hunt Workbench: Saved Hunts ────────────────────────────────────────────────
+// Persistent ExQL queries that can be scheduled and trigger alerts (like Splunk saved searches)
+export const savedHunts = pgTable("saved_hunts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  query: text("query").notNull(),              // ExQL query string
+  tags: text("tags").array().default(sql`ARRAY[]::text[]`),
+  schedule: text("schedule"),                  // null = manual only; "hourly" | "daily" | "weekly"
+  alertOnResults: boolean("alert_on_results").default(false).notNull(),
+  alertThreshold: integer("alert_threshold").default(1).notNull(), // alert if results >= N
+  createdBy: varchar("created_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastRunAt: timestamp("last_run_at"),
+  lastRunCount: integer("last_run_count").default(0),
+  isActive: boolean("is_active").default(true).notNull(),
+}, (table) => [
+  index("idx_saved_hunts_tenant").on(table.tenantId),
+  index("idx_saved_hunts_active").on(table.tenantId, table.isActive),
+  index("idx_saved_hunts_schedule").on(table.schedule),
+]);
+
+export const insertSavedHuntSchema = createInsertSchema(savedHunts).omit({
+  id: true,
+  createdAt: true,
+  lastRunAt: true,
+  lastRunCount: true,
+});
+export type InsertSavedHunt = z.infer<typeof insertSavedHuntSchema>;
+export type SavedHunt = typeof savedHunts.$inferSelect;
+
+// ── Hunt Workbench: Hunt Run Results ──────────────────────────────────────────
+// History of each hunt execution — stored in DB for audit trail and sparkline data
+export const huntResults = pgTable("hunt_results", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  huntId: varchar("hunt_id").references(() => savedHunts.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  ranAt: timestamp("ran_at").defaultNow().notNull(),
+  resultCount: integer("result_count").notNull(),
+  triggered: boolean("triggered").default(false).notNull(), // true if alert threshold met
+  durationMs: integer("duration_ms"),
+  sampleResults: text("sample_results"),  // JSON string of first 5 results
+}, (table) => [
+  index("idx_hunt_results_hunt").on(table.huntId),
+  index("idx_hunt_results_tenant").on(table.tenantId),
+  index("idx_hunt_results_ran_at").on(table.huntId, table.ranAt),
+]);
+
+export const insertHuntResultSchema = createInsertSchema(huntResults).omit({
+  id: true,
+  ranAt: true,
+});
+export type InsertHuntResult = z.infer<typeof insertHuntResultSchema>;
+export type HuntResult = typeof huntResults.$inferSelect;
