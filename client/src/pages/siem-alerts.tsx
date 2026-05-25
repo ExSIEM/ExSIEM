@@ -80,7 +80,6 @@ function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
       setExpanded(true);
     },
     onError: () => {
-      // Fallback template if endpoint not available
       setResult(
         `**Attack Summary**\nAlert "${alert.title}" triggered with ${alert.severity} severity.\n\n**Why This Alert Fired**\n${alert.description || 'No description available'}\n\n**Recommended Actions**\n- Review source IP ${alert.sourceIp || 'unknown'}\n- Check related offense context\n- Escalate if severity is high/critical`
       );
@@ -147,7 +146,6 @@ function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
     </div>
   );
 }
-
 // ─────────────────────────────────────────────────────────────────────────────
 
 const severityColors: Record<string, string> = {

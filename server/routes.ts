@@ -2630,6 +2630,44 @@ Be specific, actionable, and concise. Use security terminology.`;
     res.on("close", () => { unsubscribe(); });
   });
 
+  // GET /api/stream/ingest-metrics — SSE stream for real-time ingest stats
+  // Fires every 2 seconds with current EPS, total events, queue depth, worker stats
+  app.get('/api/stream/ingest-metrics', isAuthenticated, (req, res) => {
+    res.set({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+
+    const send = () => {
+      try {
+        const stats = batchLogWriter.getStats();
+        const clusterStats = getClusterStats();
+        const totalQueueDepth = Object.values(stats.queueDepths).reduce((s: number, n: number) => s + (n as number), 0);
+        const payload = {
+          eps: stats.eventsPerSecond || 0,
+          peakEps: stats.peakEps || 0,
+          totalEnqueued: stats.totalEnqueued || 0,
+          totalWritten: stats.totalWritten || 0,
+          totalDropped: stats.totalDropped || 0,
+          queueDepth: totalQueueDepth,
+          workerCount: clusterStats.workerCount || 1,
+          ts: Date.now(),
+        };
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        res.write('data: {"eps":0,"ts":' + Date.now() + '}\n\n');
+      }
+    };
+
+    send();
+    const interval = setInterval(send, 2000);
+    req.on('close', () => clearInterval(interval));
+    req.on('error', () => clearInterval(interval));
+  });
+
   // GET /api/logs/live/stats — how many active SSE subscribers
   app.get("/api/logs/live/stats", isAuthenticated, apiLimiter, (req, res) => {
     try {
@@ -6173,13 +6211,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ── AI-Powered Offense Investigation ────────────────────────────────────────
-
   app.post("/api/offenses/:id/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
 
-      // Fetch the offense with its recent logs
       const [off] = await db
         .select()
         .from(offensesTable)
@@ -6188,7 +6224,6 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       if (!off) return res.status(404).json({ error: "Offense not found" });
 
-      // Get recent logs related to this offense
       const recentLogs = await db
         .select({
           message: securityLogs.message,
@@ -6223,7 +6258,7 @@ OFFENSE DETAILS:
 - Status: ${off.status}
 - Category: ${off.category || "Unknown"}
 - Description: ${off.description || "No description"}
-- Alert Count: ${off.iocCount || 1}
+- Alert Count: ${(off as any).iocCount || 1}
 
 RELATED LOG EVENTS (last 24h):
 ${logSample || "No related logs found"}
@@ -6241,7 +6276,6 @@ Be specific, actionable, and concise. Use security terminology.`;
       try {
         const { default: Anthropic } = await import("@anthropic-ai/sdk");
         const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
         const response = await anthropic.messages.create({
           model: "claude-opus-4-7",
           max_tokens: 1024,
@@ -6250,7 +6284,6 @@ Be specific, actionable, and concise. Use security terminology.`;
 
         const investigation = (response.content[0] as any).text;
 
-        // Store investigation result in offense impactAssessment
         await db
           .update(offensesTable)
           .set({
@@ -6268,7 +6301,6 @@ Be specific, actionable, and concise. Use security terminology.`;
         });
       } catch (err: any) {
         routeLog.warn("AI investigation unavailable, returning template", { error: err?.message });
-        // Return a template if AI unavailable
         res.json({
           investigation: `**Attack Summary**\nOffense "${off.title}" triggered with ${off.severity} severity. Manual investigation required.\n\n**Why This Alert Fired**\n${off.description || "No description available"}\n\n**Recommended Actions**\n- Review related log events\n- Check source IP reputation\n- Escalate if severity is high/critical`,
           offenseId: id,
@@ -6278,6 +6310,62 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
     } catch (error: any) {
       routeLog.error("Error running AI investigation:", { error: error?.message });
+      res.status(500).json({ message: "Failed to run AI investigation" });
+    }
+  });
+
+  // ── AI-Powered Alert Investigation ───────────────────────────────────────────
+  app.post("/api/alerts/:id/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+
+      const [alert] = await db
+        .select()
+        .from(securityLogs)
+        .where(and(eq(securityLogs.id, id), eq(securityLogs.tenantId, tenantId)))
+        .limit(1);
+
+      if (!alert) return res.status(404).json({ error: "Alert not found" });
+
+      const prompt = `You are a senior SOC analyst. Investigate this security alert:
+
+ALERT: ${alert.message}
+Severity: ${alert.level}  Category: ${alert.category}
+Source IP: ${alert.sourceIp || "unknown"}  Source: ${alert.source}
+Time: ${alert.timestamp?.toISOString()}
+
+Provide:
+1. **Attack Summary** (what happened, 2 sentences)
+2. **Attack Stage** (MITRE ATT&CK)
+3. **Why This Alert Fired**
+4. **Recommended Actions** (3 bullets)
+5. **False Positive Assessment** (0-10 confidence)
+
+Be specific and concise.`;
+
+      try {
+        const { default: Anthropic } = await import("@anthropic-ai/sdk");
+        const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+        const response = await anthropic.messages.create({
+          model: "claude-opus-4-7",
+          max_tokens: 512,
+          messages: [{ role: "user", content: prompt }],
+        });
+        const investigation = (response.content[0] as any).text;
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, { alertId: id, action: "ai_investigate" }, req);
+        res.json({ investigation, alertId: id, generatedAt: new Date().toISOString() });
+      } catch (err: any) {
+        routeLog.warn("AI alert investigation unavailable", { error: err?.message });
+        res.json({
+          investigation: `**Attack Summary**\nAlert "${alert.message?.substring(0, 100)}" triggered with ${alert.level} severity.\n\n**Why This Alert Fired**\nPattern match on source ${alert.sourceIp || "unknown"}.\n\n**Recommended Actions**\n- Review source IP reputation\n- Check for related alerts\n- Escalate if confirmed`,
+          alertId: id,
+          generatedAt: new Date().toISOString(),
+          aiUnavailable: true,
+        });
+      }
+    } catch (error: any) {
+      routeLog.error("Error running AI alert investigation:", { error: error?.message });
       res.status(500).json({ message: "Failed to run AI investigation" });
     }
   });

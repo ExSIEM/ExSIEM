@@ -275,6 +275,11 @@ export default function Home() {
         />
       </div>
 
+      {/* ── Live EPS widget ── */}
+      <div className="px-6 pt-3">
+        <LiveEpsWidget />
+      </div>
+
       {/* ── Main content ── */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-4 p-6 min-h-0">
         {/* Priority offense queue */}
