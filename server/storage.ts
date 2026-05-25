@@ -503,6 +503,7 @@ export interface IStorage {
   
   // SOAR Playbook Step operations
   createSoarPlaybookStep(step: InsertSoarPlaybookStep): Promise<SoarPlaybookStep>;
+  createSoarPlaybookSteps(steps: InsertSoarPlaybookStep[]): Promise<void>;
   getSoarPlaybookSteps(playbookId: string): Promise<SoarPlaybookStep[]>;
   updateSoarPlaybookStep(id: string, step: Partial<SoarPlaybookStep>): Promise<SoarPlaybookStep>;
   deleteSoarPlaybookStep(id: string): Promise<void>;
@@ -2911,6 +2912,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  async createSoarPlaybookSteps(steps: InsertSoarPlaybookStep[]): Promise<void> {
+    if (steps.length === 0) return;
+    await db.insert(soarPlaybookSteps).values(steps);
+  }
+
 
   async getSoarPlaybookSteps(playbookId: string): Promise<SoarPlaybookStep[]> {
     return await db.select().from(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, playbookId)).orderBy(soarPlaybookSteps.stepOrder);
@@ -4652,6 +4658,11 @@ export class MemStorage implements IStorage {
   async createSoarPlaybookStep(step: InsertSoarPlaybookStep): Promise<SoarPlaybookStep> {
     const [result] = await db.insert(soarPlaybookSteps).values(step).returning();
     return result;
+  }
+
+  async createSoarPlaybookSteps(steps: InsertSoarPlaybookStep[]): Promise<void> {
+    if (steps.length === 0) return;
+    await db.insert(soarPlaybookSteps).values(steps);
   }
 
   async getSoarPlaybookSteps(playbookId: string): Promise<SoarPlaybookStep[]> {

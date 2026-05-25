@@ -9718,13 +9718,10 @@ Be specific and concise.`;
         createdBy: userId
       });
 
-      if (steps && Array.isArray(steps)) {
-        for (const step of steps) {
-          await storage.createSoarPlaybookStep({
-            ...step,
-            playbookId: playbook.id
-          });
-        }
+      if (steps && Array.isArray(steps) && steps.length > 0) {
+        await storage.createSoarPlaybookSteps(
+          steps.map((step: any) => ({ ...step, playbookId: playbook.id }))
+        );
       }
 
       res.status(201).json(playbook);
