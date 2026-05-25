@@ -465,13 +465,13 @@ export function registerUpdateRoutes(app: Express): void {
     };
 
     if (selfOnly) {
-      triggerSelfUpdate({ onProgress: broadcastLine }).then((result) => {
-        updateEmitter.emit("done", result);
-      });
+      triggerSelfUpdate({ onProgress: broadcastLine })
+        .then((result) => { updateEmitter.emit("done", result); })
+        .catch((err: any) => { updateEmitter.emit("done", { success: false, error: err?.message ?? String(err) }); });
     } else {
-      triggerSelfUpdate({ onProgress: broadcastLine }).then((result) => {
-        updateEmitter.emit("done", result);
-      });
+      triggerSelfUpdate({ onProgress: broadcastLine })
+        .then((result) => { updateEmitter.emit("done", result); })
+        .catch((err: any) => { updateEmitter.emit("done", { success: false, error: err?.message ?? String(err) }); });
     }
   });
 
@@ -514,9 +514,9 @@ export function registerUpdateRoutes(app: Express): void {
       updateEmitter.emit("line", msg);
     };
 
-    triggerClusterUpdate({ onProgress: broadcastLine }).then((result) => {
-      updateEmitter.emit("done", { success: result.success });
-    });
+    triggerClusterUpdate({ onProgress: broadcastLine })
+      .then((result) => { updateEmitter.emit("done", { success: result.success }); })
+      .catch((err: any) => { updateEmitter.emit("done", { success: false, error: err?.message ?? String(err) }); });
   });
 
   // ── GET /api/system/update/history ────────────────────────────────────────

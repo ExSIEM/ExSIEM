@@ -784,11 +784,7 @@ export function startZeroTrustScheduler(): void {
         for (const tenant of allTenants) {
           try {
             const assessment = await assessZeroTrust(tenant.id);
-            log.info("Weekly Zero Trust assessment complete", {
-              tenantId: tenant.id,
-              score: assessment.overallScore,
-              maturity: assessment.maturityLevel,
-            });
+            log.info(`Weekly Zero Trust assessment complete for tenant ${tenant.id}: score=${assessment.overallScore} maturity=${assessment.maturityLevel}`);
           } catch (err: any) {
             const _c = err?.cause?.message ?? '';
             log.error(`Zero Trust assessment failed for tenant ${tenant.id}: ${err?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: err?.stack });
