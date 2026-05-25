@@ -33,6 +33,13 @@ const CRITICAL_INDEXES = [
   // Correlation rules
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_correlation_rules_tenant_enabled ON correlation_rules (tenant_id, is_enabled) WHERE is_enabled = true`,
 
+  // Attack chains / paths (causalityEngine queries by tenant)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_chains_tenant ON attack_chains (tenant_id, last_activity_at DESC)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_paths_tenant ON attack_paths (tenant_id)`,
+
+  // Log ingestion sources (sourceHealthMonitor queries by tenant+enabled)
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_ingestion_tenant_enabled ON log_ingestion_sources (tenant_id, is_enabled)`,
+
   // SOAR
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_playbooks_tenant ON soar_playbooks (tenant_id, is_enabled)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_playbooks_trigger ON soar_playbooks (trigger_type) WHERE is_enabled = true`,
@@ -41,6 +48,8 @@ const CRITICAL_INDEXES = [
   // UEBA
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant ON ueba_user_profiles (tenant_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_risk ON ueba_user_profiles (risk_score DESC)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_username ON ueba_user_profiles (tenant_id, username)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_profiles_tenant_user_id ON ueba_user_profiles (tenant_id, user_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_tenant ON ueba_anomalies (tenant_id, detected_at DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_status ON ueba_anomalies (status) WHERE status = 'new'`,
 

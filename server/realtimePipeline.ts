@@ -81,11 +81,12 @@ interface CompiledRule {
   enabled: boolean;
 }
 
-// Cache of compiled rules — refreshed every 30 seconds
+// Cache of compiled rules — refreshed every 2 minutes (correlation_rules table is large;
+// refreshing every 30s across 4 workers causes 27K+ seq scans/hour)
 let compiledRules: CompiledRule[] = [];
 let rulesLastRefreshed = 0;
 let rulesRefreshInProgress = false;
-const RULES_REFRESH_INTERVAL = 30_000;
+const RULES_REFRESH_INTERVAL = 120_000;
 
 // Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes
 interface CachedIOC { value: string; severity: string; description: string | null; tenantId: string; }
@@ -325,7 +326,7 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
     _pendingThresholdChecks++;
     setImmediate(() => {
       fireIfThresholdMet(rule, entry)
-        .catch((err: any) => plog.error("Immediate threshold check failed", { error: err?.message }))
+        .catch((err: any) => plog.error(`Immediate threshold check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }))
         .finally(() => { _pendingThresholdChecks--; });
     });
   }
