@@ -783,7 +783,7 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
           updatedAt: now,
         })
         .where(and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, source.tenantId)))
-        .catch((err: any) => siemLog.warn(`Source stat update failed:: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+        .catch((err: any) => siemLog.warn(`Source stat update failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
     }
 
     res.json({

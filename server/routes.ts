@@ -797,7 +797,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
           }
         }
       } catch (modelError: any) {
-        routeLog.error(`AI model ${model.name} failed:`, { error: modelError?.message });
+        routeLog.error(`AI model ${model.name} failed: ${modelError?.message ?? String(modelError)}`, { stack: modelError?.stack });
         // Continue with other models
       }
     }
@@ -869,7 +869,7 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
           }
         }
       } catch (modelError: any) {
-        routeLog.error(`AI model ${model.name} failed:`, { error: modelError?.message });
+        routeLog.error(`AI model ${model.name} failed: ${modelError?.message ?? String(modelError)}`, { stack: modelError?.stack });
         // Continue with other models
       }
     }
@@ -4766,7 +4766,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             try {
               await storage.updateNetworkSegment(seg.id, { parentSegmentId: parent.id });
             } catch (error: any) {
-              routeLog.error(`Failed to set parent for ${seg.name}:`, { error: error?.message });
+              routeLog.error(`Failed to set parent for ${seg.name}: ${error?.message ?? String(error)}`, { stack: error?.stack });
             }
           }
         }
@@ -9806,7 +9806,7 @@ Be specific and concise.`;
         triggerEntityId,
         triggerEntityType,
         inputData,
-      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err instanceof Error ? err.message : String(err) }));
+      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined }));
     } catch (error: any) {
       routeLog.error(`Error executing playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to execute playbook" });
@@ -9883,11 +9883,11 @@ Be specific and concise.`;
             undefined,
             eventType,
             { eventType, severity, ...eventData, autoTriggered: true },
-          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}:`, { error: err instanceof Error ? err.message : String(err) }));
+          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined }));
         }
       }
     } catch (err) {
-      routeLog.error(`Error checking SOAR triggers:: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
+      routeLog.error(`Error checking SOAR triggers: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
     }
   }
 

@@ -795,7 +795,7 @@ export async function sendEmailNotification(
     
     return { success: true, provider: 'email_smtp' };
   } catch (error) {
-    intLog.error(`Email notification error:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    intLog.error(`Email notification error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     return { success: false, provider: 'email_smtp', error: error instanceof Error ? error.message : String(error) };
   }
 }
@@ -901,7 +901,7 @@ export async function sendNotificationToAllIntegrations(
       }
     }
   } catch (error) {
-    intLog.error(`Error sending notifications:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    intLog.error(`Error sending notifications: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
   }
 
   return results;

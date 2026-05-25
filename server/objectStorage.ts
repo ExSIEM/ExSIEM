@@ -117,7 +117,7 @@ export class ObjectStorageService {
       const stream = file.createReadStream();
 
       stream.on("error", (err) => {
-        objLog.error(`Stream error:: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
+        objLog.error(`Stream error: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
         if (!res.headersSent) {
           res.status(500).json({ error: "Error streaming file" });
         }
@@ -125,7 +125,7 @@ export class ObjectStorageService {
 
       stream.pipe(res);
     } catch (error) {
-      objLog.error(`Error downloading file:: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
+      objLog.error(`Error downloading file: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });
       if (!res.headersSent) {
         res.status(500).json({ error: "Error downloading file" });
       }

@@ -966,7 +966,7 @@ export class LogStorageService {
           await (this.storage as any).deleteLogObjectReference(obj.id);
           deletedCount++;
         } catch (error) {
-          storageLog.error(`Failed to delete archived log object ${obj.id}:`, { error: (error as any)?.message });
+          storageLog.error(`Failed to delete archived log object ${obj.id}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
         }
       }
     }

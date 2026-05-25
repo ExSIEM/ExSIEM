@@ -220,7 +220,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
           await storage.updateComplianceReport(report.id, { updatedAt: new Date() } as any);
           apiKeyLog.info(`Compliance report ${report.id} queued for processing`);
         } catch (e) {
-          apiKeyLog.error(`Error completing compliance report:: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
+          apiKeyLog.error(`Error completing compliance report: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
         }
       }, 3000).unref();
 

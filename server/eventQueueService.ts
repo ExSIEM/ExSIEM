@@ -293,7 +293,7 @@ export class EventQueueService {
             
             this.circuitBreaker.failures = 0; // Reset on success
           } catch (error) {
-            queueLog.error(`[EventQueue] Processor error for ${eventType}:`, { error: (error as any)?.message });
+            queueLog.error(`[EventQueue] Processor error for ${eventType}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
             failedEvents.push(...events);
             this.handleProcessorFailure();
           }

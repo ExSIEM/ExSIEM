@@ -128,7 +128,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         metadata.tables.push(name);
         metadata.totalRecords += sanitized.length;
       } catch (err) {
-        backupLog.error(`Error exporting table ${name}:`, { error: (err as any)?.message });
+        backupLog.error(`Error exporting table ${name}: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
         tableExports[name] = [];
         metadata.tables.push(`${name} (error)`);
       }
@@ -161,7 +161,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
   } catch (error: any) {
     metadata.status = 'failed';
     metadata.error = error instanceof Error ? error.message : String(error);
-    backupLog.error(`Backup ${backupId} failed:`, { error: (error as any)?.message });
+    backupLog.error(`Backup ${backupId} failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     return metadata;
   }
 }
@@ -177,7 +177,7 @@ export async function downloadBackup(backupId: string): Promise<{ data: string; 
       filename: `exsiem-backup-${backup.timestamp.replace(/[:.]/g, '-')}.json`,
     };
   } catch (error) {
-    backupLog.error(`Error downloading backup ${backupId}:`, { error: (error as any)?.message });
+    backupLog.error(`Error downloading backup ${backupId}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     return null;
   }
 }
@@ -230,7 +230,7 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
       filename: `exsiem-${tableName}-${Date.now()}.json` 
     };
   } catch (error) {
-    backupLog.error(`Error exporting table ${tableName}:`, { error: (error as any)?.message });
+    backupLog.error(`Error exporting table ${tableName}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     return null;
   }
 }

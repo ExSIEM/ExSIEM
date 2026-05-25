@@ -519,7 +519,7 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
 
     log.info(`[attack-chain] Analysis complete for tenant ${tenantId}: ${groups.length} groups processed`);
   } catch (err) {
-    log.error(`[attack-chain] Analysis failed for tenant ${tenantId}:`, { error: (err as any)?.message });
+    log.error(`[attack-chain] Analysis failed for tenant ${tenantId}: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
   }
 }
 

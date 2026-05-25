@@ -31,7 +31,7 @@ export async function healthCheck(req: Request, res: Response) {
       dbResponseTime = Date.now() - dbStart;
     } catch (error) {
       dbStatus = 'unhealthy';
-      healthLog.error(`Health check - Database error:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+      healthLog.error(`Health check - Database error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     }
 
     // Get basic system metrics
@@ -79,7 +79,7 @@ export async function healthCheck(req: Request, res: Response) {
     res.status(statusCode).json(healthData);
     
   } catch (error) {
-    healthLog.error(`Health check error:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    healthLog.error(`Health check error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     
     res.status(503).json({
       status: 'unhealthy',
@@ -105,7 +105,7 @@ export async function readinessCheck(req: Request, res: Response) {
     });
     
   } catch (error) {
-    healthLog.error(`Readiness check failed:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    healthLog.error(`Readiness check failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     
     res.status(503).json({
       status: 'not_ready',

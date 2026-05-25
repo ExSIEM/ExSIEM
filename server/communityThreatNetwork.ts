@@ -427,7 +427,7 @@ async function ensureTables(): Promise<void> {
         ON community_shares (tenant_id, is_received)
     `);
   } catch (err: any) {
-    log.warn(`ensureTables partial error (likely already exists):: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    log.warn(`ensureTables partial error (likely already exists): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -526,7 +526,7 @@ export async function initCommunityNetwork(tenantId: string): Promise<void> {
     await seedCommunityData(tenantId);
     log.info(`Community network initialized for tenant ${tenantId}`);
   } catch (err: any) {
-    log.error(`Failed to init community network for ${tenantId}:`, { error: err?.message });
+    log.error(`Failed to init community network for ${tenantId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -621,7 +621,7 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
 
     log.debug(`Shared IOC ${iocType}:${anonValue} to community`);
   } catch (err: any) {
-    log.warn(`shareIOC error:: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    log.warn(`shareIOC error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -775,7 +775,7 @@ export async function enrichWithCommunityData(iocValue: string): Promise<{
       tags: (row.tags as string[]) ?? [],
     };
   } catch (err: any) {
-    log.warn(`enrichWithCommunityData error:: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    log.warn(`enrichWithCommunityData error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return defaultResult;
   }
 }
@@ -811,7 +811,7 @@ export function startCommunitySyncCycle(): void {
         log.info(`Community sync cycle completed for ${tenantIds.length} tenant(s)`);
       }
     } catch (err: any) {
-      log.warn(`Community sync cycle error:: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      log.warn(`Community sync cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 

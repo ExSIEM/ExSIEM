@@ -121,7 +121,7 @@ export class LogManager {
           avgFileSize: Math.round(totalSize / files.length)
         };
       } catch (error) {
-        logger.warn(`Failed to get statistics for ${logType} logs`, { error: error instanceof Error ? error.message : String(error) });
+        logger.warn(`Failed to get statistics for ${logType} logs: ${error instanceof Error ? error.message : String(error)}`);
         stats[logType] = {
           totalSize: 0,
           fileCount: 0,
@@ -195,7 +195,7 @@ export class LogManager {
           }
         }
       } catch (error) {
-        logger.error(`Failed to cleanup ${type} logs`, { error: error instanceof Error ? error.message : String(error) });
+        logger.error(`Failed to cleanup ${type} logs: ${error instanceof Error ? error.message : String(error)}`, { stack: error instanceof Error ? error.stack : undefined });
       }
     }
 
@@ -301,7 +301,7 @@ export class LogManager {
           }
         }
       } catch (error) {
-        logger.error(`Failed to verify ${type} log integrity`, { error: error instanceof Error ? error.message : String(error) });
+        logger.error(`Failed to verify ${type} log integrity: ${error instanceof Error ? error.message : String(error)}`, { stack: error instanceof Error ? error.stack : undefined });
       }
     }
 
@@ -381,7 +381,7 @@ export class LogManager {
       const regex = new RegExp(`^${regexStr}$`);
       return files.filter(file => regex.test(file)).sort();
     } catch (error) {
-      logger.warn(`Failed to read log directory for pattern ${pattern}`, { error: error instanceof Error ? error.message : String(error) });
+      logger.warn(`Failed to read log directory for pattern ${pattern}: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
   }

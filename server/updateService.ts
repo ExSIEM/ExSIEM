@@ -133,7 +133,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
       }
     }
   } catch (err: any) {
-    log.warn(`Failed to check for updates:: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    log.warn(`Failed to check for updates: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   const status: UpdateStatus = {

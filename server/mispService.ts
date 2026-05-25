@@ -164,7 +164,7 @@ export class MispService {
       const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
       return data.response?.Attribute || [];
     } catch (error: any) {
-      mispLog.error(`Error searching MISP attributes:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+      mispLog.error(`Error searching MISP attributes: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       throw error;
     }
   }
@@ -204,7 +204,7 @@ export class MispService {
       const data: MispResponse<MispEvent[]> = await response.json();
       return data.response || [];
     } catch (error: any) {
-      mispLog.error(`Error searching MISP events:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+      mispLog.error(`Error searching MISP events: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       throw error;
     }
   }
@@ -232,7 +232,7 @@ export class MispService {
       const data: { Event: MispEvent } = await response.json();
       return data.Event || null;
     } catch (error: any) {
-      mispLog.error(`Error getting MISP event:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+      mispLog.error(`Error getting MISP event: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       throw error;
     }
   }
@@ -265,7 +265,7 @@ export class MispService {
       const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
       return data.response?.Attribute || [];
     } catch (error: any) {
-      mispLog.error(`Error getting event attributes:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+      mispLog.error(`Error getting event attributes: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       throw error;
     }
   }
@@ -399,7 +399,7 @@ export class MispService {
         }))
       };
     } catch (error: any) {
-      mispLog.error(`Error enriching IOC from MISP:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+      mispLog.error(`Error enriching IOC from MISP: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       return { found: false, error: error instanceof Error ? error.message : String(error) };
     }
   }

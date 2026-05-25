@@ -79,7 +79,7 @@ export function startCluster(startServer: () => Promise<void>): void {
     // Single-process mode — run directly
     clusterLog.info("[Cluster] Single-process mode (CLUSTER_WORKERS=1)");
     startServer().catch(err => {
-      clusterLog.error(`[Cluster] Server startup failed:: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
+      clusterLog.error(`[Cluster] Server startup failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       process.exit(1);
     });
     return;
@@ -145,7 +145,7 @@ export function startCluster(startServer: () => Promise<void>): void {
   // Worker process
   clusterLog.info(`[Cluster] Worker ${cluster.worker!.id} (PID=${process.pid}) starting...`);
   startServer().catch(err => {
-    clusterLog.error(`[Cluster] Worker ${cluster.worker!.id} startup failed:`, { error: (err as any)?.message });
+    clusterLog.error(`[Cluster] Worker ${cluster.worker!.id} startup failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
     process.exit(1);
   });
 }

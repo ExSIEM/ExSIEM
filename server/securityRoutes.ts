@@ -206,7 +206,7 @@ router.post('/sessions/:sessionId/revoke', securityMutationLimiter, isAuthentica
 
     const sessionStore = getSessionStore();
     sessionStore.destroy(sessionId, (err: any) => {
-      if (err) secLog.error(`Failed to destroy session from store:: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
+      if (err) secLog.error(`Failed to destroy session from store: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
     });
 
     await storage.createSecurityAuditEvent({

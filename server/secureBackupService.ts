@@ -246,7 +246,7 @@ export async function createSecureBackup(
         metadata.tables.push(name);
         metadata.totalRecords += processed.length;
       } catch (err: any) {
-        secureLog.error(`Failed to export ${name}`, { error: err instanceof Error ? err.message : String(err) });
+        secureLog.error(`Failed to export ${name}: ${err instanceof Error ? err.message : String(err)}`, { stack: err instanceof Error ? err.stack : undefined });
         metadata.tables.push(`${name} (error: ${err instanceof Error ? err.message : String(err)})`);
       }
     }
@@ -304,7 +304,7 @@ export async function createSecureBackup(
   } catch (error: any) {
     metadata.status = "failed";
     metadata.error = error instanceof Error ? error.message : String(error);
-    secureLog.error(`Secure backup ${backupId} failed`, { error: error instanceof Error ? error.message : String(error) });
+    secureLog.error(`Secure backup ${backupId} failed: ${error instanceof Error ? error.message : String(error)}`, { stack: error instanceof Error ? error.stack : undefined });
     key.fill(0);
     return metadata;
   }
