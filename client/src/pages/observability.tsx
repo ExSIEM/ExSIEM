@@ -147,7 +147,7 @@ export default function ObservabilityPage() {
 
   const { data: aiResource, isLoading: aiResourceLoading } = useQuery<AIResourceData>({
     queryKey: ['/api/enterprise/ai-resource'],
-    refetchInterval: 5000,
+    refetchInterval: 30_000,
   });
 
   const setModeMutation = useMutation({
