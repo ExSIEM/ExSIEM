@@ -422,43 +422,45 @@ async function seedDemoAnalysts(tenantId: string): Promise<void> {
   const epoch = new Date("2020-01-01");
   const far = new Date("2099-12-31");
 
-  for (const analyst of DEMO_ANALYSTS) {
-    const userId = `demo_${analyst.name.toLowerCase().replace(/\s+/g, "_")}_${tenantId}`;
-    const rank = getRankForScore(analyst.score);
+  // Batch dedup check: one SELECT for all demo analysts (N queries → 1)
+  const demoUserIds = DEMO_ANALYSTS.map(a => `demo_${a.name.toLowerCase().replace(/\s+/g, "_")}_${tenantId}`);
+  const existingRows = await db.select({ userId: socAnalystMetrics.userId })
+    .from(socAnalystMetrics)
+    .where(and(
+      inArray(socAnalystMetrics.userId, demoUserIds),
+      eq(socAnalystMetrics.periodType, "all_time"),
+    ));
+  const existingSet = new Set(existingRows.map((r: { userId: string }) => r.userId));
 
-    const existing = await db
-      .select()
-      .from(socAnalystMetrics)
-      .where(and(
-        eq(socAnalystMetrics.userId, userId),
-        eq(socAnalystMetrics.periodType, "all_time"),
-      ));
+  const newRows = DEMO_ANALYSTS
+    .map((analyst, i) => ({ analyst, userId: demoUserIds[i], rank: getRankForScore(analyst.score) }))
+    .filter(({ userId }) => !existingSet.has(userId))
+    .map(({ analyst, userId, rank }) => ({
+      id: randomUUID(),
+      tenantId,
+      userId,
+      periodStart: epoch,
+      periodEnd: far,
+      periodType: "all_time" as const,
+      alertsTriaged: analyst.alerts,
+      alertsCorrectlyClosed: Math.floor(analyst.alerts * 0.85),
+      falsePositives: Math.floor(analyst.alerts * 0.12),
+      falseNegatives: Math.floor(analyst.alerts * 0.03),
+      offensesCreated: Math.floor(analyst.offenses * 0.6),
+      offensesResolved: analyst.offenses,
+      playbooksExecuted: Math.floor(analyst.offenses * 1.4),
+      meanTimeToAcknowledge: analyst.mttr * 0.3,
+      meanTimeToResolve: analyst.mttr,
+      threatHuntsCompleted: analyst.hunts,
+      truePositivesFound: Math.floor(analyst.offenses * 0.7),
+      streakDays: Math.min(20, Math.floor(analyst.alerts / 10)),
+      score: analyst.score,
+      rank: rank.name,
+      badges: [],
+    }));
 
-    if (existing.length === 0) {
-      await db.insert(socAnalystMetrics).values({
-        id: randomUUID(),
-        tenantId,
-        userId,
-        periodStart: epoch,
-        periodEnd: far,
-        periodType: "all_time",
-        alertsTriaged: analyst.alerts,
-        alertsCorrectlyClosed: Math.floor(analyst.alerts * 0.85),
-        falsePositives: Math.floor(analyst.alerts * 0.12),
-        falseNegatives: Math.floor(analyst.alerts * 0.03),
-        offensesCreated: Math.floor(analyst.offenses * 0.6),
-        offensesResolved: analyst.offenses,
-        playbooksExecuted: Math.floor(analyst.offenses * 1.4),
-        meanTimeToAcknowledge: analyst.mttr * 0.3,
-        meanTimeToResolve: analyst.mttr,
-        threatHuntsCompleted: analyst.hunts,
-        truePositivesFound: Math.floor(analyst.offenses * 0.7),
-        streakDays: Math.min(20, Math.floor(analyst.alerts / 10)),
-        score: analyst.score,
-        rank: rank.name,
-        badges: [],
-      });
-    }
+  if (newRows.length > 0) {
+    await db.insert(socAnalystMetrics).values(newRows).onConflictDoNothing();
   }
 }
 
@@ -753,21 +755,22 @@ export function registerSOCGamificationRoutes(app: Express): void {
         }));
         updates.badges = [...(metrics.badges || []), ...badgesToAdd];
 
-        // Insert achievement records
-        for (const achievementId of newAchievements) {
-          const achievementDef = ALL_ACHIEVEMENTS.find(a => a.achievementId === achievementId);
-          if (achievementDef) {
-            await db.insert(socAchievements).values({
-              id: randomUUID(),
-              tenantId,
-              userId,
-              achievementId,
-              achievementName: achievementDef.achievementName,
-              description: achievementDef.description,
-              iconEmoji: achievementDef.iconEmoji,
-              earnedAt: new Date(),
-            });
-          }
+        // Batch insert all new achievement records (N inserts → 1)
+        const achievementRows = newAchievements
+          .map(achievementId => ALL_ACHIEVEMENTS.find(a => a.achievementId === achievementId))
+          .filter(Boolean)
+          .map(achievementDef => ({
+            id: randomUUID(),
+            tenantId,
+            userId,
+            achievementId: achievementDef!.achievementId,
+            achievementName: achievementDef!.achievementName,
+            description: achievementDef!.description,
+            iconEmoji: achievementDef!.iconEmoji,
+            earnedAt: new Date(),
+          }));
+        if (achievementRows.length > 0) {
+          await db.insert(socAchievements).values(achievementRows).onConflictDoNothing();
         }
       }
 

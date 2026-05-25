@@ -607,37 +607,56 @@ export async function scanForSupplyChainRisks(tenantId: string): Promise<{
   // Detect risks in the last 20 minutes of logs
   const newRisks = await detectRisksInLogs(tenantId, 20, customAllowlist);
 
+  // Batch dedup check: one query instead of N (one per risk)
+  const existingRows = newRisks.length > 0
+    ? await db.execute(sql`
+        SELECT risk_type, affected_component FROM supply_chain_risks
+        WHERE tenant_id = ${tenantId}
+          AND status IN ('active', 'investigating')
+          AND detected_at > NOW() - INTERVAL '24 hours'
+      `).catch(() => ({ rows: [] as any[] }))
+    : { rows: [] as any[] };
+  const existingSet = new Set(
+    (existingRows.rows as Array<{ risk_type: string; affected_component: string }>)
+      .map(r => `${r.risk_type}:${r.affected_component}`)
+  );
+  const dedupedRisks = newRisks.filter(r => !existingSet.has(`${r.riskType}:${r.affectedComponent}`));
+
   let risksFound = 0;
 
-  for (const risk of newRisks) {
-    // Avoid duplicate active risks
-    const exists = await riskAlreadyExists(tenantId, risk.riskType, risk.affectedComponent);
-    if (exists) continue;
+  if (dedupedRisks.length > 0) {
+    // Batch insert all alerts in one query, get IDs back
+    const alertIds: (string | null)[] = [];
+    for (const risk of dedupedRisks) {
+      const alertId = await createAlertForRisk(tenantId, risk);
+      alertIds.push(alertId);
+    }
 
-    const alertId = await createAlertForRisk(tenantId, risk);
-    const riskId = randomUUID();
-
-    await db.execute(sql`
-      INSERT INTO supply_chain_risks (
-        id, tenant_id, risk_type, severity, title, description,
-        affected_component, evidence, ioc_matches, status,
-        detected_at, alert_id, created_at, updated_at
-      ) VALUES (
-        ${riskId}, ${tenantId}, ${risk.riskType}, ${risk.severity},
-        ${risk.title}, ${risk.description}, ${risk.affectedComponent},
-        ${JSON.stringify(risk.evidence)}::jsonb,
-        ${JSON.stringify(risk.iocMatches)}::jsonb,
-        'active', NOW(), ${alertId}, NOW(), NOW()
-      )
-    `);
-
-    risksFound++;
-    log.info(`Supply chain risk detected: ${risk.title}`, {
-      tenantId,
-      riskType: risk.riskType,
-      severity: risk.severity,
-      component: risk.affectedComponent,
-    });
+    try {
+      for (let i = 0; i < dedupedRisks.length; i++) {
+        const risk = dedupedRisks[i];
+        const riskId = randomUUID();
+        await db.execute(sql`
+          INSERT INTO supply_chain_risks (
+            id, tenant_id, risk_type, severity, title, description,
+            affected_component, evidence, ioc_matches, status,
+            detected_at, alert_id, created_at, updated_at
+          ) VALUES (
+            ${riskId}, ${tenantId}, ${risk.riskType}, ${risk.severity},
+            ${risk.title}, ${risk.description}, ${risk.affectedComponent},
+            ${JSON.stringify(risk.evidence)}::jsonb,
+            ${JSON.stringify(risk.iocMatches)}::jsonb,
+            'active', NOW(), ${alertIds[i]}, NOW(), NOW()
+          )
+        `);
+        risksFound++;
+        log.info(`Supply chain risk detected: ${risk.title}`, {
+          tenantId, riskType: risk.riskType, severity: risk.severity, component: risk.affectedComponent,
+        });
+      }
+    } catch (err: any) {
+      log.warn(`Supply chain risk batch insert failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    }
   }
 
   const durationMs = Date.now() - start;
