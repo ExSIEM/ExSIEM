@@ -464,14 +464,14 @@ export class PerformanceMonitor {
     }
     
     // Log the alert
-    performanceLog('performance_alert', Date.now(), alert);
+    performanceLog('performance_alert', 0, alert);
     
     // Trigger callbacks
     this.alertCallbacks.forEach(callback => {
       try {
         callback(alert);
       } catch (error) {
-        perfLog.error(`Error in performance alert callback:: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+        perfLog.error(`Error in performance alert callback: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       }
     });
   }
