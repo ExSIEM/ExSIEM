@@ -80,6 +80,18 @@ export function serveStatic(app: Express) {
     );
   }
 
+  app.use((req, res, next) => {
+    const ae = Array.isArray(req.headers["accept-encoding"]) ? req.headers["accept-encoding"].join(",") : (req.headers["accept-encoding"] || "");
+    if (/\bgzip\b/.test(ae)) {
+      const gzPath = path.resolve(distPath, (req.path as string).replace(/^\//, "") + ".gz");
+      if (fs.existsSync(gzPath)) {
+        res.set("Content-Encoding", "gzip");
+        res.set("Vary", "Accept-Encoding");
+        req.url = req.path + ".gz";
+      }
+    }
+    next();
+  });
   app.use(express.static(distPath, {
     maxAge: "1y",
     immutable: true,
