@@ -585,11 +585,19 @@ function persistFlow(args: PersistArgs): void {
 
 // ── UDP listeners ─────────────────────────────────────────────────────────────
 
-function createSocket(port: number, label: string): dgram.Socket {
-  const sock = dgram.createSocket("udp4");
+function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Socket {
+  const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
 
-  sock.on("error", (err) => {
-    nfLog.error(`${label} socket error`, { error: err.message, port });
+  sock.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EADDRINUSE" && retryDelayMs < 30_000) {
+      // Port still held by previous process — retry with backoff (max 30s)
+      const next = Math.max(retryDelayMs * 2, 3_000);
+      nfLog.warn(`${label} port ${port} in use, retrying in ${next / 1000}s`);
+      sock.close();
+      setTimeout(() => createSocket(port, label, next), next).unref();
+    } else {
+      nfLog.error(`${label} socket error: ${err.message}`, { port, stack: err.stack });
+    }
   });
 
   sock.on("message", (msg: Buffer, rinfo: dgram.RemoteInfo) => {

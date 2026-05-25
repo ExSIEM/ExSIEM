@@ -698,9 +698,9 @@ export function startBreachLikelihoodScheduler(): void {
         }),
       );
     } catch (err) {
-      log.error("[breach-likelihood] Scheduler cycle error", {
-        error: (err as Error)?.message,
-      });
+      const _e = err as any;
+      const _c = _e?.cause?.message ?? '';
+      log.error(`[breach-likelihood] Scheduler cycle error: ${_e?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: _e?.stack });
     }
 
     schedulerTimer = setTimeout(cycle, SCHEDULER_INTERVAL_MS).unref();
