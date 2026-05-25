@@ -3611,10 +3611,10 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
           conditions.push(ilike(securityLogs.category, `%${value}%`));
           break;
         case "after":
-          conditions.push(sql`${securityLogs.timestamp} >= ${new Date(value)}`);
+          conditions.push(sql`${securityLogs.timestamp} >= ${new Date(value).toISOString()}`);
           break;
         case "before":
-          conditions.push(sql`${securityLogs.timestamp} <= ${new Date(value)}`);
+          conditions.push(sql`${securityLogs.timestamp} <= ${new Date(value).toISOString()}`);
           break;
       }
     }

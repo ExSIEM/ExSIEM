@@ -100,7 +100,7 @@ async function updateRelevanceScores(): Promise<number> {
       updated++;
     }
   } catch (err: any) {
-    alog.error(" Relevance update error:", err instanceof Error ? err.message : String(err));
+    alog.error(` Relevance update error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   return updated;
@@ -250,7 +250,7 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
       `);
     }
   } catch (err: any) {
-    alog.error(" Retention error:", err instanceof Error ? err.message : String(err));
+    alog.error(` Retention error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   return { expired, expiresSet };
@@ -270,7 +270,7 @@ async function runArtifactLifecycle(): Promise<void> {
       );
     }
   } catch (err: any) {
-    alog.error(" Cycle error:", err instanceof Error ? err.message : String(err));
+    alog.error(` Cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 

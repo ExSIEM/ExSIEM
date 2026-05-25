@@ -646,7 +646,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       await createOffenseFromAlert(alert, tenantId, triggerLog);
     }
   } catch (err: any) {
-    plog.error(" createAlertFromRule error:", err instanceof Error ? err.message : String(err));
+    plog.error(" createAlertFromRule error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -723,7 +723,7 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
       enqueueNarrativeGeneration(offense.id, tenantId);
     }
   } catch (err: any) {
-    plog.error(" createOffenseFromAlert error:", err instanceof Error ? err.message : String(err));
+    plog.error(" createOffenseFromAlert error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -883,7 +883,7 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
         plog.warn("WebSocket insight broadcast failed", { error: err instanceof Error ? err.message : String(err) });
       }
     } catch (err: any) {
-      plog.error(" saveAIInsight error:", err instanceof Error ? err.message : String(err));
+      plog.error(" saveAIInsight error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 }
@@ -903,7 +903,7 @@ export function startRealtimePipeline(): void {
   // Hook into the batch writer's post-flush callback
   batchLogWriter.onFlush((batch, priority) => {
     processFlushBatch(batch, priority).catch(err => {
-      plog.error(" processFlushBatch error:", err instanceof Error ? err.message : String(err));
+      plog.error(" processFlushBatch error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
     });
   });
 
@@ -1009,6 +1009,6 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
       }
     }
   } catch (err: any) {
-    plog.error(" Notification dispatch error:", err instanceof Error ? err.message : String(err));
+    plog.error(" Notification dispatch error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }

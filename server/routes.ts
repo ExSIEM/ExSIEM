@@ -12144,7 +12144,7 @@ function generateLogAnalytics(logType: string, timeRange: string, tenantId: stri
       count: sql<number>`count(*)::int`,
     }).from(securityLogs).where(and(
       ...conditions,
-      sql`${securityLogs.timestamp} >= ${new Date(now.getTime() - 24 * 60 * 60 * 1000)}`
+      sql`${securityLogs.timestamp} >= ${new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString()}`
     )).groupBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`).orderBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`);
     const logsByHour = hourlyRows.map((r: any) => ({ hour: r.hour, count: r.count }));
 

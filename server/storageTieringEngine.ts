@@ -63,7 +63,7 @@ const FROZEN_EXPORT_DIR = process.env.FROZEN_STORAGE_PATH || "/opt/exsiem/frozen
 // ── Tier Transition: Hot → Warm ──────────────────────────────────────────────
 
 async function transitionHotToWarm(tenantId: string, config: TierConfig): Promise<number> {
-  const cutoff = new Date(Date.now() - config.hotRetentionHours * 60 * 60 * 1000);
+  const cutoff = new Date(Date.now() - config.hotRetentionHours * 60 * 60 * 1000).toISOString();
 
   // Strip rawPayload and update tier in batches
   let totalMoved = 0;
@@ -251,7 +251,7 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
 
       totalMoved += obj.rowCount || 0;
     } catch (err: any) {
-      tlog.error(`Cold→Frozen error for ${obj.objectKey}:`, err instanceof Error ? err.message : String(err));
+      tlog.error(`Cold→Frozen error for ${obj.objectKey}:` `${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
@@ -287,7 +287,7 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
 
       totalPurged += obj.rowCount || 0;
     } catch (err: any) {
-      tlog.error(`Purge error for ${obj.objectKey}:`, err instanceof Error ? err.message : String(err));
+      tlog.error(`Purge error for ${obj.objectKey}:` `${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
@@ -409,10 +409,16 @@ async function getTierConfig(tenantId: string): Promise<TierConfig> {
 // ── Main Tiering Cycle ───────────────────────────────────────────────────────
 
 async function runTieringCycle(): Promise<void> {
+  let allTenants: { id: string }[] = [];
   try {
-    const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+    allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+  } catch (err: any) {
+    tlog.error(` Cycle error fetching tenants: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return;
+  }
 
-    for (const tenant of allTenants) {
+  for (const tenant of allTenants) {
+    try {
       const config = await getTierConfig(tenant.id);
 
       // Hot → Warm (strip rawPayload, keep in PostgreSQL)
@@ -429,12 +435,12 @@ async function runTieringCycle(): Promise<void> {
 
       if (hotToWarm + warmToCold + coldToFrozen + purged > 0) {
         tlog.info(
-          `[Tiering] ${tenant.name}: hot→warm: ${hotToWarm}, warm→cold: ${warmToCold}, cold→frozen: ${coldToFrozen}, purged: ${purged}`
+          `[Tiering] ${tenant.id}: hot→warm: ${hotToWarm}, warm→cold: ${warmToCold}, cold→frozen: ${coldToFrozen}, purged: ${purged}`
         );
       }
+    } catch (err: any) {
+      tlog.error(` Cycle error for tenant ${tenant.id}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
-  } catch (err: any) {
-    tlog.error(" Cycle error:", err instanceof Error ? err.message : String(err));
   }
 }
 

@@ -226,14 +226,14 @@ export function startDarkWebMonitor(): void {
             dwlog.info(`${domain.domain}: ${newBreaches} new breaches found`);
           }
         } catch (err: any) {
-          dwlog.error(`Scan failed for ${domain.domain}:`, err instanceof Error ? err.message : String(err));
+          dwlog.error(`Scan failed for ${domain.domain}:` `${err?.message ?? String(err)}`, { stack: err?.stack });
         }
 
         // HIBP rate limit: 1.5 seconds between requests
         await new Promise(r => setTimeout(r, 2000));
       }
     } catch (err: any) {
-      dwlog.error(" Scan cycle error:", err instanceof Error ? err.message : String(err));
+      dwlog.error(" Scan cycle error:", `${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
