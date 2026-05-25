@@ -93,6 +93,9 @@ export class PerformanceMonitor {
   private static systemMetricsHistory: SystemMetrics[] = [];
   private static performanceAlerts: PerformanceAlert[] = [];
   private static alertCallbacks: ((alert: PerformanceAlert) => void)[] = [];
+  // Debounce map: don't re-fire the same alert type more than once per 5 minutes
+  private static alertLastFired = new Map<string, number>();
+  private static readonly ALERT_DEBOUNCE_MS = 5 * 60 * 1000;
   
   // Performance thresholds (configurable)
   private static thresholds = {
@@ -617,32 +620,42 @@ export class PerformanceMonitor {
   }
 
   private static checkSystemAlerts(metrics: SystemMetrics): void {
-    // Memory usage alert
+    const now = Date.now();
+
+    // Memory usage alert (debounced: max once per ALERT_DEBOUNCE_MS)
     if (metrics.memory.usagePercentage > this.thresholds.highMemoryUsage) {
-      this.triggerAlert({
-        type: PerformanceAlertType.MEMORY_USAGE_HIGH,
-        severity: metrics.memory.usagePercentage > 0.95 ? 'critical' : 'high',
-        message: `High memory usage detected: ${(metrics.memory.usagePercentage * 100).toFixed(1)}%`,
-        metrics,
-        threshold: this.thresholds.highMemoryUsage,
-        currentValue: metrics.memory.usagePercentage,
-        timestamp: new Date().toISOString(),
-        component: 'system_monitor'
-      });
+      const key = PerformanceAlertType.MEMORY_USAGE_HIGH;
+      if (!this.alertLastFired.has(key) || now - this.alertLastFired.get(key)! > this.ALERT_DEBOUNCE_MS) {
+        this.alertLastFired.set(key, now);
+        this.triggerAlert({
+          type: key,
+          severity: metrics.memory.usagePercentage > 0.95 ? 'critical' : 'high',
+          message: `High memory usage detected: ${(metrics.memory.usagePercentage * 100).toFixed(1)}%`,
+          metrics,
+          threshold: this.thresholds.highMemoryUsage,
+          currentValue: metrics.memory.usagePercentage,
+          timestamp: new Date().toISOString(),
+          component: 'system_monitor'
+        });
+      }
     }
 
-    // CPU usage alert
+    // CPU usage alert (debounced: max once per ALERT_DEBOUNCE_MS)
     if (metrics.cpu.usage > this.thresholds.highCpuUsage) {
-      this.triggerAlert({
-        type: PerformanceAlertType.CPU_USAGE_HIGH,
-        severity: metrics.cpu.usage > 0.95 ? 'critical' : 'high',
-        message: `High CPU usage detected: ${(metrics.cpu.usage * 100).toFixed(1)}%`,
-        metrics,
-        threshold: this.thresholds.highCpuUsage,
-        currentValue: metrics.cpu.usage,
-        timestamp: new Date().toISOString(),
-        component: 'system_monitor'
-      });
+      const key = PerformanceAlertType.CPU_USAGE_HIGH;
+      if (!this.alertLastFired.has(key) || now - this.alertLastFired.get(key)! > this.ALERT_DEBOUNCE_MS) {
+        this.alertLastFired.set(key, now);
+        this.triggerAlert({
+          type: key,
+          severity: metrics.cpu.usage > 0.95 ? 'critical' : 'high',
+          message: `High CPU usage detected: ${(metrics.cpu.usage * 100).toFixed(1)}%`,
+          metrics,
+          threshold: this.thresholds.highCpuUsage,
+          currentValue: metrics.cpu.usage,
+          timestamp: new Date().toISOString(),
+          component: 'system_monitor'
+        });
+      }
     }
   }
 
