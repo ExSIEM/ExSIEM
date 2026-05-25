@@ -76,6 +76,7 @@ import { seedDefaultPolicies } from "./aiTaskPolicies";
 import { getHardwareProfile } from "./aiHarnessProfiler";
 import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
 import { initReportScheduler } from "./reportScheduler";
+import { startEnrichmentWorker } from "./iocEnrichmentService";
 import { setupTimescaleDB } from "./timescaledbSetup";
 import { clickhouse } from "./clickhouseClient";
 import { startEdrCollectors, stopEdrCollectors } from "./edrCollectors";
@@ -397,6 +398,9 @@ async function startServer(): Promise<void> {
 
       // Start predictive breach likelihood scheduler (5-minute cycle)
       startBreachLikelihoodScheduler();
+
+      // Start IOC enrichment worker (10-second cycle, enriches recent source IPs)
+      startEnrichmentWorker();
     }
 
     // Start EDR / cloud pull integrations (scheduled pollers, worker 1 only)

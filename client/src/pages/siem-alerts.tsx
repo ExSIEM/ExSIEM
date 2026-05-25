@@ -13,6 +13,7 @@ import { useWebSocket } from "@/hooks/use-websocket";
 import { apiJson } from "@/lib/queryClient";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
+import { EnrichmentBadge } from "@/components/EnrichmentBadge";
 import {
   AlertTriangle,
   Bell,
@@ -631,10 +632,10 @@ export default function SIEMAlerts() {
                         {expandedAlertId === alert.id && (
                           <div className="mt-4 pl-5 border-l-2 border-gray-200 dark:border-gray-700">
                             <div className="grid grid-cols-2 gap-4 text-sm">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="text-gray-500">Source IP:</span>
                                 {alert.sourceIp
-                                  ? <IpReputationBadge ip={alert.sourceIp} />
+                                  ? <><IpReputationBadge ip={alert.sourceIp} /><EnrichmentBadge ip={alert.sourceIp} /></>
                                   : <span className="ml-2 font-mono text-muted-foreground">N/A</span>
                                 }
                               </div>
@@ -725,10 +726,10 @@ export default function SIEMAlerts() {
                 <p className="text-gray-600 dark:text-gray-400">{selectedAlert.description}</p>
                 <div className="grid grid-cols-2 gap-4 text-sm">
                   <div><span className="text-gray-500">Source:</span> {selectedAlert.source}</div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-gray-500">Source IP:</span>
                     {selectedAlert.sourceIp
-                      ? <IpReputationBadge ip={selectedAlert.sourceIp} />
+                      ? <><IpReputationBadge ip={selectedAlert.sourceIp} /><EnrichmentBadge ip={selectedAlert.sourceIp} /></>
                       : <span className="ml-1 text-muted-foreground">N/A</span>
                     }
                   </div>

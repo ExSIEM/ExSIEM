@@ -1,0 +1,491 @@
+/**
+ * IOC Enrichment Service
+ *
+ * Asynchronously enriches indicators of compromise (IPs, domains, hashes)
+ * using VirusTotal and AbuseIPDB when API keys are configured.
+ * Falls back to local heuristics when keys are absent.
+ *
+ * Design goals:
+ * - NEVER blocks the ingest hot path
+ * - In-process LRU cache with 1-hour TTL (max 10,000 entries)
+ * - Semaphore-limited external API concurrency (max 4 concurrent)
+ * - Graceful degradation with no API keys configured
+ */
+
+import { db } from './db';
+import { sql } from 'drizzle-orm';
+import { createChildLogger } from './logger';
+
+const log = createChildLogger('ioc-enrichment');
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export interface EnrichmentResult {
+  indicator: string;
+  type: 'ip' | 'domain' | 'hash' | 'url';
+  malicious: boolean;
+  confidence: number;     // 0-100
+  sources: string[];      // e.g. ["VirusTotal", "AbuseIPDB"]
+  tags: string[];         // e.g. ["botnet", "scanner", "tor-exit", "ransomware"]
+  country?: string;
+  asn?: string;
+  lastSeen?: Date;
+  cachedAt: Date;
+}
+
+// ── LRU Cache ─────────────────────────────────────────────────────────────────
+
+const CACHE_MAX = 10_000;
+const CACHE_TTL_MS = 3_600_000; // 1 hour
+
+interface CacheEntry {
+  result: EnrichmentResult;
+  expiresAt: number;
+}
+
+// Simple LRU: Map preserves insertion order; we delete oldest when at capacity
+const enrichmentCache = new Map<string, CacheEntry>();
+
+function cacheGet(key: string): EnrichmentResult | null {
+  const entry = enrichmentCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    enrichmentCache.delete(key);
+    return null;
+  }
+  // Move to end (most recently used)
+  enrichmentCache.delete(key);
+  enrichmentCache.set(key, entry);
+  return entry.result;
+}
+
+function cacheSet(key: string, result: EnrichmentResult): void {
+  // Evict oldest if at capacity
+  if (enrichmentCache.size >= CACHE_MAX) {
+    enrichmentCache.delete(enrichmentCache.keys().next().value!);
+  }
+  enrichmentCache.set(key, { result, expiresAt: Date.now() + CACHE_TTL_MS });
+}
+
+// ── Semaphore (max 4 concurrent external API calls) ───────────────────────────
+
+let activeApiCalls = 0;
+const MAX_CONCURRENT = 4;
+const semaphoreQueue: Array<() => void> = [];
+
+async function acquireSemaphore(): Promise<void> {
+  if (activeApiCalls < MAX_CONCURRENT) {
+    activeApiCalls++;
+    return;
+  }
+  return new Promise<void>(resolve => {
+    semaphoreQueue.push(resolve);
+  });
+}
+
+function releaseSemaphore(): void {
+  const next = semaphoreQueue.shift();
+  if (next) {
+    next();
+  } else {
+    activeApiCalls--;
+  }
+}
+
+// ── API call counters (for stats) ─────────────────────────────────────────────
+
+let vtCallCount = 0;
+let abuseCallCount = 0;
+let totalEnriched = 0;
+let totalMalicious = 0;
+let workerInterval: ReturnType<typeof setInterval> | null = null;
+
+// ── Validators ────────────────────────────────────────────────────────────────
+
+const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
+const IPV6_RE = /^[0-9a-fA-F:]+$/;
+const DOMAIN_RE = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$/;
+const HASH_RE = /^[0-9a-fA-F]{32,64}$/;
+
+function detectType(indicator: string): 'ip' | 'domain' | 'hash' | 'url' | null {
+  if (IPV4_RE.test(indicator) || IPV6_RE.test(indicator)) return 'ip';
+  if (HASH_RE.test(indicator)) return 'hash';
+  if (indicator.startsWith('http://') || indicator.startsWith('https://')) return 'url';
+  if (DOMAIN_RE.test(indicator)) return 'domain';
+  return null;
+}
+
+function isPrivateIp(ip: string): boolean {
+  return ip.startsWith('10.') ||
+    ip.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+    ip === '127.0.0.1' || ip === '::1' ||
+    ip.startsWith('fe80:') ||
+    ip === '0.0.0.0';
+}
+
+// Known suspicious CIDR prefixes (high-confidence heuristic fallback)
+const SUSPICIOUS_PREFIXES = [
+  '185.220.',  // Tor exit nodes
+  '45.142.',   // Known attacker ranges
+  '194.165.',  // Reported spam/botnet ranges
+  '89.248.',   // Shodan-scanner-associated
+  '80.82.',    // Known scanner
+];
+
+// ── AbuseIPDB integration ─────────────────────────────────────────────────────
+
+async function queryAbuseIPDB(ip: string): Promise<Partial<EnrichmentResult> | null> {
+  const apiKey = process.env.ABUSEIPDB_API_KEY;
+  if (!apiKey) return null;
+
+  await acquireSemaphore();
+  try {
+    abuseCallCount++;
+    const url = `https://api.abuseipdb.com/api/v2/check?ipAddress=${encodeURIComponent(ip)}&maxAgeInDays=90`;
+    const resp = await fetch(url, {
+      headers: {
+        Key: apiKey,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!resp.ok) {
+      log.warn('AbuseIPDB request failed', { ip, status: resp.status });
+      return null;
+    }
+
+    const body = await resp.json() as { data?: Record<string, unknown> };
+    const data = body.data;
+    if (!data) return null;
+
+    const score = Number(data['abuseConfidenceScore'] ?? 0);
+    const country = (data['countryCode'] as string | undefined) ?? undefined;
+    const tags: string[] = [];
+
+    if (score >= 80) tags.push('high-abuse');
+    if (score >= 50) tags.push('reported-abuse');
+    if ((data['isWhitelisted'] as boolean)) return null; // whitelisted — skip
+
+    return {
+      malicious: score >= 50,
+      confidence: score,
+      sources: ['AbuseIPDB'],
+      tags,
+      country,
+    };
+  } catch (err: any) {
+    log.warn('AbuseIPDB query error', { ip, error: err?.message });
+    return null;
+  } finally {
+    releaseSemaphore();
+  }
+}
+
+// ── VirusTotal integration ────────────────────────────────────────────────────
+
+async function queryVirusTotal(indicator: string, type: 'ip' | 'domain' | 'hash' | 'url'): Promise<Partial<EnrichmentResult> | null> {
+  const apiKey = process.env.VIRUSTOTAL_API_KEY;
+  if (!apiKey) return null;
+
+  const pathMap: Record<string, string> = {
+    ip: `ip_addresses/${encodeURIComponent(indicator)}`,
+    domain: `domains/${encodeURIComponent(indicator)}`,
+    hash: `files/${encodeURIComponent(indicator)}`,
+    url: `urls/${encodeURIComponent(indicator)}`,
+  };
+
+  const path = pathMap[type];
+  if (!path) return null;
+
+  await acquireSemaphore();
+  try {
+    vtCallCount++;
+    const resp = await fetch(`https://www.virustotal.com/api/v3/${path}`, {
+      headers: { 'x-apikey': apiKey },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (resp.status === 404) return null; // Not found in VT — not malicious
+    if (!resp.ok) {
+      log.warn('VirusTotal request failed', { indicator, status: resp.status });
+      return null;
+    }
+
+    const body = await resp.json() as { data?: { attributes?: Record<string, unknown> } };
+    const attrs = body.data?.attributes;
+    if (!attrs) return null;
+
+    const stats = attrs['last_analysis_stats'] as Record<string, number> | undefined;
+    const maliciousCount = stats?.['malicious'] ?? 0;
+    const totalEngines = Object.values(stats ?? {}).reduce((a, b) => a + b, 0);
+    const confidence = totalEngines > 0 ? Math.round((maliciousCount / totalEngines) * 100) : 0;
+
+    const tags: string[] = [];
+    // Extract popular threat categories from VT
+    const categories = attrs['categories'] as Record<string, string> | undefined;
+    if (categories) {
+      const catValues = Object.values(categories).map(c => c.toLowerCase());
+      if (catValues.some(c => c.includes('botnet'))) tags.push('botnet');
+      if (catValues.some(c => c.includes('ransomware'))) tags.push('ransomware');
+      if (catValues.some(c => c.includes('phishing'))) tags.push('phishing');
+      if (catValues.some(c => c.includes('scanner') || c.includes('scan'))) tags.push('scanner');
+      if (catValues.some(c => c.includes('tor'))) tags.push('tor-exit');
+      if (catValues.some(c => c.includes('spam'))) tags.push('spam');
+    }
+
+    const country = attrs['country'] as string | undefined;
+    const asn = attrs['asn'] ? `AS${attrs['asn']}` : undefined;
+
+    return {
+      malicious: maliciousCount > 0,
+      confidence,
+      sources: ['VirusTotal'],
+      tags,
+      country,
+      asn,
+    };
+  } catch (err: any) {
+    log.warn('VirusTotal query error', { indicator, error: err?.message });
+    return null;
+  } finally {
+    releaseSemaphore();
+  }
+}
+
+// ── Local heuristic fallback ──────────────────────────────────────────────────
+
+async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' | 'url'): Promise<Partial<EnrichmentResult>> {
+  const tags: string[] = [];
+  let confidence = 0;
+
+  if (type === 'ip') {
+    if (isPrivateIp(indicator)) {
+      return { malicious: false, confidence: 0, sources: ['Local'], tags: ['private'] };
+    }
+
+    if (SUSPICIOUS_PREFIXES.some(p => indicator.startsWith(p))) {
+      confidence = 60;
+      tags.push('suspicious-range');
+    }
+
+    // Check our own security_logs for high port-scan activity from this IP
+    try {
+      const res = await db.execute(sql`
+        SELECT COUNT(*) as cnt
+        FROM security_logs
+        WHERE source_ip = ${indicator}
+          AND category IN ('port-scan', 'scan', 'recon', 'brute-force')
+          AND timestamp >= NOW() - INTERVAL '7 days'
+        LIMIT 1
+      `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
+
+      const scanCount = Number(res?.cnt ?? 0);
+      if (scanCount >= 10) {
+        confidence = Math.max(confidence, 70);
+        tags.push('scanner');
+      } else if (scanCount > 0) {
+        confidence = Math.max(confidence, 40);
+        tags.push('scan-activity');
+      }
+    } catch {
+      // Non-fatal: DB query failed
+    }
+  }
+
+  return {
+    malicious: confidence >= 50,
+    confidence,
+    sources: ['Local Heuristic'],
+    tags,
+  };
+}
+
+// ── Core enrichment function ──────────────────────────────────────────────────
+
+export async function enrichIndicator(indicator: string): Promise<EnrichmentResult | null> {
+  if (!indicator || indicator.length > 512) return null;
+
+  const cached = cacheGet(indicator);
+  if (cached) return cached;
+
+  const type = detectType(indicator);
+  if (!type) return null;
+
+  // Skip enrichment for private IPs (no external calls needed)
+  if (type === 'ip' && isPrivateIp(indicator)) {
+    const result: EnrichmentResult = {
+      indicator,
+      type,
+      malicious: false,
+      confidence: 0,
+      sources: ['Local'],
+      tags: ['private-ip'],
+      cachedAt: new Date(),
+    };
+    cacheSet(indicator, result);
+    return result;
+  }
+
+  const hasVT = !!process.env.VIRUSTOTAL_API_KEY;
+  const hasAbuse = !!process.env.ABUSEIPDB_API_KEY && type === 'ip';
+
+  let merged: Partial<EnrichmentResult> = {
+    indicator,
+    type,
+    malicious: false,
+    confidence: 0,
+    sources: [],
+    tags: [],
+  };
+
+  if (!hasVT && !hasAbuse) {
+    // No external APIs configured — use local heuristics
+    const heuristic = await localHeuristic(indicator, type);
+    merged = { ...merged, ...heuristic };
+  } else {
+    // Query configured APIs in parallel
+    const queries: Array<Promise<Partial<EnrichmentResult> | null>> = [];
+
+    if (hasVT) queries.push(queryVirusTotal(indicator, type));
+    if (hasAbuse) queries.push(queryAbuseIPDB(indicator));
+
+    const results = await Promise.allSettled(queries);
+    const successful = results
+      .filter((r): r is PromiseFulfilledResult<Partial<EnrichmentResult> | null> => r.status === 'fulfilled')
+      .map(r => r.value)
+      .filter((r): r is Partial<EnrichmentResult> => r !== null);
+
+    if (successful.length === 0) {
+      // API calls all failed — fall back to heuristic
+      const heuristic = await localHeuristic(indicator, type);
+      merged = { ...merged, ...heuristic };
+    } else {
+      // Merge results: take highest confidence, union sources/tags
+      for (const r of successful) {
+        if ((r.confidence ?? 0) > (merged.confidence ?? 0)) {
+          merged.confidence = r.confidence;
+          merged.malicious = r.malicious;
+        }
+        merged.sources = [...new Set([...(merged.sources ?? []), ...(r.sources ?? [])])];
+        merged.tags = [...new Set([...(merged.tags ?? []), ...(r.tags ?? [])])];
+        if (r.country && !merged.country) merged.country = r.country;
+        if (r.asn && !merged.asn) merged.asn = r.asn;
+      }
+    }
+  }
+
+  const result: EnrichmentResult = {
+    indicator,
+    type,
+    malicious: merged.malicious ?? false,
+    confidence: merged.confidence ?? 0,
+    sources: merged.sources ?? [],
+    tags: merged.tags ?? [],
+    country: merged.country,
+    asn: merged.asn,
+    cachedAt: new Date(),
+  };
+
+  cacheSet(indicator, result);
+
+  // Update stats
+  totalEnriched++;
+  if (result.malicious) totalMalicious++;
+
+  return result;
+}
+
+// ── Public accessors ──────────────────────────────────────────────────────────
+
+/** Get cached enrichment without triggering new API calls */
+export function getEnrichment(indicator: string): EnrichmentResult | null {
+  return cacheGet(indicator);
+}
+
+/** Return snapshot of cache & API stats for the /api/ioc/enrichment-stats endpoint */
+export function getEnrichmentStats() {
+  const cacheSize = enrichmentCache.size;
+  const hasVT = !!process.env.VIRUSTOTAL_API_KEY;
+  const hasAbuse = !!process.env.ABUSEIPDB_API_KEY;
+
+  return {
+    cacheSize,
+    cacheMaxSize: CACHE_MAX,
+    totalEnriched,
+    totalMalicious,
+    maliciousPct: totalEnriched > 0 ? Math.round((totalMalicious / totalEnriched) * 100) : 0,
+    vtCallCount,
+    abuseCallCount,
+    apiKeysConfigured: {
+      virusTotal: hasVT,
+      abuseIPDB: hasAbuse,
+    },
+    activeApiCalls,
+    // Top 5 most recent malicious indicators from cache
+    topMalicious: [...enrichmentCache.entries()]
+      .filter(([, v]) => v.result.malicious)
+      .sort(([, a], [, b]) => b.result.cachedAt.getTime() - a.result.cachedAt.getTime())
+      .slice(0, 5)
+      .map(([, v]) => ({ indicator: v.result.indicator, confidence: v.result.confidence, tags: v.result.tags })),
+  };
+}
+
+// ── Background enrichment worker ──────────────────────────────────────────────
+
+/**
+ * Starts a background interval that picks up the 20 most recent security_logs
+ * with a sourceIp that hasn't been enriched yet, and enriches them.
+ *
+ * Call this from server/index.ts after the server starts.
+ * Only runs on worker 1 (or non-cluster mode) to avoid duplicate work.
+ */
+export function startEnrichmentWorker(): void {
+  if (workerInterval) return; // Idempotent
+
+  log.info('IOC enrichment worker started (10s cycle)');
+
+  workerInterval = setInterval(async () => {
+    try {
+      // Fetch 20 most recent logs with sourceIp not already cached
+      const rows = await db.execute(sql`
+        SELECT DISTINCT source_ip
+        FROM security_logs
+        WHERE source_ip IS NOT NULL
+          AND source_ip != ''
+        ORDER BY timestamp DESC
+        LIMIT 40
+      `).then((r: any) => r.rows ?? r).catch(() => [] as any[]);
+
+      if (!rows.length) return;
+
+      // Filter to those not in cache
+      const pending = (rows as Array<{ source_ip: string }>)
+        .map(r => r.source_ip)
+        .filter(ip => ip && !cacheGet(ip))
+        .slice(0, 20);
+
+      if (pending.length === 0) return;
+
+      // Enrich in parallel (semaphore controls concurrency)
+      await Promise.allSettled(pending.map(ip => enrichIndicator(ip)));
+
+      if (pending.length > 0) {
+        log.debug(`Enrichment worker processed ${pending.length} indicators`);
+      }
+    } catch (err: any) {
+      log.warn('Enrichment worker cycle error', { error: err?.message });
+    }
+  }, 10_000);
+
+  // Prevent the interval from keeping the process alive if nothing else is running
+  workerInterval.unref?.();
+}
+
+export function stopEnrichmentWorker(): void {
+  if (workerInterval) {
+    clearInterval(workerInterval);
+    workerInterval = null;
+  }
+}

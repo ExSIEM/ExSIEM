@@ -88,6 +88,7 @@ import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, 
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { getIpReputation, batchIpReputation } from './ipReputationEngine';
+import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions } from '@shared/schema';
@@ -11461,6 +11462,74 @@ Be specific and concise.`;
       res.json(Object.fromEntries(results));
     } catch (err: any) {
       routeLog.error("POST /api/reputation/ips failed", { error: err?.message });
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // ─── IOC Enrichment Pipeline ─────────────────────────────────────────────
+  // GET /api/ioc/enrich/:indicator — get enrichment for a single indicator
+  app.get("/api/ioc/enrich/:indicator", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const indicator = req.params.indicator;
+      if (!indicator || indicator.length > 512) {
+        return res.status(400).json({ error: "Invalid indicator" });
+      }
+
+      // Check cache first — return immediately
+      const cached = getEnrichment(indicator);
+      if (cached) {
+        return res.json(cached);
+      }
+
+      // Cache miss: trigger async enrichment and return partial data
+      // so the caller is not blocked
+      enrichIndicator(indicator).catch(() => {});
+
+      return res.json({
+        indicator,
+        type: null,
+        malicious: false,
+        confidence: 0,
+        sources: [],
+        tags: [],
+        cachedAt: null,
+        pending: true,
+      });
+    } catch (err: any) {
+      routeLog.error("GET /api/ioc/enrich/:indicator failed", { error: err?.message });
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/ioc/enrich/batch — enrich multiple indicators at once
+  app.post("/api/ioc/enrich/batch", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { indicators } = req.body as { indicators?: unknown };
+      if (!Array.isArray(indicators)) {
+        return res.status(400).json({ error: "indicators must be an array" });
+      }
+      const limited = (indicators as string[]).slice(0, 50);
+
+      // Enrich all in parallel; return whatever we have from cache immediately
+      const results = await Promise.allSettled(limited.map(ind => enrichIndicator(ind)));
+      const out: Record<string, unknown> = {};
+      for (let i = 0; i < limited.length; i++) {
+        const r = results[i];
+        out[limited[i]] = r.status === 'fulfilled' && r.value ? r.value : null;
+      }
+      res.json(out);
+    } catch (err: any) {
+      routeLog.error("POST /api/ioc/enrich/batch failed", { error: err?.message });
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/ioc/enrichment-stats — cache stats, API call counts, coverage %
+  app.get("/api/ioc/enrichment-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+    try {
+      res.json(getEnrichmentStats());
+    } catch (err: any) {
+      routeLog.error("GET /api/ioc/enrichment-stats failed", { error: err?.message });
       res.status(500).json({ error: "Internal server error" });
     }
   });

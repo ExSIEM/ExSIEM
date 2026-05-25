@@ -82,6 +82,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { icon: Globe,  label: "Threat Intel",     href: "/threat-intel" },
       { icon: Target, label: "IOC Management",   href: "/ioc-management" },
+      { icon: Shield, label: "IOC Enrichment",   href: "/ioc-enrichment" },
       { icon: Map,    label: "MITRE Coverage",   href: "/mitre-coverage" },
       { icon: Eye,    label: "Dark Web Monitor", href: "/dark-web-monitoring" },
     ],
