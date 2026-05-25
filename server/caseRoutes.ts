@@ -750,6 +750,6 @@ export async function autoCreateCaseForOffense(
 
     caseAutoLog.info("Auto-created case for offense", { caseId: id, offenseId, severity, priority });
   } catch (err: any) {
-    caseAutoLog.error("Failed to auto-create case for offense", { offenseId, error: err?.message });
+    caseAutoLog.error(`Failed to auto-create case for offense ${offenseId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }

@@ -87,7 +87,7 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
         if (err?.statusCode === 410 || err?.statusCode === 404) {
           stale.push(sub.endpoint);
         } else {
-          pushLog.warn("Push send failed", { endpoint: sub.endpoint.slice(0, 40), error: err?.message });
+          pushLog.warn(`Push send failed for ${sub.endpoint.slice(0, 40)}: ${err?.message ?? String(err)}`);
         }
       }
     })

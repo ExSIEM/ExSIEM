@@ -619,7 +619,7 @@ function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Sock
         parseIpfix(msg, senderIp);
       }
     } catch (err: any) {
-      nfLog.warn("Parse error", { sender: senderIp, error: err?.message });
+      nfLog.warn(`NetFlow parse error from ${senderIp}: ${err?.message ?? String(err)}`);
     }
   });
 
