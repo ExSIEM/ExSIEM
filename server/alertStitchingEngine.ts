@@ -313,7 +313,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             return [newOffense];
           });
         } catch (txErr: any) {
-          log.warn("Offense creation transaction failed", { alertId: alert.id, error: txErr?.message });
+          log.warn(`Offense creation transaction failed for alert ${alert.id}: ${txErr?.message ?? String(txErr)}`, { stack: txErr?.stack });
           continue;
         }
 
@@ -357,7 +357,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
             const { analyzeOffense } = await import("./causalityEngine");
             causalityInFlight++;
             analyzeOffense(offense.id, alert.tenantId || "")
-              .catch((e: any) => log.warn("Causality analysis failed for offense", { offenseId: offense.id, error: e?.message }))
+              .catch((e: any) => log.warn(`Causality analysis failed for offense ${offense.id}: ${e?.message ?? String(e)}`, { stack: e?.stack }))
               .finally(() => { causalityInFlight--; });
           } catch (e) { log.warn(`Failed to load causalityEngine: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }); }
         }

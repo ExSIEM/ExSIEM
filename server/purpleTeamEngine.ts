@@ -845,7 +845,7 @@ export async function runSimulation(
   } catch (err: any) {
     run.status = "failed";
     run.completedAt = new Date();
-    log.error("Purple team simulation failed", { runId, tenantId, error: err.message });
+    log.error(`Purple team simulation failed (runId=${runId}, tenant=${tenantId}): ${err.message ?? String(err)}`, { stack: err.stack });
   }
 
   simulationRuns.set(runId, run);

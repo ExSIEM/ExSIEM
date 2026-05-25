@@ -4074,7 +4074,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
     return result;
 
   } catch (err: any) {
-    log.error("ExQL error", { query: query.substring(0, 200), error: err instanceof Error ? err.message : String(err) });
+    log.error(`ExQL error: ${err instanceof Error ? err.message : String(err)} | query=${query.substring(0, 200)}`, { stack: err instanceof Error ? err.stack : undefined });
     return {
       success: false, query, rows: [], totalCount: 0,
       executionMs: Date.now() - t0, columns: [],

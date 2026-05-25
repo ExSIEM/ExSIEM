@@ -112,7 +112,7 @@ export function scheduleReport(sched: any): void {
 
         log.info("Scheduled report completed", { id, name: sched.name, reportData });
       } catch (err: any) {
-        log.error("Scheduled report failed", { id, error: err.message });
+        log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
       }
     },
     { timezone: "UTC" }
@@ -165,7 +165,7 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
     log.info("On-demand report completed", { id, name: sched.name, reportData });
     return { success: true, message: "Report executed successfully" };
   } catch (err: any) {
-    log.error("On-demand report failed", { id, error: err.message });
+    log.error(`On-demand report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
     return { success: false, message: "Report execution failed. See server logs for details." };
   }
 }

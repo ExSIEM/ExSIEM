@@ -41,7 +41,7 @@ async function runHunt(hunt: typeof savedHunts.$inferSelect) {
     resultCount = result.totalCount ?? result.rows.length;
     sampleJson = JSON.stringify(result.rows.slice(0, 5));
   } catch (err) {
-    log.warn("Hunt query error", { huntId: hunt.id, error: (err as any)?.message });
+    log.warn(`Hunt query error (huntId=${hunt.id}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
   }
 
   const durationMs = Date.now() - start;
@@ -99,7 +99,7 @@ export function startHuntScheduler() {
         if (now - lastRun >= interval) {
           log.info("Scheduler: running hunt", { huntId: hunt.id, name: hunt.name, schedule });
           runHunt(hunt).catch((err) =>
-            log.error("Scheduler: hunt run failed", { huntId: hunt.id, error: (err as any)?.message })
+            log.error(`Scheduler: hunt run failed (huntId=${hunt.id}): ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
           );
         }
       }

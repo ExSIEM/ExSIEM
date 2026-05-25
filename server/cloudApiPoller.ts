@@ -177,7 +177,7 @@ async function pollSource(source: any): Promise<void> {
     }
     responseData = await res.json();
   } catch (err: any) {
-    log.warn("Poll fetch failed", { sourceId: source.id, name: source.name, error: err?.message });
+    log.warn(`Poll fetch failed for source ${source.name} (${source.id}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     await db.update(logIngestionSources)
       .set({ status: "error", errorMessage: err?.message?.slice(0, 500), updatedAt: new Date() })
       .where(eq(logIngestionSources.id, source.id));

@@ -704,7 +704,7 @@ export async function handleForensicExportRequest(
     res.setHeader("X-Evidence-Hash", bundle.evidenceHash);
     res.status(200).send(bothPayload);
   } catch (err: any) {
-    log.error("Forensic export failed", { offenseId, tenantId, userId, error: err?.message });
+    log.error(`Forensic export failed for offense ${offenseId} (tenant=${tenantId}, user=${userId}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     if (!res.headersSent) {
       res.status(500).json({ error: "Forensic export failed" });
     }

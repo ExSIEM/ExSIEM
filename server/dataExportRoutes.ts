@@ -106,7 +106,7 @@ async function sendWebhookTest(
   } catch (err: unknown) {
     clearTimeout(timer);
     const message = err instanceof Error ? err.message : String(err);
-    log.warn("Webhook test failed", { url, error: message });
+    log.warn(`Webhook test failed for ${url}: ${message}`);
     return { success: false, status: 0, ms: Date.now() - start };
   }
 }
@@ -145,7 +145,7 @@ async function sendHecTest(
   } catch (err: unknown) {
     clearTimeout(timer);
     const message = err instanceof Error ? err.message : String(err);
-    log.warn("HEC test failed", { endpoint, error: message });
+    log.warn(`HEC test failed for ${endpoint}: ${message}`);
     return { success: false, status: 0, ms: Date.now() - start };
   }
 }

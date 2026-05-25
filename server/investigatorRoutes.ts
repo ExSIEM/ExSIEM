@@ -39,7 +39,7 @@ export function registerInvestigatorRoutes(
       const report = await investigateAlert(alertId, tenantId);
       res.json(report);
     } catch (err: any) {
-      log.error("Alert investigation failed", { alertId, error: err.message });
+      log.error(`Alert investigation failed for alert ${alertId}: ${err.message ?? String(err)}`, { stack: err.stack });
       res.status(500).json({ error: "Investigation failed" });
     } finally {
       _running.delete(`alert:${alertId}`);
@@ -59,7 +59,7 @@ export function registerInvestigatorRoutes(
       const report = await investigateOffense(offenseId, tenantId);
       res.json(report);
     } catch (err: any) {
-      log.error("Offense investigation failed", { offenseId, error: err.message });
+      log.error(`Offense investigation failed for offense ${offenseId}: ${err.message ?? String(err)}`, { stack: err.stack });
       res.status(500).json({ error: "Investigation failed" });
     } finally {
       _running.delete(`offense:${offenseId}`);

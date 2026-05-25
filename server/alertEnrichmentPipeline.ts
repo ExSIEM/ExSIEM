@@ -211,7 +211,7 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
     log.debug("Alert enriched", { alertId, durationMs: Date.now() - startMs });
     return { alertId, enriched: true, metadata: merged };
   } catch (err: any) {
-    log.error("Alert enrichment failed", { alertId, error: err.message });
+    log.error(`Alert enrichment failed for alert ${alertId}: ${err.message ?? String(err)}`, { stack: err.stack });
     return { alertId, enriched: false, metadata: enrichedMetadata };
   }
 }

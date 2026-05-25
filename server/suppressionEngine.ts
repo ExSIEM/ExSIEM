@@ -159,7 +159,7 @@ export async function getSuppressionRules(tenantId: string): Promise<Suppression
     ruleCache.set(tenantId, { rules, loadedAt: Date.now() });
     return rules;
   } catch (err: any) {
-    log.warn("Failed to load suppression rules", { tenantId, error: err?.message });
+    log.warn(`Failed to load suppression rules for tenant ${tenantId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return [];
   }
 }
@@ -263,7 +263,7 @@ export async function suggestSuppressionRule(
       reason: `False positive pattern detected in category: ${alert.category}`,
     };
   } catch (err: any) {
-    log.warn("Failed to suggest suppression rule", { alertId, error: err?.message });
+    log.warn(`Failed to suggest suppression rule for alert ${alertId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return {};
   }
 }

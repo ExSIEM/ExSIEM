@@ -203,7 +203,7 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
       `);
       updated++;
     } catch (err: any) {
-      log.warn("Failed to score asset", { assetId: id, tenantId, err: err?.message });
+      log.warn(`Failed to score asset ${id} (tenant=${tenantId}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 
@@ -230,7 +230,7 @@ export function scheduleAssetRiskScoring(): void {
       );
       for (const { id } of (tenantRows.rows as Array<{ id: string }>) ) {
         await updateAllAssetRiskScores(id).catch((e: any) =>
-          log.warn("Risk scoring failed for tenant", { tenantId: id, err: e?.message }),
+          log.warn(`Risk scoring failed for tenant ${id}: ${e?.message ?? String(e)}`, { stack: e?.stack }),
         );
       }
     } catch (err: any) {

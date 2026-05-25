@@ -89,7 +89,7 @@ async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
       }
     } catch (err: any) {
       // Non-fatal — log and continue
-      log.warn("Asset upsert failed", { ip, tenantId, err: err?.message });
+      log.warn(`Asset upsert failed for ${ip} (tenant=${tenantId}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
   }
 

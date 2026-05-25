@@ -512,7 +512,7 @@ export async function autoNormalizeMany(lines: string[], tenantId: string): Prom
       if (outcome.status === "fulfilled") {
         results[i + j] = outcome.value;
       } else {
-        log.warn("autoNormalizeMany: line failed", { index: i + j, error: (outcome.reason as Error)?.message });
+        log.warn(`autoNormalizeMany: line ${i + j} failed: ${(outcome.reason as Error)?.message ?? String(outcome.reason)}`);
         results[i + j] = {
           timestamp: new Date().toISOString(),
           source: "unknown",
