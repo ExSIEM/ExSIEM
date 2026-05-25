@@ -757,26 +757,37 @@ export function initSystemMetricsPersistence(deps: {
   async function persistSystemMetrics() {
     try {
       const allTenants = await db.select({ id: schema.tenants.id }).from(schema.tenants);
+      if (allTenants.length === 0) return;
 
-      for (const tenant of allTenants) {
-        const rows = await db.execute(sql`
-          SELECT
-            COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed')) AS open_alerts,
-            COUNT(*) FILTER (WHERE severity = 'critical' AND status NOT IN ('resolved','closed')) AS critical_alerts,
-            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours') AS logs_24h
-          FROM alerts
-          WHERE tenant_id = ${tenant.id}
-        `);
-        const r = (rows?.rows?.[0] ?? rows?.[0] ?? {}) as any;
-        await storage.updateSystemMetrics({
+      // Single grouped query instead of N per-tenant queries
+      const alertCounts = await db.execute(sql`
+        SELECT
+          tenant_id,
+          COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed')) AS open_alerts,
+          COUNT(*) FILTER (WHERE severity = 'critical' AND status NOT IN ('resolved','closed')) AS critical_alerts,
+          COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours') AS logs_24h
+        FROM alerts
+        WHERE tenant_id = ANY(${allTenants.map((t: { id: string }) => t.id)})
+        GROUP BY tenant_id
+      `);
+      const countsByTenant = new Map<string, any>();
+      for (const r of ((alertCounts?.rows ?? alertCounts) as any[])) {
+        countsByTenant.set(r.tenant_id, r);
+      }
+
+      // Batch insert all tenant metrics in one statement
+      const metricsRows = allTenants.map((tenant: { id: string }) => {
+        const r = countsByTenant.get(tenant.id) ?? {};
+        return {
           tenantId: tenant.id,
           threatsDetected: Number(r.open_alerts ?? 0),
           logsProcessed: Number(r.logs_24h ?? 0),
           securityInsights: 0,
           criticalAlerts: Number(r.critical_alerts ?? 0),
           averageThreatScore: '0',
-        });
-      }
+        };
+      });
+      await db.insert(schema.systemMetrics).values(metricsRows);
 
       // System health snapshots (global)
       const sys = PerformanceMonitor.collectSystemMetrics();
