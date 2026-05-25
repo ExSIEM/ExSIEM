@@ -15,6 +15,7 @@ import {
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
 import { Button } from "@/components/ui/button";
+import { LiveEpsWidget } from "@/components/LiveEpsWidget";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -216,7 +217,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
       )}
 
       {/* Nav sections */}
-      <div className="flex-1 py-2 space-y-0.5">
+      <div className="flex-1 py-2 space-y-0.5 overflow-y-auto">
         {visibleSections.map((section) => (
           <div key={section.label}>
             {!collapsed && (
@@ -260,6 +261,13 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
           </div>
         ))}
       </div>
+
+      {/* Live EPS indicator (expanded sidebar only) */}
+      {!collapsed && (
+        <div className="px-2 pb-3 pt-1 shrink-0">
+          <LiveEpsWidget compact />
+        </div>
+      )}
     </nav>
   );
 }

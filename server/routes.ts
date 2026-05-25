@@ -2570,8 +2570,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // GET /api/stream/ingest-metrics  — SSE stream for real-time ingest stats
+  // Fires every 2 seconds with current EPS, total events, queue depth, worker stats
+  app.get('/api/stream/ingest-metrics', isAuthenticated, (req, res) => {
+    res.set({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+
+    const send = () => {
+      try {
+        const stats = batchLogWriter.getStats();
+        let clusterStats: ReturnType<typeof getClusterStats> | null = null;
+        try {
+          clusterStats = getClusterStats();
+        } catch {}
+
+        const totalQueueDepth = stats.queueDepths
+          ? Object.values(stats.queueDepths).reduce((sum: number, v: number) => sum + v, 0)
+          : 0;
+
+        const payload = {
+          eps: stats.eventsPerSecond || 0,
+          peakEps: stats.peakEps || 0,
+          totalEnqueued: stats.totalEnqueued || 0,
+          totalWritten: stats.totalWritten || 0,
+          totalDropped: stats.totalDropped || 0,
+          queueDepth: totalQueueDepth,
+          workerCount: clusterStats?.workerCount ?? 1,
+          ts: Date.now(),
+        };
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        res.write('data: {"eps":0,"ts":' + Date.now() + '}\n\n');
+      }
+    };
+
+    send();
+    const interval = setInterval(send, 2000);
+
+    req.on('close', () => clearInterval(interval));
+    req.on('error', () => clearInterval(interval));
+  });
+
   // Log Management API Endpoints
-  
+
   // Get logs with comprehensive filtering and pagination
   app.get("/api/logs/management", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {

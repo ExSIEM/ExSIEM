@@ -16,6 +16,7 @@ import {
   Users, Database,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { LiveEpsWidget } from "@/components/LiveEpsWidget";
 
 /* ─── Types ─────────────────────────────────────────────────── */
 interface SystemStatus {
@@ -308,6 +309,9 @@ export default function Home() {
 
         {/* Right column */}
         <div className="flex flex-col gap-4 min-h-0">
+          {/* Live EPS widget */}
+          <LiveEpsWidget />
+
           {/* System health */}
           <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
             <div className="flex items-center gap-2 mb-3">
