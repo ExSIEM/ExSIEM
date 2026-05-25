@@ -20,6 +20,7 @@ import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
+import { startStagingFlusher } from "./stagingFlusher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions } from "./soarEngine";
 import { startAlertStitching } from "./alertStitchingEngine";
@@ -241,6 +242,11 @@ async function startServer(): Promise<void> {
 
     // Start batch log writer — must start before syslog server
     batchLogWriter.start();
+
+    // Start staging table flusher when SYSLOG_STAGING_TABLE=true.
+    // Moves rows from the UNLOGGED staging table to the indexed main table
+    // every STAGING_FLUSH_MS (default 2s) so queries see data with minimal lag.
+    startStagingFlusher();
 
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();

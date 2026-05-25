@@ -84,12 +84,12 @@ const CRITICAL_INDEXES = [
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS source_ip text`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_active = true`,
 
-  // Covering indexes for the most common ExQL log list query pattern:
-  // tenant_id + timestamp DESC + (level, category, source) — avoids heap fetches for filter-only queries
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_cover_list ON security_logs (tenant_id, timestamp DESC) INCLUDE (level, category, source, source_ip, message)`,
-
-  // Covering index for category-based queries (ExQL category filter)
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_cat_ts ON security_logs (tenant_id, category, timestamp DESC) INCLUDE (source, source_ip, level, message)`,
+  // Lean indexes for ExQL log list query pattern: no INCLUDE clause.
+  // The old covering versions (idx_security_logs_cover_list, idx_security_logs_tenant_cat_ts)
+  // stored 'message' in INCLUDE, ballooning to 217-219 MB each and halving COPY throughput.
+  // These lean versions are 30-35 MB each; the planner fetches additional columns from the heap.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_ts ON security_logs (tenant_id, timestamp DESC)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_cat_ts ON security_logs (tenant_id, category, timestamp DESC)`,
 
   // Protocol + action filters (firewall, network queries)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_proto_action ON security_logs (tenant_id, protocol, action, timestamp DESC) WHERE protocol IS NOT NULL`,
@@ -137,9 +137,35 @@ const PG_PERF_SETTINGS = [
   `ALTER DATABASE CURRENT_DATABASE() SET synchronous_commit = 'off'`,
 ];
 
+// Old covering indexes that carried 'message' in their INCLUDE clause (217-219 MB each).
+// Drop them on startup if they still exist from a previous install.
+const DROP_HEAVY_INDEXES = [
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_cover_list`,
+];
+
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {
   let applied = 0;
   let errors = 0;
+
+  // Drop any legacy heavy indexes before creating lean replacements
+  for (const stmt of DROP_HEAVY_INDEXES) {
+    try { await db.execute(sql.raw(stmt)); } catch { /* ignore */ }
+  }
+
+  // Create UNLOGGED staging table for high-throughput ingest path.
+  // COPY hits the staging table (no indexes → 200k+ rows/sec), then a background
+  // worker moves rows to the indexed main table every STAGING_FLUSH_MS milliseconds.
+  // Set SYSLOG_STAGING_TABLE=true to enable; off by default so existing deploys are unaffected.
+  if (process.env.SYSLOG_STAGING_TABLE === "true") {
+    try {
+      await db.execute(sql.raw(`
+        CREATE UNLOGGED TABLE IF NOT EXISTS security_logs_staging (LIKE security_logs)
+      `));
+      dlog.info("security_logs_staging UNLOGGED table ready (SYSLOG_STAGING_TABLE mode)");
+    } catch (err: any) {
+      dlog.warn("Could not create security_logs_staging:", { error: err?.message });
+    }
+  }
 
   const stmts = TRGM_INDEXES_ENABLED
     ? [...CRITICAL_INDEXES, ...TRGM_INDEXES]

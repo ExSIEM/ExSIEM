@@ -1195,12 +1195,17 @@ export class DatabaseStorage implements IStorage {
       });
 
       const csvData = rows.join('\n') + '\n';
+      // SYSLOG_STAGING_TABLE=true: write to the UNLOGGED staging table first (no btree indexes
+      // → ~200k rows/sec), then a background worker migrates rows to the indexed main table.
+      const targetTable = process.env.SYSLOG_STAGING_TABLE === "true"
+        ? "security_logs_staging"
+        : "security_logs";
       const client = await pool.connect();
       try {
         // synchronous_commit=off skips WAL fsync — safe for SIEM (source retransmits on crash)
         await client.query("SET synchronous_commit = 'off'");
         const copyStream = client.query(pgCopyFrom(
-          `COPY security_logs (
+          `COPY ${targetTable} (
             id, timestamp, source, level, message,
             source_ip, destination_ip, port, protocol, action, "user",
             category, threat_score, iocs, tenant_id,
