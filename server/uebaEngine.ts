@@ -1398,7 +1398,10 @@ export function startUebaEngine(): void {
           durationMs: duration,
         });
       }
-    }).catch(e => log.error("UEBA cycle error", { error: (e as any)?.message }));
+    }).catch((e: any) => {
+      const _c = e?.cause?.message ?? '';
+      log.error(`UEBA cycle error: ${e?.message ?? String(e)}${_c ? ` | cause: ${_c}` : ''}`, { stack: e?.stack });
+    });
   }
 
   // First run after 30 seconds (let other engines start first)

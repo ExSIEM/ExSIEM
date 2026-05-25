@@ -582,7 +582,10 @@ export function startCausalityEngine(): void {
   });
 
   function cycle() {
-    runCausalityAnalysis().catch(e => log.error("Causality cycle error", { error: (e as any)?.message }));
+    runCausalityAnalysis().catch((e: any) => {
+      const _c = e?.cause?.message ?? '';
+      log.error(`Causality cycle error: ${e?.message ?? String(e)}${_c ? ` | cause: ${_c}` : ''}`, { stack: e?.stack });
+    });
   }
 
   // First run after 2 minutes

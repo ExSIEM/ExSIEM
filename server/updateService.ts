@@ -257,7 +257,7 @@ export async function triggerClusterUpdate(opts: {
     `);
     rows = result.rows as typeof rows;
   } catch (err: any) {
-    log.error("Failed to fetch cluster nodes:", { error: err?.message });
+    log.error(`Failed to fetch cluster nodes: ${err?.message ?? String(err)}`, { stack: err?.stack });
     onProgress(`ERROR: Failed to fetch cluster nodes: ${err?.message}`);
     return { success: false, nodes: [] };
   }
@@ -381,13 +381,13 @@ export function initUpdateChecker(): void {
           log.info(`Running current version: ${status.currentVersion}`);
         }
       })
-      .catch((err) => log.error("Initial update check failed:", { error: err?.message }));
+      .catch((err) => log.error(`Initial update check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
   }, 30_000).unref();
 
   // Then every 6 hours
   setInterval(() => {
     checkForUpdates().catch((err) =>
-      log.error("Periodic update check failed:", { error: err?.message })
+      log.error(`Periodic update check failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
     );
   }, SIX_HOURS).unref();
 
@@ -417,7 +417,7 @@ export function registerUpdateRoutes(app: Express): void {
 
       return res.json({ version, mode, nodeCount });
     } catch (err: any) {
-      log.error("Error in /api/system/version:", { error: err?.message });
+      log.error(`Error in /api/system/version: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -428,7 +428,7 @@ export function registerUpdateRoutes(app: Express): void {
       const status = cachedUpdateStatus ?? (await checkForUpdates());
       return res.json(status);
     } catch (err: any) {
-      log.error("Error in /api/system/update-status:", { error: err?.message });
+      log.error(`Error in /api/system/update-status: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });

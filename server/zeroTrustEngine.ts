@@ -794,7 +794,7 @@ export function startZeroTrustScheduler(): void {
           }
         }
       } catch (err: any) {
-        log.error("Zero Trust scheduler cycle error:", { error: err?.message });
+        log.error(`Zero Trust scheduler cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       }
     }
 
@@ -805,7 +805,7 @@ export function startZeroTrustScheduler(): void {
 
     log.info("Zero Trust posture scheduler started (weekly assessment cycle)");
   }).catch((err: any) => {
-    log.error("Failed to initialize Zero Trust scheduler:", { error: err?.message });
+    log.error(`Failed to initialize Zero Trust scheduler: ${err?.message ?? String(err)}`, { stack: err?.stack });
   });
 }
 

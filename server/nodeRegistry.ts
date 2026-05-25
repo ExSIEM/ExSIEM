@@ -101,7 +101,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.info(`Node registered: ${nodeName} (${nodeType}) @ ${ipAddress}`);
       return res.json({ id });
     } catch (error: any) {
-      log.error("Error registering node:", { error: error?.message });
+      log.error(`Error registering node: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -133,7 +133,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
 
       return res.json({ ok: true });
     } catch (error: any) {
-      log.error("Error processing heartbeat:", { error: error?.message });
+      log.error(`Error processing heartbeat: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -178,7 +178,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
         secondsSinceHeartbeat: r.seconds_since_heartbeat,
       })));
     } catch (error: any) {
-      log.error("Error fetching nodes:", { error: error?.message });
+      log.error(`Error fetching nodes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -198,7 +198,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
 
       return res.json({ ok: true });
     } catch (error: any) {
-      log.error("Error deleting node:", { error: error?.message });
+      log.error(`Error deleting node: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -224,7 +224,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
         managerIp: process.env.MANAGER_IP,
       });
     } catch (error: any) {
-      log.error("Error fetching cluster status:", { error: error?.message });
+      log.error(`Error fetching cluster status: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
@@ -278,14 +278,14 @@ export function registerNodeRegistryRoutes(app: Express): void {
       log.info(`Forwarded ${rows.length} logs from tenant ${tenantId}`);
       return res.json({ accepted: rows.length });
     } catch (error: any) {
-      log.error("Error forwarding logs:", { error: error?.message });
+      log.error(`Error forwarding logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
 
   // Ensure table exists when routes are registered
   ensureClusterNodesTable().catch((err) =>
-    log.error("Failed to create cluster_nodes table:", { error: err?.message })
+    log.error(`Failed to create cluster_nodes table: ${err?.message ?? String(err)}`, { stack: err?.stack })
   );
 }
 
@@ -312,7 +312,7 @@ export async function startNodeHealthMonitor(): Promise<void> {
         });
       }
     } catch (error: any) {
-      log.error("Health monitor error:", { error: error?.message });
+      log.error(`Health monitor error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     }
   };
 

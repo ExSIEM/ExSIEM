@@ -315,66 +315,70 @@ async function startServer(): Promise<void> {
 
     // Heavy background engines that write to the DB run only on worker 1 (or non-cluster).
     // Running them on every worker wastes resources and causes duplicate writes / race conditions.
+    // Engines are staggered by 4 seconds each to avoid DB connection pool exhaustion at startup.
     if (wid === 0 || wid === 1) {
+      let _delay = 0;
+      const _stagger = (fn: () => void) => { setTimeout(fn, _delay).unref(); _delay += 4_000; };
+
       // Start causality engine (attack chain discovery, 10-min cycle)
-      startCausalityEngine();
+      _stagger(() => startCausalityEngine());
 
       // Start threat intelligence hub (IOC feed polling + log correlation, 30-min cycle)
-      startThreatIntelHub();
+      _stagger(() => startThreatIntelHub());
 
       // Start source health monitor (detects silent/dead log sources, 5-min cycle)
-      startSourceHealthMonitor();
+      _stagger(() => startSourceHealthMonitor());
 
       // Start cloud API poller (pull-based ingestion for cloud_api type sources, 60s cycle)
-      startCloudApiPoller();
+      _stagger(() => startCloudApiPoller());
 
       // Start saved search scheduler (runs scheduled ExQL queries every minute)
-      startSavedSearchScheduler();
+      _stagger(() => startSavedSearchScheduler());
 
       // Start adaptive AI resource manager
-      aiResourceManager.start();
+      _stagger(() => aiResourceManager.start());
 
       // Start UEBA behavior analysis engine (5-minute cycle)
-      startUebaEngine();
+      _stagger(() => startUebaEngine());
 
       // Start dark web / credential monitoring (15-minute scan cycle)
-      startDarkWebMonitor();
+      _stagger(() => startDarkWebMonitor());
 
       // Clean up any SOAR executions orphaned by a previous crash (leader worker only)
-      cleanupOrphanedExecutions().catch(() => {});
+      _stagger(() => cleanupOrphanedExecutions().catch(() => {}));
 
       // Start retention enforcement (hourly — deletes expired data per policy)
-      startRetentionEnforcement();
+      _stagger(() => startRetentionEnforcement());
 
       // Start alert stitching engine (60-second cycle — groups alerts into offenses, runs SmartScore)
-      startAlertStitching();
+      _stagger(() => startAlertStitching());
 
       // Start storage tiering engine (hourly — hot 24h → warm 7d → cold 6mo → frozen unlimited)
-      startStorageTiering();
+      _stagger(() => startStorageTiering());
 
       // Start artifact lifecycle engine (correlation 5min, relevance decay + retention hourly, max 1yr)
-      startArtifactLifecycle();
+      _stagger(() => startArtifactLifecycle());
 
       // Auto-discover assets from ingested log IPs every 5 minutes
-      startAssetDiscovery(5 * 60 * 1000);
+      _stagger(() => startAssetDiscovery(5 * 60 * 1000));
 
       // Score asset risk (criticality × alert activity × exposure) every 15 minutes
-      scheduleAssetRiskScoring();
+      _stagger(() => scheduleAssetRiskScoring());
 
       // Start attack chain predictor (5-minute cycle — groups alerts into kill chains, predicts next moves)
-      startAttackChainAnalyzer();
+      _stagger(() => startAttackChainAnalyzer());
 
       // Start federated instance ping cycle (5-minute cycle — health checks remote ExSIEM instances)
-      startFederatedPingCycle();
+      _stagger(() => startFederatedPingCycle());
 
       // Start community threat intel sync (30-minute cycle — syncs IOCs with community network)
-      startCommunitySyncCycle();
+      _stagger(() => startCommunitySyncCycle());
 
       // Start supply chain risk monitor (15-minute scan cycle)
-      startSupplyChainMonitor();
+      _stagger(() => startSupplyChainMonitor());
 
       // Start Zero Trust posture scheduler (weekly assessment cycle)
-      startZeroTrustScheduler();
+      _stagger(() => startZeroTrustScheduler());
 
       // Initialize Web Push (VAPID key setup)
       initWebPush();
@@ -385,22 +389,22 @@ async function startServer(): Promise<void> {
       retryPendingPings().catch(() => {});
 
       // Start cluster node health monitor (marks stale ingest nodes offline)
-      startNodeHealthMonitor();
+      _stagger(() => startNodeHealthMonitor());
 
       // Initialize AI endpoint pool (multi-server load balancer)
       initAILoadBalancer();
 
       // Start fleet monitor (polls all nodes every 30s for metrics)
-      startFleetMonitor();
+      _stagger(() => startFleetMonitor());
 
       // Start update checker (polls GitHub releases every 6h)
-      initUpdateChecker();
+      _stagger(() => initUpdateChecker());
 
       // Start predictive breach likelihood scheduler (5-minute cycle)
-      startBreachLikelihoodScheduler();
+      _stagger(() => startBreachLikelihoodScheduler());
 
       // Start IOC enrichment worker (10-second cycle, enriches recent source IPs)
-      startEnrichmentWorker();
+      _stagger(() => startEnrichmentWorker());
     }
 
     // Start EDR / cloud pull integrations (scheduled pollers, worker 1 only)

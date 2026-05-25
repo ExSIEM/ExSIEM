@@ -138,7 +138,8 @@ async function runRetentionEnforcement(): Promise<void> {
       }
     }
   } catch (err: any) {
-    rlog.error(` Enforcement error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    const _c = err?.cause?.message ?? '';
+    rlog.error(` Enforcement error: ${err?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: err?.stack });
   }
 }
 
