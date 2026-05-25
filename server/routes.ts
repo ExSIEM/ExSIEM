@@ -1884,6 +1884,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Single-CTE query: N×5 DB round-trips → 1 regardless of tenant count
       const tenantIds = tenantList.map(t => t.id);
+      const tenantIdList = sql.join(tenantIds.map((id: string) => sql`${id}`), sql`, `);
       const rows = await db.execute(sql`
         SELECT
           t.id,
@@ -1894,7 +1895,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           (SELECT COUNT(*) FROM security_logs sl WHERE sl.tenant_id = t.id)          AS logs_total
         FROM tenants t
         LEFT JOIN offenses o ON o.tenant_id = t.id
-        WHERE t.id = ANY(${tenantIds})
+        WHERE t.id IN (${tenantIdList})
         GROUP BY t.id, t.name
       `);
       const health = (rows as any[]).map((row: any) => {

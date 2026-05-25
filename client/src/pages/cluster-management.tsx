@@ -491,7 +491,7 @@ export default function ClusterManagement() {
   } = useQuery<ClusterNode[]>({
     queryKey: ["/api/cluster/nodes"],
     queryFn: () => apiJson<ClusterNode[]>("/api/cluster/nodes"),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
   });
 
   const {
