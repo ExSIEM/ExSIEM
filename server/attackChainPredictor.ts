@@ -607,7 +607,9 @@ export function startAttackChainAnalyzer(): void {
         await analyzeAttackChains(tenant.id);
       }
     } catch (err) {
-      log.error("[attack-chain] Cycle error:", { error: (err as any)?.message });
+      const _e = err as any;
+      const _c = _e?.cause?.message ?? '';
+      log.error(`[attack-chain] Cycle error: ${_e?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: _e?.stack });
     }
 
     analyzerTimer = setTimeout(cycle, ANALYSIS_INTERVAL_MS).unref();

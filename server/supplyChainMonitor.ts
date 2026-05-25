@@ -708,11 +708,12 @@ export function startSupplyChainMonitor(): void {
               });
             }
           } catch (err: any) {
-            log.error(`Supply chain scan failed for tenant ${tenant.id}:`, { error: err?.message });
+            const _c = err?.cause?.message ?? '';
+            log.error(`Supply chain scan failed for tenant ${tenant.id}: ${err?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: err?.stack });
           }
         }
       } catch (err: any) {
-        log.error("Supply chain monitor cycle error:", { error: err?.message });
+        log.error(`Supply chain monitor cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       }
     }
 
@@ -723,7 +724,7 @@ export function startSupplyChainMonitor(): void {
 
     log.info("Supply chain monitor started (15-minute scan cycle)");
   }).catch((err: any) => {
-    log.error("Failed to initialize supply chain monitor:", { error: err?.message });
+    log.error(`Failed to initialize supply chain monitor: ${err?.message ?? String(err)}`, { stack: err?.stack });
   });
 }
 

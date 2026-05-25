@@ -790,7 +790,8 @@ export function startZeroTrustScheduler(): void {
               maturity: assessment.maturityLevel,
             });
           } catch (err: any) {
-            log.error(`Zero Trust assessment failed for tenant ${tenant.id}:`, { error: err?.message });
+            const _c = err?.cause?.message ?? '';
+            log.error(`Zero Trust assessment failed for tenant ${tenant.id}: ${err?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: err?.stack });
           }
         }
       } catch (err: any) {

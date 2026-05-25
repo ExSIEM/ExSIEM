@@ -345,8 +345,8 @@ export class PerformanceMonitor {
       this.systemMetricsHistory.shift();
     }
     
-    // Log system metrics
-    performanceLog('system_metrics', Date.now(), metrics);
+    // Log system metrics (duration=0: this is a snapshot, not an elapsed-time operation)
+    performanceLog('system_metrics', 0, metrics);
     
     // Check for system performance alerts
     this.checkSystemAlerts(metrics);

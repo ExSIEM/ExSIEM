@@ -293,7 +293,9 @@ export async function startFleetMonitor(): Promise<void> {
         DELETE FROM node_metrics WHERE sampled_at < NOW() - INTERVAL '7 days'
       `);
     } catch (err) {
-      log.error("[fleet-monitor] Cycle error:", { error: (err as any)?.message });
+      const _e = err as any;
+      const _c = _e?.cause?.message ?? '';
+      log.error(`[fleet-monitor] Cycle error: ${_e?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: _e?.stack });
     }
 
     monitorTimer = setTimeout(cycle, POLL_INTERVAL_MS);
