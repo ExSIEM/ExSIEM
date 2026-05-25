@@ -842,6 +842,7 @@ export function initSystemMetricsPersistence(deps: {
   // Persist critical/high performance alerts to the SIEM alerts table
   PerformanceMonitor.onAlert(async (alert) => {
     if (alert.severity !== 'critical' && alert.severity !== 'high') return;
+    if (!alert.tenantId) return;
     try {
       await db.insert(schema.alerts).values({
         title: `System Performance: ${alert.message}`,

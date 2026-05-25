@@ -98,21 +98,17 @@ export async function calcAssetRiskScore(
   let breakdown = { critical: 0, high: 0, medium: 0, low: 0 };
 
   if (ip) {
+    // Simpler approach: count security logs directly by IP (no array join)
     const rows = await db.execute(
       sql`
-        SELECT severity, COUNT(*) AS cnt
-        FROM alerts
+        SELECT
+          COALESCE(level, 'low') AS severity,
+          COUNT(*) AS cnt
+        FROM security_logs
         WHERE tenant_id = ${tenantId}
-          AND created_at > NOW() - INTERVAL '30 days'
-          AND (
-            EXISTS (
-              SELECT 1 FROM security_logs sl
-              WHERE sl.tenant_id = ${tenantId}
-                AND sl.id = ANY(alerts.source_log_ids)
-                AND (sl.source_ip = ${ip} OR sl.destination_ip = ${ip})
-            )
-          )
-        GROUP BY severity
+          AND timestamp > NOW() - INTERVAL '30 days'
+          AND (source_ip = ${ip} OR destination_ip = ${ip})
+        GROUP BY COALESCE(level, 'low')
       `,
     );
 
@@ -120,9 +116,9 @@ export async function calcAssetRiskScore(
       const sev = row.severity?.toLowerCase() ?? "";
       const cnt = parseInt(row.cnt ?? "0", 10);
       if (sev === "critical") breakdown.critical += cnt;
-      else if (sev === "high") breakdown.high += cnt;
-      else if (sev === "medium") breakdown.medium += cnt;
-      else if (sev === "low") breakdown.low += cnt;
+      else if (sev === "high" || sev === "error") breakdown.high += cnt;
+      else if (sev === "warn" || sev === "warning") breakdown.medium += cnt;
+      else breakdown.low += cnt;
     }
   }
 

@@ -134,7 +134,7 @@ async function countMatchingLogs(
   patterns: string[],
   days = 7
 ): Promise<number> {
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
   // Build OR conditions for each pattern (case-insensitive search in message)
   const conditions = patterns.map(
@@ -154,7 +154,7 @@ async function countMatchingLogs(
 
 /** Count distinct log sources seen in the last N days */
 async function countActiveSources(tenantId: string, days = 7): Promise<number> {
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
   const result = await db.execute(sql`
     SELECT COUNT(DISTINCT source) AS cnt
     FROM security_logs
@@ -181,7 +181,7 @@ async function countAlertRules(tenantId: string): Promise<number> {
 
 /** Count total logs in the last 7 days for completeness score */
 async function countRecentLogs(tenantId: string, days = 7): Promise<number> {
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
   const result = await db.execute(sql`
     SELECT COUNT(*) AS cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
   `);
