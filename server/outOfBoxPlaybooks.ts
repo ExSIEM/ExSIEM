@@ -5386,19 +5386,21 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
             isTemplate: true,
           }).returning();
 
-          for (let i = 0; i < steps.length; i++) {
-            await db.insert(soarPlaybookSteps).values({
-              playbookId: playbook.id,
-              stepOrder: i + 1,
-              name: steps[i].name,
-              description: steps[i].description,
-              actionType: steps[i].actionType,
-              actionConfig: steps[i].actionConfig,
-              onSuccess: steps[i].onSuccess || "continue",
-              onFailure: steps[i].onFailure || "stop",
-              timeoutSeconds: steps[i].timeoutSeconds || 300,
-              isParallel: steps[i].isParallel || false,
-            });
+          if (steps.length > 0) {
+            await db.insert(soarPlaybookSteps).values(
+              steps.map((step, i) => ({
+                playbookId: playbook.id,
+                stepOrder: i + 1,
+                name: step.name,
+                description: step.description,
+                actionType: step.actionType,
+                actionConfig: step.actionConfig,
+                onSuccess: step.onSuccess || "continue",
+                onFailure: step.onFailure || "stop",
+                timeoutSeconds: step.timeoutSeconds || 300,
+                isParallel: step.isParallel || false,
+              }))
+            );
           }
 
           seeded++;

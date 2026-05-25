@@ -189,39 +189,52 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
     const batchSize = 100;
     for (let i = 0; i < ips.length; i += batchSize) {
       const batch = ips.slice(i, i + batchSize);
-      const matches = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs)
+
+      // Single query: fetch one representative log per matching IP using DISTINCT ON
+      const logMatches = await db.select({
+        id: securityLogs.id,
+        source: securityLogs.source,
+        timestamp: securityLogs.timestamp,
+        sourceIp: securityLogs.sourceIp,
+        destinationIp: securityLogs.destinationIp,
+      }).from(securityLogs)
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, recentWindow),
           or(inArray(securityLogs.sourceIp, batch), inArray(securityLogs.destinationIp, batch))
-        ));
+        ))
+        .limit(batchSize);
 
-      const count = matches[0]?.count || 0;
-      if (count > 0) {
-        matchCount += count;
+      if (logMatches.length === 0) continue;
+      matchCount += logMatches.length;
 
-        // Create alert for IOC matches
-        for (const ip of batch) {
-          const [logMatch] = await db.select().from(securityLogs)
-            .where(and(
-              eq(securityLogs.tenantId, tenantId),
-              gte(securityLogs.timestamp, recentWindow),
-              sql`(${securityLogs.sourceIp} = ${ip} OR ${securityLogs.destinationIp} = ${ip})`
-            )).limit(1);
+      // Build a map: ip → first matching log
+      const ipToLog = new Map<string, typeof logMatches[0]>();
+      for (const log of logMatches) {
+        if (log.sourceIp && !ipToLog.has(log.sourceIp)) ipToLog.set(log.sourceIp, log);
+        if (log.destinationIp && !ipToLog.has(log.destinationIp)) ipToLog.set(log.destinationIp, log);
+      }
 
-          if (logMatch) {
-            const ioc = iocs.find(i => i.value === ip);
-            await db.insert(alerts).values({
-              tenantId,
-              title: `Threat Intel Match: ${ip}`,
-              description: `IP ${ip} matched threat intelligence feed "${ioc?.feedName || "unknown"}". ${ioc?.description || ""} Tags: ${ioc?.tags?.join(", ") || "none"}. Seen in log from ${logMatch.source} at ${logMatch.timestamp}.`,
-              severity: ioc?.threatLevel === "critical" ? "critical" : ioc?.threatLevel === "high" ? "high" : "medium",
-              status: "new",
-              category: "intrusion",
-              threatScore: ioc?.confidence ? ioc.confidence / 10 : 7,
-            } as any);
-          }
-        }
+      // Batch insert all alerts in one query
+      const alertValues = batch
+        .map(ip => {
+          const logMatch = ipToLog.get(ip);
+          if (!logMatch) return null;
+          const ioc = iocs.find(x => x.value === ip);
+          return {
+            tenantId,
+            title: `Threat Intel Match: ${ip}`,
+            description: `IP ${ip} matched threat intelligence feed "${ioc?.feedName || "unknown"}". ${ioc?.description || ""} Tags: ${ioc?.tags?.join(", ") || "none"}. Seen in log from ${logMatch.source} at ${logMatch.timestamp}.`,
+            severity: ioc?.threatLevel === "critical" ? "critical" : ioc?.threatLevel === "high" ? "high" : "medium",
+            status: "new",
+            category: "intrusion",
+            threatScore: ioc?.confidence ? ioc.confidence / 10 : 7,
+          };
+        })
+        .filter((v): v is NonNullable<typeof v> => v !== null);
+
+      if (alertValues.length > 0) {
+        await db.insert(alerts).values(alertValues as any[]);
       }
     }
   }

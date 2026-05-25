@@ -6,7 +6,7 @@
  */
 import { db } from "./db";
 import { securityLogs, networkAssets } from "@shared/schema";
-import { sql, and, eq, gte, isNotNull, ne } from "drizzle-orm";
+import { and, eq, gte, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("asset-discovery");
@@ -50,51 +50,41 @@ async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
     )
     .limit(500);
 
-  let upserted = 0;
-
+  // Deduplicate by (tenantId, ip) and filter invalid/private IPs
+  const seen = new Map<string, { tenantId: string; ip: string; source: string | null }>();
   for (const row of rows) {
     const { tenantId, ip, source } = row;
     if (!tenantId || !ip || !IP_RE.test(ip)) continue;
-
-    // Skip RFC-1918 / loopback — those are already covered by manual asset entries
     if (!isRoutablePublicIP(ip)) continue;
-
-    try {
-      // Upsert: if an asset with this IP already exists for the tenant, update lastSeen;
-      // otherwise create a minimal asset record tagged as "discovered".
-      const existing = await db
-        .select({ id: networkAssets.id })
-        .from(networkAssets)
-        .where(and(eq(networkAssets.tenantId, tenantId), eq(networkAssets.ipAddress, ip)))
-        .limit(1);
-
-      if (existing.length > 0) {
-        await db
-          .update(networkAssets)
-          .set({ lastSeen: new Date(), updatedAt: new Date() })
-          .where(and(eq(networkAssets.id, existing[0].id), eq(networkAssets.tenantId, tenantId)));
-      } else {
-        await db.insert(networkAssets).values({
-          name: ip,
-          assetType: "unknown",
-          ipAddress: ip,
-          tenantId,
-          status: "active",
-          criticality: "low",
-          lastSeen: new Date(),
-          discoveredAt: new Date(),
-          metadata: { discoveredBy: "log_auto_discovery", logSource: source ?? "syslog" },
-        });
-        upserted++;
-      }
-    } catch (err: any) {
-      // Non-fatal — log and continue
-      log.warn(`Asset upsert failed for ${ip} (tenant=${tenantId}): ${err?.message ?? String(err)}`, { stack: err?.stack });
-    }
+    const key = `${tenantId}:${ip}`;
+    if (!seen.has(key)) seen.set(key, { tenantId, ip, source: source ?? null });
   }
 
-  if (upserted > 0) {
-    log.info(`Auto-discovered ${upserted} new asset(s) from logs`);
+  if (seen.size === 0) return;
+
+  const now = new Date();
+  const entries = Array.from(seen.values()).map(({ tenantId, ip, source }) => ({
+    name: ip,
+    assetType: "unknown" as const,
+    ipAddress: ip,
+    tenantId,
+    status: "active",
+    criticality: "low",
+    lastSeen: now,
+    discoveredAt: now,
+    updatedAt: now,
+    metadata: { discoveredBy: "log_auto_discovery", logSource: source ?? "syslog" },
+  }));
+
+  try {
+    // Single bulk upsert: update lastSeen/updatedAt on conflict, insert new rows otherwise
+    await db.insert(networkAssets).values(entries).onConflictDoUpdate({
+      target: [networkAssets.tenantId, networkAssets.ipAddress],
+      set: { lastSeen: now, updatedAt: now },
+    });
+    log.debug(`Asset discovery upserted ${entries.length} asset(s)`);
+  } catch (err: any) {
+    log.warn(`Asset bulk upsert failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 
@@ -111,6 +101,7 @@ export function startAssetDiscovery(intervalMs: number = 5 * 60 * 1000) {
       log.error(`Periodic asset discovery failed: ${e?.message ?? String(e)}${e?.cause?.message ? ` | cause: ${e.cause.message}` : ''}`, { stack: e?.stack }),
     );
   }, intervalMs);
+  _timer.unref();
   log.info(`Asset auto-discovery started (interval: ${intervalMs / 60000} min)`);
 }
 

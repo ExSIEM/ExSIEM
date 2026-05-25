@@ -2883,9 +2883,9 @@ export class DatabaseStorage implements IStorage {
 
   async getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]> {
     if (tenantId) {
-      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt));
+      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt)).limit(200);
     }
-    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt));
+    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt)).limit(500);
   }
 
 
@@ -2960,12 +2960,12 @@ export class DatabaseStorage implements IStorage {
 
   async getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]> {
     if (offenseId) {
-      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt));
+      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt)).limit(200);
     }
     if (tenantId) {
-      return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt));
+      return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt)).limit(500);
     }
-    return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt));
+    return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt)).limit(500);
   }
 
 
@@ -3033,12 +3033,12 @@ export class DatabaseStorage implements IStorage {
 
   async getCostMetrics(tenantId?: string, periodType?: string): Promise<CostMetric[]> {
     if (tenantId && periodType) {
-      return await db.select().from(costMetrics).where(and(eq(costMetrics.tenantId, tenantId), eq(costMetrics.periodType, periodType))).orderBy(desc(costMetrics.periodEnd));
+      return await db.select().from(costMetrics).where(and(eq(costMetrics.tenantId, tenantId), eq(costMetrics.periodType, periodType))).orderBy(desc(costMetrics.periodEnd)).limit(500);
     }
     if (tenantId) {
-      return await db.select().from(costMetrics).where(eq(costMetrics.tenantId, tenantId)).orderBy(desc(costMetrics.periodEnd));
+      return await db.select().from(costMetrics).where(eq(costMetrics.tenantId, tenantId)).orderBy(desc(costMetrics.periodEnd)).limit(500);
     }
-    return await db.select().from(costMetrics).orderBy(desc(costMetrics.periodEnd));
+    return await db.select().from(costMetrics).orderBy(desc(costMetrics.periodEnd)).limit(500);
   }
 
 
@@ -3199,9 +3199,9 @@ export class DatabaseStorage implements IStorage {
 
   async getUebaRiskRules(tenantId?: string): Promise<UebaRiskRule[]> {
     if (tenantId) {
-      return await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.tenantId, tenantId)).orderBy(desc(uebaRiskRules.createdAt));
+      return await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.tenantId, tenantId)).orderBy(desc(uebaRiskRules.createdAt)).limit(500);
     }
-    return await db.select().from(uebaRiskRules).orderBy(desc(uebaRiskRules.createdAt));
+    return await db.select().from(uebaRiskRules).orderBy(desc(uebaRiskRules.createdAt)).limit(500);
   }
 
 
@@ -3411,9 +3411,10 @@ export class DatabaseStorage implements IStorage {
         .select()
         .from(customThemes)
         .where(eq(customThemes.tenantId, tenantId))
-        .orderBy(desc(customThemes.createdAt));
+        .orderBy(desc(customThemes.createdAt))
+        .limit(100);
     }
-    return await db.select().from(customThemes).orderBy(desc(customThemes.createdAt));
+    return await db.select().from(customThemes).orderBy(desc(customThemes.createdAt)).limit(200);
   }
 
   async getCustomTheme(id: string): Promise<CustomTheme | undefined> {
@@ -3445,9 +3446,10 @@ export class DatabaseStorage implements IStorage {
         .select()
         .from(detectionRules)
         .where(eq(detectionRules.tenantId, tenantId))
-        .orderBy(desc(detectionRules.createdAt));
+        .orderBy(desc(detectionRules.createdAt))
+        .limit(1000);
     }
-    return await db.select().from(detectionRules).orderBy(desc(detectionRules.createdAt));
+    return await db.select().from(detectionRules).orderBy(desc(detectionRules.createdAt)).limit(2000);
   }
 
   async getDetectionRule(id: string): Promise<DetectionRule | undefined> {
@@ -3479,9 +3481,10 @@ export class DatabaseStorage implements IStorage {
         .select()
         .from(reportTemplates)
         .where(eq(reportTemplates.tenantId, tenantId))
-        .orderBy(desc(reportTemplates.createdAt));
+        .orderBy(desc(reportTemplates.createdAt))
+        .limit(200);
     }
-    return await db.select().from(reportTemplates).orderBy(desc(reportTemplates.createdAt));
+    return await db.select().from(reportTemplates).orderBy(desc(reportTemplates.createdAt)).limit(500);
   }
 
   async getReportTemplate(id: string): Promise<ReportTemplate | undefined> {
@@ -3514,9 +3517,10 @@ export class DatabaseStorage implements IStorage {
         .select()
         .from(automationPlaybooks)
         .where(eq(automationPlaybooks.tenantId, tenantId))
-        .orderBy(desc(automationPlaybooks.createdAt));
+        .orderBy(desc(automationPlaybooks.createdAt))
+        .limit(200);
     }
-    return await db.select().from(automationPlaybooks).orderBy(desc(automationPlaybooks.createdAt));
+    return await db.select().from(automationPlaybooks).orderBy(desc(automationPlaybooks.createdAt)).limit(500);
   }
 
   async getAutomationPlaybook(id: string): Promise<AutomationPlaybook | undefined> {
@@ -4180,9 +4184,10 @@ export class MemStorage implements IStorage {
         .select()
         .from(customThemes)
         .where(eq(customThemes.tenantId, tenantId))
-        .orderBy(desc(customThemes.createdAt));
+        .orderBy(desc(customThemes.createdAt))
+        .limit(100);
     }
-    return await db.select().from(customThemes).orderBy(desc(customThemes.createdAt));
+    return await db.select().from(customThemes).orderBy(desc(customThemes.createdAt)).limit(200);
   }
 
   async getCustomTheme(id: string): Promise<CustomTheme | undefined> {
@@ -4215,9 +4220,10 @@ export class MemStorage implements IStorage {
         .select()
         .from(detectionRules)
         .where(eq(detectionRules.tenantId, tenantId))
-        .orderBy(desc(detectionRules.createdAt));
+        .orderBy(desc(detectionRules.createdAt))
+        .limit(1000);
     }
-    return await db.select().from(detectionRules).orderBy(desc(detectionRules.createdAt));
+    return await db.select().from(detectionRules).orderBy(desc(detectionRules.createdAt)).limit(2000);
   }
 
   async getDetectionRule(id: string): Promise<DetectionRule | undefined> {
@@ -4250,9 +4256,10 @@ export class MemStorage implements IStorage {
         .select()
         .from(reportTemplates)
         .where(eq(reportTemplates.tenantId, tenantId))
-        .orderBy(desc(reportTemplates.createdAt));
+        .orderBy(desc(reportTemplates.createdAt))
+        .limit(200);
     }
-    return await db.select().from(reportTemplates).orderBy(desc(reportTemplates.createdAt));
+    return await db.select().from(reportTemplates).orderBy(desc(reportTemplates.createdAt)).limit(500);
   }
 
   async getReportTemplate(id: string): Promise<ReportTemplate | undefined> {
@@ -4285,9 +4292,10 @@ export class MemStorage implements IStorage {
         .select()
         .from(automationPlaybooks)
         .where(eq(automationPlaybooks.tenantId, tenantId))
-        .orderBy(desc(automationPlaybooks.createdAt));
+        .orderBy(desc(automationPlaybooks.createdAt))
+        .limit(200);
     }
-    return await db.select().from(automationPlaybooks).orderBy(desc(automationPlaybooks.createdAt));
+    return await db.select().from(automationPlaybooks).orderBy(desc(automationPlaybooks.createdAt)).limit(500);
   }
 
   async getAutomationPlaybook(id: string): Promise<AutomationPlaybook | undefined> {
@@ -4622,9 +4630,9 @@ export class MemStorage implements IStorage {
 
   async getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]> {
     if (tenantId) {
-      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt));
+      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt)).limit(200);
     }
-    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt));
+    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt)).limit(500);
   }
 
   async getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined> {
@@ -4687,12 +4695,12 @@ export class MemStorage implements IStorage {
 
   async getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]> {
     if (offenseId) {
-      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt));
+      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt)).limit(200);
     }
     if (tenantId) {
-      return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt));
+      return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt)).limit(500);
     }
-    return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt));
+    return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt)).limit(500);
   }
 
   async getAttackPath(id: string): Promise<AttackPath | undefined> {
@@ -4748,12 +4756,12 @@ export class MemStorage implements IStorage {
 
   async getCostMetrics(tenantId?: string, periodType?: string): Promise<CostMetric[]> {
     if (tenantId && periodType) {
-      return await db.select().from(costMetrics).where(and(eq(costMetrics.tenantId, tenantId), eq(costMetrics.periodType, periodType))).orderBy(desc(costMetrics.periodEnd));
+      return await db.select().from(costMetrics).where(and(eq(costMetrics.tenantId, tenantId), eq(costMetrics.periodType, periodType))).orderBy(desc(costMetrics.periodEnd)).limit(500);
     }
     if (tenantId) {
-      return await db.select().from(costMetrics).where(eq(costMetrics.tenantId, tenantId)).orderBy(desc(costMetrics.periodEnd));
+      return await db.select().from(costMetrics).where(eq(costMetrics.tenantId, tenantId)).orderBy(desc(costMetrics.periodEnd)).limit(500);
     }
-    return await db.select().from(costMetrics).orderBy(desc(costMetrics.periodEnd));
+    return await db.select().from(costMetrics).orderBy(desc(costMetrics.periodEnd)).limit(500);
   }
 
   async updateCostMetric(id: string, metric: Partial<CostMetric>): Promise<CostMetric> {
@@ -4891,9 +4899,9 @@ export class MemStorage implements IStorage {
 
   async getUebaRiskRules(tenantId?: string): Promise<UebaRiskRule[]> {
     if (tenantId) {
-      return await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.tenantId, tenantId)).orderBy(desc(uebaRiskRules.createdAt));
+      return await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.tenantId, tenantId)).orderBy(desc(uebaRiskRules.createdAt)).limit(500);
     }
-    return await db.select().from(uebaRiskRules).orderBy(desc(uebaRiskRules.createdAt));
+    return await db.select().from(uebaRiskRules).orderBy(desc(uebaRiskRules.createdAt)).limit(500);
   }
 
   async updateUebaRiskRule(id: string, rule: Partial<UebaRiskRule>): Promise<UebaRiskRule> {

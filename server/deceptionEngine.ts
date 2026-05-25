@@ -482,13 +482,9 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
 
       if (existing.length === 0) {
         log.info(`Seeding built-in traps for tenant ${tenant.id}`);
-        for (const trap of BUILT_IN_TRAPS) {
-          await db.insert(honeypots).values({
-            tenantId: tenant.id,
-            ...trap,
-            createdBy: "system",
-          }).onConflictDoNothing();
-        }
+        await db.insert(honeypots).values(
+          BUILT_IN_TRAPS.map(trap => ({ tenantId: tenant.id, ...trap, createdBy: "system" }))
+        ).onConflictDoNothing();
       }
     }
   } catch (err: any) {

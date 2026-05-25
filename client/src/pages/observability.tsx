@@ -170,7 +170,7 @@ export default function ObservabilityPage() {
 
   const { data, isLoading, isError: dataError, refetch, isFetching } = useQuery<ObservabilityData>({
     queryKey: ["/api/enterprise/observability"],
-    refetchInterval: 5000
+    refetchInterval: 10_000
   });
 
   const handleRetryDeadLetter = async () => {

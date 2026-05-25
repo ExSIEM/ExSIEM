@@ -303,6 +303,7 @@ export function startCloudApiPoller(): void {
   _pollTimer = setInterval(() => {
     runPollCycle().catch(() => {});
   }, 60_000);
+  _pollTimer.unref();
 }
 
 export function stopCloudApiPoller(): void {

@@ -28082,25 +28082,24 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
           continue;
         }
 
-        // Insert all rules — onConflictDoNothing guards against any residual race
-        for (const rule of OUT_OF_BOX_RULES) {
-          const result = await db.insert(correlationRules).values({
-            tenantId: tenant.id,
-            name: rule.name,
-            description: rule.description,
-            isEnabled: true,
-            ruleType: rule.ruleType,
-            conditions: rule.conditions,
-            ruleLogic: rule.ruleLogic,
-            timeWindowMinutes: rule.timeWindowMinutes,
-            outputSeverity: rule.outputSeverity,
-            outputCategory: rule.outputCategory,
-            alertTitle: rule.alertTitle,
-            mitreTactics: rule.mitreTactics,
-            mitreTechniqueIds: rule.mitreTechniqueIds,
-          }).onConflictDoNothing();
-          seeded++;
-        }
+        // Batch insert all rules in one query
+        const ruleValues = OUT_OF_BOX_RULES.map(rule => ({
+          tenantId: tenant.id,
+          name: rule.name,
+          description: rule.description,
+          isEnabled: true,
+          ruleType: rule.ruleType,
+          conditions: rule.conditions,
+          ruleLogic: rule.ruleLogic,
+          timeWindowMinutes: rule.timeWindowMinutes,
+          outputSeverity: rule.outputSeverity,
+          outputCategory: rule.outputCategory,
+          alertTitle: rule.alertTitle,
+          mitreTactics: rule.mitreTactics,
+          mitreTechniqueIds: rule.mitreTechniqueIds,
+        }));
+        await db.insert(correlationRules).values(ruleValues).onConflictDoNothing();
+        seeded += OUT_OF_BOX_RULES.length;
 
         rulesLog.info(`[Seed] Seeded ${OUT_OF_BOX_RULES.length} correlation rules for tenant ${tenant.name}`);
       }
