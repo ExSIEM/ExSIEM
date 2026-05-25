@@ -531,7 +531,7 @@ async function queryLocalData(
 
 export function registerFederatedRoutes(app: import("express").Express): void {
   // Ensure tables exist on startup (idempotent)
-  ensureFederatedTables().catch(err => fedLog.warn("Table init failed", { err: String(err) }));
+  ensureFederatedTables().catch(err => fedLog.warn(`Table init failed: ${String(err)}`));
 
   // Register the unauthenticated external endpoint first
   registerExternalFederatedEndpoint(app);
