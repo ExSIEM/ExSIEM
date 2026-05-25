@@ -61,16 +61,12 @@ if (isNeon) {
   const { drizzle } = await import('drizzle-orm/node-postgres');
   pool = new Pool({
     connectionString: process.env.DATABASE_URL,
+    options: '-c synchronous_commit=off',
     max: POOL_PER_WORKER,
     min: POOL_MIN,
     idleTimeoutMillis: IDLE_TIMEOUT,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
-  });
-  // Set synchronous_commit=off on every new connection — skips WAL fsync,
-  // safe for SIEM (the log source retransmits if we crash mid-batch).
-  pool.on('connect', (client: any) => {
-    client.query("SET synchronous_commit = 'off'").catch(() => {});
   });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Standard pg (pool ${POOL_PER_WORKER}/worker × ${RESOLVED_WORKER_COUNT} workers = ${POOL_PER_WORKER * RESOLVED_WORKER_COUNT} total)`);
@@ -101,13 +97,11 @@ if (isNeon) {
   const { Pool: PgPool } = await import('pg');
   copyPool = new PgPool({
     connectionString: process.env.DATABASE_URL,
+    options: '-c synchronous_commit=off',
     max: COPY_POOL_SIZE,
     min: 1,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 60_000,
-  });
-  copyPool.on('connect', (client: any) => {
-    client.query("SET synchronous_commit = 'off'").catch(() => {});
   });
 }
 
