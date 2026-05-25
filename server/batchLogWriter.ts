@@ -34,6 +34,12 @@ import { eq, and, sql, inArray } from "drizzle-orm";
 const MIN_BATCH_SIZE = parseInt(process.env.BATCH_MIN_SIZE    ?? "500",  10);
 const MAX_WAIT_MS    = parseInt(process.env.BATCH_MAX_WAIT_MS ?? "200",  10);
 
+// FAST_LANE mode: skip publishLog, source health updates, and AI callback.
+// These consume O(N) CPU and DB connections after every flush, which limits EPS.
+// In FAST_LANE mode only raw ingest throughput matters — live-log streaming and
+// AI enrichment are deferred until the operator re-enables them.
+const FAST_LANE = process.env.SYSLOG_FAST_LANE === "true";
+
 export type LogPriority = "critical" | "high" | "medium" | "low";
 
 export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
@@ -64,11 +70,14 @@ interface BatchWriterStats {
 class BatchLogWriter {
   private static instance: BatchLogWriter;
 
+  // In FAST_LANE mode, use larger flush intervals to accumulate bigger COPY batches.
+  // Fewer, larger COPY calls = less PostgreSQL index overhead per row.
+  // BATCH_FLUSH_MS env can override per-priority flush intervals when needed.
   private lanes: Record<LogPriority, PriorityLane> = {
-    critical: { buffer: [], maxSize: 50_000,  flushIntervalMs: 10,  timer: null, lastFlushedAt: 0 },
-    high:     { buffer: [], maxSize: 100_000, flushIntervalMs: 25,  timer: null, lastFlushedAt: 0 },
-    medium:   { buffer: [], maxSize: 250_000, flushIntervalMs: 50,  timer: null, lastFlushedAt: 0 },
-    low:      { buffer: [], maxSize: 500_000, flushIntervalMs: 100, timer: null, lastFlushedAt: 0 },
+    critical: { buffer: [], maxSize: 50_000,  flushIntervalMs: FAST_LANE ? 50  : 10,  timer: null, lastFlushedAt: 0 },
+    high:     { buffer: [], maxSize: 100_000, flushIntervalMs: FAST_LANE ? 100 : 25,  timer: null, lastFlushedAt: 0 },
+    medium:   { buffer: [], maxSize: 250_000, flushIntervalMs: FAST_LANE ? 200 : 50,  timer: null, lastFlushedAt: 0 },
+    low:      { buffer: [], maxSize: 500_000, flushIntervalMs: FAST_LANE ? 500 : 100, timer: null, lastFlushedAt: 0 },
   };
 
   private stats: BatchWriterStats = {
@@ -253,19 +262,22 @@ class BatchLogWriter {
         writerLog.info(`[BatchWriter] Flushed ${batch.length} ${priority} logs in ${elapsed}ms`);
       }
 
-      // Publish to live log bus for SSE streaming (non-blocking, only if subscribers exist)
-      for (const log of batch) {
-        const tenantId = (log as any).tenantId;
-        if (tenantId) {
-          publishLog(tenantId, {
-            timestamp: (log.timestamp ?? new Date()).toISOString(),
-            level: log.level ?? "info",
-            category: log.category ?? "general",
-            source: log.source ?? "unknown",
-            message: log.message ?? "",
-            sourceIp: (log as any).sourceIp ?? undefined,
-            tenantId,
-          });
+      // Publish to live log bus for SSE streaming (non-blocking, only if subscribers exist).
+      // Skipped in FAST_LANE mode — O(N) overhead per flush limits max ingest throughput.
+      if (!FAST_LANE) {
+        for (const log of batch) {
+          const tenantId = (log as any).tenantId;
+          if (tenantId) {
+            publishLog(tenantId, {
+              timestamp: (log.timestamp ?? new Date()).toISOString(),
+              level: log.level ?? "info",
+              category: log.category ?? "general",
+              source: log.source ?? "unknown",
+              message: log.message ?? "",
+              sourceIp: (log as any).sourceIp ?? undefined,
+              tenantId,
+            });
+          }
         }
       }
 
@@ -304,35 +316,41 @@ class BatchLogWriter {
         else agentCounts.set(key, { tenantId: tid, agentType, count: 1 });
       }
 
-      // Defer health tracking so it never delays the flush critical path
-      setImmediate(() => {
-        Promise.all(
-          Array.from(agentCounts.values()).flatMap(({ tenantId, agentType, count }) => {
-            const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
-            if (!sourceTypes?.length) return [];
-            return [
-              db.update(logIngestionSources)
-                .set({
-                  lastEventAt: new Date(),
-                  eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
-                  status: "active",
-                  errorMessage: null,
-                  updatedAt: new Date(),
-                })
-                .where(and(
-                  eq(logIngestionSources.tenantId, tenantId),
-                  inArray(logIngestionSources.sourceType as any, sourceTypes),
-                  sql`${logIngestionSources.status} != 'paused'`,
-                )),
-            ];
-          })
-        ).catch((healthErr: any) => {
-          writerLog.warn("Source health update failed", { error: healthErr?.message });
+      // Defer health tracking so it never delays the flush critical path.
+      // Skipped in FAST_LANE mode — avoids one DB UPDATE per flush per source type.
+      if (!FAST_LANE) {
+        setImmediate(() => {
+          Promise.all(
+            Array.from(agentCounts.values()).flatMap(({ tenantId, agentType, count }) => {
+              const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
+              if (!sourceTypes?.length) return [];
+              return [
+                db.update(logIngestionSources)
+                  .set({
+                    lastEventAt: new Date(),
+                    eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
+                    status: "active",
+                    errorMessage: null,
+                    updatedAt: new Date(),
+                  })
+                  .where(and(
+                    eq(logIngestionSources.tenantId, tenantId),
+                    inArray(logIngestionSources.sourceType as any, sourceTypes),
+                    sql`${logIngestionSources.status} != 'paused'`,
+                  )),
+              ];
+            })
+          ).catch((healthErr: any) => {
+            writerLog.warn("Source health update failed", { error: healthErr?.message });
+          });
         });
-      });
+      }
 
-      // Post-write: feed high-value logs to AI analysis pipeline (async, non-blocking)
-      if (this.onFlushCallback) {
+      // Post-write: feed high-value logs to AI analysis pipeline (async, non-blocking).
+      // Skipped in FAST_LANE mode — the correlation engine would saturate the DB pool
+      // with concurrent threshold checks at 500k EPS, which is already rate-limited
+      // by _pendingThresholdChecks in realtimePipeline.ts.
+      if (!FAST_LANE && this.onFlushCallback) {
         setImmediate(() => {
           Promise.resolve(this.onFlushCallback!(batch, priority)).catch(err =>
             writerLog.error(`[BatchWriter] onFlushCallback error (${priority}):`, { error: (err as any)?.message })

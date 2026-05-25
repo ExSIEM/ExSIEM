@@ -11,23 +11,19 @@ const dlog = createChildLogger("db-optimize");
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 
+// GIN trigram indexes dramatically slow down COPY FROM STDIN (each row must update
+// thousands of trigram entries). They are created only when explicitly enabled via
+// ENABLE_TRGM_INDEXES=true. In FAST_LANE / high-EPS mode, keep them disabled.
+const TRGM_INDEXES_ENABLED = process.env.ENABLE_TRGM_INDEXES === "true";
+
 const CRITICAL_INDEXES = [
-  // pg_trgm extension for ILIKE performance
+  // pg_trgm extension — always create the extension (cheap; needed even without trgm indexes)
   `CREATE EXTENSION IF NOT EXISTS pg_trgm`,
 
-  // securityLogs — the most queried table
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_level ON security_logs (level)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_source ON security_logs (source)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_source_ip ON security_logs (source_ip) WHERE source_ip IS NOT NULL`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_category ON security_logs (category)`,
+  // securityLogs — the most queried table (btree only; GIN trgm in TRGM_INDEXES below)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_level_ts ON security_logs (tenant_id, level, timestamp DESC)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_message_trgm ON security_logs USING gin (message gin_trgm_ops)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_user_trgm ON security_logs USING gin (\"user\" gin_trgm_ops) WHERE \"user\" IS NOT NULL`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_category_trgm ON security_logs USING gin (category gin_trgm_ops)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_errors_only ON security_logs (tenant_id, timestamp DESC) WHERE level IN ('error', 'warn')`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_user_ts ON security_logs (tenant_id, \"user\", timestamp DESC) WHERE \"user\" IS NOT NULL`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_srcip_ts ON security_logs (tenant_id, source_ip, timestamp DESC) WHERE source_ip IS NOT NULL`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_threat_score ON security_logs (tenant_id, threat_score DESC) WHERE threat_score IS NOT NULL`,
 
   // IOC entries
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_tenant ON ioc_entries (tenant_id)`,
@@ -88,36 +84,34 @@ const CRITICAL_INDEXES = [
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS source_ip text`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_active = true`,
 
-  // Composite trgm indexes for ExQL multi-field full-text searches
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_source_trgm ON security_logs USING gin (source gin_trgm_ops)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_value_trgm ON ioc_entries USING gin (value gin_trgm_ops)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_title_trgm ON alerts USING gin (title gin_trgm_ops) WHERE title IS NOT NULL`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_title_trgm ON offenses USING gin (title gin_trgm_ops) WHERE title IS NOT NULL`,
-
   // Covering indexes for the most common ExQL log list query pattern:
   // tenant_id + timestamp DESC + (level, category, source) — avoids heap fetches for filter-only queries
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_cover_list ON security_logs (tenant_id, timestamp DESC) INCLUDE (level, category, source, source_ip, message)`,
 
-  // Partial index for active/recent high-severity data (most frequent dashboard query)
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_hot_critical ON security_logs (tenant_id, timestamp DESC) WHERE level IN ('error', 'warn') AND ai_priority_score > 0.7`,
-
   // Covering index for category-based queries (ExQL category filter)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_cat_ts ON security_logs (tenant_id, category, timestamp DESC) INCLUDE (source, source_ip, level, message)`,
 
-  // Composite for source IP + tenant (CIDR / IP lookups)
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_srcip_cat ON security_logs (tenant_id, source_ip, category, timestamp DESC) WHERE source_ip IS NOT NULL`,
-
   // Protocol + action filters (firewall, network queries)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_proto_action ON security_logs (tenant_id, protocol, action, timestamp DESC) WHERE protocol IS NOT NULL`,
-
-  // Port-based queries (port range lookups)
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_port ON security_logs (tenant_id, port, timestamp DESC) WHERE port IS NOT NULL`,
 
   // Alerts: status + tenant for dashboard COUNT queries
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_tenant_status_sev ON alerts (tenant_id, status, severity, created_at DESC)`,
 
   // Offenses: status for dashboard COUNT queries
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_tenant_status ON offenses (tenant_id, status, created_at DESC)`,
+];
+
+// GIN trigram indexes for text search (ILIKE / ExQL free-text).
+// Created only when ENABLE_TRGM_INDEXES=true — they halve COPY throughput.
+// Use ClickHouse full-text search instead for 500k+ EPS deployments.
+const TRGM_INDEXES = [
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_message_trgm ON security_logs USING gin (message gin_trgm_ops)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_source_trgm ON security_logs USING gin (source gin_trgm_ops)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_category_trgm ON security_logs USING gin (category gin_trgm_ops)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_user_trgm ON security_logs USING gin (\"user\" gin_trgm_ops) WHERE \"user\" IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_value_trgm ON ioc_entries USING gin (value gin_trgm_ops)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_title_trgm ON alerts USING gin (title gin_trgm_ops) WHERE title IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_title_trgm ON offenses USING gin (title gin_trgm_ops) WHERE title IS NOT NULL`,
 ];
 
 // PostgreSQL session-level performance settings applied once at startup.
@@ -147,7 +141,17 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
   let applied = 0;
   let errors = 0;
 
-  for (const stmt of CRITICAL_INDEXES) {
+  const stmts = TRGM_INDEXES_ENABLED
+    ? [...CRITICAL_INDEXES, ...TRGM_INDEXES]
+    : CRITICAL_INDEXES;
+
+  if (TRGM_INDEXES_ENABLED) {
+    dlog.info("ENABLE_TRGM_INDEXES=true — GIN trigram indexes will be created (reduces write throughput)");
+  } else {
+    dlog.info("GIN trigram indexes disabled (set ENABLE_TRGM_INDEXES=true to enable — halves COPY throughput)");
+  }
+
+  for (const stmt of stmts) {
     try {
       // CONCURRENTLY can't run inside a transaction, so use raw execute
       await db.execute(sql.raw(stmt));

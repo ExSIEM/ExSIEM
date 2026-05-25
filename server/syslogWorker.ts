@@ -1,8 +1,12 @@
-// Piscina worker: parse raw syslog lines off the main event loop.
-// Receives: string[] of raw log lines
-// Returns: array of parsed objects ready for enqueueSyslogBatch
+// Piscina worker: parse + noise-filter + score syslog lines off the main event loop.
+// No DB access here — all shared state (dedup, tenant rules, rate limits) stays on main thread.
+//
+// Input:  { lines: string[]; sourceIp: string }
+// Output: WorkerEntry[]
 
-import { parseLogLine } from './logParsers';
+import { parseLogLine } from './logParsers.ts';
+
+// ── Syslog parsers ────────────────────────────────────────────────────────────
 
 const SEVERITY_LEVEL: Record<number, string> = {
   0: "error", 1: "error", 2: "error", 3: "error",
@@ -21,7 +25,7 @@ const FACILITY_CATEGORY: Record<number, string> = {
 const rfc5424 = /^<(\d{1,3})>(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s*(?:\[.*?\]\s*)?(.*)$/;
 const rfc3164 = /^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$/s;
 
-function parseLine(raw: string) {
+function parseSyslogLine(raw: string) {
   const text = raw.trim();
   if (!text) return null;
 
@@ -30,8 +34,8 @@ function parseLine(raw: string) {
     const pri = parseInt(m[1], 10);
     if (pri < 0 || pri > 191) return null;
     return {
-      priority: pri, facility: Math.floor(pri / 8), severity: pri % 8,
-      timestamp: isNaN(Date.parse(m[3])) ? new Date().toISOString() : new Date(m[3]).toISOString(),
+      pri, facility: Math.floor(pri / 8), severity: pri % 8,
+      ts: isNaN(Date.parse(m[3])) ? new Date().toISOString() : new Date(m[3]).toISOString(),
       hostname: m[4] === "-" ? "unknown" : m[4],
       appName:  m[5] === "-" ? "unknown" : m[5],
       message: m[6], raw: text,
@@ -47,28 +51,228 @@ function parseLine(raw: string) {
     const parsedMonth = new Date(`${m[2]} ${year}`).getMonth();
     if (parsedMonth === 11 && now.getMonth() === 0) year -= 1;
     return {
-      priority: pri, facility: Math.floor(pri / 8), severity: pri % 8,
-      timestamp: new Date(`${m[2]} ${year}`).toISOString(),
+      pri, facility: Math.floor(pri / 8), severity: pri % 8,
+      ts: new Date(`${m[2]} ${year}`).toISOString(),
       hostname: m[3], appName: m[4], message: m[5], raw: text,
     };
   }
 
   return {
-    priority: 14, facility: 1, severity: 6,
-    timestamp: new Date().toISOString(),
+    pri: 14, facility: 1, severity: 6,
+    ts: new Date().toISOString(),
     hostname: "unknown", appName: "syslog",
     message: text, raw: text,
   };
 }
 
-export default function({ lines, sourceIp }: { lines: string[]; sourceIp: string }) {
-  const results: any[] = [];
+// ── Layer 1: noise patterns (kept in sync with logGate.ts) ───────────────────
+
+const NOISE_PATTERNS: RegExp[] = [
+  /(?:GET|HEAD)\s+\/(?:health(?:z|check)?|ping|ready(?:z)?|live(?:ness)?|startup|status)(?:[/?][^\s]*)?\s+HTTP\/\d/i,
+  /ntpd?\[.*\].*synchroni[sz]ed|ntp.*time\s+(?:server|offset)|chrony[cd]?.*\s+offset\s+/i,
+  /logrotate.*\d+\s+(?:file|log)s?\s+rotated|log.*rotation\s+(?:started|complet)/i,
+  /systemd\[1\]:\s+(?:Started|Stopped|Starting|Stopping)\s+(?:Daily|Weekly|Monthly|Rotate|man-db\.service|apt-daily|fwupd|NetworkManager-wait)/i,
+  /pam_unix\(cron:session\):\s+session\s+(?:opened|closed)\s+for\s+user\s+(?:root|daemon|cron)\b/i,
+  /kube-probe\/|Go-http-client.*kube|readiness-probe|liveness-probe/i,
+  /"(?:GET|POST)\s+\/(?:metrics|prometheus|grafana\/api).*"\s+200\b/i,
+  /dhcpd?.*\bDHCPACK\b.*already/i,
+  /\bkeepalive\b.*\bOK\b|\bheartbeat\b.*\bOK\b/i,
+];
+
+// ── Layer 3: security scoring (kept in sync with logGate.ts) ─────────────────
+
+const SCORE_POSITIVE: [RegExp, number][] = [
+  [/\bfail(?:ed|ure)?\b|\bden(?:y|ied?)\b|\bblock(?:ed)?\b|\breject(?:ed)?\b/i,      2],
+  [/\bunauthori[sz]ed\b|\binvalid\s+(?:user|password|token|credential|key)\b/i,      3],
+  [/\bbrute[\s_-]?force\b|\bpassword\s+spray\b|\bdictionary\s+attack\b/i,            4],
+  [/\bexploit\b|\bmalware\b|\bransomware\b|\bbackdoor\b|\btrojan\b|\bworm\b/i,       5],
+  [/\binjection\b|\boverflow\b|\bpath\s*traversal\b|\bdirectory\s*traversal\b/i,     4],
+  [/reverse[\s_-]?shell\b|\bwebshell\b|\bshell\b.*\bspawn\b|\bcode\s+execution\b/i,  5],
+  [/\/dev\/tcp\/|\/dev\/udp\/|\bmkfifo\b|\bnc\s+-[elp]\b|\bbash\s+-i\s+>&/i,         5],
+  [/\bprivilege\s+escalat|\bsuid\s+bit\b|\bchmod\s+[u+]s\b|\bsudo\s+-i\b/i,         3],
+  [/\broot\b[\w\s]*\blogin\b|\bsu\s+-\s*$|\bsudo\s+su\b|\bsudoers\b/i,              3],
+  [/\bcve-\d{4}-\d{4,}\b/i,                                                          4],
+  [/\bport\s*scan\b|\bnmap\b|\bmasscan\b|\bnetwork\s+scan\b/i,                       3],
+  [/\bphish(?:ing)?\b|\bspam\b|\bmalicious\s+url\b|\bblacklisted?\b/i,               3],
+  [/\bdata\s+exfil|\bexfiltrat|\bunusual\s+(?:outbound|transfer|upload)\b/i,         4],
+  [/\blateral\s+movement\b|\bpass.the.hash\b|\bpsexec\b|\bwmiexec\b/i,               4],
+  [/\bcredential\s*dump\b|\bmimikatz\b|\blsass\b|\bntds\.dit\b/i,                    5],
+  [/\bids\s+alert\b|\bwaf\s+block\b|\bfirewall.*\bdrop\b/i,                          3],
+  [/\baccess\s+denied\b|\bpermission\s+denied\b|\bforbidden\b/i,                     2],
+  [/\bssh.*(?:fail|refused|invalid)\b|\bsftp.*fail\b/i,                              2],
+  [/\bsyn\s+flood\b|\bddos\b|\bdos\s+attack\b/i,                                     4],
+  [/\bauthentication\s+(?:fail|error|reject)\b|\blogon\s+fail\b/i,                   2],
+  [/\bthreat\b|\bsuspicious\b|\banomaly\b|\bintrusion\b/i,                           2],
+  [/[;|`&$]\s*(?:cat|wget|curl|bash|sh|python|perl|nc|netcat)\s/i,                   4],
+  [/\bunion\s+select\b|\bexec\s*\(|\bxp_cmdshell\b|\bor\s+1\s*=\s*1\b/i,            4],
+  [/\bencodedcommand\b|\bbase64.*powershell\b|\bpowershell.*-enc\b/i,                 5],
+  [/\blockbit\b|\bwannacry\b|\bpetya\b|\bryuk\b|\bconti\b|\bblackcat\b|\brevil\b/i,  5],
+  [/files?\s+encrypted\b|\bransom\s+note\b|\.locky\b|\.crypt\b/i,                    5],
+  [/\bmfa[=_\s](?:false|bypass|disabled|off)\b|\bmulti.factor.*(?:bypass|fail)\b/i,  3],
+  [/\bunusual\s+(?:location|country|ip|device|time)\b/i,                             2],
+  [/\baccount\s+(?:lockout|lock(?:ed)?|comprom|takeover|hijack)\b/i,                 3],
+  [/\bprivilege[d\s]+account\b|\broot\s+account\b|\badmin\s+account\b/i,             2],
+  [/\baction\s*=\s*(?:block|deny|drop|reject)\b|\brule.*(?:block|deny|drop)\b/i,     2],
+  [/\bET\s+(?:SCAN|EXPLOIT|TROJAN|MALWARE|ATTACK|WEB_SERVER|POLICY|INFO|HUNTING)\b/i, 3],
+  [/\bSNORT\s+ALERT\b|\bSuricata\s+Alert\b|\balert\s+(?:sid|gid):\s*\d+/i,           3],
+  [/\bEventCode[=:]\s*(?:4625|4648|4672|4688|4697|4724|4728|4732|4740|4756|4768|4769|4771|4776|7045|7036)\b/i, 3],
+  [/\bEventID[=:]\s*(?:4625|4648|4672|4688|4697|4724|4728|4732|4740|4756|4768|4769|4771|4776|7045|7036)\b/i, 3],
+  [/\bAccepted\s+(?:publickey|password|keyboard-interactive)\b.*\b(?:root|admin|svc|service|sudo)\b/i, 2],
+  [/\bNXDomain\b.*(?:count=\d{2,}|dga|beacon|random|generated)/i,                    3],
+  [/\bdga-|beaconing\b|\bdns.*(?:tunnel|exfil)\b/i,                                   4],
+  [/\bquarantined\b|\bisolated\b|\bremediated\b/i,                                    3],
+  [/\bPowerShell.*-[Ee]nc(?:oded(?:Command)?)?\b|\bWMIC\s+(?:process|shadow)\b/i,     4],
+  [/\bIOC\s+match\b|\bmalicious\s+(?:hash|sha256|md5|sha1|ip|domain|url)\b/i,         4],
+  [/\bthreat[\s_-]intel(?:ligence)?\b|\bindicator\s+of\s+compromise\b/i,              3],
+  [/\bsha256=[a-f0-9]{6,}\b|\bmd5=[a-f0-9]{6,}\b|\bsha1=[a-f0-9]{6,}\b/i,            2],
+  [/\bGuardDuty\b|\bSentinel\s+Alert\b|\bDefender\s+for\b|\bCloud\s+SIEM\b/i,         3],
+  [/\bImpossible\s+travel\b|\banomalous\s+sign-?in\b|\bsuspicious\s+sign-?in\b/i,     4],
+  [/\bTorIPCaller\b|\bTor\s+exit\s+node\b|\bmalicious\s+IP\b/i,                       4],
+  [/\bmalicious\b/i,                                                                   2],
+  [/\bdetection\s+(?:rule|alert|triggered)\b|\bsecurity\s+(?:alert|event|incident)\b/i, 2],
+];
+
+const SCORE_NEGATIVE: [RegExp, number][] = [
+  [/\bhealth(?:z)?\s+(?:ok|pass|200)\b|\bping.*pong\b/i,   -3],
+  [/\bntpd?\b.*\bsync\b|\bclock.*sync\b/i,                 -3],
+  [/\bbackup\s+(?:complete|success|ok)\b/i,                -2],
+  [/\bapt-get\s+install\b|\bdpkg\b.*\binstalled\b/i,       -1],
+  [/kernel:\s+\[[\d. ]+\]\s+(?:EXT4|XFS|BTRFS)-fs/i,      -2],
+];
+
+const SCORE_MAX_LEN = 4096;
+const LEVEL_RANK: Record<string, number> = { fatal: 5, critical: 4, high: 4, error: 3, medium: 2, warn: 2, warning: 2, info: 1, informational: 1, low: 0, debug: 0 };
+const GENERIC_CATS = new Set(['raw', 'unknown', 'generic', 'other']);
+
+function scoreMsg(text: string, level: string, category: string): number {
+  const t = text.length > SCORE_MAX_LEN ? text.slice(0, SCORE_MAX_LEN) : text;
+  let score = 0;
+  if (level === 'error') score += 2;
+  else if (level === 'warn') score += 1;
+  if (/\b(?:auth|security|firewall|ids|ips|edr|threat|intrusion)\b/i.test(category)) score += 2;
+  for (const [re, w] of SCORE_POSITIVE) if (re.test(t)) score += w;
+  for (const [re, w] of SCORE_NEGATIVE) if (re.test(t)) score += w;
+  return score;
+}
+
+// ── Worker output type ────────────────────────────────────────────────────────
+
+export interface WorkerEntry {
+  raw: string;
+  hostname: string;
+  appName: string;
+  facility: number;
+  severity: number;
+  timestamp: string;   // ISO string
+  level: string;
+  category: string;
+  isNoise: boolean;    // Layer 1 result — main thread can skip remaining checks
+  parsedOk: boolean;   // true = logParsers matched a known format
+  parsedMessage: string;
+  parsedFields: {
+    sourceIp?: string;
+    destinationIp?: string;
+    user?: string;
+    action?: string;
+    application?: string;
+    hostname?: string;
+    protocol?: string;
+    port?: number;
+  };
+  parserUsed?: string;
+  effectiveLevel: string;
+  effectiveCategory: string;
+  score: number;
+  sourceIp: string;
+}
+
+// ── Main worker function ──────────────────────────────────────────────────────
+//
+// fastLane mode: skip noise detection, logParsers, and security scoring — only
+// parse the syslog header (2 regexes). This cuts per-line cost from ~200µs to
+// ~2µs, enabling 500k+ EPS with 4 worker threads.
+
+export default function({ lines, sourceIp, fastLane }: { lines: string[]; sourceIp: string; fastLane?: boolean }): WorkerEntry[] {
+  const results: WorkerEntry[] = [];
+
   for (const line of lines) {
-    const parsed = parseLine(line);
-    if (!parsed) continue;
-    const level    = SEVERITY_LEVEL[parsed.severity] ?? "info";
-    const category = FACILITY_CATEGORY[parsed.facility] ?? "syslog";
-    results.push({ parsed, level, category, sourceIp });
+    const syslog = parseSyslogLine(line);
+    if (!syslog) continue;
+
+    const level    = (SEVERITY_LEVEL[syslog.severity] ?? "info") as WorkerEntry['level'];
+    const category = FACILITY_CATEGORY[syslog.facility] ?? "syslog";
+
+    if (fastLane) {
+      // Fast lane: header parse only — skip noise/parsers/scoring entirely.
+      results.push({
+        raw: syslog.raw, hostname: syslog.hostname, appName: syslog.appName,
+        facility: syslog.facility, severity: syslog.severity, timestamp: syslog.ts,
+        level, category, isNoise: false, parsedOk: false,
+        parsedMessage: syslog.message || syslog.raw, parsedFields: {}, parserUsed: undefined,
+        effectiveLevel: level, effectiveCategory: category, score: 0,
+        sourceIp,
+      });
+      continue;
+    }
+
+    // Layer 1: noise check
+    let isNoise = false;
+    for (const re of NOISE_PATTERNS) {
+      if (re.test(syslog.raw)) { isNoise = true; break; }
+    }
+
+    if (isNoise) {
+      results.push({
+        raw: syslog.raw, hostname: syslog.hostname, appName: syslog.appName,
+        facility: syslog.facility, severity: syslog.severity, timestamp: syslog.ts,
+        level, category, isNoise: true, parsedOk: false,
+        parsedMessage: syslog.raw, parsedFields: {}, parserUsed: undefined,
+        effectiveLevel: level, effectiveCategory: category, score: -99,
+        sourceIp,
+      });
+      continue;
+    }
+
+    // Layer 3: format parse + security score
+    let parsedOk = false;
+    let parsedMessage = syslog.message || syslog.raw;
+    let parsedFields: WorkerEntry['parsedFields'] = {};
+    let parserUsed: string | undefined;
+    let effectiveLevel = level;
+    let effectiveCategory = category;
+
+    try {
+      const p = parseLogLine(syslog.raw);
+      if (p) {
+        parsedOk = true;
+        parsedMessage = p.message || syslog.raw;
+        parsedFields = {
+          sourceIp:      p.sourceIp,
+          destinationIp: p.destinationIp,
+          user:          p.user,
+          action:        p.action,
+          application:   p.application,
+          hostname:      p.hostname,
+          protocol:      p.protocol,
+          port:          p.port,
+        };
+        parserUsed = p.parserUsed;
+        effectiveCategory = GENERIC_CATS.has(p.category) ? (category || p.category) : p.category;
+        effectiveLevel = (LEVEL_RANK[p.level] ?? 1) >= (LEVEL_RANK[level] ?? 1) ? p.level : level;
+      }
+    } catch { /* keep defaults */ }
+
+    const score = scoreMsg(parsedMessage, effectiveLevel, effectiveCategory);
+
+    results.push({
+      raw: syslog.raw, hostname: syslog.hostname, appName: syslog.appName,
+      facility: syslog.facility, severity: syslog.severity, timestamp: syslog.ts,
+      level, category, isNoise: false, parsedOk,
+      parsedMessage, parsedFields, parserUsed,
+      effectiveLevel, effectiveCategory, score,
+      sourceIp,
+    });
   }
+
   return results;
 }

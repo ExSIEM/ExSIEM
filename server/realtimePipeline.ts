@@ -289,6 +289,12 @@ function nextAlertNumber(tenantId: string): number {
 
 let streamingMatchCount = 0;
 
+// Limit concurrent fireIfThresholdMet DB transactions. Without this, a 50k-log
+// burst can spawn 50k concurrent DB transactions, exhausting the connection pool
+// and starving the COPY write path. Missed checks are caught by the batch path.
+let _pendingThresholdChecks = 0;
+const MAX_PENDING_THRESHOLD_CHECKS = 20;
+
 function evaluateLogImmediate(entry: BatchLogEntry): void {
   if (compiledRules.length === 0) return;
   const tenantId = entry.tenantId || "";
@@ -312,11 +318,14 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
       tenantId,
     });
 
-    // Async DB write (non-blocking — keeps enqueue() synchronous)
+    // Async DB write — rate-limited to prevent pool exhaustion under burst traffic.
+    // Skipped checks are handled by the batch correlation path in processLogBatch().
+    if (_pendingThresholdChecks >= MAX_PENDING_THRESHOLD_CHECKS) continue;
+    _pendingThresholdChecks++;
     setImmediate(() => {
-      fireIfThresholdMet(rule, entry).catch((err: any) =>
-        plog.error("Immediate threshold check failed", { error: err?.message })
-      );
+      fireIfThresholdMet(rule, entry)
+        .catch((err: any) => plog.error("Immediate threshold check failed", { error: err?.message }))
+        .finally(() => { _pendingThresholdChecks--; });
     });
   }
 }

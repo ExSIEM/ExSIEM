@@ -167,48 +167,161 @@ interface CompiledGateRule {
 }
 
 const tenantRuleCache = new Map<string, { rules: CompiledGateRule[]; ts: number }>();
-const RULE_CACHE_TTL = 30_000;
+const RULE_CACHE_TTL = 5 * 60_000; // 5 minutes — keep sync path warm between bursts
+
+// One in-flight fetch per tenant at a time — prevents DB thundering herd when
+// cache expires and thousands of concurrent gateLog() calls try to re-populate it.
+const tenantRuleFetch = new Map<string, Promise<CompiledGateRule[]>>();
 
 async function getTenantRules(tenantId: string): Promise<CompiledGateRule[]> {
   const cached = tenantRuleCache.get(tenantId);
   if (cached && Date.now() - cached.ts < RULE_CACHE_TTL) return cached.rules;
 
-  try {
-    const rows = await db.select().from(gateRules)
-      .where(and(eq(gateRules.tenantId, tenantId), eq(gateRules.isEnabled, true)));
+  // If a fetch is already in flight for this tenant, join it instead of firing another.
+  const inflight = tenantRuleFetch.get(tenantId);
+  if (inflight) return inflight;
 
-    // Heuristic: reject patterns with nested quantifiers to prevent ReDoS on
-    // the hot log-gate path (runs on every ingested message).
-    const REDOS_CHECKS = [/(\+|\*|\{[0-9,]+\})[+*?]/, /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/];
-    const safeGateRegex = (p: string): RegExp | undefined => {
-      if (!p || p.length > 2000 || REDOS_CHECKS.some(c => c.test(p))) return undefined;
-      try { return new RegExp(p, 'i'); } catch { return undefined; }
-    };
-    const rules: CompiledGateRule[] = (rows as any[])
-      .sort((a: any, b: any) => (a.priority ?? 100) - (b.priority ?? 100))
-      .map((r: any) => {
-        const pattern = safeGateRegex(r.pattern);
-        if (!pattern) return null;
-        return {
-          id: r.id,
-          type: r.type as 'keep' | 'drop',
-          pattern,
-          sourceFilter:   r.source   ? safeGateRegex(r.source)   : undefined,
-          categoryFilter: r.category ? safeGateRegex(r.category) : undefined,
-        };
-      })
-      .filter(Boolean) as CompiledGateRule[];
+  const fetch = (async () => {
+    try {
+      const rows = await db.select().from(gateRules)
+        .where(and(eq(gateRules.tenantId, tenantId), eq(gateRules.isEnabled, true)));
 
-    tenantRuleCache.set(tenantId, { rules, ts: Date.now() });
-    return rules;
-  } catch {
-    return [];
-  }
+      // Heuristic: reject patterns with nested quantifiers to prevent ReDoS on
+      // the hot log-gate path (runs on every ingested message).
+      const REDOS_CHECKS = [/(\+|\*|\{[0-9,]+\})[+*?]/, /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/];
+      const safeGateRegex = (p: string): RegExp | undefined => {
+        if (!p || p.length > 2000 || REDOS_CHECKS.some(c => c.test(p))) return undefined;
+        try { return new RegExp(p, 'i'); } catch { return undefined; }
+      };
+      const rules: CompiledGateRule[] = (rows as any[])
+        .sort((a: any, b: any) => (a.priority ?? 100) - (b.priority ?? 100))
+        .map((r: any) => {
+          const pattern = safeGateRegex(r.pattern);
+          if (!pattern) return null;
+          return {
+            id: r.id,
+            type: r.type as 'keep' | 'drop',
+            pattern,
+            sourceFilter:   r.source   ? safeGateRegex(r.source)   : undefined,
+            categoryFilter: r.category ? safeGateRegex(r.category) : undefined,
+          };
+        })
+        .filter(Boolean) as CompiledGateRule[];
+
+      tenantRuleCache.set(tenantId, { rules, ts: Date.now() });
+      return rules;
+    } catch {
+      return [];
+    } finally {
+      tenantRuleFetch.delete(tenantId);
+    }
+  })();
+
+  tenantRuleFetch.set(tenantId, fetch);
+  return fetch;
 }
 
 /** Invalidate cache when rules change (call from CRUD routes) */
 export function invalidateTenantRuleCache(tenantId: string): void {
   tenantRuleCache.delete(tenantId);
+}
+
+/**
+ * Returns cached tenant rules synchronously, or null if not yet cached.
+ * Use this to check if the fast synchronous gate path is available.
+ */
+export function getTenantRulesCached(tenantId: string): CompiledGateRule[] | null {
+  const cached = tenantRuleCache.get(tenantId);
+  if (cached && Date.now() - cached.ts < RULE_CACHE_TTL) return cached.rules;
+  return null;
+}
+
+/**
+ * Synchronous gate for use in the high-throughput syslog batch path.
+ * Takes pre-parsed worker output + pre-fetched tenant rules.
+ * Handles layers 1–4 without any awaits; unknown-format messages are stored
+ * optimistically (AI can't be awaited synchronously).
+ */
+export function gateLogSync(
+  entry: {
+    raw: string;
+    source: string;
+    isNoise: boolean;
+    parsedOk: boolean;
+    parsedMessage: string;
+    parsedFields: { sourceIp?: string; destinationIp?: string; user?: string; action?: string; application?: string; hostname?: string; protocol?: string; port?: number };
+    parserUsed?: string;
+    effectiveLevel: string;
+    effectiveCategory: string;
+    score: number;
+  },
+  tenantId: string,
+  tenantRules: CompiledGateRule[],
+): GateResult {
+  gateStats.total++;
+
+  if (!GATE_ENABLED) {
+    gateStats.stored++;
+    return { action: 'store', reason: 'gate-disabled', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.raw, parsedFields: {}, isDuplicate: false };
+  }
+
+  // Layer 1: noise (pre-computed by worker)
+  if (entry.isNoise) {
+    gateStats.droppedNoise++;
+    return { action: 'drop', reason: 'noise-pattern', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.raw, parsedFields: {}, isDuplicate: false };
+  }
+
+  // Layer 2: tenant rules (synchronous — rules already in cache)
+  for (const rule of tenantRules) {
+    if (rule.sourceFilter   && !rule.sourceFilter.test(entry.source))          continue;
+    if (rule.categoryFilter && !rule.categoryFilter.test(entry.effectiveCategory)) continue;
+    if (rule.pattern.test(entry.raw)) {
+      db.execute(sql`UPDATE gate_rules SET match_count = COALESCE(match_count,0)+1, last_match_at=NOW() WHERE id=${rule.id} AND tenant_id=${tenantId}`).catch(() => {});
+      if (rule.type === 'drop') {
+        gateStats.droppedTenantRule++;
+        return { action: 'drop', reason: `tenant-rule:${rule.id}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.raw, parsedFields: {}, isDuplicate: false };
+      }
+      gateStats.stored++;
+      return { action: 'store', reason: `tenant-rule:keep:${rule.id}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.raw, parsedFields: {}, isDuplicate: false };
+    }
+  }
+
+  if (entry.parsedOk) {
+    // Layer 3: score already computed by worker
+    if (entry.score < MIN_SCORE) {
+      gateStats.droppedLowScore++;
+      return { action: 'drop', reason: `low-score:${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false };
+    }
+
+    // Dedup
+    if (checkDedup(entry.parsedMessage, entry.score)) {
+      gateStats.droppedDuplicate++;
+      return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
+    }
+
+    // Layer 4: source rate limit
+    const rateResult = checkSourceRate(entry.source);
+    if (rateResult.verdict === 'block') {
+      gateStats.droppedRateLimit++;
+      return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, isDuplicate: false };
+    }
+    if (entry.score < rateResult.minScore) {
+      gateStats.droppedRateLimit++;
+      return { action: 'drop', reason: `rate-tighten:score=${entry.score}<${rateResult.minScore}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, isDuplicate: false };
+    }
+
+    gateStats.stored++;
+    return { action: 'store', reason: `parsed:score=${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false };
+  }
+
+  // Unknown format — store optimistically (AI would normally classify but can't block sync path)
+  const AI_QUEUE_MAX = 2000;
+  if (pendingUnknowns.length < AI_QUEUE_MAX) {
+    pendingUnknowns.push({ raw: entry.raw, source: entry.source, tenantId, level: entry.effectiveLevel as any, resolve: () => {} });
+    scheduleAIBatch();
+  }
+  gateStats.stored++;
+  return { action: 'store', reason: 'ai-pending:optimistic', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.raw, parsedFields: {}, isDuplicate: false };
 }
 
 /** Periodically evict stale entries to prevent unbounded map growth */

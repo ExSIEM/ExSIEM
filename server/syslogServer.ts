@@ -1,295 +1,313 @@
 /**
- * Real-time Syslog Receiver
+ * Real-time Syslog Receiver — High-Throughput Edition
  *
- * Listens on UDP + TCP (default port 5514 — no root needed; 514 requires root).
- * Supported formats: RFC 3164, RFC 5424
- *
- * High-throughput path:
- *   Parsed log entries are handed to BatchLogWriter instead of being written
- *   to PostgreSQL one-at-a-time.  The batch writer accumulates entries and
- *   performs a single bulk INSERT every 10–50 ms, enabling sustained 500K+ EPS
- *   without overwhelming the database.
+ * Architecture:
+ *   UDP / TCP receive loop (main thread, non-blocking)
+ *     ↓ raw lines
+ *   Piscina worker pool (N CPU threads)
+ *     parse RFC 5424/3164 + logParsers + noise check + security score
+ *     ↓ WorkerEntry[]
+ *   Sync gate (main thread, < 1µs per message when rules are cached)
+ *     tenant rules + dedup + rate limit
+ *     ↓ filtered batch
+ *   BatchLogWriter → COPY FROM STDIN → PostgreSQL
  *
  * Configuration (env vars):
- *   SYSLOG_PORT   — default 5514
- *
- * Device configuration examples:
- *   rsyslog:   *.* @@host:5514  (TCP double-@)  or  *.* @host:5514  (UDP)
- *   syslog-ng: destination d_exsiem { tcp("host" port(5514)); };
- *   Cisco IOS: logging host <ip>  /  logging host transport udp port 5514
- *   Fluent Bit:[OUTPUT] Name syslog  Host <ip>  Port 5514  Mode tcp
+ *   SYSLOG_PORT         — default 5514
+ *   SYSLOG_WORKERS      — Piscina worker count (default: CPU count, max 8)
+ *   SYSLOG_FAST_LANE    — set to "true" to skip all gating (raw ingest, max EPS)
  */
 
 import dgram from "dgram";
+import os from "os";
+import { fileURLToPath } from "url";
 import { createChildLogger } from "./logger";
 const sysLog = createChildLogger("syslog");
 import net from "net";
-import { storage } from "./storage";
 import { batchLogWriter } from "./batchLogWriter";
-import { parseLogLine } from "./logParsers";
-import { gateLog } from "./logGate";
+import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
+import { storage } from "./storage";
+import Piscina from "piscina";
+import type { WorkerEntry } from "./syslogWorker";
 
-const SYSLOG_PORT = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
+const SYSLOG_PORT   = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
+const FAST_LANE     = process.env.SYSLOG_FAST_LANE === "true";
+const WORKER_COUNT  = Math.min(
+  parseInt(process.env.SYSLOG_WORKERS ?? String(os.cpus().length), 10),
+  8,
+);
+
+// ── Piscina pool ─────────────────────────────────────────────────────────────
+
+// Resolve worker path: .ts in dev (tsx loader), .js in prod (esbuild output)
+const workerTs  = fileURLToPath(new URL("./syslogWorker.ts",  import.meta.url));
+const workerJs  = fileURLToPath(new URL("./syslogWorker.js",  import.meta.url));
+
+let workerFile: string;
+try {
+  // prefer compiled JS (production); tsx uses this too if ts doesn't exist
+  const { existsSync } = await import("fs");
+  workerFile = existsSync(workerTs) ? workerTs : workerJs;
+} catch {
+  workerFile = workerTs;
+}
+
+const pool = new Piscina({
+  filename: workerFile,
+  minThreads: WORKER_COUNT,
+  maxThreads: WORKER_COUNT,
+  idleTimeout: 60_000,
+  maxQueue: Infinity,  // allow unlimited queuing; backpressure handled by batchLogWriter
+  execArgv: ["--import", "tsx/esm"],
+});
+
+sysLog.info(`[Syslog] Piscina worker pool: ${WORKER_COUNT} threads (fast_lane=${FAST_LANE})`);
 
 // Visibility counters for dropped messages — readable via getSyslogStats()
 export const syslogDropStats = {
   oversizedMessages:     0,
   tenantLookupFailed:    0,
   batchWriterDropped:    0,
-  ipRateLimited:         0,  // UDP msgs dropped because source IP exceeded 10k/s
-  ipConnectionLimited:   0,  // TCP connections rejected because source IP has 100+ open conns
+  ipRateLimited:         0,
+  ipConnectionLimited:   0,
 };
-
-interface ParsedSyslog {
-  priority: number;
-  facility: number;
-  severity: number;
-  timestamp: Date;
-  hostname: string;
-  appName: string;
-  message: string;
-  raw: string;
-}
-
-// Map RFC syslog severity (0-7) → securityLogs level enum
-const SEVERITY_LEVEL: Record<number, "error" | "warn" | "info" | "debug"> = {
-  0: "error",  // emergency
-  1: "error",  // alert
-  2: "error",  // critical
-  3: "error",  // error
-  4: "warn",   // warning
-  5: "warn",   // notice
-  6: "info",   // informational
-  7: "debug",  // debug
-};
-
-const FACILITY_CATEGORY: Record<number, string> = {
-  0: "kernel",   1: "user",    2: "mail",     3: "system",
-  4: "security", 5: "syslog",  6: "printer",  7: "news",
-  8: "uucp",     9: "clock",  10: "security", 11: "ftp",
-  16: "local0",  17: "local1", 18: "local2",  19: "local3",
-  20: "local4",  21: "local5", 22: "local6",  23: "local7",
-};
-
-// ── Syslog parser ────────────────────────────────────────────────────────────
-
-function parseSyslogMessage(raw: string): ParsedSyslog | null {
-  const text = raw.trim();
-  if (!text) return null;
-
-  // RFC 5424: <PRI>VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID STRUCTURED-DATA MSG
-  const rfc5424 = /^<(\d{1,3})>(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s*(?:\[.*?\]\s*)?(.*)$/;
-  let m = text.match(rfc5424);
-  if (m) {
-    const pri = parseInt(m[1], 10);
-    if (pri < 0 || pri > 191) return null; // RFC limits: 23 facilities × 8 severities
-    return {
-      priority: pri,
-      facility: Math.floor(pri / 8),
-      severity: pri % 8,
-      timestamp: isNaN(Date.parse(m[3])) ? new Date() : new Date(m[3]),
-      hostname: m[4] === "-" ? "unknown" : m[4],
-      appName:  m[5] === "-" ? "unknown" : m[5],
-      message:  m[6],
-      raw:      text,
-    };
-  }
-
-  // RFC 3164: <PRI>Mon DD HH:MM:SS HOSTNAME TAG: MSG
-  const rfc3164 = /^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$/s;
-  m = text.match(rfc3164);
-  if (m) {
-    const pri = parseInt(m[1], 10);
-    if (pri < 0 || pri > 191) return null; // RFC limits: 23 facilities × 8 severities
-    const now = new Date();
-    let year = now.getFullYear();
-    const parsedMonth = new Date(`${m[2]} ${year}`).getMonth();
-    if (parsedMonth === 11 && now.getMonth() === 0) year -= 1;
-    const tsStr = `${m[2]} ${year}`;
-    return {
-      priority: pri,
-      facility: Math.floor(pri / 8),
-      severity: pri % 8,
-      timestamp: isNaN(Date.parse(tsStr)) ? new Date() : new Date(tsStr),
-      hostname: m[3],
-      appName:  m[4],
-      message:  m[5],
-      raw:      text,
-    };
-  }
-
-  // Bare message — no PRI header; treat as info
-  return {
-    priority: 14,
-    facility: 1,
-    severity: 6,
-    timestamp: new Date(),
-    hostname: "unknown",
-    appName:  "syslog",
-    message:  text,
-    raw:      text,
-  };
-}
 
 // ── Tenant resolver (cached) ─────────────────────────────────────────────────
-// At high EPS, resolving the tenant ID per-message is too expensive.
-// We cache it and refresh every 60 seconds.
 
 let cachedTenantId: string | null = null;
 let tenantCacheTs = 0;
 const TENANT_CACHE_TTL = 60_000;
+let tenantResolutionPromise: Promise<string | null> | null = null;
 
 async function resolveTenantId(): Promise<string | null> {
-  if (cachedTenantId && Date.now() - tenantCacheTs < TENANT_CACHE_TTL) {
-    return cachedTenantId;
-  }
+  if (cachedTenantId && Date.now() - tenantCacheTs < TENANT_CACHE_TTL) return cachedTenantId;
   try {
     const tenants = await (storage as any).getTenants?.();
     if (tenants && tenants.length > 0) {
       cachedTenantId = tenants[0].id;
-      tenantCacheTs = Date.now();
+      tenantCacheTs  = Date.now();
       return cachedTenantId;
     }
   } catch { /* ignore */ }
   return null;
 }
 
-// ── Batch enqueue ────────────────────────────────────────────────────────────
-
-// In-flight tenant resolution — avoid multiple concurrent DB lookups
-let tenantResolutionPromise: Promise<string | null> | null = null;
-
-function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
-  const level    = SEVERITY_LEVEL[parsed.severity] ?? "info";
-  const category = FACILITY_CATEGORY[parsed.facility] ?? "syslog";
-
-  const doEnqueue = (tenantId: string, gate: Awaited<ReturnType<typeof gateLog>>) => {
-    if (gate.action === 'drop') return;
-    const accepted = batchLogWriter.enqueue({
-      tenantId,
-      source:          parsed.hostname,
-      level:           gate.level,
-      category:        gate.category,
-      message:         gate.message,
-      timestamp:       parsed.timestamp,
-      sourceIp:        gate.parsedFields.sourceIp ?? sourceIp,
-      destinationIp:   gate.parsedFields.destinationIp,
-      port:            gate.parsedFields.port,
-      protocol:        gate.parsedFields.protocol ?? "syslog",
-      user:            gate.parsedFields.user,
-      action:          gate.parsedFields.action,
-      sourceAgentType: "syslog",
-      rawPayload: {
-        raw:        parsed.raw,
-        facility:   parsed.facility,
-        severity:   parsed.severity,
-        appName:    parsed.appName || gate.parsedFields.application,
-        hostname:   gate.parsedFields.hostname,
-        parserUsed: gate.parserUsed,
-        gateReason: gate.reason,
-      },
-    } as any);
-    if (!accepted) syslogDropStats.batchWriterDropped++;
-  };
-
-  if (cachedTenantId) {
-    const tid = cachedTenantId;
-    // Fire-and-forget: gate runs async, never blocks the UDP/TCP receive loop
-    gateLog(parsed.raw, parsed.hostname, level, category)
-      .then(gate => doEnqueue(tid, gate))
-      .catch(() => {});
-    return;
-  }
-
-  // Cold path — need to resolve tenant first
+async function getOrResolveTenantId(): Promise<string | null> {
+  if (cachedTenantId && Date.now() - tenantCacheTs < TENANT_CACHE_TTL) return cachedTenantId;
   if (!tenantResolutionPromise) {
-    tenantResolutionPromise = resolveTenantId().finally(() => {
-      tenantResolutionPromise = null;
-    });
+    tenantResolutionPromise = resolveTenantId().finally(() => { tenantResolutionPromise = null; });
   }
-  tenantResolutionPromise.then(tenantId => {
-    if (!tenantId) {
-      syslogDropStats.tenantLookupFailed++;
-      sysLog.warn(`[Syslog] Dropped message from ${sourceIp}: tenant resolution returned null (check SYSLOG_TENANT_ID env var)`);
-      return;
-    }
-    return gateLog(parsed.raw, parsed.hostname, level, category)
-      .then(gate => doEnqueue(tenantId, gate));
-  }).catch(() => { syslogDropStats.tenantLookupFailed++; });
+  return tenantResolutionPromise;
 }
 
-// Batch path — called from TCP handler when multiple lines arrive in one chunk
-function enqueueSyslogBatch(entries: { parsed: ParsedSyslog; sourceIp: string }[]): void {
-  if (entries.length === 0) return;
-  if (entries.length === 1) {
-    enqueueSyslogEntry(entries[0].parsed, entries[0].sourceIp);
+// Pre-warm tenant ID and gate rule caches at startup, then keep them fresh.
+// Without keepalive, the 5-min rule cache TTL causes a thundering-herd on the
+// next burst: tens of thousands of concurrent gateLog() calls all try to re-fetch
+// tenant rules simultaneously, saturating the DB connection pool.
+resolveTenantId().then(async (tenantId) => {
+  if (tenantId) {
+    await gateLog("startup-probe", "syslog-server", "info", "system", tenantId).catch(() => {});
+  }
+}).catch(() => {});
+
+setInterval(async () => {
+  const tenantId = await getOrResolveTenantId().catch(() => null);
+  if (tenantId && !getTenantRulesCached(tenantId)) {
+    // Cache expired — re-warm before the next burst arrives.
+    await gateLog("cache-keepalive", "syslog-server", "info", "system", tenantId).catch(() => {});
+  }
+}, 4 * 60_000).unref(); // check every 4 min (TTL is 5 min)
+
+// ── Batch processing after worker returns ────────────────────────────────────
+
+// Diagnostic counters
+// _dbgPending tracks in-flight processBatch calls so we can report accurate totals
+// even when workers finish after the 5-second reporting window.
+let _dbgReceived  = 0;
+let _dbgWorkerOk  = 0;
+let _dbgGatePass  = 0;
+let _dbgEnqueued  = 0;
+let _dbgPending   = 0;  // number of processBatch calls still running
+
+setInterval(() => {
+  if (_dbgReceived > 0 || _dbgWorkerOk > 0) {
+    sysLog.info(
+      `[Syslog diag] received=${_dbgReceived} workerOk=${_dbgWorkerOk}` +
+      ` gatePass=${_dbgGatePass} enqueued=${_dbgEnqueued}` +
+      ` pending=${_dbgPending}` +
+      ` tenantFail=${syslogDropStats.tenantLookupFailed}` +
+      ` bwDropped=${syslogDropStats.batchWriterDropped}`,
+    );
+    // Only reset counters when no processBatch calls are still in flight.
+    // If workers are still running, keep accumulating so we get accurate totals.
+    if (_dbgPending === 0) {
+      _dbgReceived = _dbgWorkerOk = _dbgGatePass = _dbgEnqueued = 0;
+      syslogDropStats.tenantLookupFailed = 0;
+    } else {
+      // Partial reset: clear received (already counted) but preserve workerOk etc.
+      // so the next window shows the delta from still-running workers correctly.
+      _dbgReceived = 0;
+      syslogDropStats.tenantLookupFailed = 0;
+    }
+  }
+}, 5000).unref();
+
+// Distribute lines across all Piscina workers in parallel for large batches.
+// For small batches a single pool.run() is cheaper (avoids Promise.all overhead).
+// fastLane flag tells workers to skip noise/scoring/logParsers (~100x speedup).
+async function runWorkers(rawLines: string[], sourceIp: string): Promise<WorkerEntry[]> {
+  if (rawLines.length <= 200 || WORKER_COUNT <= 1) {
+    return pool.run({ lines: rawLines, sourceIp, fastLane: FAST_LANE }) as Promise<WorkerEntry[]>;
+  }
+  const chunkSize = Math.ceil(rawLines.length / WORKER_COUNT);
+  const chunks: string[][] = [];
+  for (let i = 0; i < rawLines.length; i += chunkSize) {
+    chunks.push(rawLines.slice(i, i + chunkSize));
+  }
+  const results = await Promise.all(
+    chunks.map(c => pool.run({ lines: c, sourceIp, fastLane: FAST_LANE }) as Promise<WorkerEntry[]>),
+  );
+  return ([] as WorkerEntry[]).concat(...results);
+}
+
+async function processBatch(rawLines: string[], sourceIp: string): Promise<void> {
+  _dbgPending++;
+  _dbgReceived += rawLines.length;
+  try {
+  const tenantId = await getOrResolveTenantId();
+  if (!tenantId) {
+    syslogDropStats.tenantLookupFailed += rawLines.length;
     return;
   }
 
-  const doEnqueueMany = (tenantId: string, gated: Array<{ parsed: ParsedSyslog; gate: Awaited<ReturnType<typeof gateLog>>; sourceIp: string }>) => {
-    const batch = gated
-      .filter(({ gate }) => gate.action !== 'drop')
-      .map(({ parsed, gate, sourceIp }) => ({
+  // Fast lane: skip all gating, write directly at maximum throughput
+  if (FAST_LANE) {
+    // Still need to parse syslog headers — do it in worker
+    let entries: WorkerEntry[];
+    try {
+      entries = await runWorkers(rawLines, sourceIp);
+    } catch {
+      syslogDropStats.tenantLookupFailed += rawLines.length;
+      return;
+    }
+
+    _dbgWorkerOk += entries.length;
+    const batch = entries.map(e => ({
+      tenantId,
+      source:          e.hostname,
+      level:           e.effectiveLevel as any,
+      category:        e.effectiveCategory,
+      message:         e.parsedMessage,
+      timestamp:       new Date(e.timestamp),
+      sourceIp:        e.parsedFields.sourceIp ?? e.sourceIp,
+      destinationIp:   e.parsedFields.destinationIp,
+      port:            e.parsedFields.port,
+      protocol:        e.parsedFields.protocol ?? "syslog",
+      user:            e.parsedFields.user,
+      action:          e.parsedFields.action,
+      sourceAgentType: "syslog",
+      rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName, parserUsed: e.parserUsed },
+    } as any));
+
+    _dbgEnqueued += batch.length;
+    const { dropped } = batchLogWriter.enqueueMany(batch);
+    syslogDropStats.batchWriterDropped += dropped;
+    return;
+  }
+
+  // Normal path: offload heavy work to Piscina workers, then sync gate on main thread.
+  // runWorkers() splits large batches across all threads in parallel.
+  let entries: WorkerEntry[];
+  try {
+    entries = await runWorkers(rawLines, sourceIp);
+    _dbgWorkerOk += entries.length;
+  } catch (err) {
+    sysLog.error(`[Syslog] Worker error: ${(err as any)?.message}`);
+    syslogDropStats.tenantLookupFailed += rawLines.length;
+    return;
+  }
+
+  // Try sync fast gate (no awaits — pure in-process)
+  const cachedRules = getTenantRulesCached(tenantId);
+  if (cachedRules !== null) {
+    const batch: any[] = [];
+    for (const e of entries) {
+      _dbgGatePass++;
+      const gate = gateLogSync(
+        { raw: e.raw, source: e.hostname, isNoise: e.isNoise, parsedOk: e.parsedOk,
+          parsedMessage: e.parsedMessage, parsedFields: e.parsedFields, parserUsed: e.parserUsed,
+          effectiveLevel: e.effectiveLevel, effectiveCategory: e.effectiveCategory, score: e.score },
+        tenantId, cachedRules,
+      );
+      if (gate.action === 'drop') continue;
+      batch.push({
         tenantId,
-        source:          parsed.hostname,
+        source:          e.hostname,
         level:           gate.level,
         category:        gate.category,
         message:         gate.message,
-        timestamp:       parsed.timestamp,
-        sourceIp:        gate.parsedFields.sourceIp ?? sourceIp,
+        timestamp:       new Date(e.timestamp),
+        sourceIp:        gate.parsedFields.sourceIp ?? e.sourceIp,
         destinationIp:   gate.parsedFields.destinationIp,
         port:            gate.parsedFields.port,
         protocol:        gate.parsedFields.protocol ?? "syslog",
         user:            gate.parsedFields.user,
         action:          gate.parsedFields.action,
         sourceAgentType: "syslog",
-        rawPayload: {
-          raw:        parsed.raw,
-          facility:   parsed.facility,
-          severity:   parsed.severity,
-          appName:    parsed.appName || gate.parsedFields.application,
-          hostname:   gate.parsedFields.hostname,
-          parserUsed: gate.parserUsed,
-          gateReason: gate.reason,
-        },
-      } as any));
-    if (batch.length === 0) return;
-    const { dropped } = batchLogWriter.enqueueMany(batch);
-    syslogDropStats.batchWriterDropped += dropped;
-  };
-
-  const runGates = (tenantId: string) =>
-    Promise.all(entries.map(({ parsed, sourceIp }) => {
-      const level    = SEVERITY_LEVEL[parsed.severity] ?? "info";
-      const category = FACILITY_CATEGORY[parsed.facility] ?? "syslog";
-      return gateLog(parsed.raw, parsed.hostname, level, category)
-        .then(gate => ({ parsed, gate, sourceIp }));
-    })).then(gated => doEnqueueMany(tenantId, gated)).catch(() => {});
-
-  if (cachedTenantId) {
-    runGates(cachedTenantId);
+        rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
+                      hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+      });
+    }
+    if (batch.length > 0) {
+      _dbgEnqueued += batch.length;
+      const { dropped } = batchLogWriter.enqueueMany(batch);
+      syslogDropStats.batchWriterDropped += dropped;
+    }
     return;
   }
 
-  if (!tenantResolutionPromise) {
-    tenantResolutionPromise = resolveTenantId().finally(() => { tenantResolutionPromise = null; });
+  // Cold path: tenant rules not cached yet — fall back to async gateLog per entry.
+  // Pass tenantId so gateLog populates the rule cache; next batch uses sync fast path.
+  const gatePromises = entries.map(e =>
+    gateLog(e.raw, e.hostname, e.level as any, e.category, tenantId)
+      .then(gate => ({ e, gate })),
+  );
+  const gated = await Promise.all(gatePromises);
+  const batch = gated
+    .filter(({ gate }) => gate.action !== 'drop')
+    .map(({ e, gate }) => ({
+      tenantId,
+      source:          e.hostname,
+      level:           gate.level,
+      category:        gate.category,
+      message:         gate.message,
+      timestamp:       new Date(e.timestamp),
+      sourceIp:        gate.parsedFields.sourceIp ?? e.sourceIp,
+      destinationIp:   gate.parsedFields.destinationIp,
+      port:            gate.parsedFields.port,
+      protocol:        gate.parsedFields.protocol ?? "syslog",
+      user:            gate.parsedFields.user,
+      action:          gate.parsedFields.action,
+      sourceAgentType: "syslog",
+      rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
+                    hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+    } as any));
+
+  if (batch.length > 0) {
+    const { dropped } = batchLogWriter.enqueueMany(batch);
+    syslogDropStats.batchWriterDropped += dropped;
   }
-  tenantResolutionPromise.then(tenantId => {
-    if (!tenantId) {
-      syslogDropStats.tenantLookupFailed += entries.length;
-      return;
-    }
-    return runGates(tenantId);
-  }).catch(() => { syslogDropStats.tenantLookupFailed += entries.length; });
+  } finally {
+    _dbgPending--;
+  }
 }
 
 // ── UDP / TCP handlers ───────────────────────────────────────────────────────
 
-const MAX_MSG_BYTES = 65536; // 64 KB — generous for structured syslog, caps DoS
+const MAX_MSG_BYTES = 65536;
 
-// Per-IP rate limiting to prevent DoS from a single source
-const UDP_IP_RATE_LIMIT = 10_000;   // max msgs/sec per IP over UDP
-const TCP_IP_MAX_CONNS  = 100;       // max concurrent TCP connections per IP
+const UDP_IP_RATE_LIMIT = 10_000;
+const TCP_IP_MAX_CONNS  = 100;
 
 const _udpIpCounters = new Map<string, { count: number; resetAt: number }>();
 const _tcpIpConns    = new Map<string, number>();
@@ -299,6 +317,33 @@ setInterval(() => {
   for (const [ip, e] of _udpIpCounters) { if (now >= e.resetAt) _udpIpCounters.delete(ip); }
 }, 10_000).unref();
 
+// ── Time-window accumulation buffer ──────────────────────────────────────────
+// Coalesces all datagrams arriving within DRAIN_MS into a single processBatch
+// call per source IP. This prevents the event loop from being overwhelmed by
+// 1000s of simultaneous Piscina completion callbacks during traffic bursts.
+const DRAIN_MS = parseInt(process.env.SYSLOG_DRAIN_MS ?? "10", 10);
+const _accBuf  = new Map<string, string[]>();
+let   _accTimer: ReturnType<typeof setTimeout> | null = null;
+
+function addToAccBuf(lines: string[], sourceIp: string): void {
+  const existing = _accBuf.get(sourceIp);
+  if (existing) { for (const l of lines) existing.push(l); }
+  else           { _accBuf.set(sourceIp, lines.slice()); }
+  if (!_accTimer) _accTimer = setTimeout(drainAccBuf, DRAIN_MS);
+}
+
+function drainAccBuf(): void {
+  _accTimer = null;
+  if (_accBuf.size === 0) return;
+  const snapshot = [..._accBuf.entries()];
+  _accBuf.clear();
+  for (const [ip, lines] of snapshot) {
+    processBatch(lines, ip).catch((err: any) => {
+      sysLog.error(`[Syslog] processBatch error from ${ip}: ${err?.message ?? err}`);
+    });
+  }
+}
+
 function checkUdpIpRate(ip: string): boolean {
   const now = Date.now();
   const e = _udpIpCounters.get(ip);
@@ -306,10 +351,7 @@ function checkUdpIpRate(ip: string): boolean {
     _udpIpCounters.set(ip, { count: 1, resetAt: now + 1000 });
     return true;
   }
-  if (++e.count > UDP_IP_RATE_LIMIT) {
-    syslogDropStats.ipRateLimited++;
-    return false;
-  }
+  if (++e.count > UDP_IP_RATE_LIMIT) { syslogDropStats.ipRateLimited++; return false; }
   return true;
 }
 
@@ -328,17 +370,16 @@ function releaseTcpIpSlot(ip: string): void {
 
 function handleRawMessage(data: Buffer, sourceIp: string): void {
   if (!checkUdpIpRate(sourceIp)) return;
-  const text = data.toString("utf8");
-  const lines = text.split(/\r?\n/);
-  const batch: { parsed: ParsedSyslog; sourceIp: string }[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    if (line.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
-    const parsed = parseSyslogMessage(line);
-    if (parsed) batch.push({ parsed, sourceIp });
-  }
-  if (batch.length > 0) enqueueSyslogBatch(batch);
+  const text  = data.toString("utf8");
+  const lines = text.split(/\r?\n/).filter(l => {
+    const t = l.trim();
+    if (!t) return false;
+    if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; return false; }
+    return true;
+  });
+  if (lines.length === 0) return;
+  // Accumulate into 10ms window; drainAccBuf() submits one processBatch per IP
+  addToAccBuf(lines, sourceIp);
 }
 
 let udpServer: dgram.Socket | null = null;
@@ -348,16 +389,10 @@ export function startSyslogServer(): void {
   // ── UDP ──────────────────────────────────────────────────────────────────
   udpServer = dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
 
-  udpServer.on("message", (msg, rinfo) => {
-    handleRawMessage(msg, rinfo.address);
-  });
-
-  udpServer.on("error", (err) => {
-    sysLog.error(`[Syslog] UDP error: ${err.message}`);
-  });
+  udpServer.on("message", (msg, rinfo) => handleRawMessage(msg, rinfo.address));
+  udpServer.on("error", (err) => sysLog.error(`[Syslog] UDP error: ${err.message}`));
 
   udpServer.bind(SYSLOG_PORT, "0.0.0.0", () => {
-    // Increase receive buffer to handle burst traffic (8 MB)
     try { (udpServer as any).setRecvBufferSize?.(64 * 1024 * 1024); } catch {}
     sysLog.info(`[Syslog] UDP listener on port ${SYSLOG_PORT}`);
   });
@@ -365,41 +400,38 @@ export function startSyslogServer(): void {
   // ── TCP ──────────────────────────────────────────────────────────────────
   tcpServer = net.createServer({ allowHalfOpen: false }, (socket) => {
     const clientIp = socket.remoteAddress ?? "unknown";
-    if (!acquireTcpIpSlot(clientIp)) { socket.destroy(); return; } // per-IP connection limit
+    if (!acquireTcpIpSlot(clientIp)) { socket.destroy(); return; }
     socket.on("close", () => releaseTcpIpSlot(clientIp));
-    socket.setNoDelay(true); // disable Nagle for lower latency
+    socket.setNoDelay(true);
     let buf = "";
 
     socket.on("data", (chunk) => {
       buf += chunk.toString("utf8");
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
-      const batch: { parsed: ParsedSyslog; sourceIp: string }[] = [];
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        if (line.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
-        const parsed = parseSyslogMessage(line);
-        if (parsed) batch.push({ parsed, sourceIp: clientIp });
-      }
-      if (batch.length > 0) enqueueSyslogBatch(batch);
+      const valid = lines.filter(l => {
+        const t = l.trim();
+        if (!t) return false;
+        if (t.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; return false; }
+        return true;
+      });
+      if (valid.length > 0) addToAccBuf(valid, clientIp);
     });
 
     socket.on("error", () => socket.destroy());
     socket.setTimeout(120_000, () => socket.destroy());
   });
 
-  tcpServer.maxConnections = 10_000; // handle many concurrent device connections
-  // reusePort: true lets all cluster workers bind the same TCP port (SO_REUSEPORT)
+  tcpServer.maxConnections = 10_000;
   (tcpServer as any).listen({ port: SYSLOG_PORT, host: "0.0.0.0", reusePort: true }, () => {
     sysLog.info(`[Syslog] TCP listener on port ${SYSLOG_PORT}`);
   });
 
-  tcpServer.on("error", (err) => {
-    sysLog.error(`[Syslog] TCP error: ${err.message}`);
-  });
+  tcpServer.on("error", (err) => sysLog.error(`[Syslog] TCP error: ${err.message}`));
 }
 
 export function stopSyslogServer(): void {
   udpServer?.close();
   tcpServer?.close();
+  pool.destroy().catch(() => {});
 }
