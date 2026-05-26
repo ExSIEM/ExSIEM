@@ -1122,15 +1122,26 @@ init_database() {
 
     # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
     # Safe: all files use CREATE TABLE/INDEX IF NOT EXISTS and ALTER TABLE ADD COLUMN IF NOT EXISTS.
+    # Failures are no longer silent — log and surface a warning so operators see real problems.
     local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
+    local _mig_failed=0
+    local _mig_log="/tmp/exsiem-sql-migrations.log"
+    : > "$_mig_log"
     for mig_dir in "${mig_dirs[@]}"; do
         [[ -d "$mig_dir" ]] || continue
         for sql_file in "$mig_dir"/*.sql; do
             [[ -f "$sql_file" ]] || continue
-            psql "$DATABASE_URL" -f "$sql_file" >/dev/null 2>&1 || true
+            if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
+                print_warning "Migration $(basename "$sql_file") failed — see $_mig_log"
+                _mig_failed=$((_mig_failed + 1))
+            fi
         done
     done
-    print_success "SQL migrations applied"
+    if [[ $_mig_failed -eq 0 ]]; then
+        print_success "SQL migrations applied"
+    else
+        print_warning "${_mig_failed} migration file(s) reported errors — review $_mig_log"
+    fi
 }
 
 # ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
