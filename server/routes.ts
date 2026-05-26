@@ -5439,7 +5439,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      await storage.deleteOffenseArtifact(id);
+      await storage.deleteOffenseArtifact(id, tenantId);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_deleted", artifactId: id }, req);
       res.json({ message: "Artifact deleted successfully" });
     } catch (error: any) {
@@ -5593,7 +5593,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Ensure tenant isolation
       if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
       
-      await storage.deleteOffenseNote(id);
+      await storage.deleteOffenseNote(id, (req as any).tenantId ?? (existingNote as any).tenantId);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_deleted", noteId: id }, req);
       res.json({ message: "Note deleted successfully" });
     } catch (error: any) {
@@ -6030,7 +6030,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
       if (!assertTenantAccess(req, res, (existingOffense as any).tenantId, "Offense")) return;
       
-      await storage.deleteOffense(id);
+      await storage.deleteOffense(id, (req as any).tenantId ?? (existingOffense as any).tenantId);
       auditLog(SecurityEvents.OFFENSE_DELETED, { offenseId: id }, req);
       res.json({ message: "Offense deleted successfully" });
     } catch (error: any) {

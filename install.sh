@@ -157,6 +157,21 @@ svc_reload() {
     _has_systemd && systemctl reload "$1" 2>/dev/null || true
 }
 
+# Poll until PostgreSQL accepts connections, or give up after ~30s.
+# Returns 0 if PG is ready, 1 if it never came up. Safe to call before any psql.
+wait_for_postgres() {
+    local max_attempts=30
+    local i=0
+    while (( i < max_attempts )); do
+        if sudo -u postgres pg_isready -q 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 # ── Root check ─────────────────────────────────────────────────────────────────
 check_root() {
     [[ $EUID -eq 0 ]] || { print_error "Run as root: sudo bash install.sh"; exit 1; }
@@ -480,6 +495,9 @@ install_postgresql() {
     apt-get install -y postgresql postgresql-contrib postgresql-client -qq
     svc_start postgresql
     svc_enable postgresql
+    if ! wait_for_postgres; then
+        print_warning "PostgreSQL did not become ready within 30s — subsequent psql calls may fail"
+    fi
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
 
     # TimescaleDB (optional — improves query performance at scale)
@@ -529,6 +547,10 @@ setup_database_node() {
 
     svc_start postgresql
     svc_enable postgresql
+    if ! wait_for_postgres; then
+        print_error "PostgreSQL did not become ready within 30s — cannot initialize database"
+        exit 1
+    fi
 
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
@@ -694,6 +716,11 @@ create_system_user() {
 # ── Database ───────────────────────────────────────────────────────────────────
 setup_database() {
     print_step "Database"
+
+    if ! wait_for_postgres; then
+        print_error "PostgreSQL did not become ready within 30s — cannot configure database"
+        exit 1
+    fi
 
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
@@ -1648,7 +1675,7 @@ fi
 # ── Step 7: Health check ──────────────────────────────────────────────────────
 log "Verifying health..."
 sleep 3
-HEALTH=$(curl -sf --max-time 10 "http://127.0.0.1:5000/api/health" 2>/dev/null || echo '{"status":"unknown"}')
+HEALTH=$(curl -sf --max-time 10 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
 STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
 VERSION=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null || echo "?")
 
@@ -1820,8 +1847,8 @@ display_summary() {
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
     echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}"
-    echo "  Web UI (loopback) →  http://127.0.0.1:5000 (local only)"
-    echo "  Web UI (network)  →  http://${ip}:5000"
+    echo "  Web UI (loopback) →  http://127.0.0.1:${APP_PORT} (local only)"
+    echo "  Web UI (network)  →  http://${ip}:${APP_PORT}"
     echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
     echo ""
 
