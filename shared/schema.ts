@@ -671,6 +671,11 @@ export const securityLogs = pgTable("security_logs", {
   index("idx_security_logs_source").on(table.source),
   index("idx_security_logs_source_ip").on(table.sourceIp),
   index("idx_security_logs_category").on(table.category),
+  // Composite for the IOC enrichment "recent scan activity" heuristic which
+  // filters by source_ip + category IN (scan-like) + timestamp range. Without
+  // this the planner falls back to scanning either the source_ip btree or the
+  // category btree and then filters, which gets slow at >10M security_logs.
+  index("idx_security_logs_source_ip_category_ts").on(table.sourceIp, table.category, table.timestamp),
   index("idx_security_logs_tenant_level_ts").on(table.tenantId, table.level, table.timestamp),
   index("idx_security_logs_tenant_category_ts").on(table.tenantId, table.category, table.timestamp),
   index("idx_security_logs_tenant_source_ts").on(table.tenantId, table.source, table.timestamp),

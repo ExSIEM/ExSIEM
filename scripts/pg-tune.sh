@@ -28,13 +28,22 @@ RAM_GB=$((RAM_MB / 1024))
 echo "Detected RAM: ${RAM_GB}GB (${RAM_MB}MB)"
 
 # Calculate tuning values
-SHARED_BUFFERS="${RAM_GB}GB"                                     # ~25% of RAM (PostgreSQL handles the math)
-if [[ $RAM_GB -le 4 ]]; then
-  SHARED_BUFFERS="$((RAM_MB / 4))MB"
-fi
+# PostgreSQL does NOT auto-adjust shared_buffers — the value set is the value used.
+# Target ~25% of RAM, capped at 8GB (beyond that the OS page cache is more
+# effective than shared_buffers, and pushing higher steals RAM that work_mem
+# and the OS file cache need). The previous version set shared_buffers to
+# 100% of RAM via "${RAM_GB}GB", which OOM-killed PG on memory-constrained boxes.
+SHARED_BUFFERS_MB=$((RAM_MB / 4))
+if [[ $SHARED_BUFFERS_MB -gt 8192 ]]; then SHARED_BUFFERS_MB=8192; fi
+if [[ $SHARED_BUFFERS_MB -lt 128  ]]; then SHARED_BUFFERS_MB=128;  fi
+SHARED_BUFFERS="${SHARED_BUFFERS_MB}MB"
 EFFECTIVE_CACHE="$((RAM_MB * 3 / 4))MB"                          # 75% of RAM
-WORK_MEM="$((RAM_MB / 100))MB"                                   # ~1% of RAM per sort
-if [[ $WORK_MEM == "0MB" ]]; then WORK_MEM="16MB"; fi
+# work_mem is per-sort, not global — so a high value multiplied by concurrent
+# queries can OOM the box. Cap at 64MB so 100 concurrent sorts can't exceed 6.4GB.
+WORK_MEM_MB=$((RAM_MB / 100))
+if [[ $WORK_MEM_MB -gt 64 ]]; then WORK_MEM_MB=64; fi
+if [[ $WORK_MEM_MB -lt 4 ]]; then WORK_MEM_MB=4; fi
+WORK_MEM="${WORK_MEM_MB}MB"
 MAINT_WORK_MEM="$((RAM_MB / 8))MB"                               # 12.5% of RAM for VACUUM
 if [[ $(echo $MAINT_WORK_MEM | tr -dc '0-9') -gt 2048 ]]; then
   MAINT_WORK_MEM="2GB"                                            # Cap at 2GB
