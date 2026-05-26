@@ -215,7 +215,9 @@ function parseLEEF(line: string): NormalizedLog | null {
 
   const sep = m[1] === "2.0" ? "\t" : "\t"; // LEEF 2.0 allows custom separator
   const extensions: Record<string, string> = {};
-  for (const pair of m[6].split(sep)) {
+  // Cap at 1000 extensions — real LEEF logs have <100. A malformed line with
+  // 100k tab-separated fragments would otherwise allocate a huge array.
+  for (const pair of m[6].split(sep).slice(0, 1000)) {
     const eqIdx = pair.indexOf("=");
     if (eqIdx > 0) extensions[pair.substring(0, eqIdx)] = pair.substring(eqIdx + 1);
   }
@@ -248,8 +250,14 @@ function parseSyslog5424(line: string): NormalizedLog | null {
 
   const { level } = parseSeverityFromPRI(parseInt(m[1]));
 
+  // Defend against attacker-crafted timestamps. `new Date(garbage)` returns an
+  // Invalid Date object; `.toISOString()` later throws RangeError and kills
+  // the ingestion worker. Fall back to "now" when the parsed date isn't valid.
+  const parsedTs = new Date(m[3]);
+  const tsValid = !isNaN(parsedTs.getTime());
+
   return {
-    timestamp: new Date(m[3]),
+    timestamp: tsValid ? parsedTs : new Date(),
     source: m[5] || m[4],
     level,
     category: "syslog",
@@ -687,7 +695,11 @@ function parsePaloAlto(line: string): NormalizedLog | null {
   if (!line.includes(",TRAFFIC,") && !line.includes(",THREAT,") && !line.includes(",SYSTEM,")) return null;
 
   const fields = line.split(",");
-  if (fields.length < 30) return null;
+  // We index fields[30] below; accept lines with at least 31 fields.
+  // The previous check `< 30` permitted exactly-30-field lines through and
+  // then crashed on undefined access. Real PAN-OS logs have 50+ fields,
+  // so this gate still admits the common case while preventing the crash.
+  if (fields.length < 31) return null;
 
   const logType = fields[3]; // TRAFFIC, THREAT, SYSTEM
   const subType = fields[4];
@@ -1384,7 +1396,11 @@ function parsePfSense(line: string): NormalizedLog | null {
   const m = line.match(/filterlog\[?\d*\]?:\s*(.*)/);
   if (!m) return null;
   const f = m[1].split(",");
-  if (f.length < 18) return null;
+  // We index up to f[21] below — accept lines with at least 22 fields.
+  // Real pfSense filterlog lines have 25+ fields; bumping the gate from
+  // <18 to <22 prevents undefined-access crashes on truncated lines while
+  // still capturing the common case.
+  if (f.length < 22) return null;
 
   const action = f[6]; // block, pass
   return {
@@ -93544,7 +93560,16 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
 // ── Bulk parser for file uploads ─────────────────────────────────────────────
 
 export function parseLogFile(content: string, tenantId?: string): NormalizedLog[] {
-  return content.split(/\r?\n/).filter(l => l.trim()).map(l => parseLogLine(l, tenantId));
+  // Defend against arbitrarily large uploads. 100 MB of raw text is well past
+  // any reasonable interactive parse — caller should chunk before invoking us.
+  // A 100MB file of single-byte lines could create a 100M-element split array
+  // and OOM the worker.
+  const MAX_BYTES = 100 * 1024 * 1024; // 100 MB
+  const MAX_LINES = 1_000_000;
+  if (content.length > MAX_BYTES) return [];
+  const lines = content.split(/\r?\n/);
+  const trimmedLines = lines.length > MAX_LINES ? lines.slice(0, MAX_LINES) : lines;
+  return trimmedLines.filter(l => l.trim()).map(l => parseLogLine(l, tenantId));
 }
 
 // ── Parser registry for documentation ────────────────────────────────────────
