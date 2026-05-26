@@ -864,11 +864,15 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
   // Handle per-threat side effects (offense creation + broadcast) using returned rows
   const tenant = await getCachedTenant(tenantId);
   const threshold = tenant?.autoOffenseThreshold || 8.0;
-  for (let i = 0; i < insertedInsights.length; i++) {
-    const insight = insertedInsights[i];
+  // Broadcast all insights immediately (synchronous, no await needed)
+  for (const insight of insertedInsights) {
+    try { wsManager.broadcastToTenant(tenantId, "ai_insight", insight); }
+    catch (err: any) { plog.warn(`WebSocket insight broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
+  }
+  // Create offenses in parallel for qualifying threats
+  await Promise.all(insertedInsights.map(async (insight, i) => {
     const threat = threats[i];
     try {
-      // Auto-create offense for high-severity threats
       const score = parseFloat(threat.threatScore || "0");
       if (threat.severity === "critical" || score >= threshold) {
         const aiOffense = await storage.createOffense({
@@ -888,16 +892,10 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
           }
         }
       }
-      // Broadcast insight
-      try {
-        wsManager.broadcastToTenant(tenantId, "ai_insight", insight);
-      } catch (err: any) {
-        plog.warn(`WebSocket insight broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-      }
     } catch (err: any) {
       plog.error(`saveAIInsight side-effect error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
-  }
+  }));
 }
 
 // ── Initialization ───────────────────────────────────────────────────────────

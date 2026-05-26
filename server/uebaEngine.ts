@@ -1345,18 +1345,18 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             );
           }
 
-          // Step 4f: Apply risk score updates (one per affected profile — these are few)
-          for (const { profileId, delta, profile } of riskDeltas.values()) {
+          // Step 4f: Apply risk score updates in parallel (one per affected profile)
+          await Promise.all([...riskDeltas.values()].map(({ profileId, delta, profile }) => {
             const newRisk = Math.min(100, (profile.riskScore || 0) + delta);
             const riskLevel = newRisk >= 80 ? "critical" : newRisk >= 60 ? "high" : newRisk >= 30 ? "medium" : "low";
-            await db.update(uebaUserProfiles).set({
+            return db.update(uebaUserProfiles).set({
               riskScore: newRisk,
               riskLevel,
               lastAnomalyAt: new Date(),
               anomalyCount30Days: sql`COALESCE(anomaly_count_30_days, 0) + 1`,
               updatedAt: new Date(),
             }).where(and(eq(uebaUserProfiles.id, profileId), eq(uebaUserProfiles.tenantId, tenantId)));
-          }
+          }));
         } catch (err: any) {
           log.error(`Failed to write UEBA anomalies batch: ${err?.message ?? String(err)}`, { stack: err?.stack });
         }

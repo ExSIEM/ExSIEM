@@ -971,20 +971,9 @@ async function performEnhancedRuleAnalysis(logContent: string) {
 // Rule-based analysis fallback
 async function performRuleBasedAnalysis(uploadedFile: UploadedFile, tenant: Tenant) {
   const ruleAnalysis = await performEnhancedRuleAnalysis("Sample security log content");
-  const insights = [];
-
-  for (const threat of ruleAnalysis.threats) {
-    const insight = await storage.createAiInsight({
-      ...threat,
-      aiModel: "rule-based-engine",
-      fileId: uploadedFile.id,
-      tenantId: tenant.id,
-      emailSent: false
-    });
-    insights.push(insight);
-  }
-
-  return insights;
+  return Promise.all(ruleAnalysis.threats.map((threat: any) =>
+    storage.createAiInsight({ ...threat, aiModel: "rule-based-engine", fileId: uploadedFile.id, tenantId: tenant.id, emailSent: false })
+  ));
 }
 
 // Automatically create offense for critical threats
@@ -1182,10 +1171,8 @@ async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, 
     });
   }
   
-  // Create all artifacts in storage
-  for (const artifact of artifacts) {
-    await storageInstance.createOffenseArtifact(artifact);
-  }
+  // Create all artifacts in storage (parallel)
+  await Promise.all(artifacts.map((artifact: any) => storageInstance.createOffenseArtifact(artifact)));
   
   // Update offense artifact count
   if (artifacts.length > 0) {
@@ -4156,69 +4143,45 @@ Be specific, actionable, and concise. Use security terminology.`;
               if (result.status !== "fulfilled" || !result.value.success) continue;
               const model = modelsToUse[i];
 
-              for (const threat of result.value.threats) {
-                try {
-                  const insight = await storage.createAiInsight({
-                    ...threat,
-                    aiModel: model.name,
-                    fileId: uploadedFile.id,
-                    tenantId,
-                    emailSent: false,
-                  });
-                  insights.push(insight);
-
-                  // Auto-create offense for severe threats
-                  const threshold = tenant?.autoOffenseThreshold || 8.0;
-                  const score = parseFloat(threat.threatScore || "0");
-                  if (threat.severity === "critical" || score >= threshold) {
-                    await storage.createOffense({
-                      tenantId,
-                      title: `AI: ${threat.title}`,
-                      description: threat.description || `Detected in ${uploadedFile.filename}`,
-                      severity: threat.severity || "high",
-                      status: "open",
-                      source: `ai/${model.name}`,
-                      category: threat.category || "other",
-                      lastUpdated: new Date(),
-                    } as any);
-                  }
-                } catch (insightErr) {
-                  routeLog.error(`[Upload] Failed to save insight: ${(insightErr as any)?.message ?? String((insightErr as any))}`, { stack: (insightErr as any)?.stack });
+              const newInsights = await Promise.all(result.value.threats.map((threat: any) =>
+                storage.createAiInsight({ ...threat, aiModel: model.name, fileId: uploadedFile.id, tenantId, emailSent: false }).catch((e: any) => {
+                  routeLog.error(`[Upload] Failed to save insight: ${e?.message ?? String(e)}`, { stack: e?.stack });
+                  return null;
+                })
+              ));
+              const savedInsights = newInsights.filter(Boolean);
+              insights.push(...savedInsights);
+              const threshold = tenant?.autoOffenseThreshold || 8.0;
+              await Promise.all(savedInsights.map((insight: any, idx: number) => {
+                const threat = result.value.threats[idx];
+                const score = parseFloat(threat?.threatScore || "0");
+                if (threat?.severity === "critical" || score >= threshold) {
+                  return storage.createOffense({ tenantId, title: `AI: ${threat.title}`, description: threat.description || `Detected in ${uploadedFile.filename}`, severity: threat.severity || "high", status: "open", source: `ai/${model.name}`, category: threat.category || "other", lastUpdated: new Date() } as any);
                 }
-              }
+                return Promise.resolve();
+              }));
             }
           }
 
           // Fall back to rule-based if no AI insights were generated
           if (insights.length === 0) {
             const ruleResult = aiPerformRuleBasedAnalysis(fileContent);
-            for (const threat of ruleResult.threats) {
-              try {
-                const insight = await storage.createAiInsight({
-                  ...threat,
-                  aiModel: "rule-based",
-                  fileId: uploadedFile.id,
-                  tenantId,
-                  emailSent: false,
-                });
-                insights.push(insight);
-
-                // Auto-create offense for critical rule-based detections
-                if (threat.severity === "critical") {
-                  await storage.createOffense({
-                    tenantId,
-                    title: `Rule: ${threat.title}`,
-                    description: threat.description || `Detected in ${uploadedFile.filename}`,
-                    severity: threat.severity,
-                    status: "open",
-                    source: "rule-based",
-                    category: threat.category || "other",
-                    lastUpdated: new Date(),
-                  } as any);
+            {
+              const ruleInsights = await Promise.all(ruleResult.threats.map((threat: any) =>
+                storage.createAiInsight({ ...threat, aiModel: "rule-based", fileId: uploadedFile.id, tenantId, emailSent: false }).catch((e: any) => {
+                  routeLog.error(`[Upload] Failed to save rule-based insight: ${e?.message ?? String(e)}`, { stack: e?.stack });
+                  return null;
+                })
+              ));
+              const savedRuleInsights = ruleInsights.filter(Boolean);
+              insights.push(...savedRuleInsights);
+              await Promise.all(savedRuleInsights.map((insight: any, idx: number) => {
+                const threat = ruleResult.threats[idx];
+                if (threat?.severity === "critical") {
+                  return storage.createOffense({ tenantId, title: `Rule: ${threat.title}`, description: threat.description || `Detected in ${uploadedFile.filename}`, severity: threat.severity, status: "open", source: "rule-based", category: threat.category || "other", lastUpdated: new Date() } as any);
                 }
-              } catch (insightErr) {
-                routeLog.error(`[Upload] Failed to save rule-based insight: ${(insightErr as any)?.message ?? String((insightErr as any))}`, { stack: (insightErr as any)?.stack });
-              }
+                return Promise.resolve();
+              }));
             }
           }
 
@@ -4760,28 +4723,21 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      // Second pass: resolve parent references
+      // Second pass: resolve parent references (parallel)
       const existingSegments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
-      for (const seg of createdSegments) {
-        if (seg.parentName) {
-          // First look in newly created segments
-          let parent = createdSegments.find((s: any) => s.name.toLowerCase() === seg.parentName?.toLowerCase());
-          // If not found, look in existing database segments
-          if (!parent) {
-            const existingParent = existingSegments.find((s: any) => s.name?.toLowerCase() === seg.parentName?.toLowerCase());
-            if (existingParent) {
-              parent = { name: existingParent.name, id: existingParent.id };
-            }
-          }
-          if (parent) {
-            try {
-              await storage.updateNetworkSegment(seg.id, { parentSegmentId: parent.id });
-            } catch (error: any) {
-              routeLog.error(`Failed to set parent for ${seg.name}: ${error?.message ?? String(error)}`, { stack: error?.stack });
-            }
-          }
+      await Promise.all(createdSegments.map(async (seg: any) => {
+        if (!seg.parentName) return;
+        let parent = createdSegments.find((s: any) => s.name.toLowerCase() === seg.parentName?.toLowerCase());
+        if (!parent) {
+          const existingParent = existingSegments.find((s: any) => s.name?.toLowerCase() === seg.parentName?.toLowerCase());
+          if (existingParent) parent = { name: existingParent.name, id: existingParent.id };
         }
-      }
+        if (parent) {
+          await storage.updateNetworkSegment(seg.id, { parentSegmentId: parent.id }).catch((error: any) => {
+            routeLog.error(`Failed to set parent for ${seg.name}: ${error?.message ?? String(error)}`, { stack: error?.stack });
+          });
+        }
+      }));
 
       res.json({
         message: `CSV import completed: ${results.success} segments created, ${results.failed} failed`,
@@ -6864,30 +6820,33 @@ Be specific and concise.`;
       const existingIocsForImport = await storage.getIocEntries(tenantId);
       const existingIocSetForImport = new Set(existingIocsForImport.map((e: any) => `${e.type}:${e.value}`));
 
+      // Transform all attributes into valid rows in-memory, then batch insert
+      const iocRowsToInsert: any[] = [];
       for (const attribute of attributes) {
         try {
           const iocData = MispService.mispAttributeToIoc(attribute, tenantId, userId);
-
-          // Track and skip unsupported attribute types
           if (!iocData) {
             unsupportedCount++;
             unsupportedTypes.add(attribute.type);
             routeLog.warn(`Skipped unsupported MISP attribute type during import: ${attribute.type} (value: ${attribute.value})`);
             continue;
           }
-
-          // Check for duplicates (O(1) Set lookup)
           const iocKey = `${iocData.type}:${iocData.value}`;
-          if (existingIocSetForImport.has(iocKey)) {
-            skippedCount++;
-            continue;
-          }
-
-          await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
-          existingIocSetForImport.add(iocKey); // prevent within-batch duplicates
-          importedCount++;
+          if (existingIocSetForImport.has(iocKey)) { skippedCount++; continue; }
+          existingIocSetForImport.add(iocKey);
+          iocRowsToInsert.push({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
         } catch (error: any) {
           errors.push(`Failed to import ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      // Batch insert in 500-row chunks
+      const MISP_CHUNK = 500;
+      for (let i = 0; i < iocRowsToInsert.length; i += MISP_CHUNK) {
+        try {
+          const res2 = await db.insert(iocEntriesTable).values(iocRowsToInsert.slice(i, i + MISP_CHUNK)).onConflictDoNothing().returning({ id: iocEntriesTable.id });
+          importedCount += res2.length;
+        } catch (error: any) {
+          errors.push(`Batch insert error: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
       
@@ -10017,9 +9976,7 @@ Be specific and concise.`;
         failureCount: 0,
       });
       if (Array.isArray(stepsData) && stepsData.length > 0) {
-        for (let i = 0; i < stepsData.length; i++) {
-          await storage.createSoarPlaybookStep({ ...stepsData[i], playbookId: newPlaybook.id, stepOrder: i + 1 });
-        }
+        await storage.createSoarPlaybookSteps(stepsData.map((s: any, i: number) => ({ ...s, playbookId: newPlaybook.id, stepOrder: i + 1 })));
       }
       res.status(201).json({ message: "Playbook imported successfully", playbook: newPlaybook });
     } catch (error: any) {
@@ -10175,24 +10132,24 @@ Be specific and concise.`;
 
       const createdNodes: Record<string, string> = {};
       if (nodes && Array.isArray(nodes)) {
-        for (const node of nodes) {
-          const createdNode = await storage.createAttackPathNode({
-            ...node,
-            attackPathId: path.id
-          });
+        const nodeResults = await Promise.all(nodes.map((node: any) =>
+          storage.createAttackPathNode({ ...node, attackPathId: path.id })
+        ));
+        nodeResults.forEach((createdNode: any, idx: number) => {
+          const node = nodes[idx];
           createdNodes[node.tempId || node.nodeLabel] = createdNode.id;
-        }
+        });
       }
 
       if (edges && Array.isArray(edges)) {
-        for (const edge of edges) {
-          await storage.createAttackPathEdge({
+        await Promise.all(edges.map((edge: any) =>
+          storage.createAttackPathEdge({
             ...edge,
             attackPathId: path.id,
             sourceNodeId: createdNodes[edge.sourceNodeTempId] || edge.sourceNodeId,
             targetNodeId: createdNodes[edge.targetNodeTempId] || edge.targetNodeId
-          });
-        }
+          })
+        ));
       }
 
       res.status(201).json(path);

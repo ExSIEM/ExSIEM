@@ -937,12 +937,9 @@ export class LogStorageService {
     const coldObjects = await (this.storage as any).getLogObjectsByTier(tenantId, "cold");
     let archivedCount = 0;
 
-    for (const obj of coldObjects) {
-      if (new Date(obj.maxTimestamp) < cutoffDate) {
-        await (this.storage as any).updateLogObjectTier(obj.id, "archive");
-        archivedCount++;
-      }
-    }
+    const toArchive = coldObjects.filter((obj: any) => new Date(obj.maxTimestamp) < cutoffDate);
+    await Promise.all(toArchive.map((obj: any) => (this.storage as any).updateLogObjectTier(obj.id, "archive")));
+    archivedCount = toArchive.length;
 
     return archivedCount;
   }

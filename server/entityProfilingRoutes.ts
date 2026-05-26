@@ -304,8 +304,8 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
           results.profilesCreated++;
         }
 
-        for (const source of data.sources) {
-          await storage.createEntitySighting({
+        await Promise.all(data.sources.map((source: any) =>
+          storage.createEntitySighting({
             entityProfileId: profile.id,
             tenantId,
             sourceType: source.sourceType,
@@ -313,9 +313,9 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
             context: source.context,
             confidence: source.confidence,
             severity: source.severity,
-          });
-          results.sightingsAdded++;
-        }
+          })
+        ));
+        results.sightingsAdded += data.sources.length;
       }
     }
 
