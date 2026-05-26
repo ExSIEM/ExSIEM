@@ -19,6 +19,27 @@ const SALT_ROUNDS = 12;
 // preventing timing-based email enumeration attacks.
 const DUMMY_HASH = '$2b$12$invalidhashfortimingXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
 
+// Is the request originating from a "trusted" network where claiming the first
+// admin account is safe (no internet attacker can race)? Loopback, link-local,
+// RFC1918 private ranges, and RFC4193 IPv6 unique-local addresses qualify.
+// Express's req.ip honors 'trust proxy' so this correctly reflects the real
+// client IP behind a reverse proxy that sets X-Forwarded-For.
+function isLocalOrPrivateIp(ip: string | undefined | null): boolean {
+  if (!ip) return false;
+  // Strip IPv6-mapped IPv4 prefix (::ffff:192.0.2.1 → 192.0.2.1)
+  const a = ip.replace(/^::ffff:/i, '');
+  if (a === '127.0.0.1' || a === '::1' || a === '0.0.0.0' || a === 'localhost') return true;
+  // IPv4 RFC1918 + link-local
+  if (/^10\./.test(a)) return true;
+  if (/^192\.168\./.test(a)) return true;
+  if (/^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(a)) return true;
+  if (/^169\.254\./.test(a)) return true;
+  // IPv6 unique-local (fc00::/7) + link-local (fe80::/10)
+  if (/^f[cd][0-9a-f]{2}:/i.test(a)) return true;
+  if (/^fe[89ab][0-9a-f]:/i.test(a)) return true;
+  return false;
+}
+
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, SALT_ROUNDS);
 }
@@ -37,8 +58,16 @@ export async function isFirstInstall(): Promise<boolean> {
 }
 
 export function setupLocalAuth(app: Express) {
-  app.get('/api/auth/setup-status', async (_req: Request, res: Response) => {
+  app.get('/api/auth/setup-status', async (req: Request, res: Response) => {
     try {
+      // Don't leak install state to public scanners. The setup wizard runs from
+      // a browser on the operator's machine and is reachable over the local
+      // network or the loopback; that's where this is useful. Public callers
+      // get a constant response so they can't tell unregistered installs apart.
+      const clientIp = req.ip || (req.socket?.remoteAddress) || '';
+      if (!isLocalOrPrivateIp(clientIp) && process.env.EXSIEM_ALLOW_REMOTE_REGISTRATION !== 'true') {
+        return res.json({ firstInstall: false });
+      }
       const firstInstall = await isFirstInstall();
       res.json({ firstInstall });
     } catch (error: any) {
@@ -55,6 +84,25 @@ export function setupLocalAuth(app: Express) {
       }
       if (password.length < 8) {
         return res.status(400).json({ message: 'Password must be at least 8 characters' });
+      }
+
+      // First-install admin-claim hardening: an unauthenticated /api/auth/register
+      // grants the FIRST account 'admin'. On internet-exposed installs this lets a
+      // scanner race the operator and own the SIEM. Require the request to come
+      // from a trusted network (loopback / RFC1918 / unique-local) unless the
+      // operator explicitly opts in via EXSIEM_ALLOW_REMOTE_REGISTRATION=true.
+      const clientIp = req.ip || (req.socket?.remoteAddress) || '';
+      const allowRemote = process.env.EXSIEM_ALLOW_REMOTE_REGISTRATION === 'true';
+      if (!allowRemote && !isLocalOrPrivateIp(clientIp)) {
+        // Check if first install. If there are already users, registration is
+        // closed anyway (handled below), so we don't need to reveal install state.
+        const closed = !(await isFirstInstall());
+        if (!closed) {
+          authLog.warn(`First-admin registration blocked from public IP ${clientIp}`);
+          return res.status(403).json({
+            message: 'Initial admin registration must be performed from the local network. Set EXSIEM_ALLOW_REMOTE_REGISTRATION=true to override (not recommended).',
+          });
+        }
       }
 
       const passwordHash = await hashPassword(password);
