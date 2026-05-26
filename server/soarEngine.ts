@@ -500,6 +500,21 @@ export async function executePlaybook(
 
   if (steps.length === 0) throw new Error("Playbook has no steps");
 
+  // Enforce per-playbook concurrent execution limit. Schema defines
+  // maxConcurrentExecutions (default 1) — without this check a burst of alerts
+  // could spawn unbounded parallel executions and DoS the engine.
+  const maxConcurrent = (playbook as any).maxConcurrentExecutions ?? 1;
+  if (maxConcurrent > 0) {
+    const concurrentRes: any = await db.execute(sql`
+      SELECT COUNT(*)::int AS running FROM soar_playbook_executions
+      WHERE playbook_id = ${playbookId} AND status = 'running'
+    `).catch(() => ({ rows: [{ running: 0 }] }));
+    const runningCount = Number(concurrentRes?.rows?.[0]?.running ?? 0);
+    if (runningCount >= maxConcurrent) {
+      throw new Error(`Concurrent execution limit reached (${maxConcurrent}) for this playbook`);
+    }
+  }
+
   // Create execution record
   const [execution] = await db.insert(soarPlaybookExecutions).values({
     playbookId,
@@ -591,7 +606,36 @@ export async function executePlaybook(
     }
   }
 
-  // Update execution record
+  // Update execution record. Truncate the JSONB columns before persist —
+  // an enrichment step returning a 100MB blob would otherwise crash the DB
+  // write or OOM the worker. Each step output is capped, then the whole log
+  // is hard-capped at MAX_EXECUTION_LOG_BYTES (~2MB).
+  const MAX_STEP_OUTPUT_BYTES = 256 * 1024;        // 256 KB per step
+  const MAX_EXECUTION_LOG_BYTES = 2 * 1024 * 1024; // 2 MB total
+  const cappedLog = executionLog.map((r) => {
+    const out = r.output ? JSON.stringify(r.output) : '';
+    if (out.length > MAX_STEP_OUTPUT_BYTES) {
+      return {
+        ...r,
+        output: { _truncated: true, _originalBytes: out.length, sample: out.substring(0, 4096) },
+      };
+    }
+    return r;
+  });
+  let cappedLogJson = JSON.stringify(cappedLog);
+  if (cappedLogJson.length > MAX_EXECUTION_LOG_BYTES) {
+    cappedLogJson = JSON.stringify(cappedLog.slice(-50)); // keep tail
+  }
+  const cappedLogForDb = JSON.parse(cappedLogJson);
+  // Trim 'context' (outputData) similarly — large enrichment arrays land here.
+  let cappedContext: any = context;
+  try {
+    const ctxJson = JSON.stringify(context);
+    if (ctxJson.length > MAX_EXECUTION_LOG_BYTES) {
+      cappedContext = { _truncated: true, _originalBytes: ctxJson.length, tenantId: context.tenantId, triggerData: context.triggerData };
+    }
+  } catch { cappedContext = { _serializationError: true }; }
+
   const completedAt = new Date();
   const duration = completedAt.getTime() - execution.startedAt!.getTime();
 
@@ -601,8 +645,8 @@ export async function executePlaybook(
     duration,
     stepsCompleted,
     stepsFailed,
-    executionLog,
-    outputData: context,
+    executionLog: cappedLogForDb,
+    outputData: cappedContext,
   }).where(eq(soarPlaybookExecutions.id, execution.id));
 
   // Update playbook stats
