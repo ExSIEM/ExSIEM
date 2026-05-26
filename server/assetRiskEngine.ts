@@ -194,7 +194,7 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
       CROSS JOIN LATERAL (VALUES (source_ip), (destination_ip)) AS t(ip_addr)
       WHERE tenant_id = ${tenantId}
         AND timestamp > NOW() - INTERVAL '30 days'
-        AND ip_addr = ANY(${allIps})
+        AND ip_addr = ANY(${allIps}::text[])
       GROUP BY ip_addr, COALESCE(level, 'low')
     `);
     for (const row of (rows.rows as Array<{ ip_addr: string; severity: string; cnt: string }>) ) {

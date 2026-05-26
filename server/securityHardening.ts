@@ -288,8 +288,16 @@ export function enforceStartupSecurity(): void {
     issues.push("DATABASE_URL not set. Cannot start without database.");
   }
 
-  // Warn about missing HTTPS in production
-  if (process.env.NODE_ENV === "production" && !process.env.SSL_CERT_PATH && !process.env.HTTPS_ENABLED) {
+  // Warn about missing HTTPS in production. COOKIE_SECURE=true is the strongest
+  // signal that the operator is running behind a TLS terminator (nginx, ELB,
+  // cloud load balancer), since the install.sh TLS flow flips that for them.
+  // BEHIND_PROXY_HTTPS=true is the explicit override for other reverse proxies.
+  const httpsConfigured =
+    process.env.SSL_CERT_PATH ||
+    process.env.HTTPS_ENABLED ||
+    process.env.COOKIE_SECURE === "true" ||
+    process.env.BEHIND_PROXY_HTTPS === "true";
+  if (process.env.NODE_ENV === "production" && !httpsConfigured) {
     log.warn("Running in production without HTTPS. Configure SSL/TLS for security.");
   }
 
