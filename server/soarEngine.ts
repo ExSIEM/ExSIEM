@@ -598,11 +598,24 @@ export async function executePlaybook(
       context[`step_${i + 1}_output`] = result!.output;
     } else {
       stepsFailed++;
-      if (step.onFailure === "stop") {
+      // Schema enumerates onFailure as 'stop' | 'continue' | 'retry' | 'goto_step'.
+      // 'retry' is handled above by the retryCount loop, so by the time we get
+      // here all retries are already exhausted. 'goto_step' has no target
+      // field in the schema yet — explicitly fall back to 'stop' and warn so
+      // operators know their playbook needs updating. Any other value is
+      // treated as 'continue' but logged so we surface schema drift.
+      const onFailure = (step.onFailure ?? "stop") as string;
+      if (onFailure === "stop" || onFailure === "goto_step") {
+        if (onFailure === "goto_step") {
+          slog.warn(`Playbook step "${step.name}" has onFailure='goto_step' but goto_step is not implemented; treating as 'stop'`);
+        }
         finalStatus = "failed";
         break;
       }
-      // "continue" — keep going even if step failed
+      if (onFailure !== "continue" && onFailure !== "retry") {
+        slog.warn(`Playbook step "${step.name}" has unknown onFailure='${onFailure}'; treating as 'continue'`);
+      }
+      // "continue" or "retry" (retries exhausted) — keep going even if step failed
     }
   }
 
