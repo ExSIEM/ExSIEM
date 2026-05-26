@@ -74,9 +74,29 @@ interface LoadBalancerStats {
   circuitBreakersOpen: number;
 }
 
+// Per-tenant AI model list cache. The selectModel() hot path used to
+// re-query storage.getAiModels() per request; under 10-way batched
+// concurrency that's 10 DB round trips per inference. Cache for 60s.
+// invalidateAiModelCache() is called by routes that create/update/delete
+// models so admin changes propagate without a process restart.
+const AI_MODEL_CACHE_TTL_MS = 60 * 1000;
+const _aiModelCache: Map<string, { at: number; models: AiModel[] }> = new Map();
+export function invalidateAiModelCache(tenantId?: string): void {
+  if (tenantId) _aiModelCache.delete(tenantId);
+  else _aiModelCache.clear();
+}
+
 export class AILoadBalancer {
   private static instance: AILoadBalancer;
-  
+
+  private async getModelsCached(tenantId: string): Promise<AiModel[]> {
+    const hit = _aiModelCache.get(tenantId);
+    if (hit && Date.now() - hit.at < AI_MODEL_CACHE_TTL_MS) return hit.models;
+    const models = await storage.getAiModels(tenantId);
+    _aiModelCache.set(tenantId, { at: Date.now(), models });
+    return models;
+  }
+
   // Model health tracking
   private modelHealth: Map<string, ModelHealth> = new Map();
   
@@ -147,8 +167,11 @@ export class AILoadBalancer {
     taskType: string,
     options?: { preferredModel?: string; threatScore?: number }
   ): Promise<AiModel | null> {
-    // Get all models for tenant
-    const models = await storage.getAiModels(tenantId);
+    // Get all models for tenant — cached for AI_MODEL_CACHE_TTL_MS so the
+    // hot path (10 concurrent requests/batch) doesn't re-query the DB on
+    // every selection. Cache is invalidated by invalidateAiModelCache()
+    // which is called whenever an admin creates/updates/deletes a model.
+    const models = await this.getModelsCached(tenantId);
     const enabledModels = models.filter(m => m.isEnabled && m.apiKey);
     
     if (enabledModels.length === 0) {

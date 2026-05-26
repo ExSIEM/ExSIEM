@@ -2226,23 +2226,28 @@ display_summary() {
 tune_os() {
     print_step "OS kernel tuning (high-throughput SIEM)"
 
-    # Idempotent — skip if already applied
-    if [[ -f /etc/sysctl.d/99-exsiem.conf ]]; then
-        print_success "OS tuning already applied — skipping"
-        return 0
-    fi
+    # Always rewrite + reload sysctl so upgrades pick up newer values.
+    # sysctl -p is itself idempotent. The previous "skip if file exists"
+    # path left long-running installs stuck on old tuning across upgrades.
 
     cat > /etc/sysctl.d/99-exsiem.conf <<'SYSCTL'
 # ExSIEM — kernel tuning for high-throughput SIEM (500K+ EPS)
 net.core.somaxconn          = 32768
 net.core.netdev_max_backlog = 5000
-net.core.rmem_max           = 16777216
-net.core.wmem_max           = 16777216
-net.ipv4.tcp_rmem           = 4096 65536 16777216
-net.ipv4.tcp_wmem           = 4096 65536 16777216
+# Raise rmem_max so the syslog UDP listener can use its requested 64MB
+# recv buffer. With the previous 16MB cap, the app called setRecvBufferSize(64MB)
+# but the kernel silently capped to 16MB and bursts dropped packets at high EPS.
+net.core.rmem_max           = 67108864
+net.core.rmem_default       = 16777216
+net.core.wmem_max           = 67108864
+net.core.wmem_default       = 16777216
+net.ipv4.tcp_rmem           = 4096 65536 67108864
+net.ipv4.tcp_wmem           = 4096 65536 67108864
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_fastopen       = 3
-net.ipv4.udp_mem            = 102400 873800 16777216
+# Bump udp_mem ceiling — page-units — so the UDP stack has headroom for
+# the larger per-socket recv buffers above.
+net.ipv4.udp_mem            = 102400 873800 67108864
 vm.swappiness               = 10
 vm.dirty_ratio              = 15
 vm.dirty_background_ratio   = 5

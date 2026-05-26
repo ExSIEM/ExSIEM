@@ -3235,7 +3235,14 @@ export const aiInferenceEvents = pgTable("ai_inference_events", {
   resultSummary: text("result_summary"),
   error: text("error"),
   createdAt: timestamp("created_at").defaultNow(),
-}, (t) => [index("idx_ai_inference_tenant_task").on(t.tenantId, t.taskType)]);
+}, (t) => [
+  index("idx_ai_inference_tenant_task").on(t.tenantId, t.taskType),
+  // checkSmallModelExcellence in aiFeedbackService filters by
+  // (tenantId, escalated, taskType, selectedModel). Without this composite
+  // the planner falls back to scanning by tenant_task and post-filtering,
+  // which is slow once the audit trail grows past a few million rows.
+  index("idx_ai_inference_tenant_escalated_model").on(t.tenantId, t.escalated, t.selectedModel),
+]);
 
 // Analyst feedback on AI decisions — drives improvement recommendations
 export const aiFeedbackEvents = pgTable("ai_feedback_events", {
@@ -3265,7 +3272,12 @@ export const aiHealthEvents = pgTable("ai_health_events", {
   healingAction: varchar("healing_action"),
   success: boolean("success").default(false),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => [
+  // Recommendations engine filters by (status, createdAt) to surface recent
+  // self-healing patterns; without this composite the scan would re-walk every
+  // health-event row to find recent failures.
+  index("idx_ai_health_status_created").on(t.status, t.createdAt),
+]);
 
 // Pending improvement recommendations generated from feedback patterns
 export const aiImprovementRecommendations = pgTable("ai_improvement_recommendations", {

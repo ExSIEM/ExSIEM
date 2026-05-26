@@ -8,7 +8,7 @@
 
 import { db } from "./db";
 import { aiFeedbackEvents, aiImprovementRecommendations, aiInferenceEvents, aiHealthEvents } from "@shared/schema";
-import { eq, and, sql, count, avg } from "drizzle-orm";
+import { eq, and, sql, count, avg, gte } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("ai-feedback");
@@ -412,13 +412,19 @@ async function checkRepeatedInvalidJson(tenantId: string): Promise<void> {
     .groupBy(aiInferenceEvents.taskType)
     .limit(20);
 
-  // Simpler approach: count health events by status directly
+  // Count invalid_json health events in the last 7 days. The previous version
+  // counted EVERY row in ai_health_events with status='invalid_json' since the
+  // beginning of time — unbounded scan that gets slow as the audit trail
+  // grows, and the threshold ('< 5') only makes sense for recent failures
+  // anyway.
+  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
   const healthRows = await db
-    .select({
-      cnt: count(),
-    })
+    .select({ cnt: count() })
     .from(aiHealthEvents)
-    .where(eq(aiHealthEvents.status, "invalid_json"));
+    .where(and(
+      eq(aiHealthEvents.status, "invalid_json"),
+      gte(aiHealthEvents.createdAt, since),
+    ));
 
   const totalInvalidJson = healthRows[0]?.cnt ?? 0;
   if (totalInvalidJson < 5) return;

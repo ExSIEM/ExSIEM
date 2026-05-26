@@ -72,7 +72,7 @@ import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, 
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
-import { aiLoadBalancer } from './aiLoadBalancer';
+import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
@@ -3806,6 +3806,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
       const model = await storage.createAiModel(modelData);
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
+      invalidateAiModelCache(tenantId);
       res.status(201).json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
       routeLog.error(`AI model creation error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -3850,6 +3851,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (updateData.apiKey === "***hidden***") delete updateData.apiKey;
       const model = await storage.updateAiModel(id, updateData);
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
+      invalidateAiModelCache(tenantId);
       res.json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
     } catch (error: any) {
       routeLog.error(`Error updating AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
