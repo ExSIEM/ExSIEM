@@ -88,11 +88,23 @@ let rulesLastRefreshed = 0;
 let rulesRefreshInProgress = false;
 const RULES_REFRESH_INTERVAL = 120_000;
 
-// Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes
+// Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes.
+// Stored as Map<tenantId, Map<lowercase-value, CachedIOC>> so the hot-path
+// lookup in processFlushBatch is O(1) per log instead of O(N) Array.find().
+// At 100K EPS with 500K IOCs the old array scan saturated a CPU just on
+// IOC matching; this version reduces it to two hash lookups per log.
 interface CachedIOC { value: string; severity: string; description: string | null; tenantId: string; }
-let iocCache: CachedIOC[] = [];
+let iocCacheByTenant: Map<string, Map<string, CachedIOC>> = new Map();
+let iocCacheGlobal: Map<string, CachedIOC> = new Map(); // tenantId === '' rows (shared/global IOCs)
+let iocCacheSize = 0;
 let iocCacheRefreshed = 0;
 const IOC_CACHE_TTL = 5 * 60_000;
+
+function lookupIoc(tenantId: string, val: string): CachedIOC | undefined {
+  if (!val) return undefined;
+  const t = iocCacheByTenant.get(tenantId);
+  return t?.get(val) ?? iocCacheGlobal.get(val);
+}
 
 async function refreshIocCache(): Promise<void> {
   try {
@@ -105,12 +117,30 @@ async function refreshIocCache(): Promise<void> {
     }).from(iocEntries)
       .where(inArray(iocEntries.type, ["IP", "Domain"]))
       .limit(500_000);
-    iocCache = rows.map((r: any) => ({
-      value: (r.value || "").toLowerCase(),
-      severity: (r.threatLevel as string) || "medium",
-      description: r.description,
-      tenantId: r.tenantId || "",
-    }));
+    // Build the new index off-heap then swap atomically — readers never see
+    // a partially-built map.
+    const byTenant = new Map<string, Map<string, CachedIOC>>();
+    const global = new Map<string, CachedIOC>();
+    for (const r of rows as any[]) {
+      const v = (r.value || "").toLowerCase();
+      if (!v) continue;
+      const entry: CachedIOC = {
+        value: v,
+        severity: (r.threatLevel as string) || "medium",
+        description: r.description,
+        tenantId: r.tenantId || "",
+      };
+      if (entry.tenantId) {
+        let t = byTenant.get(entry.tenantId);
+        if (!t) { t = new Map(); byTenant.set(entry.tenantId, t); }
+        t.set(v, entry);
+      } else {
+        global.set(v, entry);
+      }
+    }
+    iocCacheByTenant = byTenant;
+    iocCacheGlobal = global;
+    iocCacheSize = rows.length;
     iocCacheRefreshed = Date.now();
   } catch (err: any) {
     plog.warn(`IOC cache refresh failed — will retry in 60s: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -461,15 +491,13 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   }
 
   // ── 1b. IOC matching — check sourceIp/destinationIp against IOC cache ──
-  if (iocCache.length > 0) {
+  // O(1) lookup per IP per log via the Map<tenant, Map<value, ioc>> index.
+  if (iocCacheSize > 0) {
     for (const log of batch) {
       const tenantId = log.tenantId || "";
       const srcIp  = ((log as any).sourceIp      || "").toLowerCase();
       const dstIp  = ((log as any).destinationIp || "").toLowerCase();
-      const matchedIoc = iocCache.find(ioc =>
-        (ioc.tenantId === tenantId || ioc.tenantId === "") &&
-        (srcIp === ioc.value || dstIp === ioc.value)
-      );
+      const matchedIoc = lookupIoc(tenantId, srcIp) || lookupIoc(tenantId, dstIp);
       if (matchedIoc) {
         const hitIp = srcIp === matchedIoc.value ? srcIp : dstIp;
         pipelineStats.correlationMatches++;

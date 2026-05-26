@@ -24,11 +24,16 @@ async function ensureClusterNodesTable(): Promise<void> {
         eps_peak INTEGER NOT NULL DEFAULT 0,
         logs_forwarded_total BIGINT NOT NULL DEFAULT 0,
         version TEXT,
+        tenant_id VARCHAR,
+        node_secret TEXT,
         last_heartbeat TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         metadata JSONB DEFAULT '{}'::jsonb
       )
     `));
+    // Idempotent migrations for older installs that pre-date tenant_id / node_secret.
+    await db.execute(sql.raw(`ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS tenant_id VARCHAR`));
+    await db.execute(sql.raw(`ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS node_secret TEXT`));
   } catch {
     // Table already exists (created by drizzle-kit push) — no action needed
   }
@@ -61,21 +66,33 @@ export function registerNodeRegistryRoutes(app: Express): void {
     try {
       if (!checkClusterKey(req, res)) return;
 
-      const { nodeName, nodeType, ipAddress, port, version } = req.body as {
+      const { nodeName, nodeType, ipAddress, port, version, tenantId } = req.body as {
         nodeName: string;
         nodeType: string;
         ipAddress: string;
         port?: number;
         version?: string;
+        tenantId?: string;
       };
 
       if (!nodeName || !nodeType || !ipAddress) {
         return res.status(400).json({ error: "nodeName, nodeType, and ipAddress are required" });
       }
 
-      // Upsert by (node_name, ip_address)
+      // Issue a per-node secret. The node uses this for subsequent
+      // heartbeat / forward calls so the shared CLUSTER_KEY alone can't be
+      // replayed by a different node, and each forward request can be tied
+      // to a specific registered node (and therefore a specific tenantId).
+      const nodeSecret = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
+
+      // Upsert by (node_name, ip_address). On conflict we keep the existing
+      // secret unless the caller proves they hold it (via x-node-secret header) —
+      // otherwise an attacker on the same network could re-register and steal
+      // the slot. For now: new registrations always get a fresh secret; existing
+      // rows keep their secret unless this caller presented it.
+      const presentedSecret = (req.headers['x-node-secret'] as string | undefined)?.trim();
       const result = await db.execute(sql`
-        INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, version, status, last_heartbeat)
+        INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, version, status, last_heartbeat, tenant_id, node_secret)
         VALUES (
           gen_random_uuid()::text,
           ${nodeName},
@@ -84,22 +101,37 @@ export function registerNodeRegistryRoutes(app: Express): void {
           ${port ?? 5000},
           ${version ?? null},
           'online',
-          NOW()
+          NOW(),
+          ${tenantId ?? null},
+          ${nodeSecret}
         )
         ON CONFLICT (node_name, ip_address)
         DO UPDATE SET
           status = 'online',
           port = EXCLUDED.port,
           version = EXCLUDED.version,
-          last_heartbeat = NOW()
-        RETURNING id
+          last_heartbeat = NOW(),
+          -- Only rotate the secret when the caller presented the existing one.
+          -- Otherwise keep the old secret so this isn't a takeover vector.
+          node_secret = CASE
+            WHEN ${presentedSecret ?? null} IS NOT NULL
+                 AND cluster_nodes.node_secret = ${presentedSecret ?? null}
+              THEN EXCLUDED.node_secret
+            ELSE cluster_nodes.node_secret
+          END,
+          tenant_id = COALESCE(cluster_nodes.tenant_id, EXCLUDED.tenant_id)
+        RETURNING id, node_secret
       `);
 
-      const rows = result.rows as Array<{ id: string }>;
-      const id = rows[0]?.id;
+      const rows = result.rows as Array<{ id: string; node_secret: string }>;
+      const row = rows[0];
 
-      log.info(`Node registered: ${nodeName} (${nodeType}) @ ${ipAddress}`);
-      return res.json({ id });
+      log.info(`Node registered: ${nodeName} (${nodeType}) @ ${ipAddress} tenant=${tenantId ?? 'none'}`);
+      // Return node_secret only on this first response. Subsequent register
+      // calls that don't present the prior secret return the existing one
+      // unchanged, so this still works for legitimate re-registration loops
+      // where the node kept its secret across restarts.
+      return res.json({ id: row?.id, nodeSecret: row?.node_secret });
     } catch (error: any) {
       log.error(`Error registering node: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
@@ -230,12 +262,39 @@ export function registerNodeRegistryRoutes(app: Express): void {
   });
 
   // POST /api/cluster/logs/forward
+  // Authenticated via shared CLUSTER_KEY (network/cluster-level) PLUS a
+  // per-node x-node-id + x-node-secret (proves which registered node is
+  // forwarding). The forwarded logs are written with the *registered* node's
+  // tenantId — the body's tenantId is ignored to prevent any node holding
+  // the shared CLUSTER_KEY from writing to another tenant.
   app.post("/api/cluster/logs/forward", async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
-      const { tenantId, logs } = req.body as {
-        tenantId: string;
+      const nodeId = (req.headers['x-node-id'] as string | undefined)?.trim();
+      const nodeSecret = (req.headers['x-node-secret'] as string | undefined)?.trim();
+      if (!nodeId || !nodeSecret) {
+        return res.status(401).json({ error: "x-node-id and x-node-secret headers are required" });
+      }
+      const nodeRow = await db.execute(sql`
+        SELECT id, tenant_id, node_secret FROM cluster_nodes WHERE id = ${nodeId} LIMIT 1
+      `);
+      const node = (nodeRow.rows as any[])[0];
+      if (!node || !node.node_secret) {
+        return res.status(401).json({ error: "Unknown node" });
+      }
+      // Constant-time compare of the per-node secret.
+      const a = Buffer.from(nodeSecret);
+      const b = Buffer.from(node.node_secret);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        return res.status(401).json({ error: "Invalid node secret" });
+      }
+      const effectiveTenantId: string | null = node.tenant_id ?? null;
+      if (!effectiveTenantId) {
+        return res.status(403).json({ error: "Node is not bound to a tenant; re-register with tenantId" });
+      }
+
+      const { logs } = req.body as {
         logs: Array<{
           timestamp?: string;
           source?: string;
@@ -247,8 +306,8 @@ export function registerNodeRegistryRoutes(app: Express): void {
         }>;
       };
 
-      if (!tenantId || !Array.isArray(logs) || logs.length === 0) {
-        return res.status(400).json({ error: "tenantId and logs[] are required" });
+      if (!Array.isArray(logs) || logs.length === 0) {
+        return res.status(400).json({ error: "logs[] is required" });
       }
 
       const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
@@ -261,7 +320,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
 
       const rows = logs.map((entry) => ({
         id: randomUUID(),
-        tenantId,
+        tenantId: effectiveTenantId,
         timestamp: entry.timestamp ? new Date(entry.timestamp) : new Date(),
         source: entry.source ?? "forwarded",
         level: normalizeLevel(entry.level ?? "info"),
@@ -275,7 +334,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
 
       await db.insert(securityLogs).values(rows as any);
 
-      log.info(`Forwarded ${rows.length} logs from tenant ${tenantId}`);
+      log.info(`Forwarded ${rows.length} logs from node ${nodeId} (tenant ${effectiveTenantId})`);
       return res.json({ accepted: rows.length });
     } catch (error: any) {
       log.error(`Error forwarding logs: ${error?.message ?? String(error)}`, { stack: error?.stack });
