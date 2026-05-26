@@ -236,7 +236,11 @@ export function apiLog(method: string, path: string, statusCode: number, duratio
     user: user ? { id: user.id, tenantId: user.tenantId } : null,
     ip: request?.ip, userAgent: request?.get?.('User-Agent'), requestId: request?.id
   });
-  performanceLog(`api_${method}_${path.replace(/[/:]/g, '_')}`, duration, { statusCode, responseSize }, user);
+  // NOTE: performance-monitoring middleware emits the per-request performance
+  // log entry. Emitting a second one here doubles the perf log volume and
+  // makes it look like there are two ops per request (one with underscores
+  // for path separators, one with slashes). Logging here was kept for
+  // backwards-compat with older middleware orderings.
 }
 
 export function aiLog(operation: string, model: string, details?: any, user?: any, duration?: number, cost?: number) {

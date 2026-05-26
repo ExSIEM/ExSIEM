@@ -13,6 +13,32 @@ const _appVersion = (() => {
   try { return readFileSync(join(__dirname, '../..', 'VERSION'), 'utf8').trim(); } catch { return '2.0.0'; }
 })();
 
+// Module-readiness cache. Tables either exist (drizzle-kit push applied the
+// schema at install time) or they don't — the result never changes for the
+// lifetime of the process, so refresh hourly at most.
+const MODULE_CACHE_TTL_MS = 60 * 60 * 1000;
+let _moduleCache: { at: number; modules: Record<string, 'ready' | 'degraded'> } | null = null;
+
+async function getCachedModuleStatuses(): Promise<Record<string, 'ready' | 'degraded'>> {
+  if (_moduleCache && Date.now() - _moduleCache.at < MODULE_CACHE_TTL_MS) {
+    return _moduleCache.modules;
+  }
+  const tableChecks = await Promise.allSettled([
+    db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='scheduled_reports'`),
+    db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='data_export_webhooks'`),
+    db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='threat_hunts'`),
+  ]);
+  const tableExists = (result: PromiseSettledResult<any>) =>
+    result.status === 'fulfilled' && (result.value?.rows?.length ?? result.value?.rowCount ?? 0) > 0;
+  const modules: Record<string, 'ready' | 'degraded'> = {
+    reportScheduler: tableExists(tableChecks[0]) ? 'ready' : 'degraded',
+    dataExport:      tableExists(tableChecks[1]) ? 'ready' : 'degraded',
+    threatHunting:   tableExists(tableChecks[2]) ? 'ready' : 'degraded',
+  };
+  _moduleCache = { at: Date.now(), modules };
+  return modules;
+}
+
 /**
  * Health check endpoint for monitoring and load balancers
  * Returns system status and basic metrics
@@ -38,21 +64,11 @@ export async function healthCheck(req: Request, res: Response) {
     const memoryUsage = process.memoryUsage();
     const uptime = process.uptime();
 
-    // Check module readiness by probing for key tables
-    const tableChecks = await Promise.allSettled([
-      db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='scheduled_reports'`),
-      db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='data_export_webhooks'`),
-      db.execute(sql`SELECT 1 FROM information_schema.tables WHERE table_name='threat_hunts'`),
-    ]);
-
-    const tableExists = (result: PromiseSettledResult<any>) =>
-      result.status === 'fulfilled' && (result.value?.rows?.length ?? result.value?.rowCount ?? 0) > 0;
-
-    const modules = {
-      reportScheduler: tableExists(tableChecks[0]) ? 'ready' : 'degraded',
-      dataExport:      tableExists(tableChecks[1]) ? 'ready' : 'degraded',
-      threatHunting:   tableExists(tableChecks[2]) ? 'ready' : 'degraded',
-    };
+    // Module readiness — the underlying tables don't appear/disappear at
+    // runtime, so cache the result. The previous version issued three
+    // information_schema lookups per /api/health call, which were the
+    // dominant cost of the endpoint (p99 ~900ms under load).
+    const modules = await getCachedModuleStatuses();
 
     const healthData = {
       status: dbStatus === 'healthy' ? 'healthy' : 'degraded',
