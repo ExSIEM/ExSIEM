@@ -90,6 +90,21 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
   const currentVersion = readCurrentVersion();
   const checkedAt = new Date().toISOString();
 
+  // Air-gapped / offline installs configure EXSIEM_OFFLINE=true. Skip the
+  // outbound version check entirely so install logs don't fill with
+  // "Failed to check for updates: fetch failed" once per cycle.
+  if (process.env.EXSIEM_OFFLINE === "true") {
+    return {
+      currentVersion,
+      latestVersion: null,
+      updateAvailable: false,
+      checkedAt,
+      releaseNotes: null,
+      releaseUrl: null,
+      channel: "unknown",
+    };
+  }
+
   let latestVersion: string | null = null;
   let releaseNotes: string | null = null;
   let releaseUrl: string | null = null;

@@ -429,7 +429,7 @@ export async function importSigmaRules(
       .where(
         and(
           eq(correlationRules.tenantId, tenantId),
-          sql`${correlationRules.ruleLogic}->>'sigmaId' = ANY(${sigmaIds})`
+          sql`${correlationRules.ruleLogic}->>'sigmaId' = ANY(${sigmaIds}::text[])`
         )
       );
     for (const row of existing) {
