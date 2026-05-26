@@ -1191,8 +1191,11 @@ init_database() {
     print_success "Schema applied"
 
     # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
-    # Safe: all files use CREATE TABLE/INDEX IF NOT EXISTS and ALTER TABLE ADD COLUMN IF NOT EXISTS.
-    # Failures are no longer silent — log and surface a warning so operators see real problems.
+    # Skip files matching 0000_*.sql — those are drizzle-kit's initial baseline
+    # dump (raw CREATE TABLE without IF NOT EXISTS). drizzle-kit push above
+    # already created the schema from the current TS definitions, so re-applying
+    # the baseline produces "relation already exists" errors with no benefit.
+    # The 0001+ files use CREATE/ALTER ... IF NOT EXISTS and layer on top safely.
     local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
     local _mig_failed=0
     local _mig_log="/tmp/exsiem-sql-migrations.log"
@@ -1201,8 +1204,14 @@ init_database() {
         [[ -d "$mig_dir" ]] || continue
         for sql_file in "$mig_dir"/*.sql; do
             [[ -f "$sql_file" ]] || continue
+            local _bn
+            _bn=$(basename "$sql_file")
+            if [[ "$_bn" =~ ^0000_ ]]; then
+                echo "skipped (drizzle baseline): $_bn" >> "$_mig_log"
+                continue
+            fi
             if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
-                print_warning "Migration $(basename "$sql_file") failed — see $_mig_log"
+                print_warning "Migration $_bn failed — see $_mig_log"
                 _mig_failed=$((_mig_failed + 1))
             fi
         done
