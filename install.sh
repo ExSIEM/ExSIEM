@@ -501,10 +501,23 @@ install_postgresql() {
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
 
     # TimescaleDB (optional — improves query performance at scale)
+    # Ubuntu 24.04 deprecates apt-key; use signed-by with a dearmored key in /etc/apt/keyrings/
+    # (falls back gracefully on older releases that still accept the legacy form).
     log "Installing TimescaleDB extension..."
     apt-get install -y gnupg postgresql-common apt-transport-https lsb-release wget 2>/dev/null || true
-    echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" > /etc/apt/sources.list.d/timescaledb.list
-    wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey | apt-key add - 2>/dev/null || true
+    install -d -m 0755 /etc/apt/keyrings 2>/dev/null || true
+    local _tsdb_keyring="/etc/apt/keyrings/timescaledb.gpg"
+    if wget --quiet -O- https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
+        | gpg --dearmor 2>/dev/null > "$_tsdb_keyring"; then
+        echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
+            > /etc/apt/sources.list.d/timescaledb.list
+    else
+        # Legacy fallback for pre-22.04 systems where dearmor isn't available
+        echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
+            > /etc/apt/sources.list.d/timescaledb.list
+        wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey \
+            | apt-key add - 2>/dev/null || true
+    fi
     apt-get update -qq 2>/dev/null || true
     # Detect installed PostgreSQL major version to select matching TimescaleDB package
     local _pg_major

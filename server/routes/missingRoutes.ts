@@ -952,7 +952,7 @@ router.get("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation,
   }
 });
 
-router.post("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/entity-profiling-configs", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const validation = insertEntityProfilingConfigSchema.omit({ tenantId: true } as any).safeParse(req.body);
@@ -969,7 +969,7 @@ router.post("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation
   }
 });
 
-router.patch("/entity-profiling-configs/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const [updated] = await db.update(entityProfilingConfigs)

@@ -1,5 +1,6 @@
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
+import { requireAdmin } from "./rbac";
 import { Router, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 const entityLog = createChildLogger("entity");
@@ -134,7 +135,7 @@ router.get("/entity-profiling-configs", isAuthenticated, async (req: Request, re
   }
 });
 
-router.post("/entity-profiling-configs", isAuthenticated, async (req: Request, res: Response) => {
+router.post("/entity-profiling-configs", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -150,7 +151,7 @@ router.post("/entity-profiling-configs", isAuthenticated, async (req: Request, r
   }
 });
 
-router.patch("/entity-profiling-configs/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.patch("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -171,7 +172,7 @@ router.patch("/entity-profiling-configs/:id", isAuthenticated, async (req: Reque
   }
 });
 
-router.delete("/entity-profiling-configs/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.delete("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
