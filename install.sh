@@ -44,6 +44,9 @@ INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # --offline disables phone-home for air-gapped installs
 ASSUME_YES=false        # --yes skips all interactive prompts (use with --mode)
+TLS_CERT_PATH=""        # --tls-cert <path> enables HTTPS via nginx
+TLS_KEY_PATH=""         # --tls-key <path>  (paired with --tls-cert)
+TLS_SERVER_NAME=""      # --tls-server-name <hostname> (optional; defaults to "_")
 
 # ── Argument parser ────────────────────────────────────────────────────────────
 parse_args() {
@@ -63,6 +66,9 @@ parse_args() {
             --cluster-key)   CLUSTER_KEY="$2";       shift 2 ;;
             --db-host)       DB_HOST_REMOTE="$2";    shift 2 ;;
             --ai-endpoints)  AI_ENDPOINTS="$2";      shift 2 ;;
+            --tls-cert)      TLS_CERT_PATH="$2";     shift 2 ;;
+            --tls-key)       TLS_KEY_PATH="$2";      shift 2 ;;
+            --tls-server-name) TLS_SERVER_NAME="$2"; shift 2 ;;
             --help|-h)
                 echo "Usage: sudo bash install.sh [options]"
                 echo ""
@@ -85,6 +91,13 @@ parse_args() {
                 echo "  --cluster-key <key>       Cluster shared secret (ingest mode)"
                 echo "  --db-host <host>          Remote database host"
                 echo "  --ai-endpoints <urls>     Comma-separated AI endpoint URLs"
+                echo ""
+                echo "TLS options (recommended for production):"
+                echo "  --tls-cert <path>         Path to PEM-encoded X.509 server cert"
+                echo "  --tls-key  <path>         Path to PEM-encoded private key"
+                echo "  --tls-server-name <host>  ServerName for the HTTPS vhost (default: _)"
+                echo "  When --tls-cert and --tls-key are both set, nginx listens on 443,"
+                echo "  redirects HTTP -> HTTPS, and the app sets COOKIE_SECURE=true."
                 echo ""
                 echo "Env vars: EXSIEM_INSTALL_DIR, EXSIEM_PORT, EXSIEM_DB_NAME,"
                 echo "          EXSIEM_DB_USER, EXSIEM_SERVICE_USER"
@@ -1473,8 +1486,52 @@ INITD
 configure_nginx() {
     print_step "Nginx reverse proxy"
 
-    # Unquoted heredoc so ${APP_PORT} expands; nginx's own $vars are escaped with \
-    cat > "$NGINX_AVAILABLE/exsiem" <<NGINX
+    # ── TLS mode (--tls-cert + --tls-key) ─────────────────────────────────────
+    # When both flags are present, validate the files and emit an HTTPS server
+    # block that redirects all HTTP traffic to HTTPS, plus set COOKIE_SECURE=true
+    # in .env so the session cookie only travels over TLS.
+    local _tls_enabled=false
+    if [[ -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ]]; then
+        if [[ ! -f "$TLS_CERT_PATH" ]]; then
+            print_error "TLS cert not found: $TLS_CERT_PATH"; exit 1
+        fi
+        if [[ ! -f "$TLS_KEY_PATH" ]]; then
+            print_error "TLS key not found: $TLS_KEY_PATH"; exit 1
+        fi
+        if ! openssl x509 -in "$TLS_CERT_PATH" -noout 2>/dev/null; then
+            print_error "TLS cert is not a valid X.509 certificate: $TLS_CERT_PATH"; exit 1
+        fi
+        # Verify the key matches the cert (modulus comparison).
+        local _cert_mod _key_mod
+        _cert_mod=$(openssl x509 -in "$TLS_CERT_PATH" -noout -modulus 2>/dev/null | openssl md5 2>/dev/null)
+        _key_mod=$(openssl rsa  -in "$TLS_KEY_PATH"  -noout -modulus 2>/dev/null | openssl md5 2>/dev/null \
+                   || openssl pkey -in "$TLS_KEY_PATH" -pubout 2>/dev/null | openssl md5 2>/dev/null)
+        if [[ -n "$_cert_mod" && -n "$_key_mod" && "$_cert_mod" != "$_key_mod" ]]; then
+            print_warning "TLS cert + key modulus mismatch — nginx will refuse to start. Continuing so you can fix and reload."
+        fi
+        # Copy cert + key into /etc/exsiem/tls/ owned by root, mode 600. nginx
+        # runs as www-data but reads the files at startup as root, then drops
+        # privileges, so 600 is safe and prevents the service user from leaking
+        # the key.
+        install -d -o root -g root -m 0750 /etc/exsiem/tls
+        install -o root -g root -m 0644 "$TLS_CERT_PATH" /etc/exsiem/tls/server.crt
+        install -o root -g root -m 0600 "$TLS_KEY_PATH"  /etc/exsiem/tls/server.key
+        _tls_enabled=true
+        # Flip COOKIE_SECURE on so the session cookie is HTTPS-only. Idempotent.
+        if grep -q "^COOKIE_SECURE=" "$INSTALL_DIR/.env" 2>/dev/null; then
+            sed -i 's/^COOKIE_SECURE=.*/COOKIE_SECURE=true/' "$INSTALL_DIR/.env"
+        else
+            echo "COOKIE_SECURE=true" >> "$INSTALL_DIR/.env"
+        fi
+        print_success "TLS certificate installed (HTTPS will be enabled)"
+    fi
+
+    local _server_name="${TLS_SERVER_NAME:-_}"
+
+    if [[ "$_tls_enabled" == true ]]; then
+        # Unquoted heredoc so ${APP_PORT} / ${_server_name} expand; nginx's own
+        # $vars are escaped with \. The HTTP listener 301-redirects to HTTPS.
+        cat > "$NGINX_AVAILABLE/exsiem" <<NGINX
 upstream exsiem_backend {
     server 127.0.0.1:${APP_PORT};
     keepalive 32;
@@ -1482,7 +1539,69 @@ upstream exsiem_backend {
 
 server {
     listen 80;
-    server_name _;
+    server_name ${_server_name};
+    # Allow the LB health check on plaintext; redirect everything else to TLS.
+    location = /api/health { proxy_pass http://exsiem_backend; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name ${_server_name};
+
+    ssl_certificate     /etc/exsiem/tls/server.crt;
+    ssl_certificate_key /etc/exsiem/tls/server.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5:!3DES;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # HSTS — only emitted on the TLS listener.
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+    add_header X-Frame-Options           "SAMEORIGIN"           always;
+    add_header X-Content-Type-Options    "nosniff"              always;
+    add_header X-XSS-Protection          "1; mode=block"        always;
+    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy        "geolocation=(), microphone=(), camera=()" always;
+    add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:;" always;
+
+    location / {
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Upgrade    \$http_upgrade;
+        proxy_set_header   Connection 'upgrade';
+        proxy_set_header   Host       \$host;
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_cache_bypass \$http_upgrade;
+        proxy_redirect     off;
+        proxy_connect_timeout 60s;
+        proxy_send_timeout    60s;
+        proxy_read_timeout    300s;
+    }
+
+    client_max_body_size 100M;
+    server_tokens        off;
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css text/xml text/javascript application/javascript application/json;
+}
+NGINX
+    else
+        # Unquoted heredoc so ${APP_PORT} expands; nginx's own $vars are escaped with \
+        cat > "$NGINX_AVAILABLE/exsiem" <<NGINX
+upstream exsiem_backend {
+    server 127.0.0.1:${APP_PORT};
+    keepalive 32;
+}
+
+server {
+    listen 80;
+    server_name ${_server_name};
 
     # Security headers
     add_header X-Frame-Options           "SAMEORIGIN"           always;
@@ -1516,13 +1635,14 @@ server {
     gzip_types text/plain text/css text/xml text/javascript application/javascript application/json;
 }
 NGINX
+    fi
 
     rm -f "$NGINX_ENABLED/exsiem" "$NGINX_ENABLED/default"
     ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/exsiem"
     nginx -t 2>/dev/null || true
     svc_reload nginx
 
-    # Verify Nginx is actually listening on port 80
+    # Verify Nginx is actually listening. In TLS mode we probe HTTPS too.
     local _nginx_ok=false
     for _i in 1 2 3 4 5; do
         if curl -sf --max-time 3 "http://127.0.0.1/api/health" >/dev/null 2>&1 || \
@@ -1536,6 +1656,20 @@ NGINX
         print_success "Nginx reverse proxy verified (port 80 responding)"
     else
         print_warning "Nginx configured but port 80 not responding — check: nginx -t && systemctl status nginx"
+    fi
+    if [[ "$_tls_enabled" == true ]]; then
+        local _https_ok=false
+        for _i in 1 2 3 4 5; do
+            if curl -skf --max-time 3 "https://127.0.0.1/api/health" >/dev/null 2>&1; then
+                _https_ok=true; break
+            fi
+            sleep 2
+        done
+        if [ "$_https_ok" = "true" ]; then
+            print_success "Nginx HTTPS verified (port 443 responding)"
+        else
+            print_warning "Nginx TLS configured but port 443 not responding — check: nginx -t && systemctl status nginx"
+        fi
     fi
     print_success "Nginx proxy configured"
 }
