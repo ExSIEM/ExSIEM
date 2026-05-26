@@ -227,14 +227,30 @@ export async function callAIForAnalysis(
         ? baseUrl
         : `${baseUrl}/chat/completions`;
 
-      // SSRF guard: any model type with a user-supplied endpoint must not point to private ranges
+      // SSRF guard: any model type with a user-supplied endpoint must not point to
+      // private ranges, with two operator-trusted exceptions:
+      //   - the OLLAMA_BASE_URL set in the deploy environment (typically the local
+      //     ollama daemon or mock-AI on 127.0.0.1:11435)
+      //   - any URL whose hostname matches AI_ALLOWED_LOCAL_HOSTS (comma-separated)
+      // Without those, an install with a legitimate local AI service would have
+      // every inference call rejected because 127.0.0.1 is "private".
       if (model.endpoint) {
         try {
           const u = new URL(endpoint);
           const h = u.hostname.toLowerCase();
           const privateRanges = [/^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^169\.254\./, /^127\./, /^0\.0\.0\.0$/, /^::1$/];
           if (privateRanges.some(p => p.test(h))) {
-            throw new Error(`endpoint resolves to a private address: ${h}`);
+            // Operator-trusted local endpoints bypass the block.
+            const trustedBase = (process.env.OLLAMA_BASE_URL || "").replace(/\/$/, "").toLowerCase();
+            const trustedHosts = new Set(
+              (process.env.AI_ALLOWED_LOCAL_HOSTS || "")
+                .split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
+            );
+            const trustedByBase = trustedBase && endpoint.toLowerCase().startsWith(trustedBase);
+            const trustedByHost = trustedHosts.has(h);
+            if (!trustedByBase && !trustedByHost) {
+              throw new Error(`endpoint resolves to a private address: ${h}`);
+            }
           }
         } catch (urlErr: any) {
           aiLog.warn("SSRF guard blocked endpoint", { modelType, error: urlErr.message });
