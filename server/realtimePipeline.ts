@@ -869,33 +869,37 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
     try { wsManager.broadcastToTenant(tenantId, "ai_insight", insight); }
     catch (err: any) { plog.warn(`WebSocket insight broadcast failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
   }
-  // Create offenses in parallel for qualifying threats
-  await Promise.all(insertedInsights.map(async (insight, i) => {
+  // Build a single batch of offense rows for all qualifying threats
+  const offenseRows: any[] = [];
+  for (let i = 0; i < insertedInsights.length; i++) {
     const threat = threats[i];
+    const score = parseFloat(threat.threatScore || "0");
+    if (threat.severity === "critical" || score >= threshold) {
+      offenseRows.push({
+        tenantId,
+        title: `AI: ${threat.title}`,
+        description: `${threat.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
+        severity: threat.severity,
+        status: "open",
+        source: `ai/${modelName}`,
+        category: threat.category || "other",
+        lastUpdated: new Date(),
+      });
+    }
+  }
+  if (offenseRows.length > 0) {
     try {
-      const score = parseFloat(threat.threatScore || "0");
-      if (threat.severity === "critical" || score >= threshold) {
-        const aiOffense = await storage.createOffense({
-          tenantId,
-          title: `AI: ${threat.title}`,
-          description: `${threat.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
-          severity: threat.severity,
-          status: "open",
-          source: `ai/${modelName}`,
-          category: threat.category || "other",
-          lastUpdated: new Date(),
-        } as any);
-        if (aiOffense) {
-          pipelineStats.offensesCreated++;
-          if (aiOffense.severity === "critical" || aiOffense.severity === "high") {
-            enqueueNarrativeGeneration(aiOffense.id, tenantId);
-          }
+      const created = await storage.createOffenses(offenseRows);
+      pipelineStats.offensesCreated += created.length;
+      for (const aiOffense of created) {
+        if (aiOffense.severity === "critical" || aiOffense.severity === "high") {
+          enqueueNarrativeGeneration(aiOffense.id, tenantId);
         }
       }
     } catch (err: any) {
-      plog.error(`saveAIInsight side-effect error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      plog.error(`saveAIInsight batch offense create error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }
-  }));
+  }
 }
 
 // ── Initialization ───────────────────────────────────────────────────────────

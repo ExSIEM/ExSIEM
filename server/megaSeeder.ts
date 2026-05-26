@@ -732,17 +732,34 @@ async function seedOffenses(tenantId: string, userId: string): Promise<string[]>
     { title:"Scheduled Task Persistence — Windows Update Masquerade", severity:"high", category:"persistence", status:"open",     tags:["T1053.005","T1036.004","persistence","masquerading"],                          artifacts:[{type:"user",value:"cmartin@corp.local",desc:"Task creator",mal:false,conf:72},{type:"file",value:"C:\\Temp\\payload.js",desc:"JS payload",mal:true,conf:95}] },
   ];
 
+  // Build offense rows + collect artifact rows referencing the pre-assigned offense ids
+  const offenseRows: any[] = [];
+  const artifactRows: any[] = [];
   const ids: string[] = [];
   for (const t of templates) {
     const id = randomUUID();
-    const [ins] = await db.insert(offenses).values({ id, tenantId, title:t.title, description:t.title, severity:t.severity as any, status:t.status as any, category:t.category, source:"Correlation Engine + BLADE UEBA", mispTags:t.tags as any, riskScore:rndInt(70,99), iocCount:t.artifacts.filter(a=>a.mal).length, logCount:rndInt(10,200), artifactCount:t.artifacts.length, createdBy:userId||undefined, firstSeen:new Date(Date.now()-rndInt(15,360)*60_000), lastUpdated:new Date(), createdAt:new Date() }).returning().catch(()=>[]);
-    if (!ins) continue;
     ids.push(id);
-    const artRows = t.artifacts.map(a=>({ id:randomUUID(), tenantId, offenseId:id, artifactType:(typeMap[a.type]??"ip_address") as any, value:a.value, description:a.desc, isMalicious:a.mal, confidence:a.conf, threatIntelMatch:a.mal, source:"Correlation Engine", firstSeen:new Date(Date.now()-rndInt(30,600)*60_000), lastSeen:new Date(), createdAt:new Date() }));
-    if (artRows.length) await db.insert(offenseArtifacts).values(artRows).onConflictDoNothing();
+    offenseRows.push({ id, tenantId, title:t.title, description:t.title, severity:t.severity as any, status:t.status as any, category:t.category, source:"Correlation Engine + BLADE UEBA", mispTags:t.tags as any, riskScore:rndInt(70,99), iocCount:t.artifacts.filter(a=>a.mal).length, logCount:rndInt(10,200), artifactCount:t.artifacts.length, createdBy:userId||undefined, firstSeen:new Date(Date.now()-rndInt(15,360)*60_000), lastUpdated:new Date(), createdAt:new Date() });
+    for (const a of t.artifacts) {
+      artifactRows.push({ id:randomUUID(), tenantId, offenseId:id, artifactType:(typeMap[a.type]??"ip_address") as any, value:a.value, description:a.desc, isMalicious:a.mal, confidence:a.conf, threatIntelMatch:a.mal, source:"Correlation Engine", firstSeen:new Date(Date.now()-rndInt(30,600)*60_000), lastSeen:new Date(), createdAt:new Date() });
+    }
   }
-  console.log(`  ✅ ${ids.length} offenses with artifacts`);
-  return ids;
+  const insertedIds = new Set<string>();
+  if (offenseRows.length > 0) {
+    try {
+      const inserted = await db.insert(offenses).values(offenseRows).onConflictDoNothing().returning({ id: offenses.id });
+      for (const row of inserted) insertedIds.add(row.id);
+    } catch (err) {
+      console.error(`  ⚠ Offense batch insert failed: ${(err as any)?.message ?? String(err)}`);
+    }
+  }
+  const artifactsForInserted = artifactRows.filter(r => insertedIds.has(r.offenseId));
+  if (artifactsForInserted.length > 0) {
+    await db.insert(offenseArtifacts).values(artifactsForInserted).onConflictDoNothing().catch(()=>{});
+  }
+  const finalIds = ids.filter(id => insertedIds.has(id));
+  console.log(`  ✅ ${finalIds.length} offenses with artifacts`);
+  return finalIds;
 }
 
 // ─── Step 6 — Playbooks ──────────────────────────────────────────────────────

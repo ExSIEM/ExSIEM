@@ -4723,21 +4723,29 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      // Second pass: resolve parent references (parallel)
+      // Second pass: resolve parent references, grouped by parent for batch UPDATEs
       const existingSegments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
-      await Promise.all(createdSegments.map(async (seg: any) => {
-        if (!seg.parentName) return;
+      const childIdsByParent = new Map<string, string[]>();
+      for (const seg of createdSegments as any[]) {
+        if (!seg.parentName) continue;
         let parent = createdSegments.find((s: any) => s.name.toLowerCase() === seg.parentName?.toLowerCase());
         if (!parent) {
           const existingParent = existingSegments.find((s: any) => s.name?.toLowerCase() === seg.parentName?.toLowerCase());
           if (existingParent) parent = { name: existingParent.name, id: existingParent.id };
         }
         if (parent) {
-          await storage.updateNetworkSegment(seg.id, { parentSegmentId: parent.id }).catch((error: any) => {
-            routeLog.error(`Failed to set parent for ${seg.name}: ${error?.message ?? String(error)}`, { stack: error?.stack });
-          });
+          const list = childIdsByParent.get(parent.id) ?? [];
+          list.push(seg.id);
+          childIdsByParent.set(parent.id, list);
         }
-      }));
+      }
+      for (const [parentId, childIds] of Array.from(childIdsByParent.entries())) {
+        try {
+          await storage.setNetworkSegmentsParent(childIds, parentId);
+        } catch (error: any) {
+          routeLog.error(`Failed to set parent ${parentId} for ${childIds.length} segments: ${error?.message ?? String(error)}`, { stack: error?.stack });
+        }
+      }
 
       res.json({
         message: `CSV import completed: ${results.success} segments created, ${results.failed} failed`,

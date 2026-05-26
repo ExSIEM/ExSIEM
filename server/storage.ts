@@ -252,6 +252,7 @@ export interface IStorage {
   getNetworkSegments(tenantId?: string): Promise<NetworkSegment[]>;
   getNetworkSegment(id: string): Promise<NetworkSegment | undefined>;
   updateNetworkSegment(id: string, segment: Partial<NetworkSegment>): Promise<NetworkSegment>;
+  setNetworkSegmentsParent(ids: string[], parentId: string): Promise<void>;
   deleteNetworkSegment(id: string): Promise<void>;
 
   // Mobile device operations
@@ -262,6 +263,7 @@ export interface IStorage {
 
   // Offense operations
   createOffense(offense: InsertOffense): Promise<Offense>;
+  createOffenses(offenses: InsertOffense[]): Promise<Offense[]>;
   getOffenses(tenantId?: string, limit?: number): Promise<Offense[]>;
   getOffense(id: string): Promise<Offense | undefined>;
   updateOffense(id: string, offense: Partial<Offense>): Promise<Offense>;
@@ -1414,6 +1416,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  async createOffenses(offenseRows: InsertOffense[]): Promise<Offense[]> {
+    if (offenseRows.length === 0) return [];
+    return await db.insert(offenses).values(offenseRows).returning();
+  }
+
   async getOffenses(tenantId?: string, limit: number = 500): Promise<Offense[]> {
     if (tenantId) {
       return await db.select().from(offenses)
@@ -1718,6 +1725,13 @@ export class DatabaseStorage implements IStorage {
       .where(eq(networkSegments.id, id))
       .returning();
     return result;
+  }
+
+  async setNetworkSegmentsParent(ids: string[], parentId: string): Promise<void> {
+    if (ids.length === 0) return;
+    await db.update(networkSegments)
+      .set({ parentSegmentId: parentId, updatedAt: new Date() })
+      .where(inArray(networkSegments.id, ids));
   }
 
   async deleteNetworkSegment(id: string): Promise<void> {
@@ -5217,6 +5231,7 @@ export class MemStorage implements IStorage {
   async deleteUser(_id: string): Promise<void> {}
   async upsertUser(_data: any): Promise<any> { throw new Error("Not implemented"); }
   async createOffense(_o: any): Promise<any> { throw new Error("Not implemented"); }
+  async createOffenses(_o: any[]): Promise<any[]> { return []; }
   async getOffenses(_filter?: any): Promise<any[]> { return []; }
   async getOffense(_id: string): Promise<any> { return undefined; }
   async updateOffense(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
@@ -5301,6 +5316,7 @@ export class MemStorage implements IStorage {
   async getNetworkSegments(_tenantId: string): Promise<any[]> { return []; }
   async getNetworkSegment(_id: string): Promise<any> { return undefined; }
   async updateNetworkSegment(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async setNetworkSegmentsParent(_ids: string[], _parentId: string): Promise<void> {}
   async deleteNetworkSegment(_id: string): Promise<void> {}
   async getAssetsBySegment(_segmentId: string): Promise<any[]> { return []; }
   async getMobileDevices(_userId: string): Promise<any[]> { return []; }
