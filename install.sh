@@ -157,6 +157,21 @@ svc_reload() {
     _has_systemd && systemctl reload "$1" 2>/dev/null || true
 }
 
+# Poll until PostgreSQL accepts connections, or give up after ~30s.
+# Returns 0 if PG is ready, 1 if it never came up. Safe to call before any psql.
+wait_for_postgres() {
+    local max_attempts=30
+    local i=0
+    while (( i < max_attempts )); do
+        if sudo -u postgres pg_isready -q 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 # ── Root check ─────────────────────────────────────────────────────────────────
 check_root() {
     [[ $EUID -eq 0 ]] || { print_error "Run as root: sudo bash install.sh"; exit 1; }
@@ -480,13 +495,29 @@ install_postgresql() {
     apt-get install -y postgresql postgresql-contrib postgresql-client -qq
     svc_start postgresql
     svc_enable postgresql
+    if ! wait_for_postgres; then
+        print_warning "PostgreSQL did not become ready within 30s — subsequent psql calls may fail"
+    fi
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
 
     # TimescaleDB (optional — improves query performance at scale)
+    # Ubuntu 24.04 deprecates apt-key; use signed-by with a dearmored key in /etc/apt/keyrings/
+    # (falls back gracefully on older releases that still accept the legacy form).
     log "Installing TimescaleDB extension..."
     apt-get install -y gnupg postgresql-common apt-transport-https lsb-release wget 2>/dev/null || true
-    echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" > /etc/apt/sources.list.d/timescaledb.list
-    wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey | apt-key add - 2>/dev/null || true
+    install -d -m 0755 /etc/apt/keyrings 2>/dev/null || true
+    local _tsdb_keyring="/etc/apt/keyrings/timescaledb.gpg"
+    if wget --quiet -O- https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
+        | gpg --dearmor 2>/dev/null > "$_tsdb_keyring"; then
+        echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
+            > /etc/apt/sources.list.d/timescaledb.list
+    else
+        # Legacy fallback for pre-22.04 systems where dearmor isn't available
+        echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
+            > /etc/apt/sources.list.d/timescaledb.list
+        wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey \
+            | apt-key add - 2>/dev/null || true
+    fi
     apt-get update -qq 2>/dev/null || true
     # Detect installed PostgreSQL major version to select matching TimescaleDB package
     local _pg_major
@@ -529,6 +560,10 @@ setup_database_node() {
 
     svc_start postgresql
     svc_enable postgresql
+    if ! wait_for_postgres; then
+        print_error "PostgreSQL did not become ready within 30s — cannot initialize database"
+        exit 1
+    fi
 
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
@@ -694,6 +729,11 @@ create_system_user() {
 # ── Database ───────────────────────────────────────────────────────────────────
 setup_database() {
     print_step "Database"
+
+    if ! wait_for_postgres; then
+        print_error "PostgreSQL did not become ready within 30s — cannot configure database"
+        exit 1
+    fi
 
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
@@ -1095,15 +1135,26 @@ init_database() {
 
     # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
     # Safe: all files use CREATE TABLE/INDEX IF NOT EXISTS and ALTER TABLE ADD COLUMN IF NOT EXISTS.
+    # Failures are no longer silent — log and surface a warning so operators see real problems.
     local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
+    local _mig_failed=0
+    local _mig_log="/tmp/exsiem-sql-migrations.log"
+    : > "$_mig_log"
     for mig_dir in "${mig_dirs[@]}"; do
         [[ -d "$mig_dir" ]] || continue
         for sql_file in "$mig_dir"/*.sql; do
             [[ -f "$sql_file" ]] || continue
-            psql "$DATABASE_URL" -f "$sql_file" >/dev/null 2>&1 || true
+            if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
+                print_warning "Migration $(basename "$sql_file") failed — see $_mig_log"
+                _mig_failed=$((_mig_failed + 1))
+            fi
         done
     done
-    print_success "SQL migrations applied"
+    if [[ $_mig_failed -eq 0 ]]; then
+        print_success "SQL migrations applied"
+    else
+        print_warning "${_mig_failed} migration file(s) reported errors — review $_mig_log"
+    fi
 }
 
 # ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
@@ -1648,7 +1699,7 @@ fi
 # ── Step 7: Health check ──────────────────────────────────────────────────────
 log "Verifying health..."
 sleep 3
-HEALTH=$(curl -sf --max-time 10 "http://127.0.0.1:5000/api/health" 2>/dev/null || echo '{"status":"unknown"}')
+HEALTH=$(curl -sf --max-time 10 "http://127.0.0.1:${APP_PORT}/api/health" 2>/dev/null || echo '{"status":"unknown"}')
 STATUS=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "unknown")
 VERSION=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null || echo "?")
 
@@ -1820,8 +1871,8 @@ display_summary() {
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
     echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}"
-    echo "  Web UI (loopback) →  http://127.0.0.1:5000 (local only)"
-    echo "  Web UI (network)  →  http://${ip}:5000"
+    echo "  Web UI (loopback) →  http://127.0.0.1:${APP_PORT} (local only)"
+    echo "  Web UI (network)  →  http://${ip}:${APP_PORT}"
     echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
     echo ""
 

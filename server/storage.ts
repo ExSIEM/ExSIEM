@@ -157,7 +157,7 @@ import {
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
 } from "@shared/schema";
 import { db, pool, copyPool } from "./db";
-import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne } from "drizzle-orm";
+import { eq, desc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
@@ -230,21 +230,21 @@ export interface IStorage {
   getNotificationChannels(tenantId?: string): Promise<NotificationChannel[]>;
   getNotificationChannel(id: string): Promise<NotificationChannel | undefined>;
   updateNotificationChannel(id: string, channel: Partial<NotificationChannel>): Promise<NotificationChannel>;
-  deleteNotificationChannel(id: string): Promise<void>;
+  deleteNotificationChannel(id: string, tenantId?: string): Promise<void>;
 
   // Alert rule operations
   createAlertRule(rule: InsertAlertRule): Promise<AlertRule>;
   getAlertRules(tenantId?: string): Promise<AlertRule[]>;
   getAlertRule(id: string): Promise<AlertRule | undefined>;
   updateAlertRule(id: string, rule: Partial<AlertRule>): Promise<AlertRule>;
-  deleteAlertRule(id: string): Promise<void>;
+  deleteAlertRule(id: string, tenantId?: string): Promise<void>;
 
   // Network asset operations
   createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset>;
   getNetworkAssets(tenantId?: string): Promise<NetworkAsset[]>;
   getNetworkAsset(id: string): Promise<NetworkAsset | undefined>;
   updateNetworkAsset(id: string, asset: Partial<NetworkAsset>): Promise<NetworkAsset>;
-  deleteNetworkAsset(id: string): Promise<void>;
+  deleteNetworkAsset(id: string, tenantId?: string): Promise<void>;
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
 
   // Network segment operations
@@ -252,7 +252,8 @@ export interface IStorage {
   getNetworkSegments(tenantId?: string): Promise<NetworkSegment[]>;
   getNetworkSegment(id: string): Promise<NetworkSegment | undefined>;
   updateNetworkSegment(id: string, segment: Partial<NetworkSegment>): Promise<NetworkSegment>;
-  deleteNetworkSegment(id: string): Promise<void>;
+  setNetworkSegmentsParent(ids: string[], parentId: string): Promise<void>;
+  deleteNetworkSegment(id: string, tenantId?: string): Promise<void>;
 
   // Mobile device operations
   registerMobileDevice(device: InsertMobileDevice): Promise<MobileDevice>;
@@ -262,10 +263,11 @@ export interface IStorage {
 
   // Offense operations
   createOffense(offense: InsertOffense): Promise<Offense>;
+  createOffenses(offenses: InsertOffense[]): Promise<Offense[]>;
   getOffenses(tenantId?: string, limit?: number): Promise<Offense[]>;
   getOffense(id: string): Promise<Offense | undefined>;
   updateOffense(id: string, offense: Partial<Offense>): Promise<Offense>;
-  deleteOffense(id: string): Promise<void>;
+  deleteOffense(id: string, tenantId?: string): Promise<void>;
   getOffensesByThreatId(threatId: string, tenantId?: string): Promise<Offense[]>;
   linkLogToOffense(logId: string, offenseId: string): Promise<void>;
   getLogsByOffense(offenseId: string): Promise<SecurityLog[]>;
@@ -275,7 +277,7 @@ export interface IStorage {
   getOffenseNotes(offenseId: string, tenantId?: string): Promise<OffenseNote[]>;
   getOffenseNote(id: string): Promise<OffenseNote | undefined>;
   updateOffenseNote(id: string, note: Partial<OffenseNote>): Promise<OffenseNote>;
-  deleteOffenseNote(id: string): Promise<void>;
+  deleteOffenseNote(id: string, tenantId?: string): Promise<void>;
   getAiAccessibleNotes(tenantId?: string): Promise<OffenseNote[]>; // For AI learning
 
   // Note Attachment operations (file uploads for case management notes)
@@ -291,7 +293,7 @@ export interface IStorage {
   getAllArtifacts(tenantId?: string): Promise<OffenseArtifact[]>;
   getOffenseArtifact(id: string): Promise<OffenseArtifact | undefined>;
   updateOffenseArtifact(id: string, artifact: Partial<OffenseArtifact>): Promise<OffenseArtifact>;
-  deleteOffenseArtifact(id: string): Promise<void>;
+  deleteOffenseArtifact(id: string, tenantId?: string): Promise<void>;
 
   // Retention Policy operations
   createRetentionPolicy(policy: InsertRetentionPolicy): Promise<RetentionPolicy>;
@@ -300,7 +302,7 @@ export interface IStorage {
   getDefaultRetentionPolicy(): Promise<RetentionPolicy | undefined>;
   getRetentionPolicy(id: string): Promise<RetentionPolicy | undefined>;
   updateRetentionPolicy(id: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy>;
-  deleteRetentionPolicy(id: string): Promise<void>;
+  deleteRetentionPolicy(id: string, tenantId?: string): Promise<void>;
   updateRetentionPolicyWithTenantCheck(id: string, tenantId: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy | undefined>;
   deleteRetentionPolicyWithTenantCheck(id: string, tenantId: string): Promise<RetentionPolicy | undefined>;
 
@@ -320,7 +322,7 @@ export interface IStorage {
   }): Promise<{ logs: SecurityLog[]; total: number; page: number; totalPages: number }>;
   getSecurityLog(id: string): Promise<SecurityLog | undefined>;
   updateSecurityLog(id: string, log: Partial<SecurityLog>): Promise<SecurityLog>;
-  deleteSecurityLog(id: string): Promise<void>;
+  deleteSecurityLog(id: string, tenantId?: string): Promise<void>;
 
   // Onboarding operations
   createOnboardingProgress(progress: InsertOnboardingProgress): Promise<OnboardingProgress>;
@@ -391,7 +393,7 @@ export interface IStorage {
   getCustomDashboards(tenantId?: string, userId?: string): Promise<CustomDashboard[]>;
   getCustomDashboard(id: string): Promise<CustomDashboard | undefined>;
   updateCustomDashboard(id: string, dashboard: Partial<CustomDashboard>): Promise<CustomDashboard>;
-  deleteCustomDashboard(id: string): Promise<void>;
+  deleteCustomDashboard(id: string, tenantId?: string): Promise<void>;
   
   // Dashboard Widget operations
   createDashboardWidget(widget: InsertDashboardWidget): Promise<DashboardWidget>;
@@ -448,7 +450,7 @@ export interface IStorage {
   getIntegrationWebhooks(tenantId?: string): Promise<IntegrationWebhook[]>;
   getIntegrationWebhook(id: string): Promise<IntegrationWebhook | undefined>;
   updateIntegrationWebhook(id: string, webhook: Partial<IntegrationWebhook>): Promise<IntegrationWebhook>;
-  deleteIntegrationWebhook(id: string): Promise<void>;
+  deleteIntegrationWebhook(id: string, tenantId?: string): Promise<void>;
   logWebhookExecution(log: InsertWebhookLog): Promise<WebhookLog>;
   getWebhookLogs(webhookId: string): Promise<WebhookLog[]>;
   
@@ -486,7 +488,9 @@ export interface IStorage {
   getLogObjectsByTier(tenantId: string, tier: string): Promise<LogObjectReference[]>;
   getLogObjectsByDateRange(tenantId: string, startDate: Date, endDate: Date): Promise<LogObjectReference[]>;
   updateLogObjectTier(id: string, tier: string): Promise<void>;
+  updateLogObjectTiers(ids: string[], tier: string): Promise<void>;
   deleteLogObjectReference(id: string): Promise<void>;
+  deleteLogObjectReferences(ids: string[]): Promise<void>;
   getAllLogObjects(tenantId: string): Promise<LogObjectReference[]>;
   
   // AI Log Triage Config operations
@@ -499,7 +503,7 @@ export interface IStorage {
   getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]>;
   getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined>;
   updateSoarPlaybook(id: string, playbook: Partial<SoarPlaybook>): Promise<SoarPlaybook>;
-  deleteSoarPlaybook(id: string): Promise<void>;
+  deleteSoarPlaybook(id: string, tenantId?: string): Promise<void>;
   
   // SOAR Playbook Step operations
   createSoarPlaybookStep(step: InsertSoarPlaybookStep): Promise<SoarPlaybookStep>;
@@ -518,7 +522,7 @@ export interface IStorage {
   getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]>;
   getAttackPath(id: string): Promise<AttackPath | undefined>;
   updateAttackPath(id: string, path: Partial<AttackPath>): Promise<AttackPath>;
-  deleteAttackPath(id: string): Promise<void>;
+  deleteAttackPath(id: string, tenantId?: string): Promise<void>;
   
   // Attack Path Node operations
   createAttackPathNode(node: InsertAttackPathNode): Promise<AttackPathNode>;
@@ -622,11 +626,13 @@ export interface IStorage {
   getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<EntityProfile[]>;
   getEntityProfile(id: string): Promise<EntityProfile | undefined>;
   getEntityProfileByValue(tenantId: string, entityType: string, normalizedValue: string): Promise<EntityProfile | undefined>;
+  getEntityProfilesByValues(tenantId: string, entityType: string, normalizedValues: string[]): Promise<EntityProfile[]>;
   createEntityProfile(profile: InsertEntityProfile): Promise<EntityProfile>;
   updateEntityProfile(id: string, data: Partial<EntityProfile>): Promise<EntityProfile>;
   deleteEntityProfile(id: string): Promise<void>;
   getEntitySightings(entityProfileId: string): Promise<EntitySighting[]>;
   createEntitySighting(sighting: InsertEntitySighting): Promise<EntitySighting>;
+  createEntitySightings(sightings: InsertEntitySighting[]): Promise<EntitySighting[]>;
   getEntityProfilingConfigs(tenantId: string): Promise<EntityProfilingConfig[]>;
   getEntityProfilingConfig(id: string): Promise<EntityProfilingConfig | undefined>;
   createEntityProfilingConfig(config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig>;
@@ -1021,8 +1027,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteNotificationChannel(id: string): Promise<void> {
-    await db.delete(notificationChannels).where(eq(notificationChannels.id, id));
+  async deleteNotificationChannel(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(notificationChannels.id, id), eq(notificationChannels.tenantId, tenantId))
+      : eq(notificationChannels.id, id);
+    await db.delete(notificationChannels).where(whereClause);
   }
 
   async createAlertRule(rule: InsertAlertRule): Promise<AlertRule> {
@@ -1051,8 +1060,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteAlertRule(id: string): Promise<void> {
-    await db.delete(alertRules).where(eq(alertRules.id, id));
+  async deleteAlertRule(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(alertRules.id, id), eq(alertRules.tenantId, tenantId))
+      : eq(alertRules.id, id);
+    await db.delete(alertRules).where(whereClause);
   }
 
   async createRole(role: InsertRole): Promise<Role> {
@@ -1326,8 +1338,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteSecurityLog(id: string): Promise<void> {
-    await db.delete(securityLogs).where(eq(securityLogs.id, id));
+  async deleteSecurityLog(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(securityLogs.id, id), eq(securityLogs.tenantId, tenantId))
+      : eq(securityLogs.id, id);
+    await db.delete(securityLogs).where(whereClause);
   }
 
   async getSecurityLogsPaginated(options: {
@@ -1410,6 +1425,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  async createOffenses(offenseRows: InsertOffense[]): Promise<Offense[]> {
+    if (offenseRows.length === 0) return [];
+    return await db.insert(offenses).values(offenseRows).returning();
+  }
+
   async getOffenses(tenantId?: string, limit: number = 500): Promise<Offense[]> {
     if (tenantId) {
       return await db.select().from(offenses)
@@ -1434,8 +1454,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteOffense(id: string): Promise<void> {
-    await db.delete(offenses).where(eq(offenses.id, id));
+  async deleteOffense(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(offenses.id, id), eq(offenses.tenantId, tenantId))
+      : eq(offenses.id, id);
+    await db.delete(offenses).where(whereClause);
   }
 
   async getOffensesByThreatId(threatId: string, tenantId?: string): Promise<Offense[]> {
@@ -1475,21 +1498,22 @@ export class DatabaseStorage implements IStorage {
     return mappings.map((m: any) => m.log).filter(Boolean) as SecurityLog[];
   }
 
-  // Offense Notes operations (for case management)
+  // Offense Notes operations (for case management).
+  // Note insert + activity log are wrapped in a transaction so a failed activity
+  // insert doesn't leave an orphan note (audit trail must stay consistent with notes).
   async createOffenseNote(note: InsertOffenseNote): Promise<OffenseNote> {
-    const [result] = await db.insert(offenseNotes).values(note).returning();
-    if (!result) throw new Error("OffenseNote creation returned no row");
-
-    // Create activity log for note creation
-    await db.insert(offenseActivities).values({
-      offenseId: note.offenseId,
-      activityType: "note_added",
-      description: `Note added: ${note.title}`,
-      userId: note.authorId,
-      metadata: { noteId: result.id, noteType: note.noteType }
+    return await db.transaction(async (tx) => {
+      const [result] = await tx.insert(offenseNotes).values(note).returning();
+      if (!result) throw new Error("OffenseNote creation returned no row");
+      await tx.insert(offenseActivities).values({
+        offenseId: note.offenseId,
+        activityType: "note_added",
+        description: `Note added: ${note.title}`,
+        userId: note.authorId,
+        metadata: { noteId: result.id, noteType: note.noteType }
+      });
+      return result;
     });
-
-    return result;
   }
 
   async getOffenseNotes(offenseId: string, tenantId?: string): Promise<OffenseNote[]> {
@@ -1519,8 +1543,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteOffenseNote(id: string): Promise<void> {
-    await db.delete(offenseNotes).where(eq(offenseNotes.id, id));
+  async deleteOffenseNote(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(offenseNotes.id, id), eq(offenseNotes.tenantId, tenantId))
+      : eq(offenseNotes.id, id);
+    await db.delete(offenseNotes).where(whereClause);
   }
 
   async getAiAccessibleNotes(tenantId?: string): Promise<OffenseNote[]> {
@@ -1566,15 +1593,19 @@ export class DatabaseStorage implements IStorage {
       .limit(200);
   }
 
-  // Offense Artifact operations
+  // Offense Artifact operations.
+  // Artifact insert + offense counter increment are wrapped in a transaction so a
+  // partial failure can't leave artifact_count out of sync with the actual rows.
   async createOffenseArtifact(artifact: InsertOffenseArtifact): Promise<OffenseArtifact> {
-    const [result] = await db.insert(offenseArtifacts).values(artifact).returning();
-    if (artifact.offenseId) {
-      await db.execute(sql`
-        UPDATE offenses SET artifact_count = COALESCE(artifact_count, 0) + 1 WHERE id = ${artifact.offenseId}
-      `);
-    }
-    return result;
+    return await db.transaction(async (tx) => {
+      const [result] = await tx.insert(offenseArtifacts).values(artifact).returning();
+      if (artifact.offenseId) {
+        await tx.execute(sql`
+          UPDATE offenses SET artifact_count = COALESCE(artifact_count, 0) + 1 WHERE id = ${artifact.offenseId}
+        `);
+      }
+      return result;
+    });
   }
 
   async getOffenseArtifacts(offenseId: string): Promise<OffenseArtifact[]> {
@@ -1607,14 +1638,24 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteOffenseArtifact(id: string): Promise<void> {
+  async deleteOffenseArtifact(id: string, tenantId?: string): Promise<void> {
     const artifact = await this.getOffenseArtifact(id);
-    await db.delete(offenseArtifacts).where(eq(offenseArtifacts.id, id));
-    if (artifact?.offenseId) {
-      await db.execute(sql`
-        UPDATE offenses SET artifact_count = GREATEST(COALESCE(artifact_count, 0) - 1, 0) WHERE id = ${artifact.offenseId}
-      `);
+    if (tenantId && artifact && (artifact as any).tenantId && (artifact as any).tenantId !== tenantId) {
+      return; // refuse cross-tenant delete
     }
+    const whereClause = tenantId
+      ? and(eq(offenseArtifacts.id, id), eq(offenseArtifacts.tenantId, tenantId))
+      : eq(offenseArtifacts.id, id);
+    // Delete + decrement counter in a single transaction so the count can't
+    // drift from reality if the second statement fails.
+    await db.transaction(async (tx) => {
+      await tx.delete(offenseArtifacts).where(whereClause);
+      if (artifact?.offenseId) {
+        await tx.execute(sql`
+          UPDATE offenses SET artifact_count = GREATEST(COALESCE(artifact_count, 0) - 1, 0) WHERE id = ${artifact.offenseId}
+        `);
+      }
+    });
   }
 
   // Retention Policy operations
@@ -1663,8 +1704,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteRetentionPolicy(id: string): Promise<void> {
-    await db.delete(retentionPolicies).where(eq(retentionPolicies.id, id));
+  async deleteRetentionPolicy(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(retentionPolicies.id, id), eq(retentionPolicies.tenantId, tenantId))
+      : eq(retentionPolicies.id, id);
+    await db.delete(retentionPolicies).where(whereClause);
   }
 
   // Atomic update with tenant check - prevents TOCTOU race conditions
@@ -1688,7 +1732,14 @@ export class DatabaseStorage implements IStorage {
     if (existing.tenantId && existing.tenantId !== tenantId) {
       return undefined; // Access denied
     }
-    await db.delete(retentionPolicies).where(eq(retentionPolicies.id, id));
+    // Defense-in-depth: re-assert tenant ownership (or platform-wide null) in the DELETE WHERE
+    // so a TOCTOU race between SELECT and DELETE can't drop another tenant's policy.
+    await db.delete(retentionPolicies).where(
+      and(
+        eq(retentionPolicies.id, id),
+        or(eq(retentionPolicies.tenantId, tenantId), isNull(retentionPolicies.tenantId)),
+      )
+    );
     return existing;
   }
 
@@ -1716,8 +1767,18 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteNetworkSegment(id: string): Promise<void> {
-    await db.delete(networkSegments).where(eq(networkSegments.id, id));
+  async setNetworkSegmentsParent(ids: string[], parentId: string): Promise<void> {
+    if (ids.length === 0) return;
+    await db.update(networkSegments)
+      .set({ parentSegmentId: parentId, updatedAt: new Date() })
+      .where(inArray(networkSegments.id, ids));
+  }
+
+  async deleteNetworkSegment(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(networkSegments.id, id), eq(networkSegments.tenantId, tenantId))
+      : eq(networkSegments.id, id);
+    await db.delete(networkSegments).where(whereClause);
   }
 
   async getNetworkSegment(id: string): Promise<NetworkSegment | undefined> {
@@ -1749,8 +1810,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteNetworkAsset(id: string): Promise<void> {
-    await db.delete(networkAssets).where(eq(networkAssets.id, id));
+  async deleteNetworkAsset(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(networkAssets.id, id), eq(networkAssets.tenantId, tenantId))
+      : eq(networkAssets.id, id);
+    await db.delete(networkAssets).where(whereClause);
   }
 
   async getNetworkAsset(id: string): Promise<NetworkAsset | undefined> {
@@ -1794,8 +1858,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteMispConfiguration(id: string): Promise<void> {
-    await db.delete(mispConfigurations).where(eq(mispConfigurations.id, id));
+  async deleteMispConfiguration(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(mispConfigurations.id, id), eq(mispConfigurations.tenantId, tenantId))
+      : eq(mispConfigurations.id, id);
+    await db.delete(mispConfigurations).where(whereClause);
   }
 
   // IOC management operations
@@ -1828,8 +1895,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteIocEntry(id: string): Promise<void> {
-    await db.delete(iocEntries).where(eq(iocEntries.id, id));
+  async deleteIocEntry(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(iocEntries.id, id), eq(iocEntries.tenantId, tenantId))
+      : eq(iocEntries.id, id);
+    await db.delete(iocEntries).where(whereClause);
   }
 
   async searchIocEntries(query: string, tenantId?: string): Promise<IocEntry[]> {
@@ -1918,8 +1988,11 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteCustomDashboard(id: string): Promise<void> {
-    await db.delete(customDashboards).where(eq(customDashboards.id, id));
+  async deleteCustomDashboard(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(customDashboards.id, id), eq(customDashboards.tenantId, tenantId))
+      : eq(customDashboards.id, id);
+    await db.delete(customDashboards).where(whereClause);
   }
 
   // Dashboard Widget operations
@@ -2484,6 +2557,16 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  async getEntityProfilesByValues(tenantId: string, entityType: string, normalizedValues: string[]): Promise<EntityProfile[]> {
+    if (normalizedValues.length === 0) return [];
+    return await db.select().from(entityProfiles)
+      .where(and(
+        eq(entityProfiles.tenantId, tenantId),
+        eq(entityProfiles.entityType, entityType as any),
+        inArray(entityProfiles.normalizedValue, normalizedValues as any)
+      ));
+  }
+
   async createEntityProfile(profile: InsertEntityProfile): Promise<EntityProfile> {
     // ON CONFLICT on the unique (tenantId, entityType, normalizedValue) index —
     // prevents duplicate rows when two workers process the same entity simultaneously.
@@ -2526,6 +2609,11 @@ export class DatabaseStorage implements IStorage {
   async createEntitySighting(sighting: InsertEntitySighting): Promise<EntitySighting> {
     const [result] = await db.insert(entitySightings).values(sighting).returning();
     return result;
+  }
+
+  async createEntitySightings(sightings: InsertEntitySighting[]): Promise<EntitySighting[]> {
+    if (sightings.length === 0) return [];
+    return await db.insert(entitySightings).values(sightings).returning();
   }
 
   async getEntityProfilingConfigs(tenantId: string): Promise<EntityProfilingConfig[]> {
@@ -2591,8 +2679,11 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async deleteIntegrationWebhook(id: string): Promise<void> {
-    await db.delete(integrationWebhooks).where(eq(integrationWebhooks.id, id));
+  async deleteIntegrationWebhook(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(integrationWebhooks.id, id), eq(integrationWebhooks.tenantId, tenantId))
+      : eq(integrationWebhooks.id, id);
+    await db.delete(integrationWebhooks).where(whereClause);
   }
 
 
@@ -2833,9 +2924,22 @@ export class DatabaseStorage implements IStorage {
       .where(eq(logObjectReferences.id, id));
   }
 
+  async updateLogObjectTiers(ids: string[], tier: string): Promise<void> {
+    if (ids.length === 0) return;
+    await db
+      .update(logObjectReferences)
+      .set({ storageTier: tier })
+      .where(inArray(logObjectReferences.id, ids));
+  }
+
 
   async deleteLogObjectReference(id: string): Promise<void> {
     await db.delete(logObjectReferences).where(eq(logObjectReferences.id, id));
+  }
+
+  async deleteLogObjectReferences(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await db.delete(logObjectReferences).where(inArray(logObjectReferences.id, ids));
   }
 
 
@@ -2902,8 +3006,11 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async deleteSoarPlaybook(id: string): Promise<void> {
-    await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, id));
+  async deleteSoarPlaybook(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId))
+      : eq(soarPlaybooks.id, id);
+    await db.delete(soarPlaybooks).where(whereClause);
   }
 
 
@@ -2987,8 +3094,11 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async deleteAttackPath(id: string): Promise<void> {
-    await db.delete(attackPaths).where(eq(attackPaths.id, id));
+  async deleteAttackPath(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(attackPaths.id, id), eq(attackPaths.tenantId, tenantId))
+      : eq(attackPaths.id, id);
+    await db.delete(attackPaths).where(whereClause);
   }
 
 
@@ -3089,8 +3199,11 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async deleteCredentialMonitoringDomain(id: string): Promise<void> {
-    await db.delete(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, id));
+  async deleteCredentialMonitoringDomain(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(credentialMonitoringDomains.id, id), eq(credentialMonitoringDomains.tenantId, tenantId))
+      : eq(credentialMonitoringDomains.id, id);
+    await db.delete(credentialMonitoringDomains).where(whereClause);
   }
 
 
@@ -4377,8 +4490,11 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async deleteIntegrationWebhook(id: string): Promise<void> {
-    await db.delete(integrationWebhooks).where(eq(integrationWebhooks.id, id));
+  async deleteIntegrationWebhook(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(integrationWebhooks.id, id), eq(integrationWebhooks.tenantId, tenantId))
+      : eq(integrationWebhooks.id, id);
+    await db.delete(integrationWebhooks).where(whereClause);
   }
 
   async logWebhookExecution(log: InsertWebhookLog): Promise<WebhookLog> {
@@ -4592,8 +4708,21 @@ export class MemStorage implements IStorage {
       .where(eq(logObjectReferences.id, id));
   }
 
+  async updateLogObjectTiers(ids: string[], tier: string): Promise<void> {
+    if (ids.length === 0) return;
+    await db
+      .update(logObjectReferences)
+      .set({ storageTier: tier })
+      .where(inArray(logObjectReferences.id, ids));
+  }
+
   async deleteLogObjectReference(id: string): Promise<void> {
     await db.delete(logObjectReferences).where(eq(logObjectReferences.id, id));
+  }
+
+  async deleteLogObjectReferences(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await db.delete(logObjectReferences).where(inArray(logObjectReferences.id, ids));
   }
 
   async getAllLogObjects(tenantId: string): Promise<LogObjectReference[]> {
@@ -4651,8 +4780,11 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async deleteSoarPlaybook(id: string): Promise<void> {
-    await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, id));
+  async deleteSoarPlaybook(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId))
+      : eq(soarPlaybooks.id, id);
+    await db.delete(soarPlaybooks).where(whereClause);
   }
 
   async createSoarPlaybookStep(step: InsertSoarPlaybookStep): Promise<SoarPlaybookStep> {
@@ -4724,8 +4856,11 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async deleteAttackPath(id: string): Promise<void> {
-    await db.delete(attackPaths).where(eq(attackPaths.id, id));
+  async deleteAttackPath(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(attackPaths.id, id), eq(attackPaths.tenantId, tenantId))
+      : eq(attackPaths.id, id);
+    await db.delete(attackPaths).where(whereClause);
   }
 
   async createAttackPathNode(node: InsertAttackPathNode): Promise<AttackPathNode> {
@@ -4810,8 +4945,11 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async deleteCredentialMonitoringDomain(id: string): Promise<void> {
-    await db.delete(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, id));
+  async deleteCredentialMonitoringDomain(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(credentialMonitoringDomains.id, id), eq(credentialMonitoringDomains.tenantId, tenantId))
+      : eq(credentialMonitoringDomains.id, id);
+    await db.delete(credentialMonitoringDomains).where(whereClause);
   }
 
   async createCredentialBreach(breach: InsertCredentialBreach): Promise<CredentialBreach> {
@@ -5146,11 +5284,13 @@ export class MemStorage implements IStorage {
   async getEntityProfiles(_tenantId: string, _filters?: any): Promise<EntityProfile[]> { return []; }
   async getEntityProfile(_id: string): Promise<EntityProfile | undefined> { return undefined; }
   async getEntityProfileByValue(_tenantId: string, _entityType: string, _normalizedValue: string): Promise<EntityProfile | undefined> { return undefined; }
+  async getEntityProfilesByValues(_tenantId: string, _entityType: string, _normalizedValues: string[]): Promise<EntityProfile[]> { return []; }
   async createEntityProfile(_profile: InsertEntityProfile): Promise<EntityProfile> { throw new Error("Not implemented"); }
   async updateEntityProfile(_id: string, _data: Partial<EntityProfile>): Promise<EntityProfile> { throw new Error("Not implemented"); }
   async deleteEntityProfile(_id: string): Promise<void> {}
   async getEntitySightings(_entityProfileId: string): Promise<EntitySighting[]> { return []; }
   async createEntitySighting(_sighting: InsertEntitySighting): Promise<EntitySighting> { throw new Error("Not implemented"); }
+  async createEntitySightings(_sightings: InsertEntitySighting[]): Promise<EntitySighting[]> { return []; }
   async getEntityProfilingConfigs(_tenantId: string): Promise<EntityProfilingConfig[]> { return []; }
   async getEntityProfilingConfig(_id: string): Promise<EntityProfilingConfig | undefined> { return undefined; }
   async createEntityProfilingConfig(_config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig> { throw new Error("Not implemented"); }
@@ -5170,16 +5310,17 @@ export class MemStorage implements IStorage {
   async deleteUser(_id: string): Promise<void> {}
   async upsertUser(_data: any): Promise<any> { throw new Error("Not implemented"); }
   async createOffense(_o: any): Promise<any> { throw new Error("Not implemented"); }
+  async createOffenses(_o: any[]): Promise<any[]> { return []; }
   async getOffenses(_filter?: any): Promise<any[]> { return []; }
   async getOffense(_id: string): Promise<any> { return undefined; }
   async updateOffense(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteOffense(_id: string): Promise<void> {}
+  async deleteOffense(_id: string, _tenantId?: string): Promise<void> {}
   async getOffensesByThreatId(_id: string): Promise<any[]> { return []; }
   async createOffenseNote(_n: any): Promise<any> { throw new Error("Not implemented"); }
   async getOffenseNotes(_offenseId: string): Promise<any[]> { return []; }
   async getOffenseNote(_id: string): Promise<any> { return undefined; }
   async updateOffenseNote(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteOffenseNote(_id: string): Promise<void> {}
+  async deleteOffenseNote(_id: string, _tenantId?: string): Promise<void> {}
   async createNoteAttachment(_a: any): Promise<any> { throw new Error("Not implemented"); }
   async getNoteAttachments(_noteId: string): Promise<any[]> { return []; }
   async getNoteAttachment(_id: string): Promise<any> { return undefined; }
@@ -5197,14 +5338,14 @@ export class MemStorage implements IStorage {
   async getAlertRules(_tenantId?: string): Promise<any[]> { return []; }
   async getAlertRule(_id: string): Promise<any> { return undefined; }
   async updateAlertRule(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteAlertRule(_id: string): Promise<void> {}
+  async deleteAlertRule(_id: string, _tenantId?: string): Promise<void> {}
   async createSecurityLog(_l: any): Promise<any> { throw new Error("Not implemented"); }
   async createSecurityLogBatch(_logs: any[]): Promise<any[]> { return []; }
   async getSecurityLogs(_filter?: any): Promise<any[]> { return []; }
   async getSecurityLog(_id: string): Promise<any> { return undefined; }
   async getSecurityLogsPaginated(_opts: any): Promise<any> { return { logs: [], total: 0, page: 1, totalPages: 1 }; }
   async updateSecurityLog(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteSecurityLog(_id: string): Promise<void> {}
+  async deleteSecurityLog(_id: string, _tenantId?: string): Promise<void> {}
   async createSystemSecurity(_s: any): Promise<any> { throw new Error("Not implemented"); }
   async getSystemSecurity(_tenantId?: string): Promise<any> { return undefined; }
   async updateSystemSecurity(_tenantId: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
@@ -5222,18 +5363,18 @@ export class MemStorage implements IStorage {
   async getRetentionPolicyForTenant(_tenantId: string): Promise<any> { return undefined; }
   async updateRetentionPolicy(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async updateRetentionPolicyWithTenantCheck(_id: string, _tenantId: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteRetentionPolicy(_id: string): Promise<void> {}
+  async deleteRetentionPolicy(_id: string, _tenantId?: string): Promise<void> {}
   async deleteRetentionPolicyWithTenantCheck(_id: string, _tenantId: string): Promise<any> { return undefined; }
   async createNotificationChannel(_c: any): Promise<any> { throw new Error("Not implemented"); }
   async getNotificationChannels(_tenantId: string): Promise<any[]> { return []; }
   async getNotificationChannel(_id: string): Promise<any> { return undefined; }
   async updateNotificationChannel(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteNotificationChannel(_id: string): Promise<void> {}
+  async deleteNotificationChannel(_id: string, _tenantId?: string): Promise<void> {}
   async createCustomDashboard(_d: any): Promise<any> { throw new Error("Not implemented"); }
   async getCustomDashboards(_tenantId: string, _userId?: string): Promise<any[]> { return []; }
   async getCustomDashboard(_id: string): Promise<any> { return undefined; }
   async updateCustomDashboard(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteCustomDashboard(_id: string): Promise<void> {}
+  async deleteCustomDashboard(_id: string, _tenantId?: string): Promise<void> {}
   async shareDashboard(_access: any): Promise<any> { throw new Error("Not implemented"); }
   async getUserDashboardAccess(_userId: string, _tenantId: string): Promise<any[]> { return []; }
   async getDashboardShares(_dashboardId: string): Promise<any[]> { return []; }
@@ -5249,12 +5390,13 @@ export class MemStorage implements IStorage {
   async getNetworkAssets(_tenantId: string, _filter?: any): Promise<any[]> { return []; }
   async getNetworkAsset(_id: string): Promise<any> { return undefined; }
   async updateNetworkAsset(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteNetworkAsset(_id: string): Promise<void> {}
+  async deleteNetworkAsset(_id: string, _tenantId?: string): Promise<void> {}
   async createNetworkSegment(_s: any): Promise<any> { throw new Error("Not implemented"); }
   async getNetworkSegments(_tenantId: string): Promise<any[]> { return []; }
   async getNetworkSegment(_id: string): Promise<any> { return undefined; }
   async updateNetworkSegment(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteNetworkSegment(_id: string): Promise<void> {}
+  async setNetworkSegmentsParent(_ids: string[], _parentId: string): Promise<void> {}
+  async deleteNetworkSegment(_id: string, _tenantId?: string): Promise<void> {}
   async getAssetsBySegment(_segmentId: string): Promise<any[]> { return []; }
   async getMobileDevices(_userId: string): Promise<any[]> { return []; }
   async registerMobileDevice(_data: any): Promise<any> { throw new Error("Not implemented"); }
@@ -5266,7 +5408,7 @@ export class MemStorage implements IStorage {
   async resetOnboardingProgress(_userId: string): Promise<any> { throw new Error("Not implemented"); }
   async getHighSeverityInsights(_tenantId: string, _threshold: string): Promise<any[]> { return []; }
 
-  async deleteOffenseArtifact(_id: string): Promise<void> {}
+  async deleteOffenseArtifact(_id: string, _tenantId?: string): Promise<void> {}
   async updateMobileDevice(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
 
 

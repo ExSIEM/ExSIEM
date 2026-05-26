@@ -32,7 +32,16 @@ export function AiInvestigationPanel({ offenseId, existingInvestigation }: Props
     },
   });
 
-  // Parse markdown-ish sections and render nicely
+  // Parse markdown-ish sections and render nicely.
+  // HTML-escape FIRST so AI output cannot inject markup, then apply the
+  // restricted markdown-ish substitutions over the escaped string.
+  const escapeHtml = (s: string) =>
+    s.replace(/&/g, '&amp;')
+     .replace(/</g, '&lt;')
+     .replace(/>/g, '&gt;')
+     .replace(/"/g, '&quot;')
+     .replace(/'/g, '&#39;');
+
   const renderInvestigation = (text: string) => {
     return (
       <div className="space-y-3 text-sm">
@@ -41,7 +50,7 @@ export function AiInvestigationPanel({ offenseId, existingInvestigation }: Props
             key={i}
             className="text-muted-foreground leading-relaxed"
             dangerouslySetInnerHTML={{
-              __html: para
+              __html: escapeHtml(para)
                 .replace(/\*\*(.+?)\*\*/g, '<strong class="text-foreground">$1</strong>')
                 .replace(/^- /gm, '• ')
                 .replace(/\n/g, '<br/>'),

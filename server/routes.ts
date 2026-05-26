@@ -3314,7 +3314,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Create a new storage bucket
-  app.post("/api/storage/buckets", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/buckets", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -3431,7 +3431,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Update a storage bucket
-  app.patch("/api/storage/buckets/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/storage/buckets/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -3549,7 +3549,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Delete a storage bucket
-  app.delete("/api/storage/buckets/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.delete("/api/storage/buckets/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -3901,7 +3901,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   const oriService = new OriService(storage);
 
   // Configure Ori.co API access for tenant
-  app.post("/api/ori/configure", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/configure", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { apiToken, projectId } = req.body;
@@ -3940,7 +3940,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Deploy GPU instance for AI model testing
-  app.post("/api/ori/deploy", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/deploy", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { modelId, instanceType, gpuCount, region, modelConfig } = req.body;
@@ -4466,7 +4466,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const existing = await storage.getNotificationChannel(id);
       if (!existing) return res.status(404).json({ message: "Notification channel not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      await storage.deleteNotificationChannel(id);
+      await storage.deleteNotificationChannel(id, (req as any).tenantId);
       CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
       res.json({ message: "Notification channel deleted successfully" });
     } catch (error: any) {
@@ -4612,7 +4612,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const existing = await storage.getNetworkSegment(id);
       if (!existing) return res.status(404).json({ message: "Network segment not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      await storage.deleteNetworkSegment(id);
+      await storage.deleteNetworkSegment(id, (req as any).tenantId);
       res.json({ message: "Network segment deleted successfully" });
     } catch (error: any) {
       routeLog.error(`Error deleting network segment: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -4723,21 +4723,29 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      // Second pass: resolve parent references (parallel)
+      // Second pass: resolve parent references, grouped by parent for batch UPDATEs
       const existingSegments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
-      await Promise.all(createdSegments.map(async (seg: any) => {
-        if (!seg.parentName) return;
+      const childIdsByParent = new Map<string, string[]>();
+      for (const seg of createdSegments as any[]) {
+        if (!seg.parentName) continue;
         let parent = createdSegments.find((s: any) => s.name.toLowerCase() === seg.parentName?.toLowerCase());
         if (!parent) {
           const existingParent = existingSegments.find((s: any) => s.name?.toLowerCase() === seg.parentName?.toLowerCase());
           if (existingParent) parent = { name: existingParent.name, id: existingParent.id };
         }
         if (parent) {
-          await storage.updateNetworkSegment(seg.id, { parentSegmentId: parent.id }).catch((error: any) => {
-            routeLog.error(`Failed to set parent for ${seg.name}: ${error?.message ?? String(error)}`, { stack: error?.stack });
-          });
+          const list = childIdsByParent.get(parent.id) ?? [];
+          list.push(seg.id);
+          childIdsByParent.set(parent.id, list);
         }
-      }));
+      }
+      for (const [parentId, childIds] of Array.from(childIdsByParent.entries())) {
+        try {
+          await storage.setNetworkSegmentsParent(childIds, parentId);
+        } catch (error: any) {
+          routeLog.error(`Failed to set parent ${parentId} for ${childIds.length} segments: ${error?.message ?? String(error)}`, { stack: error?.stack });
+        }
+      }
 
       res.json({
         message: `CSV import completed: ${results.success} segments created, ${results.failed} failed`,
@@ -4809,7 +4817,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const existing = await storage.getNetworkAsset(id);
       if (!existing) return res.status(404).json({ message: "Network asset not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      await storage.deleteNetworkAsset(id);
+      await storage.deleteNetworkAsset(id, (req as any).tenantId);
       res.json({ message: "Network asset deleted successfully" });
     } catch (error: any) {
       routeLog.error(`Error deleting network asset: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5431,7 +5439,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      await storage.deleteOffenseArtifact(id);
+      await storage.deleteOffenseArtifact(id, tenantId);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_deleted", artifactId: id }, req);
       res.json({ message: "Artifact deleted successfully" });
     } catch (error: any) {
@@ -5585,7 +5593,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Ensure tenant isolation
       if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
       
-      await storage.deleteOffenseNote(id);
+      await storage.deleteOffenseNote(id, (req as any).tenantId ?? (existingNote as any).tenantId);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_deleted", noteId: id }, req);
       res.json({ message: "Note deleted successfully" });
     } catch (error: any) {
@@ -6022,7 +6030,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
       if (!assertTenantAccess(req, res, (existingOffense as any).tenantId, "Offense")) return;
       
-      await storage.deleteOffense(id);
+      await storage.deleteOffense(id, (req as any).tenantId ?? (existingOffense as any).tenantId);
       auditLog(SecurityEvents.OFFENSE_DELETED, { offenseId: id }, req);
       res.json({ message: "Offense deleted successfully" });
     } catch (error: any) {
@@ -6649,7 +6657,7 @@ Be specific and concise.`;
       if (!existingConfig) return res.status(404).json({ message: "MISP configuration not found" });
       if (!assertTenantAccess(req, res, (existingConfig as any).tenantId, "Configuration")) return;
       
-      await storage.deleteMispConfiguration(id);
+      await storage.deleteMispConfiguration(id, (req as any).tenantId);
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, action: "deleted" }, req);
       res.json({ message: "MISP configuration deleted successfully" });
     } catch (error: any) {
@@ -6986,7 +6994,7 @@ Be specific and concise.`;
       if (!existingIoc) return res.status(404).json({ message: "IOC not found" });
       if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
       
-      await storage.deleteIocEntry(id);
+      await storage.deleteIocEntry(id, (req as any).tenantId);
       CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
       res.json({ message: "IOC deleted successfully" });
@@ -7767,7 +7775,7 @@ Be specific and concise.`;
 
       // Delete associated widgets first
       await storage.deleteDashboardWidgets(id);
-      await storage.deleteCustomDashboard(id);
+      await storage.deleteCustomDashboard(id, (req as any).tenantId);
       
       await auditLog({
         event: SecurityEvents.DASHBOARD_DELETED,
@@ -9476,7 +9484,7 @@ Be specific and concise.`;
       if (!webhook) return res.status(404).json({ message: "Webhook not found" });
       if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
-      await storage.deleteIntegrationWebhook(req.params.id);
+      await storage.deleteIntegrationWebhook(req.params.id, (req as any).tenantId);
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error(`Error deleting webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -9728,7 +9736,7 @@ Be specific and concise.`;
       const existing = await storage.getSoarPlaybook(req.params.id);
       if (!existing) return res.status(404).json({ message: "Playbook not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
-      await storage.deleteSoarPlaybook(req.params.id);
+      await storage.deleteSoarPlaybook(req.params.id, (req as any).tenantId);
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error(`Error deleting playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -10180,7 +10188,7 @@ Be specific and concise.`;
       const existing = await storage.getAttackPath(req.params.id);
       if (!existing) return res.status(404).json({ message: "Attack path not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Attack path")) return;
-      await storage.deleteAttackPath(req.params.id);
+      await storage.deleteAttackPath(req.params.id, (req as any).tenantId);
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error(`Error deleting attack path: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -10459,7 +10467,7 @@ Be specific and concise.`;
         .from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, req.params.id)).limit(1);
       if (!existing) return res.status(404).json({ message: "Domain not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Domain")) return;
-      await storage.deleteCredentialMonitoringDomain(req.params.id);
+      await storage.deleteCredentialMonitoringDomain(req.params.id, (req as any).tenantId);
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error(`Error deleting monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });

@@ -3211,7 +3211,7 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
   }
 });
 
-router.post("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -3242,7 +3242,7 @@ router.post("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req:
   }
 });
 
-router.delete("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { id } = req.params;
@@ -3852,7 +3852,7 @@ router.get("/ai-models", isAuthenticated, enforceTenantIsolation, async (req: Re
 });
 
 // Test AI model connection
-router.post("/ai-models/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/ai-models/:id/test", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantId = (req as any).tenantId;

@@ -938,7 +938,9 @@ export class LogStorageService {
     let archivedCount = 0;
 
     const toArchive = coldObjects.filter((obj: any) => new Date(obj.maxTimestamp) < cutoffDate);
-    await Promise.all(toArchive.map((obj: any) => (this.storage as any).updateLogObjectTier(obj.id, "archive")));
+    if (toArchive.length > 0) {
+      await (this.storage as any).updateLogObjectTiers(toArchive.map((o: any) => o.id), "archive");
+    }
     archivedCount = toArchive.length;
 
     return archivedCount;
@@ -954,21 +956,23 @@ export class LogStorageService {
     }
 
     const archivedObjects = await (this.storage as any).getLogObjectsByTier(tenantId, "archive");
-    let deletedCount = 0;
+    const eligible = archivedObjects.filter((obj: any) => new Date(obj.maxTimestamp) < cutoffDate);
+    const successfullyDeletedIds: string[] = [];
 
-    for (const obj of archivedObjects) {
-      if (new Date(obj.maxTimestamp) < cutoffDate) {
-        try {
-          await this.deleteFromStorage(config, obj.objectKey);
-          await (this.storage as any).deleteLogObjectReference(obj.id);
-          deletedCount++;
-        } catch (error) {
-          storageLog.error(`Failed to delete archived log object ${obj.id}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-        }
+    for (const obj of eligible) {
+      try {
+        await this.deleteFromStorage(config, obj.objectKey);
+        successfullyDeletedIds.push(obj.id);
+      } catch (error) {
+        storageLog.error(`Failed to delete archived log object ${obj.id}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       }
     }
 
-    return deletedCount;
+    if (successfullyDeletedIds.length > 0) {
+      await (this.storage as any).deleteLogObjectReferences(successfullyDeletedIds);
+    }
+
+    return successfullyDeletedIds.length;
   }
 
   private async deleteFromStorage(config: LogStorageConfig, objectKey: string): Promise<void> {
