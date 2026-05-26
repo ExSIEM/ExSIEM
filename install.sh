@@ -701,7 +701,14 @@ install_nginx() {
         print_status "Firewall: ports 80, 443, 5514 opened"
     fi
 
-    print_success "Nginx running"
+    # Honestly report whether nginx is actually listening — svc_start's exit code
+    # can succeed even when the underlying service refused to start (no systemd /
+    # no dbus / policy-rc.d denied). Containers and sandboxes fall into this trap.
+    if pgrep -x nginx >/dev/null 2>&1; then
+        print_success "Nginx running"
+    else
+        print_warning "Nginx is NOT running (likely: no systemd/dbus in this environment). The app still listens on :${APP_PORT}, but the reverse proxy is unavailable."
+    fi
 }
 
 # ── Service user ───────────────────────────────────────────────────────────────
@@ -869,25 +876,53 @@ setup_application() {
 
     chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
 
-    # Always regenerate node_modules/.bin symlinks — rsync can copy the package
-    # dirs but nested node_modules (e.g. vite's own esbuild) may lack bin/ dirs,
-    # making symlinks in .bin dangle. npm install --prefer-offline rebuilds .bin
-    # correctly from the already-present packages without hitting the network.
-    if [[ -d "$INSTALL_DIR/node_modules" ]]; then
-        print_status "Rebuilding node_modules/.bin symlinks..."
-        sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm install --prefer-offline --ignore-scripts 2>/dev/null || \
-            print_warning "Could not rebuild .bin symlinks — build may fail if tools are missing"
-    else
+    # When node_modules is missing OR doesn't have a working vite binary (which means the
+    # rsync copied a stub / empty tree, or a previous --ignore-scripts install left .bin/ empty),
+    # do a full install. Otherwise rebuild .bin symlinks from the present packages.
+    # --ignore-scripts skips package postinstall hooks, but it ALSO skips the .bin/ symlink
+    # creation for packages whose 'bin' entries didn't exist in the cache — so we can't trust
+    # it alone to rehydrate a broken tree.
+    local _need_full_install=false
+    if [[ ! -d "$INSTALL_DIR/node_modules" ]]; then
+        _need_full_install=true
+    elif [[ ! -x "$INSTALL_DIR/node_modules/.bin/vite" && ! -f "$INSTALL_DIR/node_modules/vite/bin/vite.js" ]]; then
+        _need_full_install=true
+        print_status "node_modules present but vite is missing — full reinstall needed"
+        # Nuke the broken tree to avoid 'ENOTEMPTY' rename errors during npm install
+        rm -rf "$INSTALL_DIR/node_modules" "$INSTALL_DIR/.npm" 2>/dev/null || true
+    fi
+
+    if [[ "$_need_full_install" == true ]]; then
         print_status "Installing dependencies (this may take a few minutes)..."
-        if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci 2>&1; then
-            print_error "npm ci failed — check npm output above."
-            print_error "Possible fixes: ensure package-lock.json is committed, check npm registry access."
+        local _npm_log="/tmp/exsiem-npm-install.log"
+        if [[ -f "$INSTALL_DIR/package-lock.json" ]]; then
+            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci --no-audit --no-fund \
+                >"$_npm_log" 2>&1
+        else
+            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm install --no-audit --no-fund \
+                >"$_npm_log" 2>&1
+        fi
+        if [[ $? -ne 0 ]]; then
+            tail -40 "$_npm_log"
+            print_error "npm install failed — full log: $_npm_log"
             exit 1
         fi
-        # Verify node_modules actually populated
-        [[ -d "$INSTALL_DIR/node_modules" ]] || \
-            { print_error "npm ci reported success but node_modules is missing."; exit 1; }
+        # Verify the binaries we actually need exist
+        if [[ ! -x "$INSTALL_DIR/node_modules/.bin/vite" ]]; then
+            print_error "npm install reported success but node_modules/.bin/vite is missing."
+            print_error "Check $_npm_log for hidden errors."
+            exit 1
+        fi
         print_success "Dependencies installed"
+    else
+        print_status "Rebuilding node_modules/.bin symlinks..."
+        # Capture stderr to a log instead of /dev/null so failures are debuggable.
+        local _rebuild_log="/tmp/exsiem-npm-rebuild.log"
+        if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
+                npm install --prefer-offline --ignore-scripts --no-audit --no-fund \
+                >"$_rebuild_log" 2>&1; then
+            print_warning "Could not rebuild .bin symlinks — full log: $_rebuild_log"
+        fi
     fi
 
     if [[ ! -f "$INSTALL_DIR/dist/index.js" ]]; then
