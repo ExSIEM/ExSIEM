@@ -3314,7 +3314,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Create a new storage bucket
-  app.post("/api/storage/buckets", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/buckets", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -3431,7 +3431,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Update a storage bucket
-  app.patch("/api/storage/buckets/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/storage/buckets/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -3549,7 +3549,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Delete a storage bucket
-  app.delete("/api/storage/buckets/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.delete("/api/storage/buckets/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -3901,7 +3901,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   const oriService = new OriService(storage);
 
   // Configure Ori.co API access for tenant
-  app.post("/api/ori/configure", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/configure", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { apiToken, projectId } = req.body;
@@ -3940,7 +3940,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Deploy GPU instance for AI model testing
-  app.post("/api/ori/deploy", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ori/deploy", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { modelId, instanceType, gpuCount, region, modelConfig } = req.body;

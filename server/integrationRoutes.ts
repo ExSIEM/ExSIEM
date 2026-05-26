@@ -1,4 +1,5 @@
 import { isAuthenticated } from "./auth";
+import { requireAdmin } from "./rbac";
 import { Router, Request, Response } from 'express';
 import { createChildLogger } from "./logger";
 const intRouteLog = createChildLogger("intRoute");
@@ -74,7 +75,7 @@ const createIntegrationSchema = z.object({
   config: z.record(z.any()),
 });
 
-router.post('/', isAuthenticated, async (req: Request, res: Response) => {
+router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     
@@ -107,7 +108,7 @@ router.post('/', isAuthenticated, async (req: Request, res: Response) => {
   }
 });
 
-router.patch('/:id', isAuthenticated, async (req: Request, res: Response) => {
+router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     const { id } = req.params;
@@ -148,7 +149,7 @@ router.patch('/:id', isAuthenticated, async (req: Request, res: Response) => {
   }
 });
 
-router.delete('/:id', isAuthenticated, async (req: Request, res: Response) => {
+router.delete('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     const { id } = req.params;
@@ -172,7 +173,7 @@ router.delete('/:id', isAuthenticated, async (req: Request, res: Response) => {
   }
 });
 
-router.post('/:id/test', isAuthenticated, async (req: Request, res: Response) => {
+router.post('/:id/test', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     const { id } = req.params;
@@ -213,7 +214,7 @@ router.post('/:id/test', isAuthenticated, async (req: Request, res: Response) =>
   }
 });
 
-router.post('/:id/toggle', isAuthenticated, async (req: Request, res: Response) => {
+router.post('/:id/toggle', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     const { id } = req.params;
@@ -243,7 +244,7 @@ router.post('/:id/toggle', isAuthenticated, async (req: Request, res: Response) 
   }
 });
 
-router.post('/broadcast', isAuthenticated, async (req: Request, res: Response) => {
+router.post('/broadcast', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     
