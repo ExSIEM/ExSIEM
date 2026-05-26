@@ -2111,6 +2111,10 @@ export const alerts = pgTable("alerts", {
   index("idx_alerts_fingerprint").on(table.fingerprint),
   index("idx_alerts_tenant_created").on(table.tenantId, table.createdAt),
   index("idx_alerts_tenant_severity_created").on(table.tenantId, table.severity, table.createdAt),
+  // Trigram GIN index for the related-alerts ILIKE lookup in alertEnrichmentPipeline.
+  // Tracked in the schema so 'drizzle-kit push --force' doesn't drop it on
+  // every redeploy. The CREATE EXTENSION runs in migrations/0010_*.sql.
+  index("idx_alerts_description_trgm").using("gin", sql`description gin_trgm_ops`),
 ]);
 
 // Alert notes and activity log
