@@ -9678,8 +9678,19 @@ Be specific and concise.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
+      const userRole = req.user?.role || req.user?.claims?.role;
       const { steps, ...playbookData } = req.body;
-      
+
+      // Steps with actionType=run_script execute shell scripts on the host.
+      // Even with a per-script allowlist this is sensitive — restrict the
+      // creation of run_script steps to admin/superadmin roles, not all
+      // content devs.
+      if (Array.isArray(steps) && steps.some((s: any) => s?.actionType === 'run_script')) {
+        if (!["admin", "superadmin"].includes(userRole)) {
+          return res.status(403).json({ message: "Only admins can create playbooks with run_script steps" });
+        }
+      }
+
       const playbook = await storage.createSoarPlaybook({
         ...playbookData,
         tenantId,
@@ -9820,11 +9831,24 @@ Be specific and concise.`;
       const tenantId = (req as any).tenantId;
       // Verify execution belongs to this tenant before updating
       const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
-      if (!executions.find((e: any) => e.id === req.params.id)) {
+      const existing = executions.find((e: any) => e.id === req.params.id);
+      if (!existing) {
         return res.status(404).json({ message: "Execution not found" });
       }
-      const { tenantId: _, playbookId: __, ...updateData } = req.body;
-      const execution = await storage.updateSoarPlaybookExecution(req.params.id, updateData);
+      // Only allow approval-related fields and operator notes. Status and step
+      // counters must be driven by the engine — letting clients PATCH status
+      // would bypass the approval gate (set 'running' on a waiting_approval row).
+      const ALLOWED_FIELDS = new Set(["approvedBy", "approvedAt", "notes", "rejectedBy", "rejectedAt", "approvalDecision"]);
+      const sanitized: Record<string, any> = {};
+      for (const [k, v] of Object.entries(req.body || {})) {
+        if (ALLOWED_FIELDS.has(k)) sanitized[k] = v;
+      }
+      // Approval can only act on a waiting_approval execution.
+      const approvalAttempt = "approvedBy" in sanitized || "approvalDecision" in sanitized || "rejectedBy" in sanitized;
+      if (approvalAttempt && (existing as any).status !== "waiting_approval") {
+        return res.status(409).json({ message: "Execution is not awaiting approval" });
+      }
+      const execution = await storage.updateSoarPlaybookExecution(req.params.id, sanitized);
       res.json(execution);
     } catch (error: any) {
       routeLog.error(`Error updating execution: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -9972,8 +9996,16 @@ Be specific and concise.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
+      const userRole = req.user?.role || req.user?.claims?.role;
       const { playbook: pbData, steps: stepsData } = req.body;
       if (!pbData?.name) return res.status(400).json({ message: "Invalid import: playbook.name required" });
+      // Same gate as POST /api/soar/playbooks: imports carrying run_script
+      // steps require admin to execute host commands.
+      if (Array.isArray(stepsData) && stepsData.some((s: any) => s?.actionType === 'run_script')) {
+        if (!["admin", "superadmin"].includes(userRole)) {
+          return res.status(403).json({ message: "Only admins can import playbooks containing run_script steps" });
+        }
+      }
       const newPlaybook = await storage.createSoarPlaybook({
         ...pbData,
         tenantId,
