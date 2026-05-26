@@ -895,16 +895,35 @@ setup_application() {
     if [[ "$_need_full_install" == true ]]; then
         print_status "Installing dependencies (this may take a few minutes)..."
         local _npm_log="/tmp/exsiem-npm-install.log"
+        # Corporate networks and cloud sandboxes often run a TLS-intercepting
+        # egress proxy whose CA is in the system bundle but not in Node's
+        # built-in store. Without NODE_EXTRA_CA_CERTS, npm fails every fetch
+        # with SELF_SIGNED_CERT_IN_CHAIN. The system CA bundle is the right
+        # source of truth in those environments; setting it here is a no-op
+        # on hosts without a proxy.
+        local _node_extra_ca=""
+        if [[ -f /etc/ssl/certs/ca-certificates.crt ]]; then
+            _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
+        elif [[ -f /etc/pki/tls/certs/ca-bundle.crt ]]; then
+            _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
+        fi
         if [[ -f "$INSTALL_DIR/package-lock.json" ]]; then
-            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci --no-audit --no-fund \
+            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+                npm ci --no-audit --no-fund \
                 >"$_npm_log" 2>&1
         else
-            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm install --no-audit --no-fund \
+            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+                npm install --no-audit --no-fund \
                 >"$_npm_log" 2>&1
         fi
         if [[ $? -ne 0 ]]; then
             tail -40 "$_npm_log"
             print_error "npm install failed — full log: $_npm_log"
+            print_error "If your network uses a TLS-intercepting proxy, set"
+            print_error "  NODE_EXTRA_CA_CERTS=/path/to/proxy-ca.crt"
+            print_error "in the environment before re-running install.sh."
             exit 1
         fi
         # Verify the binaries we actually need exist
@@ -918,7 +937,10 @@ setup_application() {
         print_status "Rebuilding node_modules/.bin symlinks..."
         # Capture stderr to a log instead of /dev/null so failures are debuggable.
         local _rebuild_log="/tmp/exsiem-npm-rebuild.log"
+        local _node_extra_ca=""
+        [[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
                 npm install --prefer-offline --ignore-scripts --no-audit --no-fund \
                 >"$_rebuild_log" 2>&1; then
             print_warning "Could not rebuild .bin symlinks — full log: $_rebuild_log"
@@ -1694,8 +1716,12 @@ if [[ -d "$_nm" ]]; then
     log "Snapshotting node_modules before npm..."
     rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
 fi
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm ci --prefer-offline 2>/dev/null || \
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm install 2>/dev/null || true
+# Same NODE_EXTRA_CA_CERTS dance as install.sh — TLS-intercepting proxies need it.
+_node_extra_ca=""
+[[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
+[[ -z "$_node_extra_ca" && -f /etc/pki/tls/certs/ca-bundle.crt ]] && _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm ci --prefer-offline 2>/dev/null || \
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm install 2>/dev/null || true
 # Validate: vite and esbuild must be present for the build to succeed
 if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
     if [[ -d "$_nm_bak" ]]; then
