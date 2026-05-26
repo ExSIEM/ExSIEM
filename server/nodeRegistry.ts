@@ -79,6 +79,13 @@ export function registerNodeRegistryRoutes(app: Express): void {
         return res.status(400).json({ error: "nodeName, nodeType, and ipAddress are required" });
       }
 
+      // Normalize empty-string tenantId to null. cluster_nodes.tenant_id is a
+      // VARCHAR (no FK yet), but the convention everywhere else in the schema
+      // is "missing" == NULL not "". Passing '' as a tenant id silently
+      // mismatches every legitimate lookup later.
+      const effectiveTenantIdForRegister: string | null =
+        (tenantId && tenantId.trim().length > 0) ? tenantId.trim() : null;
+
       // Issue a per-node secret. The node uses this for subsequent
       // heartbeat / forward calls so the shared CLUSTER_KEY alone can't be
       // replayed by a different node, and each forward request can be tied
@@ -90,7 +97,8 @@ export function registerNodeRegistryRoutes(app: Express): void {
       // otherwise an attacker on the same network could re-register and steal
       // the slot. For now: new registrations always get a fresh secret; existing
       // rows keep their secret unless this caller presented it.
-      const presentedSecret = (req.headers['x-node-secret'] as string | undefined)?.trim();
+      const _ps = (req.headers['x-node-secret'] as string | undefined)?.trim();
+      const presentedSecret: string | null = _ps && _ps.length > 0 ? _ps : null;
       const result = await db.execute(sql`
         INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, version, status, last_heartbeat, tenant_id, node_secret)
         VALUES (
@@ -102,7 +110,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
           ${version ?? null},
           'online',
           NOW(),
-          ${tenantId ?? null},
+          ${effectiveTenantIdForRegister},
           ${nodeSecret}
         )
         ON CONFLICT (node_name, ip_address)
