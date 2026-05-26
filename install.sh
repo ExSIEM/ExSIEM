@@ -44,6 +44,9 @@ INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # --offline disables phone-home for air-gapped installs
 ASSUME_YES=false        # --yes skips all interactive prompts (use with --mode)
+TLS_CERT_PATH=""        # --tls-cert <path> enables HTTPS via nginx
+TLS_KEY_PATH=""         # --tls-key <path>  (paired with --tls-cert)
+TLS_SERVER_NAME=""      # --tls-server-name <hostname> (optional; defaults to "_")
 
 # ── Argument parser ────────────────────────────────────────────────────────────
 parse_args() {
@@ -63,6 +66,9 @@ parse_args() {
             --cluster-key)   CLUSTER_KEY="$2";       shift 2 ;;
             --db-host)       DB_HOST_REMOTE="$2";    shift 2 ;;
             --ai-endpoints)  AI_ENDPOINTS="$2";      shift 2 ;;
+            --tls-cert)      TLS_CERT_PATH="$2";     shift 2 ;;
+            --tls-key)       TLS_KEY_PATH="$2";      shift 2 ;;
+            --tls-server-name) TLS_SERVER_NAME="$2"; shift 2 ;;
             --help|-h)
                 echo "Usage: sudo bash install.sh [options]"
                 echo ""
@@ -85,6 +91,13 @@ parse_args() {
                 echo "  --cluster-key <key>       Cluster shared secret (ingest mode)"
                 echo "  --db-host <host>          Remote database host"
                 echo "  --ai-endpoints <urls>     Comma-separated AI endpoint URLs"
+                echo ""
+                echo "TLS options (recommended for production):"
+                echo "  --tls-cert <path>         Path to PEM-encoded X.509 server cert"
+                echo "  --tls-key  <path>         Path to PEM-encoded private key"
+                echo "  --tls-server-name <host>  ServerName for the HTTPS vhost (default: _)"
+                echo "  When --tls-cert and --tls-key are both set, nginx listens on 443,"
+                echo "  redirects HTTP -> HTTPS, and the app sets COOKIE_SECURE=true."
                 echo ""
                 echo "Env vars: EXSIEM_INSTALL_DIR, EXSIEM_PORT, EXSIEM_DB_NAME,"
                 echo "          EXSIEM_DB_USER, EXSIEM_SERVICE_USER"
@@ -154,7 +167,18 @@ svc_enable() {
 }
 
 svc_reload() {
-    _has_systemd && systemctl reload "$1" 2>/dev/null || true
+    if _has_systemd; then
+        systemctl reload "$1" 2>/dev/null && return 0
+    fi
+    # Fallbacks for environments without systemd (Docker, sandboxes, init).
+    # nginx supports an in-binary reload signal which doesn't need any init.
+    if [[ "$1" == "nginx" ]] && command -v nginx >/dev/null 2>&1; then
+        nginx -s reload 2>/dev/null && return 0
+    fi
+    if command -v service >/dev/null 2>&1; then
+        service "$1" reload 2>/dev/null && return 0
+    fi
+    return 0
 }
 
 # Poll until PostgreSQL accepts connections, or give up after ~30s.
@@ -895,16 +919,35 @@ setup_application() {
     if [[ "$_need_full_install" == true ]]; then
         print_status "Installing dependencies (this may take a few minutes)..."
         local _npm_log="/tmp/exsiem-npm-install.log"
+        # Corporate networks and cloud sandboxes often run a TLS-intercepting
+        # egress proxy whose CA is in the system bundle but not in Node's
+        # built-in store. Without NODE_EXTRA_CA_CERTS, npm fails every fetch
+        # with SELF_SIGNED_CERT_IN_CHAIN. The system CA bundle is the right
+        # source of truth in those environments; setting it here is a no-op
+        # on hosts without a proxy.
+        local _node_extra_ca=""
+        if [[ -f /etc/ssl/certs/ca-certificates.crt ]]; then
+            _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
+        elif [[ -f /etc/pki/tls/certs/ca-bundle.crt ]]; then
+            _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
+        fi
         if [[ -f "$INSTALL_DIR/package-lock.json" ]]; then
-            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci --no-audit --no-fund \
+            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+                npm ci --no-audit --no-fund \
                 >"$_npm_log" 2>&1
         else
-            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm install --no-audit --no-fund \
+            sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
+                npm install --no-audit --no-fund \
                 >"$_npm_log" 2>&1
         fi
         if [[ $? -ne 0 ]]; then
             tail -40 "$_npm_log"
             print_error "npm install failed — full log: $_npm_log"
+            print_error "If your network uses a TLS-intercepting proxy, set"
+            print_error "  NODE_EXTRA_CA_CERTS=/path/to/proxy-ca.crt"
+            print_error "in the environment before re-running install.sh."
             exit 1
         fi
         # Verify the binaries we actually need exist
@@ -918,7 +961,10 @@ setup_application() {
         print_status "Rebuilding node_modules/.bin symlinks..."
         # Capture stderr to a log instead of /dev/null so failures are debuggable.
         local _rebuild_log="/tmp/exsiem-npm-rebuild.log"
+        local _node_extra_ca=""
+        [[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
+                NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
                 npm install --prefer-offline --ignore-scripts --no-audit --no-fund \
                 >"$_rebuild_log" 2>&1; then
             print_warning "Could not rebuild .bin symlinks — full log: $_rebuild_log"
@@ -966,6 +1012,14 @@ create_env_config() {
     # 12 pool connections per worker; minimum 40
     db_pool_max=$(( cpu_count * 12 > 40 ? cpu_count * 12 : 40 ))
 
+    # If --tls-cert + --tls-key are set, the session cookie should be Secure
+    # from the very first boot. (configure_nginx also flips this as a safety
+    # net, but the service starts before configure_nginx runs.)
+    local _cookie_secure="false"
+    if [[ -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ]]; then
+        _cookie_secure="true"
+    fi
+
     case "$DEPLOY_MODE" in
 
         # ── Standalone ──────────────────────────────────────────────────────
@@ -979,7 +1033,7 @@ FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
 # Set COOKIE_SECURE=true after enabling HTTPS/TLS (certbot) and restart the service
-COOKIE_SECURE=false
+COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
@@ -1051,7 +1105,7 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
-COOKIE_SECURE=false
+COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 CLUSTER_KEY=${CLUSTER_KEY}
@@ -1112,7 +1166,7 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
-COOKIE_SECURE=false
+COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
@@ -1169,8 +1223,11 @@ init_database() {
     print_success "Schema applied"
 
     # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
-    # Safe: all files use CREATE TABLE/INDEX IF NOT EXISTS and ALTER TABLE ADD COLUMN IF NOT EXISTS.
-    # Failures are no longer silent — log and surface a warning so operators see real problems.
+    # Skip files matching 0000_*.sql — those are drizzle-kit's initial baseline
+    # dump (raw CREATE TABLE without IF NOT EXISTS). drizzle-kit push above
+    # already created the schema from the current TS definitions, so re-applying
+    # the baseline produces "relation already exists" errors with no benefit.
+    # The 0001+ files use CREATE/ALTER ... IF NOT EXISTS and layer on top safely.
     local mig_dirs=("$INSTALL_DIR/migrations" "$INSTALL_DIR/server/migrations")
     local _mig_failed=0
     local _mig_log="/tmp/exsiem-sql-migrations.log"
@@ -1179,8 +1236,14 @@ init_database() {
         [[ -d "$mig_dir" ]] || continue
         for sql_file in "$mig_dir"/*.sql; do
             [[ -f "$sql_file" ]] || continue
+            local _bn
+            _bn=$(basename "$sql_file")
+            if [[ "$_bn" =~ ^0000_ ]]; then
+                echo "skipped (drizzle baseline): $_bn" >> "$_mig_log"
+                continue
+            fi
             if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
-                print_warning "Migration $(basename "$sql_file") failed — see $_mig_log"
+                print_warning "Migration $_bn failed — see $_mig_log"
                 _mig_failed=$((_mig_failed + 1))
             fi
         done
@@ -1442,8 +1505,67 @@ INITD
 configure_nginx() {
     print_step "Nginx reverse proxy"
 
-    # Unquoted heredoc so ${APP_PORT} expands; nginx's own $vars are escaped with \
-    cat > "$NGINX_AVAILABLE/exsiem" <<NGINX
+    # ── TLS mode (--tls-cert + --tls-key) ─────────────────────────────────────
+    # When both flags are present, validate the files and emit an HTTPS server
+    # block that redirects all HTTP traffic to HTTPS, plus set COOKIE_SECURE=true
+    # in .env so the session cookie only travels over TLS.
+    local _tls_enabled=false
+    if [[ -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ]]; then
+        if [[ ! -f "$TLS_CERT_PATH" ]]; then
+            print_error "TLS cert not found: $TLS_CERT_PATH"; exit 1
+        fi
+        if [[ ! -f "$TLS_KEY_PATH" ]]; then
+            print_error "TLS key not found: $TLS_KEY_PATH"; exit 1
+        fi
+        if ! openssl x509 -in "$TLS_CERT_PATH" -noout 2>/dev/null; then
+            print_error "TLS cert is not a valid X.509 certificate: $TLS_CERT_PATH"; exit 1
+        fi
+        # Verify the key matches the cert (modulus comparison).
+        local _cert_mod _key_mod
+        _cert_mod=$(openssl x509 -in "$TLS_CERT_PATH" -noout -modulus 2>/dev/null | openssl md5 2>/dev/null)
+        _key_mod=$(openssl rsa  -in "$TLS_KEY_PATH"  -noout -modulus 2>/dev/null | openssl md5 2>/dev/null \
+                   || openssl pkey -in "$TLS_KEY_PATH" -pubout 2>/dev/null | openssl md5 2>/dev/null)
+        if [[ -n "$_cert_mod" && -n "$_key_mod" && "$_cert_mod" != "$_key_mod" ]]; then
+            print_warning "TLS cert + key modulus mismatch — nginx will refuse to start. Continuing so you can fix and reload."
+        fi
+        # Copy cert + key into /etc/exsiem/tls/ owned by root, mode 600. nginx
+        # runs as www-data but reads the files at startup as root, then drops
+        # privileges, so 600 is safe and prevents the service user from leaking
+        # the key.
+        install -d -o root -g root -m 0750 /etc/exsiem/tls
+        install -o root -g root -m 0644 "$TLS_CERT_PATH" /etc/exsiem/tls/server.crt
+        install -o root -g root -m 0600 "$TLS_KEY_PATH"  /etc/exsiem/tls/server.key
+        _tls_enabled=true
+        # Flip COOKIE_SECURE on so the session cookie is HTTPS-only. Idempotent.
+        # Note: create_env_config already writes the right value at .env-creation
+        # time when --tls-cert is set, so this is normally a no-op. It's a
+        # safety net for a previously-installed-without-TLS box being upgraded
+        # in place to TLS via 'install.sh --tls-cert ...'.
+        local _flipped=0
+        if grep -q "^COOKIE_SECURE=true" "$INSTALL_DIR/.env" 2>/dev/null; then
+            : # already correct
+        elif grep -q "^COOKIE_SECURE=" "$INSTALL_DIR/.env" 2>/dev/null; then
+            sed -i 's/^COOKIE_SECURE=.*/COOKIE_SECURE=true/' "$INSTALL_DIR/.env"
+            _flipped=1
+        else
+            echo "COOKIE_SECURE=true" >> "$INSTALL_DIR/.env"
+            _flipped=1
+        fi
+        # If we just flipped a previously-running service's env, restart it
+        # so the new value takes effect. The init.d unit (created earlier)
+        # picks up env from /opt/exsiem/.env on start.
+        if [[ "$_flipped" == "1" ]] && [[ -x /etc/init.d/exsiem ]]; then
+            /etc/init.d/exsiem restart >/dev/null 2>&1 || true
+        fi
+        print_success "TLS certificate installed (HTTPS will be enabled)"
+    fi
+
+    local _server_name="${TLS_SERVER_NAME:-_}"
+
+    if [[ "$_tls_enabled" == true ]]; then
+        # Unquoted heredoc so ${APP_PORT} / ${_server_name} expand; nginx's own
+        # $vars are escaped with \. The HTTP listener 301-redirects to HTTPS.
+        cat > "$NGINX_AVAILABLE/exsiem" <<NGINX
 upstream exsiem_backend {
     server 127.0.0.1:${APP_PORT};
     keepalive 32;
@@ -1451,7 +1573,69 @@ upstream exsiem_backend {
 
 server {
     listen 80;
-    server_name _;
+    server_name ${_server_name};
+    # Allow the LB health check on plaintext; redirect everything else to TLS.
+    location = /api/health { proxy_pass http://exsiem_backend; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+
+server {
+    listen 443 ssl http2;
+    server_name ${_server_name};
+
+    ssl_certificate     /etc/exsiem/tls/server.crt;
+    ssl_certificate_key /etc/exsiem/tls/server.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5:!3DES;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # HSTS — only emitted on the TLS listener.
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+    add_header X-Frame-Options           "SAMEORIGIN"           always;
+    add_header X-Content-Type-Options    "nosniff"              always;
+    add_header X-XSS-Protection          "1; mode=block"        always;
+    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy        "geolocation=(), microphone=(), camera=()" always;
+    add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:;" always;
+
+    location / {
+        proxy_pass         http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header   Upgrade    \$http_upgrade;
+        proxy_set_header   Connection 'upgrade';
+        proxy_set_header   Host       \$host;
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_cache_bypass \$http_upgrade;
+        proxy_redirect     off;
+        proxy_connect_timeout 60s;
+        proxy_send_timeout    60s;
+        proxy_read_timeout    300s;
+    }
+
+    client_max_body_size 100M;
+    server_tokens        off;
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css text/xml text/javascript application/javascript application/json;
+}
+NGINX
+    else
+        # Unquoted heredoc so ${APP_PORT} expands; nginx's own $vars are escaped with \
+        cat > "$NGINX_AVAILABLE/exsiem" <<NGINX
+upstream exsiem_backend {
+    server 127.0.0.1:${APP_PORT};
+    keepalive 32;
+}
+
+server {
+    listen 80;
+    server_name ${_server_name};
 
     # Security headers
     add_header X-Frame-Options           "SAMEORIGIN"           always;
@@ -1485,13 +1669,14 @@ server {
     gzip_types text/plain text/css text/xml text/javascript application/javascript application/json;
 }
 NGINX
+    fi
 
     rm -f "$NGINX_ENABLED/exsiem" "$NGINX_ENABLED/default"
     ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/exsiem"
     nginx -t 2>/dev/null || true
     svc_reload nginx
 
-    # Verify Nginx is actually listening on port 80
+    # Verify Nginx is actually listening. In TLS mode we probe HTTPS too.
     local _nginx_ok=false
     for _i in 1 2 3 4 5; do
         if curl -sf --max-time 3 "http://127.0.0.1/api/health" >/dev/null 2>&1 || \
@@ -1505,6 +1690,20 @@ NGINX
         print_success "Nginx reverse proxy verified (port 80 responding)"
     else
         print_warning "Nginx configured but port 80 not responding — check: nginx -t && systemctl status nginx"
+    fi
+    if [[ "$_tls_enabled" == true ]]; then
+        local _https_ok=false
+        for _i in 1 2 3 4 5; do
+            if curl -skf --max-time 3 "https://127.0.0.1/api/health" >/dev/null 2>&1; then
+                _https_ok=true; break
+            fi
+            sleep 2
+        done
+        if [ "$_https_ok" = "true" ]; then
+            print_success "Nginx HTTPS verified (port 443 responding)"
+        else
+            print_warning "Nginx TLS configured but port 443 not responding — check: nginx -t && systemctl status nginx"
+        fi
     fi
     print_success "Nginx proxy configured"
 }
@@ -1694,8 +1893,12 @@ if [[ -d "$_nm" ]]; then
     log "Snapshotting node_modules before npm..."
     rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
 fi
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm ci --prefer-offline 2>/dev/null || \
-    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm install 2>/dev/null || true
+# Same NODE_EXTRA_CA_CERTS dance as install.sh — TLS-intercepting proxies need it.
+_node_extra_ca=""
+[[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
+[[ -z "$_node_extra_ca" && -f /etc/pki/tls/certs/ca-bundle.crt ]] && _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm ci --prefer-offline 2>/dev/null || \
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm install 2>/dev/null || true
 # Validate: vite and esbuild must be present for the build to succeed
 if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
     if [[ -d "$_nm_bak" ]]; then
