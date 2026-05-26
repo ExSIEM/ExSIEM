@@ -1426,6 +1426,11 @@ start() {
     mkdir -p "\$LOG_DIR"
     chown "\$SERVICE_USER":"\$SERVICE_USER" "\$LOG_DIR" 2>/dev/null || true
 
+    # Run from \$INSTALL_DIR so Node resolves Piscina worker dependencies
+    # (and any other relative imports) from the installed node_modules, not
+    # from whatever directory the operator invoked /etc/init.d/exsiem from.
+    cd "\$INSTALL_DIR" || exit 1
+
     # Start mock AI if no real AI key
     if ! grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "\$INSTALL_DIR/.env" 2>/dev/null; then
         if [[ -f "\$INSTALL_DIR/tools/mock-ai-server.js" ]] && ! curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1; then
@@ -1437,10 +1442,10 @@ start() {
 
     # Start ExSIEM
     if ! curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
-        sudo -u "\$SERVICE_USER" nohup "\$NODE_BIN" \
-            --env-file="\$INSTALL_DIR/.env" "\$INSTALL_DIR/dist/index.js" \
-            > "\$LOG_DIR/exsiem.log" 2>&1 &
-        echo \$! > "\$PIDFILE"
+        sudo -u "\$SERVICE_USER" -- bash -c "cd '\$INSTALL_DIR' && nohup '\$NODE_BIN' --env-file='\$INSTALL_DIR/.env' '\$INSTALL_DIR/dist/index.js' > '\$LOG_DIR/exsiem.log' 2>&1 &"
+        # Capture the most recently started node PID owned by the service user.
+        sleep 1
+        pgrep -u "\$SERVICE_USER" -f "node.*dist/index.js" | tail -1 > "\$PIDFILE"
     fi
 }
 
