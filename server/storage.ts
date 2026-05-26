@@ -157,7 +157,7 @@ import {
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
 } from "@shared/schema";
 import { db, pool, copyPool } from "./db";
-import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
+import { eq, desc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
@@ -1732,7 +1732,14 @@ export class DatabaseStorage implements IStorage {
     if (existing.tenantId && existing.tenantId !== tenantId) {
       return undefined; // Access denied
     }
-    await db.delete(retentionPolicies).where(eq(retentionPolicies.id, id));
+    // Defense-in-depth: re-assert tenant ownership (or platform-wide null) in the DELETE WHERE
+    // so a TOCTOU race between SELECT and DELETE can't drop another tenant's policy.
+    await db.delete(retentionPolicies).where(
+      and(
+        eq(retentionPolicies.id, id),
+        or(eq(retentionPolicies.tenantId, tenantId), isNull(retentionPolicies.tenantId)),
+      )
+    );
     return existing;
   }
 
