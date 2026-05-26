@@ -785,21 +785,19 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
         const aiAnalysis = await callAIModel(model, logContent, uploadedFile.filename) as any;
 
         if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
-          for (const threat of aiAnalysis.threats) {
-            const insight = await storage.createAiInsight({
-              ...threat,
-              aiModel: model.name,
-              fileId: uploadedFile.id,
-              tenantId: tenant.id,
-              emailSent: false
-            });
-            insights.push(insight);
-
-            // Auto-create offense based on tenant-specific threshold
+          const newInsights = await Promise.all(
+            aiAnalysis.threats.map((threat: any) =>
+              storage.createAiInsight({ ...threat, aiModel: model.name, fileId: uploadedFile.id, tenantId: tenant.id, emailSent: false })
+            )
+          );
+          insights.push(...newInsights);
+          await Promise.all(newInsights.map((insight: any, idx: number) => {
+            const threat = aiAnalysis.threats[idx];
             if (threat.severity === "critical" || (threat.threatScore && parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0))) {
-              await createAutomaticOffense(insight, tenant, uploadedFile);
+              return createAutomaticOffense(insight, tenant, uploadedFile);
             }
-          }
+            return Promise.resolve();
+          }));
         }
       } catch (modelError: any) {
         routeLog.error(`AI model ${model.name} failed: ${modelError?.message ?? String(modelError)}`, { stack: modelError?.stack });
@@ -857,21 +855,19 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
         const aiAnalysis = await callAIModel(model, content, uploadedFile.filename);
         
         if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
-          for (const threat of aiAnalysis.threats) {
-            const insight = await storage.createAiInsight({
-              ...threat,
-              aiModel: model.name,
-              fileId: uploadedFile.id,
-              tenantId: tenant.id,
-              emailSent: false
-            });
-            insights.push(insight);
-
-            // Auto-create offense based on tenant-specific threshold
+          const newInsights = await Promise.all(
+            aiAnalysis.threats.map((threat: any) =>
+              storage.createAiInsight({ ...threat, aiModel: model.name, fileId: uploadedFile.id, tenantId: tenant.id, emailSent: false })
+            )
+          );
+          insights.push(...newInsights);
+          await Promise.all(newInsights.map((insight: any, idx: number) => {
+            const threat = aiAnalysis.threats[idx];
             if (threat.severity === "critical" || (threat.threatScore && parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0))) {
-              await createAutomaticOffense(insight, tenant, uploadedFile);
+              return createAutomaticOffense(insight, tenant, uploadedFile);
             }
-          }
+            return Promise.resolve();
+          }));
         }
       } catch (modelError: any) {
         routeLog.error(`AI model ${model.name} failed: ${modelError?.message ?? String(modelError)}`, { stack: modelError?.stack });

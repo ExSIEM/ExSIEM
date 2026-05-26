@@ -19,7 +19,7 @@
 
 import { db } from "./db";
 import { aiModels } from "@shared/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("ollama-discovery");
@@ -107,20 +107,22 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
   let registered = 0;
   let bestModel: { name: string; priority: number } | null = null;
 
+  // Batch dedup check: one query for all discovered model names (N queries → 1)
+  const modelNames = result.models.map((m: any) => m.name);
+  const existingRows = modelNames.length > 0
+    ? await db.select({ name: aiModels.name }).from(aiModels)
+        .where(and(eq(aiModels.modelType, "ollama"), inArray(aiModels.name, modelNames)))
+    : [];
+  const existingSet = new Set(existingRows.map((r: { name: string }) => r.name));
+
+  const newRows: any[] = [];
   for (const model of result.models) {
-    // Check if already registered
-    const [existing] = await db.select().from(aiModels)
-      .where(and(
-        eq(aiModels.modelType, "ollama"),
-        eq(aiModels.name, model.name),
-      ))
-      .limit(1);
+    const priority = getModelPriority(model.name);
+    if (!bestModel || priority > bestModel.priority) bestModel = { name: model.name, priority };
 
-    if (!existing) {
+    if (!existingSet.has(model.name)) {
       const paramSize = model.details?.parameter_size || formatModelSize(model.size);
-      const priority = getModelPriority(model.name);
-
-      await db.insert(aiModels).values({
+      newRows.push({
         name: model.name,
         displayName: `Ollama: ${model.name} (${paramSize})`,
         modelType: "ollama",
@@ -128,23 +130,20 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
         isEnabled: true,
         priority,
         maxTokens: 4096,
-        temperature: 0.3, // Lower temp for security analysis
+        temperature: 0.3,
         description: `Auto-discovered Ollama model. ${paramSize}, ${model.details?.quantization_level || "default"} quantization.`,
         modelSize: paramSize,
         quantization: model.details?.quantization_level || undefined,
         contextLength: 4096,
         gpuAccelerated: false,
-      } as any).onConflictDoNothing();
-
-      registered++;
+      });
       log.info(`Registered: ${model.name} (${paramSize}, priority ${priority})`);
     }
+  }
 
-    // Track best model
-    const priority = getModelPriority(model.name);
-    if (!bestModel || priority > bestModel.priority) {
-      bestModel = { name: model.name, priority };
-    }
+  if (newRows.length > 0) {
+    await db.insert(aiModels).values(newRows as any).onConflictDoNothing();
+    registered = newRows.length;
   }
 
   // Set the best model as highest priority

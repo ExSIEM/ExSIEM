@@ -696,17 +696,22 @@ async function seedUeba(tenantId: string) {
 
   const uniq = [...new Map(anomalies.map(a=>[a.username,a])).values()];
   const pidMap = new Map<string,string>();
-  for (const a of uniq) {
+  const profileRows = uniq.map(a => {
     const pid = randomUUID();
     pidMap.set(a.username, pid);
-    await db.execute(sql`INSERT INTO ueba_user_profiles (id,tenant_id,username,risk_score,risk_level,department,is_watched,anomaly_count_30_days,last_activity_at,created_at,updated_at) VALUES (${pid},${tenantId},${a.username},${rndInt(60,95)},'high',${a.dept},true,${rndInt(2,10)},NOW(),NOW(),NOW()) ON CONFLICT DO NOTHING`).catch(()=>{});
-  }
-  let n=0;
-  for (const a of anomalies) {
-    const pid = pidMap.get(a.username);
-    await db.execute(sql`INSERT INTO ueba_anomalies (id,tenant_id,user_profile_id,anomaly_type,anomaly_category,severity,risk_contribution,description,detected_at,baseline_deviation,evidence_data,source_ip,status,created_at) VALUES (${randomUUID()},${tenantId},${pid??null},${a.anomalyType},${a.anomalyCategory},${a.severity},${a.risk},${a.desc},${new Date(Date.now()-rndInt(15,360)*60_000)},${a.dev},${JSON.stringify(a.evidence)}::jsonb,${a.srcIp},'new',NOW()) ON CONFLICT DO NOTHING`).catch(()=>{}); n++;
-  }
-  console.log(`  ✅ ${n} UEBA anomalies seeded`);
+    return { id: pid, tenantId, username: a.username, riskScore: rndInt(60,95), riskLevel: "high", department: a.dept, isWatched: true, anomalyCount30Days: rndInt(2,10), lastActivityAt: new Date(), createdAt: new Date(), updatedAt: new Date() };
+  });
+  await db.insert(uebaUserProfiles).values(profileRows as any).onConflictDoNothing().catch(()=>{});
+
+  const anomalyRows = anomalies.map(a => ({
+    id: randomUUID(), tenantId, userProfileId: pidMap.get(a.username) ?? null,
+    anomalyType: a.anomalyType, anomalyCategory: a.anomalyCategory, severity: a.severity,
+    riskContribution: a.risk, description: a.desc,
+    detectedAt: new Date(Date.now()-rndInt(15,360)*60_000),
+    baselineDeviation: a.dev, evidenceData: a.evidence, sourceIp: a.srcIp, status: "new", createdAt: new Date(),
+  }));
+  await db.insert(uebaAnomalies).values(anomalyRows as any).onConflictDoNothing().catch(()=>{});
+  console.log(`  ✅ ${anomalyRows.length} UEBA anomalies seeded`);
 }
 
 // ─── Step 5 — Offenses ───────────────────────────────────────────────────────
@@ -753,29 +758,46 @@ async function seedPlaybooks(tenantId: string, offenseIds: string[]) {
   ];
 
   const existing = new Set((await db.select({name:soarPlaybooks.name}).from(soarPlaybooks).where(eq(soarPlaybooks.tenantId,tenantId))).map((p:any)=>p.name));
-  let created=0;
-  for (const pb of pbs) {
-    if (existing.has(pb.name)) continue;
+  const newPbs = pbs.filter(pb => !existing.has(pb.name));
+  const pbIdMap = new Map<string,string>();
+  const pbRows = newPbs.map(pb => {
     const id = randomUUID();
-    await db.insert(soarPlaybooks).values({id,tenantId,name:pb.name,description:pb.name,triggerType:pb.triggerType,category:pb.category,tags:pb.tags,isEnabled:true,createdAt:new Date(),updatedAt:new Date()}).onConflictDoNothing();
-    for (const s of pb.steps)
-      await db.insert(soarPlaybookSteps).values({id:randomUUID(),playbookId:id,name:s.name,actionType:s.actionType as any,stepOrder:s.order,actionConfig:s.cfg as any,onFailure:"continue",createdAt:new Date()}).onConflictDoNothing();
-    created++;
-  }
-  console.log(`  ✓ ${created} new playbooks`);
+    pbIdMap.set(pb.name, id);
+    return { id, tenantId, name: pb.name, description: pb.name, triggerType: pb.triggerType, category: pb.category, tags: pb.tags, isEnabled: true, createdAt: new Date(), updatedAt: new Date() };
+  });
+  if (pbRows.length > 0) await db.insert(soarPlaybooks).values(pbRows).onConflictDoNothing();
+  const stepRows = newPbs.flatMap(pb => {
+    const id = pbIdMap.get(pb.name)!;
+    return pb.steps.map(s => ({ id: randomUUID(), playbookId: id, name: s.name, actionType: s.actionType as any, stepOrder: s.order, actionConfig: s.cfg as any, onFailure: "continue", createdAt: new Date() }));
+  });
+  if (stepRows.length > 0) await db.insert(soarPlaybookSteps).values(stepRows).onConflictDoNothing();
+  console.log(`  ✓ ${newPbs.length} new playbooks`);
 
   const allPBs = await db.select({id:soarPlaybooks.id,name:soarPlaybooks.name}).from(soarPlaybooks).where(eq(soarPlaybooks.tenantId,tenantId)).limit(5);
-  let execs=0;
-  for (let i=0;i<Math.min(offenseIds.length,8);i++) {
+  const execCount = Math.min(offenseIds.length, 8);
+  const execResults: Array<{pbId:string, st:string}> = [];
+  const execRows = [];
+  for (let i=0;i<execCount;i++) {
     const pb=allPBs[i%allPBs.length]; if(!pb) continue;
     const st=rnd(["completed","completed","completed","failed","running"]);
     const startedAt=new Date(Date.now()-rndInt(60_000,600_000));
     const completedAt=st==="running"?null:new Date(startedAt.getTime()+rndInt(5_000,45_000));
-    await db.execute(sql`INSERT INTO soar_playbook_executions (id,playbook_id,tenant_id,trigger_source,trigger_entity_id,trigger_entity_type,status,started_at,completed_at,execution_log,created_at) VALUES (${randomUUID()},${pb.id},${tenantId},'offense',${offenseIds[i]},'offense',${st},${startedAt},${completedAt},${JSON.stringify({steps:[{name:pb.name,status:st}]})}::jsonb,${new Date()}) ON CONFLICT DO NOTHING`).catch(()=>{});
-    await db.update(soarPlaybooks).set({executionCount:sql`COALESCE(execution_count,0)+1`,successCount:sql`COALESCE(success_count,0)+${st==="completed"?1:0}`}).where(eq(soarPlaybooks.id,pb.id)).catch(()=>{});
-    execs++;
+    execRows.push(sql`(${randomUUID()},${pb.id},${tenantId},'offense',${offenseIds[i]},'offense',${st},${startedAt},${completedAt},${JSON.stringify({steps:[{name:pb.name,status:st}]})}::jsonb,${new Date()})`);
+    execResults.push({pbId: pb.id, st});
   }
-  console.log(`  ✅ ${execs} playbook executions`);
+  if (execRows.length > 0) {
+    await db.execute(sql`INSERT INTO soar_playbook_executions (id,playbook_id,tenant_id,trigger_source,trigger_entity_id,trigger_entity_type,status,started_at,completed_at,execution_log,created_at) VALUES ${sql.join(execRows, sql`,`)} ON CONFLICT DO NOTHING`).catch(()=>{});
+  }
+  // Batch-update execution counts per playbook in parallel
+  const pbExecMap = new Map<string, {total:number, success:number}>();
+  for (const {pbId, st} of execResults) {
+    const cur = pbExecMap.get(pbId) ?? {total:0, success:0};
+    pbExecMap.set(pbId, {total: cur.total+1, success: cur.success+(st==="completed"?1:0)});
+  }
+  await Promise.all([...pbExecMap.entries()].map(([pbId, {total, success}]) =>
+    db.update(soarPlaybooks).set({executionCount:sql`COALESCE(execution_count,0)+${total}`,successCount:sql`COALESCE(success_count,0)+${success}`}).where(eq(soarPlaybooks.id,pbId)).catch(()=>{})
+  ));
+  console.log(`  ✅ ${execResults.length} playbook executions`);
 }
 
 // ─── Step 7 — Fleet nodes ────────────────────────────────────────────────────
@@ -786,10 +808,16 @@ async function updateFleetNodes() {
   const cnt = Number(((await db.execute(sql`SELECT COUNT(*) AS c FROM cluster_nodes`)) as any).rows?.[0]?.c??0);
   const nodeTypes = ["exsiem-manager","exsiem-worker","exsiem-ingest","exsiem-search","exsiem-storage","exsiem-collector","exsiem-forwarder"];
   if (cnt < 125) {
+    const nodeValueClauses = [];
     for (let i=0;i<125-cnt;i++) {
       const nodeType=rnd(nodeTypes); const site=rnd(SITES); const env=rnd(ENVS);
       const epsCur=rndInt(1000,50000);
-      await db.execute(sql`INSERT INTO cluster_nodes (id,node_name,node_type,ip_address,port,status,version,eps_current,eps_peak,logs_forwarded_total,last_heartbeat,registered_at,metadata) VALUES (${randomUUID()},${`${nodeType}-${site}-${env}-${String(i+1).padStart(2,"0")}`},${nodeType},${`10.${rndInt(0,3)}.${rndInt(0,255)}.${rndInt(1,254)}`},5000,${rnd(["online","online","online","degraded"])},'0.2.1',${epsCur},${Math.round(epsCur*1.3)},${rndInt(1000000,50000000)},NOW()-(RANDOM()*INTERVAL '5 minutes'),NOW(),${JSON.stringify({site,env,location:rnd(["us-east","eu-west","ap-south"])})}::jsonb) ON CONFLICT DO NOTHING`).catch(()=>{});
+      nodeValueClauses.push(sql`(${randomUUID()},${`${nodeType}-${site}-${env}-${String(i+1).padStart(2,"0")}`},${nodeType},${`10.${rndInt(0,3)}.${rndInt(0,255)}.${rndInt(1,254)}`},5000,${rnd(["online","online","online","degraded"])},'0.2.1',${epsCur},${Math.round(epsCur*1.3)},${rndInt(1000000,50000000)},NOW()-(RANDOM()*INTERVAL '5 minutes'),NOW(),${JSON.stringify({site,env,location:rnd(["us-east","eu-west","ap-south"])})}::jsonb)`);
+    }
+    const CHUNK = 500;
+    for (let i=0;i<nodeValueClauses.length;i+=CHUNK) {
+      const chunk = nodeValueClauses.slice(i, i+CHUNK);
+      await db.execute(sql`INSERT INTO cluster_nodes (id,node_name,node_type,ip_address,port,status,version,eps_current,eps_peak,logs_forwarded_total,last_heartbeat,registered_at,metadata) VALUES ${sql.join(chunk, sql`,`)} ON CONFLICT DO NOTHING`).catch(()=>{});
     }
   }
   const row = ((await db.execute(sql`SELECT COUNT(*) AS c, SUM(CASE WHEN status='online' THEN 1 ELSE 0 END) AS online FROM cluster_nodes`)) as any).rows?.[0];

@@ -333,10 +333,9 @@ router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsola
       result = performRuleBasedAnalysis(query);
     }
 
-    // Save as insight
-    const insights = [];
-    for (const threat of result.threats || []) {
-      const insight = await storage.createAiInsight({
+    // Save as insights (batch)
+    const insights = await Promise.all((result.threats || []).map((threat: any) =>
+      storage.createAiInsight({
         title: threat.title || query.substring(0, 100),
         description: threat.description || "Analysis completed",
         category: threat.category || "threat_detection",
@@ -348,9 +347,8 @@ router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsola
         aiModel: activeModel?.name || "rule-based",
         tenantId,
         emailSent: false,
-      } as any);
-      insights.push(insight);
-    }
+      } as any)
+    ));
 
     res.json({
       id: insights[0]?.id || "none",
