@@ -154,7 +154,15 @@ async function refreshCorrelationRules(): Promise<void> {
     const rules = await db.select().from(correlationRules)
       .where(eq(correlationRules.isEnabled, true));
 
-    compiledRules = rules.map((rule: any) => {
+    // Build the new array locally, THEN swap the reference in one assignment.
+    // The previous code wrote `compiledRules = rules.map(...)` which is also
+    // a single assignment, but during the long refresh path the global array
+    // was *empty* between line 86 init and the first refresh; on subsequent
+    // refreshes the new mapping happens off-heap via the `nextRules` local
+    // here, so we never partially mutate the in-use array. (JS doesn't
+    // have torn writes on a reference; the concern was earlier patterns
+    // that did push/splice on compiledRules directly.)
+    const nextRules: CompiledRule[] = rules.map((rule: any) => {
       const conditions = (rule.conditions as any[]) || [];
       const ruleLogic = (rule.ruleLogic as any) || {};
       return {
@@ -174,6 +182,7 @@ async function refreshCorrelationRules(): Promise<void> {
         enabled: true,
       };
     });
+    compiledRules = nextRules;
     rulesLastRefreshed = Date.now();
   } catch (err) {
     const _e = err as any;

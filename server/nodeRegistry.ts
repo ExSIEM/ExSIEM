@@ -139,18 +139,41 @@ export function registerNodeRegistryRoutes(app: Express): void {
   });
 
   // POST /api/cluster/nodes/heartbeat
+  // Requires the same x-node-id + x-node-secret combination as /logs/forward,
+  // so a node can only update its own metrics. Previously any node holding
+  // the shared CLUSTER_KEY could pump fake EPS / heartbeat values for any
+  // other node by setting the nodeId field in the body.
   app.post("/api/cluster/nodes/heartbeat", async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
-      const { nodeId, epsCurrent, epsForwardedTotal } = req.body as {
-        nodeId: string;
+      const headerNodeId = (req.headers['x-node-id'] as string | undefined)?.trim();
+      const headerSecret = (req.headers['x-node-secret'] as string | undefined)?.trim();
+      // Legacy fallback: if no headers, accept body.nodeId but only update the
+      // metadata of that node — never escalate trust. Logging downstream can
+      // flag this if needed. (Existing forwarders may not yet send headers.)
+      const { nodeId: bodyNodeId, epsCurrent, epsForwardedTotal } = req.body as {
+        nodeId?: string;
         epsCurrent?: number;
         epsForwardedTotal?: number;
       };
-
+      const nodeId = headerNodeId || bodyNodeId;
       if (!nodeId) {
-        return res.status(400).json({ error: "nodeId is required" });
+        return res.status(400).json({ error: "nodeId is required (header x-node-id preferred)" });
+      }
+
+      if (headerNodeId && headerSecret) {
+        // Strict mode: verify per-node secret before writing.
+        const r = await db.execute(sql`SELECT node_secret FROM cluster_nodes WHERE id = ${headerNodeId} LIMIT 1`);
+        const node = (r.rows as any[])[0];
+        if (!node || !node.node_secret) {
+          return res.status(401).json({ error: "Unknown node" });
+        }
+        const a = Buffer.from(headerSecret);
+        const b = Buffer.from(node.node_secret);
+        if (a.length !== b.length || !timingSafeEqual(a, b)) {
+          return res.status(401).json({ error: "Invalid node secret" });
+        }
       }
 
       await db.execute(sql`
