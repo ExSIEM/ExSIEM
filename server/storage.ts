@@ -157,7 +157,7 @@ import {
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
 } from "@shared/schema";
 import { db, pool, copyPool } from "./db";
-import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne } from "drizzle-orm";
+import { eq, desc, and, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
@@ -486,7 +486,9 @@ export interface IStorage {
   getLogObjectsByTier(tenantId: string, tier: string): Promise<LogObjectReference[]>;
   getLogObjectsByDateRange(tenantId: string, startDate: Date, endDate: Date): Promise<LogObjectReference[]>;
   updateLogObjectTier(id: string, tier: string): Promise<void>;
+  updateLogObjectTiers(ids: string[], tier: string): Promise<void>;
   deleteLogObjectReference(id: string): Promise<void>;
+  deleteLogObjectReferences(ids: string[]): Promise<void>;
   getAllLogObjects(tenantId: string): Promise<LogObjectReference[]>;
   
   // AI Log Triage Config operations
@@ -622,11 +624,13 @@ export interface IStorage {
   getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<EntityProfile[]>;
   getEntityProfile(id: string): Promise<EntityProfile | undefined>;
   getEntityProfileByValue(tenantId: string, entityType: string, normalizedValue: string): Promise<EntityProfile | undefined>;
+  getEntityProfilesByValues(tenantId: string, entityType: string, normalizedValues: string[]): Promise<EntityProfile[]>;
   createEntityProfile(profile: InsertEntityProfile): Promise<EntityProfile>;
   updateEntityProfile(id: string, data: Partial<EntityProfile>): Promise<EntityProfile>;
   deleteEntityProfile(id: string): Promise<void>;
   getEntitySightings(entityProfileId: string): Promise<EntitySighting[]>;
   createEntitySighting(sighting: InsertEntitySighting): Promise<EntitySighting>;
+  createEntitySightings(sightings: InsertEntitySighting[]): Promise<EntitySighting[]>;
   getEntityProfilingConfigs(tenantId: string): Promise<EntityProfilingConfig[]>;
   getEntityProfilingConfig(id: string): Promise<EntityProfilingConfig | undefined>;
   createEntityProfilingConfig(config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig>;
@@ -2484,6 +2488,16 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  async getEntityProfilesByValues(tenantId: string, entityType: string, normalizedValues: string[]): Promise<EntityProfile[]> {
+    if (normalizedValues.length === 0) return [];
+    return await db.select().from(entityProfiles)
+      .where(and(
+        eq(entityProfiles.tenantId, tenantId),
+        eq(entityProfiles.entityType, entityType as any),
+        inArray(entityProfiles.normalizedValue, normalizedValues as any)
+      ));
+  }
+
   async createEntityProfile(profile: InsertEntityProfile): Promise<EntityProfile> {
     // ON CONFLICT on the unique (tenantId, entityType, normalizedValue) index —
     // prevents duplicate rows when two workers process the same entity simultaneously.
@@ -2526,6 +2540,11 @@ export class DatabaseStorage implements IStorage {
   async createEntitySighting(sighting: InsertEntitySighting): Promise<EntitySighting> {
     const [result] = await db.insert(entitySightings).values(sighting).returning();
     return result;
+  }
+
+  async createEntitySightings(sightings: InsertEntitySighting[]): Promise<EntitySighting[]> {
+    if (sightings.length === 0) return [];
+    return await db.insert(entitySightings).values(sightings).returning();
   }
 
   async getEntityProfilingConfigs(tenantId: string): Promise<EntityProfilingConfig[]> {
@@ -2833,9 +2852,22 @@ export class DatabaseStorage implements IStorage {
       .where(eq(logObjectReferences.id, id));
   }
 
+  async updateLogObjectTiers(ids: string[], tier: string): Promise<void> {
+    if (ids.length === 0) return;
+    await db
+      .update(logObjectReferences)
+      .set({ storageTier: tier })
+      .where(inArray(logObjectReferences.id, ids));
+  }
+
 
   async deleteLogObjectReference(id: string): Promise<void> {
     await db.delete(logObjectReferences).where(eq(logObjectReferences.id, id));
+  }
+
+  async deleteLogObjectReferences(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await db.delete(logObjectReferences).where(inArray(logObjectReferences.id, ids));
   }
 
 
@@ -4592,8 +4624,21 @@ export class MemStorage implements IStorage {
       .where(eq(logObjectReferences.id, id));
   }
 
+  async updateLogObjectTiers(ids: string[], tier: string): Promise<void> {
+    if (ids.length === 0) return;
+    await db
+      .update(logObjectReferences)
+      .set({ storageTier: tier })
+      .where(inArray(logObjectReferences.id, ids));
+  }
+
   async deleteLogObjectReference(id: string): Promise<void> {
     await db.delete(logObjectReferences).where(eq(logObjectReferences.id, id));
+  }
+
+  async deleteLogObjectReferences(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await db.delete(logObjectReferences).where(inArray(logObjectReferences.id, ids));
   }
 
   async getAllLogObjects(tenantId: string): Promise<LogObjectReference[]> {
@@ -5146,11 +5191,13 @@ export class MemStorage implements IStorage {
   async getEntityProfiles(_tenantId: string, _filters?: any): Promise<EntityProfile[]> { return []; }
   async getEntityProfile(_id: string): Promise<EntityProfile | undefined> { return undefined; }
   async getEntityProfileByValue(_tenantId: string, _entityType: string, _normalizedValue: string): Promise<EntityProfile | undefined> { return undefined; }
+  async getEntityProfilesByValues(_tenantId: string, _entityType: string, _normalizedValues: string[]): Promise<EntityProfile[]> { return []; }
   async createEntityProfile(_profile: InsertEntityProfile): Promise<EntityProfile> { throw new Error("Not implemented"); }
   async updateEntityProfile(_id: string, _data: Partial<EntityProfile>): Promise<EntityProfile> { throw new Error("Not implemented"); }
   async deleteEntityProfile(_id: string): Promise<void> {}
   async getEntitySightings(_entityProfileId: string): Promise<EntitySighting[]> { return []; }
   async createEntitySighting(_sighting: InsertEntitySighting): Promise<EntitySighting> { throw new Error("Not implemented"); }
+  async createEntitySightings(_sightings: InsertEntitySighting[]): Promise<EntitySighting[]> { return []; }
   async getEntityProfilingConfigs(_tenantId: string): Promise<EntityProfilingConfig[]> { return []; }
   async getEntityProfilingConfig(_id: string): Promise<EntityProfilingConfig | undefined> { return undefined; }
   async createEntityProfilingConfig(_config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig> { throw new Error("Not implemented"); }

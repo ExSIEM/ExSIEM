@@ -30,7 +30,7 @@ import {
   iocEntries,
   aiInsights,
 } from "@shared/schema";
-import { eq, and, desc, or, gte, sql } from "drizzle-orm";
+import { eq, and, desc, or, gte, sql, inArray } from "drizzle-orm";
 import { extractIOCs, matchMitrePatterns } from "./mitreAttackLibrary";
 import { aiModelProvider } from "./aiModelProvider";
 import { createChildLogger } from "./logger";
@@ -440,13 +440,13 @@ async function runInvestigation(
     ];
 
     const iocMatches: InvestigationReport["iocMatches"] = [];
-
-    for (const indicator of allIndicators.slice(0, 30)) {
+    const indicatorValues = allIndicators.slice(0, 30).map(i => i.value);
+    if (indicatorValues.length > 0) {
       const matches = await db
         .select()
         .from(iocEntries)
-        .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, indicator.value)))
-        .limit(5);
+        .where(and(eq(iocEntries.tenantId, tenantId), inArray(iocEntries.value, indicatorValues)))
+        .limit(150);
 
       for (const match of matches) {
         iocMatches.push({

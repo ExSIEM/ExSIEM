@@ -271,13 +271,20 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
         }
       }
 
-      for (const [normalizedValue, data] of Array.from(entityMap.entries())) {
-        if (data.sources.length < 1) continue;
+      const entries = Array.from(entityMap.entries()).filter(([, d]: any) => d.sources.length >= 1);
+      if (entries.length === 0) continue;
 
-        let profile = await storage.getEntityProfileByValue(tenantId, entityType, normalizedValue);
+      // Batch-fetch all existing profiles for this entityType in one query
+      const allValues = entries.map(([v]) => v);
+      const existingProfiles = await storage.getEntityProfilesByValues(tenantId, entityType, allValues);
+      const profileByValue = new Map(existingProfiles.map((p: any) => [p.normalizedValue, p]));
+
+      const sightingsToInsert: any[] = [];
+      for (const [normalizedValue, data] of entries) {
         const riskScore = Math.min(100, data.sources.length * 15 + data.confidence * 0.3);
         const riskLevel = riskScore >= 75 ? "critical" : riskScore >= 50 ? "high" : riskScore >= 25 ? "medium" : riskScore > 0 ? "low" : "info";
 
+        let profile = profileByValue.get(normalizedValue);
         if (profile) {
           await storage.updateEntityProfile(profile.id, {
             totalSightings: data.sources.length,
@@ -304,8 +311,8 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
           results.profilesCreated++;
         }
 
-        await Promise.all(data.sources.map((source: any) =>
-          storage.createEntitySighting({
+        for (const source of data.sources) {
+          sightingsToInsert.push({
             entityProfileId: profile.id,
             tenantId,
             sourceType: source.sourceType,
@@ -313,9 +320,13 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
             context: source.context,
             confidence: source.confidence,
             severity: source.severity,
-          })
-        ));
-        results.sightingsAdded += data.sources.length;
+          });
+        }
+      }
+
+      if (sightingsToInsert.length > 0) {
+        await storage.createEntitySightings(sightingsToInsert);
+        results.sightingsAdded += sightingsToInsert.length;
       }
     }
 

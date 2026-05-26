@@ -144,31 +144,13 @@ async function upsertRecommendation(
 
 // >30% incorrect for model+taskType (≥10 events)
 async function checkHighIncorrectRate(tenantId: string): Promise<void> {
-  const rows = await db
-    .select({
-      taskType: aiInferenceEvents.taskType,
-      selectedModel: aiInferenceEvents.selectedModel,
-      total: count(),
-    })
-    .from(aiFeedbackEvents)
-    .innerJoin(
-      aiInferenceEvents,
-      eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-    )
-    .where(
-      and(
-        eq(aiFeedbackEvents.tenantId, tenantId),
-        eq(aiFeedbackEvents.rating, "incorrect")
-      )
-    )
-    .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel);
-
-  for (const row of rows) {
-    if ((row.total ?? 0) < MIN_FEEDBACK_THRESHOLD) continue;
-
-    // Get total feedback count for this model+task
-    const [totalRow] = await db
-      .select({ total: count() })
+  const [rows, totalRows] = await Promise.all([
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        selectedModel: aiInferenceEvents.selectedModel,
+        total: count(),
+      })
       .from(aiFeedbackEvents)
       .innerJoin(
         aiInferenceEvents,
@@ -177,12 +159,34 @@ async function checkHighIncorrectRate(tenantId: string): Promise<void> {
       .where(
         and(
           eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiInferenceEvents.taskType, row.taskType),
-          eq(aiInferenceEvents.selectedModel, row.selectedModel)
+          eq(aiFeedbackEvents.rating, "incorrect")
         )
-      );
+      )
+      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        selectedModel: aiInferenceEvents.selectedModel,
+        total: count(),
+      })
+      .from(aiFeedbackEvents)
+      .innerJoin(
+        aiInferenceEvents,
+        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
+      )
+      .where(eq(aiFeedbackEvents.tenantId, tenantId))
+      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
+  ]);
 
-    const totalFeedback = totalRow?.total ?? 0;
+  const totalsByKey = new Map<string, number>();
+  for (const t of totalRows) {
+    totalsByKey.set(`${t.taskType}::${t.selectedModel}`, t.total ?? 0);
+  }
+
+  for (const row of rows) {
+    if ((row.total ?? 0) < MIN_FEEDBACK_THRESHOLD) continue;
+
+    const totalFeedback = totalsByKey.get(`${row.taskType}::${row.selectedModel}`) ?? 0;
     if (totalFeedback < MIN_FEEDBACK_THRESHOLD) continue;
     const incorrectRate = (row.total ?? 0) / totalFeedback;
     if (incorrectRate <= 0.3) continue;
@@ -202,30 +206,12 @@ async function checkHighIncorrectRate(tenantId: string): Promise<void> {
 
 // >50% false positive for taskType (≥10 events)
 async function checkHighFalsePositiveRate(tenantId: string): Promise<void> {
-  const rows = await db
-    .select({
-      taskType: aiInferenceEvents.taskType,
-      fpCount: count(),
-    })
-    .from(aiFeedbackEvents)
-    .innerJoin(
-      aiInferenceEvents,
-      eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-    )
-    .where(
-      and(
-        eq(aiFeedbackEvents.tenantId, tenantId),
-        eq(aiFeedbackEvents.falsePositive, true)
-      )
-    )
-    .groupBy(aiInferenceEvents.taskType);
-
-  for (const row of rows) {
-    const fpCount = row.fpCount ?? 0;
-    if (fpCount < MIN_FEEDBACK_THRESHOLD) continue;
-
-    const [totalRow] = await db
-      .select({ total: count() })
+  const [rows, totalRows] = await Promise.all([
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        fpCount: count(),
+      })
       .from(aiFeedbackEvents)
       .innerJoin(
         aiInferenceEvents,
@@ -234,11 +220,32 @@ async function checkHighFalsePositiveRate(tenantId: string): Promise<void> {
       .where(
         and(
           eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiInferenceEvents.taskType, row.taskType)
+          eq(aiFeedbackEvents.falsePositive, true)
         )
-      );
+      )
+      .groupBy(aiInferenceEvents.taskType),
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        total: count(),
+      })
+      .from(aiFeedbackEvents)
+      .innerJoin(
+        aiInferenceEvents,
+        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
+      )
+      .where(eq(aiFeedbackEvents.tenantId, tenantId))
+      .groupBy(aiInferenceEvents.taskType),
+  ]);
 
-    const total = totalRow?.total ?? 0;
+  const totalsByTask = new Map<string, number>();
+  for (const t of totalRows) totalsByTask.set(t.taskType, t.total ?? 0);
+
+  for (const row of rows) {
+    const fpCount = row.fpCount ?? 0;
+    if (fpCount < MIN_FEEDBACK_THRESHOLD) continue;
+
+    const total = totalsByTask.get(row.taskType) ?? 0;
     if (total < MIN_FEEDBACK_THRESHOLD) continue;
     const fpRate = fpCount / total;
     if (fpRate <= 0.5) continue;
@@ -258,30 +265,12 @@ async function checkHighFalsePositiveRate(tenantId: string): Promise<void> {
 
 // >20% false negative for taskType (≥10 events)
 async function checkHighFalseNegativeRate(tenantId: string): Promise<void> {
-  const rows = await db
-    .select({
-      taskType: aiInferenceEvents.taskType,
-      fnCount: count(),
-    })
-    .from(aiFeedbackEvents)
-    .innerJoin(
-      aiInferenceEvents,
-      eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-    )
-    .where(
-      and(
-        eq(aiFeedbackEvents.tenantId, tenantId),
-        eq(aiFeedbackEvents.falseNegative, true)
-      )
-    )
-    .groupBy(aiInferenceEvents.taskType);
-
-  for (const row of rows) {
-    const fnCount = row.fnCount ?? 0;
-    if (fnCount < MIN_FEEDBACK_THRESHOLD) continue;
-
-    const [totalRow] = await db
-      .select({ total: count() })
+  const [rows, totalRows] = await Promise.all([
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        fnCount: count(),
+      })
       .from(aiFeedbackEvents)
       .innerJoin(
         aiInferenceEvents,
@@ -290,11 +279,32 @@ async function checkHighFalseNegativeRate(tenantId: string): Promise<void> {
       .where(
         and(
           eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiInferenceEvents.taskType, row.taskType)
+          eq(aiFeedbackEvents.falseNegative, true)
         )
-      );
+      )
+      .groupBy(aiInferenceEvents.taskType),
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        total: count(),
+      })
+      .from(aiFeedbackEvents)
+      .innerJoin(
+        aiInferenceEvents,
+        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
+      )
+      .where(eq(aiFeedbackEvents.tenantId, tenantId))
+      .groupBy(aiInferenceEvents.taskType),
+  ]);
 
-    const total = totalRow?.total ?? 0;
+  const totalsByTask = new Map<string, number>();
+  for (const t of totalRows) totalsByTask.set(t.taskType, t.total ?? 0);
+
+  for (const row of rows) {
+    const fnCount = row.fnCount ?? 0;
+    if (fnCount < MIN_FEEDBACK_THRESHOLD) continue;
+
+    const total = totalsByTask.get(row.taskType) ?? 0;
     if (total < MIN_FEEDBACK_THRESHOLD) continue;
     const fnRate = fnCount / total;
     if (fnRate <= 0.2) continue;
@@ -314,32 +324,13 @@ async function checkHighFalseNegativeRate(tenantId: string): Promise<void> {
 
 // Small model achieves ≥95% correct — suggest downgrade to save compute
 async function checkSmallModelExcellence(tenantId: string): Promise<void> {
-  const rows = await db
-    .select({
-      taskType: aiInferenceEvents.taskType,
-      selectedModel: aiInferenceEvents.selectedModel,
-      correctCount: count(),
-    })
-    .from(aiFeedbackEvents)
-    .innerJoin(
-      aiInferenceEvents,
-      eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-    )
-    .where(
-      and(
-        eq(aiFeedbackEvents.tenantId, tenantId),
-        eq(aiFeedbackEvents.rating, "correct"),
-        eq(aiInferenceEvents.escalated, false)
-      )
-    )
-    .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel);
-
-  for (const row of rows) {
-    const correctCount = row.correctCount ?? 0;
-    if (correctCount < WEAK_MODEL_THRESHOLD) continue;
-
-    const [totalRow] = await db
-      .select({ total: count() })
+  const [rows, totalRows] = await Promise.all([
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        selectedModel: aiInferenceEvents.selectedModel,
+        correctCount: count(),
+      })
       .from(aiFeedbackEvents)
       .innerJoin(
         aiInferenceEvents,
@@ -348,13 +339,41 @@ async function checkSmallModelExcellence(tenantId: string): Promise<void> {
       .where(
         and(
           eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiInferenceEvents.taskType, row.taskType),
-          eq(aiInferenceEvents.selectedModel, row.selectedModel),
+          eq(aiFeedbackEvents.rating, "correct"),
           eq(aiInferenceEvents.escalated, false)
         )
-      );
+      )
+      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
+    db
+      .select({
+        taskType: aiInferenceEvents.taskType,
+        selectedModel: aiInferenceEvents.selectedModel,
+        total: count(),
+      })
+      .from(aiFeedbackEvents)
+      .innerJoin(
+        aiInferenceEvents,
+        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
+      )
+      .where(
+        and(
+          eq(aiFeedbackEvents.tenantId, tenantId),
+          eq(aiInferenceEvents.escalated, false)
+        )
+      )
+      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
+  ]);
 
-    const total = totalRow?.total ?? 0;
+  const totalsByKey = new Map<string, number>();
+  for (const t of totalRows) {
+    totalsByKey.set(`${t.taskType}::${t.selectedModel}`, t.total ?? 0);
+  }
+
+  for (const row of rows) {
+    const correctCount = row.correctCount ?? 0;
+    if (correctCount < WEAK_MODEL_THRESHOLD) continue;
+
+    const total = totalsByKey.get(`${row.taskType}::${row.selectedModel}`) ?? 0;
     if (total < WEAK_MODEL_THRESHOLD) continue;
     const correctRate = correctCount / total;
     if (correctRate < 0.95) continue;

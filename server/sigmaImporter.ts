@@ -9,7 +9,7 @@ import yaml from 'js-yaml';
 import { db } from './db';
 import { correlationRules } from '@shared/schema';
 import type { InsertCorrelationRule } from '@shared/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, sql, inArray } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 
 const sigmaLog = createChildLogger('sigma-importer');
@@ -419,32 +419,56 @@ export async function importSigmaRules(
     return result;
   }
 
+  // Pre-fetch existing sigmaIds in one query to avoid N+1 duplicate checks
+  const sigmaIds = sigmaRules.map(s => s.id).filter((id): id is string => !!id);
+  const existingSigmaIds = new Set<string>();
+  if (sigmaIds.length > 0) {
+    const existing = await db
+      .select({ sigmaId: sql<string>`${correlationRules.ruleLogic}->>'sigmaId'` })
+      .from(correlationRules)
+      .where(
+        and(
+          eq(correlationRules.tenantId, tenantId),
+          sql`${correlationRules.ruleLogic}->>'sigmaId' = ANY(${sigmaIds})`
+        )
+      );
+    for (const row of existing) {
+      if (row.sigmaId) existingSigmaIds.add(row.sigmaId);
+    }
+  }
+
+  // Build batch of new rules to insert
+  const toInsert: any[] = [];
   for (const sigma of sigmaRules) {
     try {
-      // Check for duplicate by sigmaId in ruleLogic
-      if (sigma.id) {
-        const dupCheck = await db
-          .select({ id: correlationRules.id })
-          .from(correlationRules)
-          .where(
-            and(
-              eq(correlationRules.tenantId, tenantId),
-              sql`${correlationRules.ruleLogic}->>'sigmaId' = ${sigma.id}`
-            )
-          )
-          .limit(1);
-
-        if (dupCheck.length > 0) {
-          result.skipped++;
-          continue;
-        }
+      if (sigma.id && existingSigmaIds.has(sigma.id)) {
+        result.skipped++;
+        continue;
       }
-
-      const ruleData = convertSigmaToCorrelationRule(sigma, tenantId);
-      await db.insert(correlationRules).values(ruleData as any);
-      result.imported++;
+      toInsert.push(convertSigmaToCorrelationRule(sigma, tenantId));
     } catch (err: any) {
       result.errors.push(`Rule "${sigma.title}": ${err.message}`);
+    }
+  }
+
+  if (toInsert.length > 0) {
+    const BATCH_SIZE = 500;
+    for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+      const chunk = toInsert.slice(i, i + BATCH_SIZE);
+      try {
+        await db.insert(correlationRules).values(chunk);
+        result.imported += chunk.length;
+      } catch (err: any) {
+        // Fall back to per-row inserts on batch failure so a single bad row doesn't kill all
+        for (const row of chunk) {
+          try {
+            await db.insert(correlationRules).values(row);
+            result.imported++;
+          } catch (rowErr: any) {
+            result.errors.push(`Rule "${row.name ?? 'unknown'}": ${rowErr.message}`);
+          }
+        }
+      }
     }
   }
 
