@@ -1012,6 +1012,14 @@ create_env_config() {
     # 12 pool connections per worker; minimum 40
     db_pool_max=$(( cpu_count * 12 > 40 ? cpu_count * 12 : 40 ))
 
+    # If --tls-cert + --tls-key are set, the session cookie should be Secure
+    # from the very first boot. (configure_nginx also flips this as a safety
+    # net, but the service starts before configure_nginx runs.)
+    local _cookie_secure="false"
+    if [[ -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ]]; then
+        _cookie_secure="true"
+    fi
+
     case "$DEPLOY_MODE" in
 
         # ── Standalone ──────────────────────────────────────────────────────
@@ -1025,7 +1033,7 @@ FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
 # Set COOKIE_SECURE=true after enabling HTTPS/TLS (certbot) and restart the service
-COOKIE_SECURE=false
+COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
@@ -1097,7 +1105,7 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
-COOKIE_SECURE=false
+COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 CLUSTER_KEY=${CLUSTER_KEY}
@@ -1158,7 +1166,7 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
-COOKIE_SECURE=false
+COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
@@ -1529,10 +1537,25 @@ configure_nginx() {
         install -o root -g root -m 0600 "$TLS_KEY_PATH"  /etc/exsiem/tls/server.key
         _tls_enabled=true
         # Flip COOKIE_SECURE on so the session cookie is HTTPS-only. Idempotent.
-        if grep -q "^COOKIE_SECURE=" "$INSTALL_DIR/.env" 2>/dev/null; then
+        # Note: create_env_config already writes the right value at .env-creation
+        # time when --tls-cert is set, so this is normally a no-op. It's a
+        # safety net for a previously-installed-without-TLS box being upgraded
+        # in place to TLS via 'install.sh --tls-cert ...'.
+        local _flipped=0
+        if grep -q "^COOKIE_SECURE=true" "$INSTALL_DIR/.env" 2>/dev/null; then
+            : # already correct
+        elif grep -q "^COOKIE_SECURE=" "$INSTALL_DIR/.env" 2>/dev/null; then
             sed -i 's/^COOKIE_SECURE=.*/COOKIE_SECURE=true/' "$INSTALL_DIR/.env"
+            _flipped=1
         else
             echo "COOKIE_SECURE=true" >> "$INSTALL_DIR/.env"
+            _flipped=1
+        fi
+        # If we just flipped a previously-running service's env, restart it
+        # so the new value takes effect. The init.d unit (created earlier)
+        # picks up env from /opt/exsiem/.env on start.
+        if [[ "$_flipped" == "1" ]] && [[ -x /etc/init.d/exsiem ]]; then
+            /etc/init.d/exsiem restart >/dev/null 2>&1 || true
         fi
         print_success "TLS certificate installed (HTTPS will be enabled)"
     fi
