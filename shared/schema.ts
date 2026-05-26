@@ -3245,7 +3245,10 @@ export const aiFeedbackEvents = pgTable("ai_feedback_events", {
   falseNegative: boolean("false_negative").default(false),
   notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => [
+  index("idx_ai_feedback_inference").on(t.inferenceEventId),
+  index("idx_ai_feedback_tenant_rating").on(t.tenantId, t.rating),
+]);
 
 // Self-healing audit — records when and why a model was disabled or swapped
 export const aiHealthEvents = pgTable("ai_health_events", {

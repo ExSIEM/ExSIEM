@@ -1498,21 +1498,22 @@ export class DatabaseStorage implements IStorage {
     return mappings.map((m: any) => m.log).filter(Boolean) as SecurityLog[];
   }
 
-  // Offense Notes operations (for case management)
+  // Offense Notes operations (for case management).
+  // Note insert + activity log are wrapped in a transaction so a failed activity
+  // insert doesn't leave an orphan note (audit trail must stay consistent with notes).
   async createOffenseNote(note: InsertOffenseNote): Promise<OffenseNote> {
-    const [result] = await db.insert(offenseNotes).values(note).returning();
-    if (!result) throw new Error("OffenseNote creation returned no row");
-
-    // Create activity log for note creation
-    await db.insert(offenseActivities).values({
-      offenseId: note.offenseId,
-      activityType: "note_added",
-      description: `Note added: ${note.title}`,
-      userId: note.authorId,
-      metadata: { noteId: result.id, noteType: note.noteType }
+    return await db.transaction(async (tx) => {
+      const [result] = await tx.insert(offenseNotes).values(note).returning();
+      if (!result) throw new Error("OffenseNote creation returned no row");
+      await tx.insert(offenseActivities).values({
+        offenseId: note.offenseId,
+        activityType: "note_added",
+        description: `Note added: ${note.title}`,
+        userId: note.authorId,
+        metadata: { noteId: result.id, noteType: note.noteType }
+      });
+      return result;
     });
-
-    return result;
   }
 
   async getOffenseNotes(offenseId: string, tenantId?: string): Promise<OffenseNote[]> {
@@ -1592,15 +1593,19 @@ export class DatabaseStorage implements IStorage {
       .limit(200);
   }
 
-  // Offense Artifact operations
+  // Offense Artifact operations.
+  // Artifact insert + offense counter increment are wrapped in a transaction so a
+  // partial failure can't leave artifact_count out of sync with the actual rows.
   async createOffenseArtifact(artifact: InsertOffenseArtifact): Promise<OffenseArtifact> {
-    const [result] = await db.insert(offenseArtifacts).values(artifact).returning();
-    if (artifact.offenseId) {
-      await db.execute(sql`
-        UPDATE offenses SET artifact_count = COALESCE(artifact_count, 0) + 1 WHERE id = ${artifact.offenseId}
-      `);
-    }
-    return result;
+    return await db.transaction(async (tx) => {
+      const [result] = await tx.insert(offenseArtifacts).values(artifact).returning();
+      if (artifact.offenseId) {
+        await tx.execute(sql`
+          UPDATE offenses SET artifact_count = COALESCE(artifact_count, 0) + 1 WHERE id = ${artifact.offenseId}
+        `);
+      }
+      return result;
+    });
   }
 
   async getOffenseArtifacts(offenseId: string): Promise<OffenseArtifact[]> {
@@ -1641,12 +1646,16 @@ export class DatabaseStorage implements IStorage {
     const whereClause = tenantId
       ? and(eq(offenseArtifacts.id, id), eq(offenseArtifacts.tenantId, tenantId))
       : eq(offenseArtifacts.id, id);
-    await db.delete(offenseArtifacts).where(whereClause);
-    if (artifact?.offenseId) {
-      await db.execute(sql`
-        UPDATE offenses SET artifact_count = GREATEST(COALESCE(artifact_count, 0) - 1, 0) WHERE id = ${artifact.offenseId}
-      `);
-    }
+    // Delete + decrement counter in a single transaction so the count can't
+    // drift from reality if the second statement fails.
+    await db.transaction(async (tx) => {
+      await tx.delete(offenseArtifacts).where(whereClause);
+      if (artifact?.offenseId) {
+        await tx.execute(sql`
+          UPDATE offenses SET artifact_count = GREATEST(COALESCE(artifact_count, 0) - 1, 0) WHERE id = ${artifact.offenseId}
+        `);
+      }
+    });
   }
 
   // Retention Policy operations
