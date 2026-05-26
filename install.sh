@@ -167,7 +167,18 @@ svc_enable() {
 }
 
 svc_reload() {
-    _has_systemd && systemctl reload "$1" 2>/dev/null || true
+    if _has_systemd; then
+        systemctl reload "$1" 2>/dev/null && return 0
+    fi
+    # Fallbacks for environments without systemd (Docker, sandboxes, init).
+    # nginx supports an in-binary reload signal which doesn't need any init.
+    if [[ "$1" == "nginx" ]] && command -v nginx >/dev/null 2>&1; then
+        nginx -s reload 2>/dev/null && return 0
+    fi
+    if command -v service >/dev/null 2>&1; then
+        service "$1" reload 2>/dev/null && return 0
+    fi
+    return 0
 }
 
 # Poll until PostgreSQL accepts connections, or give up after ~30s.
