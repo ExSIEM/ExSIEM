@@ -45,12 +45,21 @@ const workerJs  = fileURLToPath(new URL("./syslogWorker.js",  import.meta.url));
 
 let workerFile: string;
 try {
-  // prefer compiled JS (production); tsx uses this too if ts doesn't exist
+  // Prefer compiled JS (production); fall back to .ts only when no compiled
+  // file exists (dev mode running directly via tsx). The original logic was
+  // inverted — it picked the .ts file if present, which made production
+  // installations always try to spawn a worker via the tsx loader even though
+  // tsx is a devDependency not bundled into dist/index.js.
   const { existsSync } = await import("fs");
-  workerFile = existsSync(workerTs) ? workerTs : workerJs;
+  workerFile = existsSync(workerJs) ? workerJs : workerTs;
 } catch {
-  workerFile = workerTs;
+  workerFile = workerJs;
 }
+
+// Only pass the tsx/esm loader when we're actually running a .ts worker.
+// In production we load syslogWorker.js directly, which doesn't need tsx —
+// and trying to import it crashes the worker with ERR_MODULE_NOT_FOUND.
+const _piscinaExecArgv = workerFile.endsWith(".ts") ? ["--import", "tsx/esm"] : undefined;
 
 const pool = new Piscina({
   filename: workerFile,
@@ -58,7 +67,7 @@ const pool = new Piscina({
   maxThreads: WORKER_COUNT,
   idleTimeout: 60_000,
   maxQueue: Infinity,  // allow unlimited queuing; backpressure handled by batchLogWriter
-  execArgv: ["--import", "tsx/esm"],
+  execArgv: _piscinaExecArgv,
 });
 
 sysLog.info(`[Syslog] Piscina worker pool: ${WORKER_COUNT} threads (fast_lane=${FAST_LANE})`);
