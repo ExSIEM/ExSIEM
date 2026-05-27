@@ -85,12 +85,24 @@ sudo bash install.sh [OPTIONS]
 | `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
 | `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
 | `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
+| `--tls-cert <path>` | — | PEM-encoded X.509 server cert. Enables HTTPS on port 443 via nginx. |
+| `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
+| `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost. |
+| `--yes`, `-y` | `false` | Non-interactive: accept defaults / use `--mode` without prompting (CI/IaC). |
+
+When `--tls-cert` and `--tls-key` are both set, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only.
 
 **Examples:**
 
 ```bash
 # Custom directory and port
 sudo bash install.sh --dir /srv/exsiem --port 8080
+
+# Fully secure install with your own cert + key
+sudo bash install.sh --yes --mode standalone \
+  --tls-cert /etc/letsencrypt/live/siem.acme.com/fullchain.pem \
+  --tls-key  /etc/letsencrypt/live/siem.acme.com/privkey.pem \
+  --tls-server-name siem.acme.com
 
 # Ingest node with all flags specified (fully non-interactive)
 sudo bash install.sh --mode ingest \
