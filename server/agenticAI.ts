@@ -487,8 +487,13 @@ export async function investigate(query: string, context: InvestigationContext):
 
   if (plan.length === 0) plan = regexFallback(query, context);
 
-  // Phase 2: Execute actions
+  // Phase 2: Execute actions. We keep action execution sequential (each step
+  // may depend on the prior step's output), but DEFER the offense-activity
+  // INSERTs until after the loop and write them in one batch. The previous
+  // code issued one INSERT per step (1 round-trip × N steps), which dominated
+  // investigate() latency on long action plans against a remote DB.
   const results: ActionResult[] = [];
+  const pendingActivities: any[] = [];
   for (const step of plan) {
     const action = actions.get(step.action);
     if (!action) continue;
@@ -496,12 +501,22 @@ export async function investigate(query: string, context: InvestigationContext):
       const result = await action.execute(step.params || {}, context);
       results.push(result);
       if (context.offenseId) {
-        await db.insert(offenseActivities).values({ offenseId: context.offenseId, activityType: "comment_added", description: `AI: ${result.summary}`, userId: context.userId, metadata: { action: step.action, params: step.params } } as any).catch((e: any) => { log.debug(`Failed to log offense activity: ${e?.message ?? String(e)}`); });
+        pendingActivities.push({
+          offenseId: context.offenseId,
+          activityType: "comment_added",
+          description: `AI: ${result.summary}`,
+          userId: context.userId,
+          metadata: { action: step.action, params: step.params },
+        });
       }
     } catch (err: any) {
-    log.error(`Unhandled error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      log.error(`Unhandled error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       results.push({ actionName: step.action, success: false, summary: `Action did not complete: ${err instanceof Error ? err.message : String(err)}`, data: null, duration: 0 });
     }
+  }
+  if (pendingActivities.length > 0) {
+    await db.insert(offenseActivities).values(pendingActivities as any[])
+      .catch((e: any) => { log.debug(`Failed to log batched offense activities: ${e?.message ?? String(e)}`); });
   }
 
   // Phase 3: LLM synthesis (with structured fallback)
