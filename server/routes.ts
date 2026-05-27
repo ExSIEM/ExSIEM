@@ -29,6 +29,7 @@ import { AiCacheService } from "./aiCacheService";
 import { CacheService } from "./cacheService";
 import { PerformanceMonitor } from "./middleware/performance-monitoring";
 import { claudeService } from './claudeService';
+import { aiModelProvider } from './aiModelProvider';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats } from './realtimePipeline';
@@ -2583,22 +2584,25 @@ Provide a concise security investigation report with these sections:
 Be specific, actionable, and concise. Use security terminology.`;
 
       try {
-        const { default: Anthropic } = await import("@anthropic-ai/sdk");
-        const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
-        const response = await anthropic.messages.create({
-          model: "claude-opus-4-7",
-          max_tokens: 1024,
-          messages: [{ role: "user", content: prompt }],
-        });
-
-        const investigation = (response.content[0] as any).text;
-        auditLog(SecurityEvents.AI_SEARCH_QUERY, { alertId: id, action: "ai_investigate" }, req);
+        // Route through aiModelProvider so we honor the operator's
+        // configured AI model (OpenAI / Anthropic / Ollama / mock-AI).
+        // Direct Anthropic SDK use 401'd on every install without
+        // ANTHROPIC_API_KEY (the default).
+        const aiResponse = await aiModelProvider.chat(
+          [{ role: "user", content: prompt }],
+          { tenantId, taskType: "threat_analysis_high", maxTokens: 1024 }
+        );
+        if (!aiResponse?.content) {
+          throw new Error("AI returned no content");
+        }
+        const investigation = aiResponse.content;
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, { alertId: id, action: "ai_investigate", modelUsed: aiResponse.modelUsed }, req);
 
         res.json({
           investigation,
           alertId: id,
           generatedAt: new Date().toISOString(),
+          modelUsed: aiResponse.modelUsed,
         });
       } catch (err: any) {
         routeLog.warn(`AI alert investigation unavailable, returning template: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -6256,15 +6260,20 @@ Provide a concise security investigation report with these sections:
 Be specific, actionable, and concise. Use security terminology.`;
 
       try {
-        const { default: Anthropic } = await import("@anthropic-ai/sdk");
-        const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-        const response = await anthropic.messages.create({
-          model: "claude-opus-4-7",
-          max_tokens: 1024,
-          messages: [{ role: "user", content: prompt }],
-        });
-
-        const investigation = (response.content[0] as any).text;
+        // Route through aiModelProvider so we use whichever AI is actually
+        // configured (operator's OpenAI/Anthropic/Azure key, a self-hosted
+        // Ollama via OLLAMA_BASE_URL, or the mock-AI in pilot mode). The
+        // previous code instantiated Anthropic SDK directly and 401'd on
+        // every install that didn't set ANTHROPIC_API_KEY — which is the
+        // default. The orchestrator handles fallback.
+        const aiResponse = await aiModelProvider.chat(
+          [{ role: "user", content: prompt }],
+          { tenantId, taskType: "threat_analysis_high", maxTokens: 1024 }
+        );
+        if (!aiResponse?.content) {
+          throw new Error("AI returned no content");
+        }
+        const investigation = aiResponse.content;
 
         await db
           .update(offensesTable)
@@ -6274,12 +6283,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           })
           .where(and(eq(offensesTable.id, id), eq(offensesTable.tenantId, tenantId)));
 
-        auditLog(SecurityEvents.AI_SEARCH_QUERY, { offenseId: id, action: "ai_investigate" }, req);
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, { offenseId: id, action: "ai_investigate", modelUsed: aiResponse.modelUsed }, req);
 
         res.json({
           investigation,
           offenseId: id,
           generatedAt: new Date().toISOString(),
+          modelUsed: aiResponse.modelUsed,
         });
       } catch (err: any) {
         routeLog.warn(`AI investigation unavailable, returning template: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -6296,61 +6306,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // ── AI-Powered Alert Investigation ───────────────────────────────────────────
-  app.post("/api/alerts/:id/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const { id } = req.params;
-      const tenantId = (req as any).tenantId;
-
-      const [alert] = await db
-        .select()
-        .from(securityLogs)
-        .where(and(eq(securityLogs.id, id), eq(securityLogs.tenantId, tenantId)))
-        .limit(1);
-
-      if (!alert) return res.status(404).json({ error: "Alert not found" });
-
-      const prompt = `You are a senior SOC analyst. Investigate this security alert:
-
-ALERT: ${alert.message}
-Severity: ${alert.level}  Category: ${alert.category}
-Source IP: ${alert.sourceIp || "unknown"}  Source: ${alert.source}
-Time: ${alert.timestamp?.toISOString()}
-
-Provide:
-1. **Attack Summary** (what happened, 2 sentences)
-2. **Attack Stage** (MITRE ATT&CK)
-3. **Why This Alert Fired**
-4. **Recommended Actions** (3 bullets)
-5. **False Positive Assessment** (0-10 confidence)
-
-Be specific and concise.`;
-
-      try {
-        const { default: Anthropic } = await import("@anthropic-ai/sdk");
-        const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-        const response = await anthropic.messages.create({
-          model: "claude-opus-4-7",
-          max_tokens: 512,
-          messages: [{ role: "user", content: prompt }],
-        });
-        const investigation = (response.content[0] as any).text;
-        auditLog(SecurityEvents.AI_SEARCH_QUERY, { alertId: id, action: "ai_investigate" }, req);
-        res.json({ investigation, alertId: id, generatedAt: new Date().toISOString() });
-      } catch (err: any) {
-        routeLog.warn(`AI alert investigation unavailable: ${err?.message ?? String(err)}`, { stack: err?.stack });
-        res.json({
-          investigation: `**Attack Summary**\nAlert "${alert.message?.substring(0, 100)}" triggered with ${alert.level} severity.\n\n**Why This Alert Fired**\nPattern match on source ${alert.sourceIp || "unknown"}.\n\n**Recommended Actions**\n- Review source IP reputation\n- Check for related alerts\n- Escalate if confirmed`,
-          alertId: id,
-          generatedAt: new Date().toISOString(),
-          aiUnavailable: true,
-        });
-      }
-    } catch (error: any) {
-      routeLog.error(`Error running AI alert investigation: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to run AI investigation" });
-    }
-  });
+  // (Duplicate /api/alerts/:id/investigate registration removed — Express
+  // uses the FIRST match, so this second copy at line ~6309 was dead code.
+  // The canonical handler lives at the earlier registration above and now
+  // uses aiModelProvider rather than the Anthropic SDK directly.)
 
   // Get AI cache statistics
   app.get("/api/ai-cache-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
