@@ -760,11 +760,14 @@ export function initSystemMetricsPersistence(deps: {
       if (allTenants.length === 0) return;
 
       // Single grouped query instead of N per-tenant queries.
-      // Drizzle's sql template binds a JS string[] as a single parameter; PG
-      // then sees `ANY(($1))` where $1 is a text scalar, which throws every
-      // 5 minutes. Cast to text[] explicitly so PG treats the bound value
-      // as an array.
+      // Bind as a PG array literal explicitly. Earlier attempts to pass the
+      // JS string[] through drizzle's sql template were serialized as a
+      // scalar (PG saw `tenant_id = ANY('uuid-1')`) which still threw a
+      // type mismatch error every 5 minutes. Building the array literal
+      // ourselves and casting it to text[] is the reliable shape.
       const tenantIds = allTenants.map((t: { id: string }) => t.id);
+      // Tenant IDs are UUIDs but defensively quote+escape in case schema changes.
+      const arrayLit = '{' + tenantIds.map((t: string) => `"${t.replace(/"/g, '\\"')}"`).join(',') + '}';
       const alertCounts = await db.execute(sql`
         SELECT
           tenant_id,
@@ -772,7 +775,7 @@ export function initSystemMetricsPersistence(deps: {
           COUNT(*) FILTER (WHERE severity = 'critical' AND status NOT IN ('resolved','closed')) AS critical_alerts,
           COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours') AS logs_24h
         FROM alerts
-        WHERE tenant_id = ANY(${tenantIds}::text[])
+        WHERE tenant_id = ANY(${arrayLit}::text[])
         GROUP BY tenant_id
       `);
       const countsByTenant = new Map<string, any>();

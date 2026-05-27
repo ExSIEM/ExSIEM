@@ -185,6 +185,11 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
   const allIps = [...new Set(allAssets.map(a => a.ipAddress).filter(Boolean))] as string[];
   const logCountMap = new Map<string, { critical: number; high: number; medium: number; low: number }>();
   if (allIps.length > 0) {
+    // Drizzle's sql template doesn't bind JS arrays as PG arrays — single
+    // element ends up as a scalar string, multi-element as comma-separated
+    // params, both producing malformed PG array literal errors. Build the
+    // PG array literal ourselves and cast as text[].
+    const ipsLiteral = '{' + allIps.map(ip => `"${ip.replace(/"/g, '\\"')}"`).join(',') + '}';
     const rows = await db.execute(sql`
       SELECT
         ip_addr,
@@ -194,7 +199,7 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
       CROSS JOIN LATERAL (VALUES (source_ip), (destination_ip)) AS t(ip_addr)
       WHERE tenant_id = ${tenantId}
         AND timestamp > NOW() - INTERVAL '30 days'
-        AND ip_addr = ANY(${allIps}::text[])
+        AND ip_addr = ANY(${ipsLiteral}::text[])
       GROUP BY ip_addr, COALESCE(level, 'low')
     `);
     for (const row of (rows.rows as Array<{ ip_addr: string; severity: string; cnt: string }>) ) {
