@@ -6,7 +6,7 @@
  */
 import { db } from "./db";
 import { securityLogs, networkAssets } from "@shared/schema";
-import { and, eq, gte, isNotNull, ne } from "drizzle-orm";
+import { and, eq, gte, isNotNull, ne, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("asset-discovery");
@@ -77,9 +77,18 @@ async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
   }));
 
   try {
-    // Single bulk upsert: update lastSeen/updatedAt on conflict, insert new rows otherwise
+    // Single bulk upsert: update lastSeen/updatedAt on conflict, insert new rows otherwise.
+    // The unique index on (tenant_id, ip_address) is PARTIAL — it has WHERE
+    // tenant_id IS NOT NULL AND ip_address IS NOT NULL in shared/schema.ts.
+    // PG only matches a partial unique index for ON CONFLICT when the
+    // statement supplies an identical WHERE predicate. Without
+    // targetWhere, the planner raises:
+    //   no unique or exclusion constraint matching the ON CONFLICT specification
+    // — visible as 'Asset bulk upsert failed' in the discovery log on
+    // every syslog batch.
     await db.insert(networkAssets).values(entries).onConflictDoUpdate({
       target: [networkAssets.tenantId, networkAssets.ipAddress],
+      targetWhere: sql`${networkAssets.tenantId} IS NOT NULL AND ${networkAssets.ipAddress} IS NOT NULL`,
       set: { lastSeen: now, updatedAt: now },
     });
     log.debug(`Asset discovery upserted ${entries.length} asset(s)`);
