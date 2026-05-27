@@ -57,7 +57,15 @@ parse_args() {
             --db-name)       DB_NAME="$2";           shift 2 ;;
             --db-user)       DB_USER="$2";           shift 2 ;;
             --service-user)  SERVICE_USER="$2";      shift 2 ;;
-            --mode)          DEPLOY_MODE="$2";       shift 2 ;;
+            --mode)
+                case "$2" in
+                    standalone|manager|ingest|database) DEPLOY_MODE="$2"; shift 2 ;;
+                    *)
+                        echo "Invalid --mode value: '$2' (expected: standalone|manager|ingest|database)" >&2
+                        exit 1
+                        ;;
+                esac
+                ;;
             --offline)       OFFLINE_MODE=true;  shift ;;  # disable phone-home
             --yes|-y)        ASSUME_YES=true;    shift ;;  # non-interactive mode
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
@@ -109,14 +117,30 @@ parse_args() {
 }
 
 # ── Installer Logging ──────────────────────────────────────────────────────────
+# Short-circuit before opening any system log files when the user only wants
+# help. Previously --help triggered the log preamble + 'started' banner,
+# created /var/log/exsiem-installer/install.log as root, and confused
+# permission-denied messages when re-run as a non-root user later.
+for _arg in "$@"; do
+    if [[ "$_arg" == "--help" || "$_arg" == "-h" ]]; then
+        # Defer help text printing to parse_args (which knows the full set
+        # of flags). It calls exit 0 after printing. main() below dispatches
+        # there as the first step.
+        _SUPPRESS_LOG=1
+        break
+    fi
+done
+
 INSTALLER_LOG_DIR="/var/log/exsiem-installer"
 INSTALL_LOG="$INSTALLER_LOG_DIR/install.log"
-mkdir -p "$INSTALLER_LOG_DIR" 2>/dev/null || true
-touch "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/exsiem-install.log"
-chmod 644 "$INSTALL_LOG" 2>/dev/null || true
-# Tee all stdout+stderr to the install log (strip ANSI colours in log file)
-exec > >(tee -a >(sed 's/\x1b\[[0-9;]*m//g' >> "$INSTALL_LOG")) 2>&1
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installer started (log: $INSTALL_LOG)"
+if [[ -z "${_SUPPRESS_LOG:-}" ]]; then
+    mkdir -p "$INSTALLER_LOG_DIR" 2>/dev/null || true
+    touch "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/exsiem-install.log"
+    chmod 644 "$INSTALL_LOG" 2>/dev/null || true
+    # Tee all stdout+stderr to the install log (strip ANSI colours in log file)
+    exec > >(tee -a >(sed 's/\x1b\[[0-9;]*m//g' >> "$INSTALL_LOG")) 2>&1
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installer started (log: $INSTALL_LOG)"
+fi
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 print_status()  { echo -e "${BLUE}[INFO]${NC}  $1"; }
