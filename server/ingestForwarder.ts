@@ -10,6 +10,11 @@ const logBufferByTenant = new Map<string, any[]>();
 let retryInterval: NodeJS.Timeout | null = null;
 let heartbeatInterval: NodeJS.Timeout | null = null;
 let currentNodeId: string | null = null;
+// Per-node secret returned by /api/cluster/nodes/register. Required by
+// /api/cluster/logs/forward and /api/cluster/nodes/heartbeat — the manager
+// now binds the registered node's tenantId to the forwarded logs and
+// rejects requests that don't present a matching secret (PRs #5, #10).
+let currentNodeSecret: string | null = null;
 let currentEpsCounter = 0;
 let epsForwardedCumulative = 0;
 
@@ -60,21 +65,44 @@ export async function forwardLogsToManager(
     return { forwarded: 0, error: "EXSIEM_MANAGER_URL not configured" };
   }
 
+  // Both the per-node secret AND a registered node ID are required by the
+  // manager (PR #5). If we somehow have neither, buffer the logs and let
+  // the next heartbeat cycle register us — they'll be replayed then.
+  if (!currentNodeId || !currentNodeSecret) {
+    const buf = logBufferByTenant.get(tenantId) ?? [];
+    buf.push(...logs);
+    logBufferByTenant.set(tenantId, buf.slice(-MAX_BUFFER));
+    return { forwarded: 0, error: "not yet registered with manager — buffered" };
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
 
   try {
+    // tenantId in the body is informational only — the manager uses the
+    // tenantId bound to the registered node row. We still pass it so
+    // older managers (pre-PR #5) accept the request.
     const response = await fetch(`${managerUrl}/api/cluster/logs/forward`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-cluster-key": getClusterKey(),
+        "x-node-id": currentNodeId,
+        "x-node-secret": currentNodeSecret,
       },
       body: JSON.stringify({ tenantId, logs }),
       signal: controller.signal,
     });
 
     clearTimeout(timeout);
+
+    if (response.status === 401) {
+      // Manager rotated our secret (or wiped its node table). Force a
+      // re-register on the next heartbeat cycle and buffer this batch.
+      fwdLog.warn("forward 401 — manager doesn't recognize our node secret; re-registering");
+      currentNodeId = null;
+      currentNodeSecret = null;
+    }
 
     if (!response.ok) {
       const text = await response.text().catch(() => "");
@@ -189,23 +217,35 @@ export function startHeartbeatCycle(): void {
         clearTimeout(timeout);
 
         if (response.ok) {
-          const data = (await response.json()) as { id: string };
+          const data = (await response.json()) as { id: string; nodeSecret?: string };
           currentNodeId = data.id;
-          fwdLog.info(`Registered with manager. nodeId=${currentNodeId}`);
+          // PR #5 added nodeSecret. Older managers may not return it —
+          // forwards will fail with 401 until manager is upgraded, but
+          // registration still completes so heartbeats can populate
+          // the cluster_nodes table for the UI.
+          if (data.nodeSecret) currentNodeSecret = data.nodeSecret;
+          fwdLog.info(`Registered with manager. nodeId=${currentNodeId} secret=${currentNodeSecret ? 'yes' : 'no'}`);
         } else {
           fwdLog.warn(`Registration failed: HTTP ${response.status}`);
         }
       } else {
-        // Send heartbeat
+        // Send heartbeat. Include per-node auth headers when we have them
+        // so the manager can attribute metric updates to a specific node
+        // (PR #10 made heartbeat respect x-node-id + x-node-secret).
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 10_000);
 
+        const heartbeatHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          "x-cluster-key": clusterKey,
+        };
+        if (currentNodeId && currentNodeSecret) {
+          heartbeatHeaders["x-node-id"] = currentNodeId;
+          heartbeatHeaders["x-node-secret"] = currentNodeSecret;
+        }
         const response = await fetch(`${managerUrl}/api/cluster/nodes/heartbeat`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-cluster-key": clusterKey,
-          },
+          headers: heartbeatHeaders,
           body: JSON.stringify({
             nodeId: currentNodeId,
             epsCurrent: currentEpsCounter,
