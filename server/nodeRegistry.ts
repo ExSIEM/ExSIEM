@@ -128,9 +128,12 @@ export function registerNodeRegistryRoutes(app: Express): void {
           last_heartbeat = NOW(),
           -- Only rotate the secret when the caller presented the existing one.
           -- Otherwise keep the old secret so this isn't a takeover vector.
+          -- The ::text casts are required: when presentedSecret is null the
+          -- bound parameter has no type context (only IS NOT NULL / =), and
+          -- PG rejects with 42P18 'could not determine data type of parameter'.
           node_secret = CASE
-            WHEN ${presentedSecret ?? null} IS NOT NULL
-                 AND cluster_nodes.node_secret = ${presentedSecret ?? null}
+            WHEN (${presentedSecret ?? null})::text IS NOT NULL
+                 AND cluster_nodes.node_secret = (${presentedSecret ?? null})::text
               THEN EXCLUDED.node_secret
             ELSE cluster_nodes.node_secret
           END,
@@ -148,7 +151,12 @@ export function registerNodeRegistryRoutes(app: Express): void {
       // where the node kept its secret across restarts.
       return res.json({ id: row?.id, nodeSecret: row?.node_secret });
     } catch (error: any) {
-      log.error(`Error registering node: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      // Include the underlying pg error code/detail when present — drizzle
+      // wraps the SQL and message in its own Error but the original cause
+      // carries the PG-specific code (e.g. 23505 unique violation).
+      const cause: any = (error as any)?.cause;
+      const detail = cause ? ` | pg=${cause.code ?? ''} ${cause.detail ?? cause.message ?? ''}` : '';
+      log.error(`Error registering node: ${error?.message ?? String(error)}${detail}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
