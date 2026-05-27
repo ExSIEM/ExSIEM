@@ -456,9 +456,19 @@ export function startSyslogServer(): void {
     socket.on("close", () => releaseTcpIpSlot(clientIp));
     socket.setNoDelay(true);
     let buf = "";
+    // Cap the partial-line buffer. Without this a client that never sends a
+    // newline (or sends a 1 GB line) would let buf grow unbounded and OOM
+    // the worker. The cap is generous (1.5× a syslog line) so legitimate
+    // long lines still flow through; pathological clients get dropped.
+    const TCP_BUF_MAX_BYTES = Math.max(MAX_MSG_BYTES * 2, 256 * 1024);
 
     socket.on("data", (chunk) => {
       buf += chunk.toString("utf8");
+      if (buf.length > TCP_BUF_MAX_BYTES) {
+        syslogDropStats.oversizedMessages++;
+        socket.destroy();
+        return;
+      }
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       const valid = lines.filter(l => {

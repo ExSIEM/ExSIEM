@@ -238,14 +238,21 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=120");
     const now = Date.now();
     res.json(sources.map((s: any) => {
-      // Compute EPS from the rolling hourly window: events_last_hour / window_seconds
+      // Compute EPS from the rolling hourly window: events_last_hour / window_seconds.
+      // Three cases:
+      //   - No data ever         → eps = null (no window yet)
+      //   - Stale window (>2h)   → eps = 0 (source went silent — show that
+      //     explicitly rather than displaying the same stale rate forever
+      //     OR a null-vs-zero ambiguity in the UI)
+      //   - Fresh window         → events_last_hour / window_seconds
       let eps: number | null = null;
-      if (s.eventsLastHour && s.hourlyWindowStart) {
-        const windowSec = Math.max((now - new Date(s.hourlyWindowStart).getTime()) / 1000, 60);
+      if (s.hourlyWindowStart) {
         const windowAge = now - new Date(s.hourlyWindowStart).getTime();
-        // Only show EPS if the window is fresh (< 2 hours old)
         if (windowAge < 7_200_000) {
-          eps = Math.round((s.eventsLastHour / windowSec) * 10) / 10;
+          const windowSec = Math.max(windowAge / 1000, 60);
+          eps = Math.round(((s.eventsLastHour ?? 0) / windowSec) * 10) / 10;
+        } else {
+          eps = 0;
         }
       }
       const { pollCredentials: _pc, webhookToken: _wt, ...safeSource } = s;

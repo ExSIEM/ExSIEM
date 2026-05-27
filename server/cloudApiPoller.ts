@@ -132,12 +132,42 @@ export async function pollSourceById(sourceId: string, callerTenantId?: string):
   return { ingested };
 }
 
+// Per-source exponential backoff for failing endpoints. Without this, the
+// poller hits an erroring endpoint every pollInterval (default 60s) forever,
+// which wastes outbound bandwidth and noise-logs every failure. With it,
+// after 5 consecutive failures we delay subsequent attempts up to 10 min.
+// Reset on the next success. In-memory only — on app restart we retry
+// immediately, which is the right behavior (operator may have just fixed
+// credentials and restarted to apply them).
+const _pollFailures = new Map<string, { count: number; nextAttemptAt: number }>();
+function _isBackedOff(sourceId: string): boolean {
+  const e = _pollFailures.get(sourceId);
+  return !!(e && e.count >= 5 && Date.now() < e.nextAttemptAt);
+}
+function _recordFailure(sourceId: string): void {
+  const e = _pollFailures.get(sourceId) ?? { count: 0, nextAttemptAt: 0 };
+  e.count += 1;
+  // Exponential: 1m, 2m, 4m, 8m, capped at 10m.
+  const delayMs = Math.min(60_000 * Math.pow(2, Math.max(0, e.count - 5)), 600_000);
+  e.nextAttemptAt = Date.now() + delayMs;
+  _pollFailures.set(sourceId, e);
+}
+function _recordSuccess(sourceId: string): void {
+  if (_pollFailures.has(sourceId)) _pollFailures.delete(sourceId);
+}
+
 async function pollSource(source: any): Promise<void> {
   const creds: PollCredentials = (source.pollCredentials as PollCredentials) || { authType: "none" };
   const endpoint = source.apiEndpoint;
 
   if (!endpoint) {
     log.debug("No apiEndpoint configured, skipping", { sourceId: source.id, name: source.name });
+    return;
+  }
+
+  if (_isBackedOff(source.id)) {
+    // Source has been failing repeatedly — skip this cycle and let the
+    // backoff timer expire. Don't touch the DB row.
     return;
   }
 
@@ -176,8 +206,15 @@ async function pollSource(source: any): Promise<void> {
       throw new Error(`HTTP ${res.status} ${res.statusText}`);
     }
     responseData = await res.json();
+    // Clear any prior failure streak so the source comes back online on the
+    // first successful response — operators who just fixed bad credentials
+    // see the green status immediately, not after a 10-minute backoff window.
+    _recordSuccess(source.id);
   } catch (err: any) {
-    log.warn(`Poll fetch failed for source ${source.name} (${source.id}): ${err?.message ?? String(err)}`, { stack: err?.stack });
+    _recordFailure(source.id);
+    const failInfo = _pollFailures.get(source.id);
+    const failCount = failInfo?.count ?? 1;
+    log.warn(`Poll fetch failed for source ${source.name} (${source.id}) [failures=${failCount}]: ${err?.message ?? String(err)}`, { stack: err?.stack });
     await db.update(logIngestionSources)
       .set({ status: "error", errorMessage: err?.message?.slice(0, 500), updatedAt: new Date() })
       .where(eq(logIngestionSources.id, source.id));
