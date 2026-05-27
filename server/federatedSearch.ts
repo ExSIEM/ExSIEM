@@ -8,6 +8,7 @@ import { pgTable, text, varchar, timestamp, jsonb, integer, boolean, real, index
 import { sql, eq, and, desc, inArray } from "drizzle-orm";
 import { db } from "./db";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 import { createRateLimiter } from "./security";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
@@ -32,6 +33,9 @@ function isAllowedFederatedUrl(raw: string): boolean {
 }
 
 async function ensureFederatedTables(): Promise<void> {
+  // Gate DDL to worker 1 / single-process so parallel workers don't race
+  // on CREATE TABLE IF NOT EXISTS at startup.
+  if (workerId() > 1) return;
   try {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS federated_instances (

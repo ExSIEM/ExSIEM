@@ -17,6 +17,7 @@ import type { Express, Request, Response } from "express";
 import { db } from "./db";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 import { alerts, tenants } from "@shared/schema";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
@@ -406,8 +407,17 @@ let _app: Express | null = null;
 export async function initDeceptionEngine(app: Express): Promise<void> {
   _app = app;
 
+  // Gate DDL to worker 1 (or single-process mode) so 4 concurrent workers
+  // don't race on CREATE TABLE / CREATE INDEX IF NOT EXISTS — PG
+  // serializes the DDL but the parallel attempts still produce
+  // 'tuple concurrently updated'-style errors that pollute the startup
+  // log with three identical 'Table creation skipped' warns. The
+  // remaining init steps (seeding traps, route registration, in-memory
+  // setup) still run on every worker.
+  const _doDdl = workerId() <= 1;
+
   // Ensure tables exist (best-effort — migrations should handle this)
-  try {
+  if (_doDdl) try {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS honeypots (
         id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),

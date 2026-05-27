@@ -12,6 +12,7 @@
 
 import dgram from "dgram";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 const nfLog = createChildLogger("netflow");
 import { db } from "./db";
 import { sql } from "drizzle-orm";
@@ -633,8 +634,15 @@ function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Sock
 // ── Public API ────────────────────────────────────────────────────────────────
 
 export function startNetflowCollector(): void {
+  // Gate DDL to worker 1 / single-process. The DDL is best-effort
+  // bootstrap (migrations should own it) and parallel workers racing
+  // on CREATE TABLE / CREATE INDEX IF NOT EXISTS produced one identical
+  // warn per worker at startup. The UDP collector itself still runs on
+  // every worker so NetFlow ingestion scales horizontally.
+  const _doDdl = workerId() <= 1;
+
   // Ensure table exists (best-effort; migrations should handle this)
-  db.execute(sql`
+  if (_doDdl) db.execute(sql`
     CREATE TABLE IF NOT EXISTS network_flows (
       id              varchar PRIMARY KEY DEFAULT gen_random_uuid(),
       tenant_id       varchar,
