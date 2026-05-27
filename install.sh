@@ -1977,7 +1977,12 @@ sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npx drizzle-kit push 2>/dev/null || \
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
 log "Restarting ExSIEM service..."
-if command -v systemctl &>/dev/null && systemctl is-system-running &>/dev/null; then
+# Detect systemd via /run/systemd/system (the canonical check) — same as
+# install.sh's _has_systemd. 'systemctl is-system-running' previously used
+# returns non-zero on 'degraded' state (a single failed unrelated unit),
+# which made the update fall back to /etc/init.d on perfectly functional
+# systemd hosts. The directory check is reliable across all states.
+if command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; then
     systemctl restart "$SERVICE"
     sleep 8
     systemctl is-active --quiet "$SERVICE" && \
@@ -2040,14 +2045,14 @@ echo -e "${BOLD}Rolling back to $TIMESTAMP...${NC}"
 # Stop service. Try systemd first, fall back to init.d so this works on
 # containers / non-systemd hosts (same fallback chain install.sh uses).
 _stop_service() {
-    if command -v systemctl &>/dev/null && systemctl is-system-running &>/dev/null 2>&1; then
+    if command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; then
         systemctl stop "$SERVICE" 2>/dev/null && return 0
     fi
     [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem stop 2>/dev/null
     return 0
 }
 _start_service() {
-    if command -v systemctl &>/dev/null && systemctl is-system-running &>/dev/null 2>&1; then
+    if command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; then
         systemctl start "$SERVICE" 2>/dev/null && return 0
     fi
     [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem start 2>/dev/null
