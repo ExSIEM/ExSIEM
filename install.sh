@@ -2021,9 +2021,11 @@ set -euo pipefail
 SVC_USER="${SERVICE_USER}"
 INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
 BACKUP_ROOT="\${INSTALL_DIR%/}-backups"
+SERVICE="exsiem"
+APP_PORT="${APP_PORT}"
 EOF
     cat >> /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
-RED='\033[0;31m'; GREEN='\033[0;32m'; BOLD='\033[1m'; NC='\033[0m'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
 
 [[ $EUID -ne 0 ]] && { echo "Run as root: sudo exsiem-rollback <timestamp>"; exit 1; }
 
@@ -2035,25 +2037,57 @@ BACKUP_DIR="${BACKUP_ROOT}/pre-update-${TIMESTAMP}"
 
 echo -e "${BOLD}Rolling back to $TIMESTAMP...${NC}"
 
-systemctl stop exsiem 2>/dev/null || true
+# Stop service. Try systemd first, fall back to init.d so this works on
+# containers / non-systemd hosts (same fallback chain install.sh uses).
+_stop_service() {
+    if command -v systemctl &>/dev/null && systemctl is-system-running &>/dev/null 2>&1; then
+        systemctl stop "$SERVICE" 2>/dev/null && return 0
+    fi
+    [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem stop 2>/dev/null
+    return 0
+}
+_start_service() {
+    if command -v systemctl &>/dev/null && systemctl is-system-running &>/dev/null 2>&1; then
+        systemctl start "$SERVICE" 2>/dev/null && return 0
+    fi
+    [[ -x /etc/init.d/exsiem ]] && /etc/init.d/exsiem start 2>/dev/null
+    return 0
+}
+_stop_service
+
 cd "$INSTALL_DIR"
 
 # Restore git commit
 COMMIT=$(cat "$BACKUP_DIR/git-commit.txt" 2>/dev/null)
 if [[ -n "$COMMIT" ]]; then
-    git checkout "$COMMIT" 2>/dev/null || echo "Warning: could not restore git state"
+    git checkout "$COMMIT" 2>/dev/null || echo -e "${YELLOW}Warning: could not restore git state${NC}"
 fi
 
 # Restore .env
 cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 
-# Rebuild from old code
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm ci 2>/dev/null || true
-sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build 2>/dev/null || true
+# Rebuild from old code. Same NODE_EXTRA_CA_CERTS dance as install.sh /
+# exsiem-update so TLS-intercepting proxies don't break the rebuild.
+_node_extra_ca=""
+[[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
+[[ -z "$_node_extra_ca" && -f /etc/pki/tls/certs/ca-bundle.crt ]] && _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm ci --prefer-offline 2>/dev/null || \
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" NODE_EXTRA_CA_CERTS="$_node_extra_ca" npm install 2>/dev/null || true
+if ! sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build 2>/dev/null; then
+    echo -e "${RED}Build failed during rollback — service NOT restarted.${NC}"
+    echo "Inspect: $INSTALL_DIR and re-run sudo exsiem-rollback $TIMESTAMP"
+    exit 1
+fi
 
-systemctl start exsiem 2>/dev/null || true
+_start_service
 sleep 5
-echo -e "${GREEN}Rollback complete. Previous version restored.${NC}"
+# Verify the rolled-back service is healthy on its configured port.
+if curl -sf --max-time 10 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
+    echo -e "${GREEN}Rollback complete. Previous version restored and serving on port ${APP_PORT}.${NC}"
+else
+    echo -e "${YELLOW}Rollback applied but service is not yet responding on port ${APP_PORT}.${NC}"
+    echo "Check: journalctl -u $SERVICE -n 50  or  /var/log/exsiem/exsiem.log"
+fi
 echo "Note: DB data was NOT changed — all customer data is intact."
 ROLLBACKEOF
 
