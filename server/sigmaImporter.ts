@@ -429,7 +429,9 @@ export async function importSigmaRules(
       .where(
         and(
           eq(correlationRules.tenantId, tenantId),
-          sql`${correlationRules.ruleLogic}->>'sigmaId' = ANY(${sigmaIds}::text[])`
+          // Drizzle's sql template doesn't serialize JS arrays as PG arrays —
+          // build the array literal ourselves and cast.
+          sql`${correlationRules.ruleLogic}->>'sigmaId' = ANY(${'{' + sigmaIds.map(s => `"${s.replace(/"/g, '\\"')}"`).join(',') + '}'}::text[])`
         )
       );
     for (const row of existing) {

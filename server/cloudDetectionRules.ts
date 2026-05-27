@@ -914,12 +914,15 @@ export async function seedCloudDetectionRules(
 
   // Batch dedup check: one JSONB query for all sigmaIds (N queries → 1)
   const allSigmaIds = ALL_CLOUD_RULES.map(r => r.ruleLogic.sigmaId).filter(Boolean);
+  // Drizzle's sql template doesn't serialize JS arrays as PG arrays —
+  // build the array literal ourselves and cast.
+  const allSigmaIdsLit = '{' + allSigmaIds.map((s: string) => `"${s.replace(/"/g, '\\"')}"`).join(',') + '}';
   const existingRows = allSigmaIds.length > 0
     ? await db.execute(sql`
         SELECT rule_logic->>'sigmaId' AS sigma_id
         FROM correlation_rules
         WHERE tenant_id = ${tenantId}
-          AND rule_logic->>'sigmaId' = ANY(${allSigmaIds}::text[])
+          AND rule_logic->>'sigmaId' = ANY(${allSigmaIdsLit}::text[])
       `).then((r: any) => r.rows ?? [])
       .catch(() => [])
     : [];
