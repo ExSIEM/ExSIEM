@@ -278,12 +278,20 @@ export default function AiModelsPage() {
     setEditingModel(model);
     setEditCapabilities(Array.isArray(model.capabilities) ? model.capabilities.map(String) : []);
     
-    // Detect provider from endpoint
+    // Detect provider from endpoint. Parse the URL so a domain that merely
+    // CONTAINS 'localhost' (e.g. https://localhost-decoy.evil.com/api) isn't
+    // misclassified as a local model — relevant because the SSRF guard
+    // ALLOWS configured local AI endpoints to bypass the private-range
+    // block, so the UI label needs to actually mean what it says.
     let detectedProvider = "openai";
+    let endpointHostname = "";
+    try {
+      endpointHostname = model.endpoint ? new URL(model.endpoint).hostname.toLowerCase() : "";
+    } catch { /* invalid URL — keep hostname empty */ }
     if (model.endpoint?.includes('anthropic.com')) detectedProvider = "anthropic";
     else if (model.endpoint?.includes('googleapis.com') || model.endpoint?.includes('generativelanguage.googleapis.com')) detectedProvider = "google";
     else if (model.endpoint?.includes('azure.com')) detectedProvider = "azure";
-    else if (model.endpoint?.includes('localhost') || model.endpoint?.includes('127.0.0.1')) detectedProvider = "local";
+    else if (endpointHostname === 'localhost' || endpointHostname === '127.0.0.1' || endpointHostname === '::1') detectedProvider = "local";
     setEditProvider(detectedProvider);
     setEditCustomModelName("");
     
