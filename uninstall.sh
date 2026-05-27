@@ -27,7 +27,10 @@ DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
 DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 LOG_DIR="/var/log/exsiem-installer"
 UNINSTALL_LOG="$LOG_DIR/uninstall.log"
-BACKUP_DIR="/opt/exsiem-backups"
+# Backup root tracks INSTALL_DIR so --dir /srv/exsiem installs use
+# /srv/exsiem-backups (matches install.sh's exsiem-update / exsiem-rollback
+# helpers which derive the same path).
+BACKUP_DIR="${INSTALL_DIR%/}-backups"
 START_TIME=$(date +%s)
 CLEANUP_LOG_DIR=""
 
@@ -571,10 +574,13 @@ remove_application() {
         print_info "Removed /usr/local/bin/exsiem-update"
     fi
 
-    # Remove the backup directory and its cron script
-    if [[ -d /opt/exsiem-backup ]]; then
-        rm -rf /opt/exsiem-backup
-        print_info "Removed /opt/exsiem-backup"
+    # Remove the backup directory and its cron script.
+    # Derived from INSTALL_DIR so --dir installs (and the install.sh defaults)
+    # both get cleaned up: /srv/exsiem-backup, /opt/exsiem-backup, etc.
+    local _backup_dir="${INSTALL_DIR%/}-backup"
+    if [[ -d "$_backup_dir" ]]; then
+        rm -rf "$_backup_dir"
+        print_info "Removed $_backup_dir"
     fi
 
     # Remove .pgpass credential file written by install.sh
