@@ -1558,7 +1558,7 @@ configure_nginx() {
         fi
         # If we just flipped a previously-running service's env, restart it
         # so the new value takes effect. The init.d unit (created earlier)
-        # picks up env from /opt/exsiem/.env on start.
+        # picks up env from ${INSTALL_DIR}/.env on start.
         if [[ "$_flipped" == "1" ]] && [[ -x /etc/init.d/exsiem ]]; then
             /etc/init.d/exsiem restart >/dev/null 2>&1 || true
         fi
@@ -1751,16 +1751,20 @@ EOF
 
 # ── Daily backup ───────────────────────────────────────────────────────────────
 setup_backup() {
-    mkdir -p /opt/exsiem-backup
+    # Backup dir lives next to the install dir so --dir installs put their
+    # backups under the same parent (operators expect /srv/exsiem and
+    # /srv/exsiem-backup, not /srv/exsiem and /opt/exsiem-backup).
+    local _backup_dir="${INSTALL_DIR%/}-backup"
+    mkdir -p "$_backup_dir"
     # Root-only: backup dir contains DB dumps and .env copies
-    chown root:root /opt/exsiem-backup
-    chmod 750 /opt/exsiem-backup
+    chown root:root "$_backup_dir"
+    chmod 750 "$_backup_dir"
 
     # Use an unquoted heredoc so DB_NAME / INSTALL_DIR / SERVICE_USER expand into the script
-    cat > /opt/exsiem-backup/backup.sh <<EOF
+    cat > "$_backup_dir/backup.sh" <<EOF
 #!/bin/bash
 set -e
-DIR="/opt/exsiem-backup"
+DIR="${_backup_dir}"
 NAME="exsiem_\$(date +%Y%m%d_%H%M%S)"
 DB_NAME="${DB_NAME}"
 DB_USER="${DB_USER}"
@@ -1780,8 +1784,8 @@ find "\$DIR" -name "exsiem_*.tar.gz" -mtime +14 -delete
 echo "Backup: \${NAME}.tar.gz"
 EOF
 
-    chmod +x /opt/exsiem-backup/backup.sh
-    echo "0 2 * * * root /opt/exsiem-backup/backup.sh" > /etc/cron.d/exsiem-backup
+    chmod +x "$_backup_dir/backup.sh"
+    echo "0 2 * * * root $_backup_dir/backup.sh" > /etc/cron.d/exsiem-backup
 }
 
 # ── exsiem-update helper ───────────────────────────────────────────────────────
@@ -1796,11 +1800,13 @@ create_update_script() {
 set -euo pipefail
 
 SVC_USER="${SERVICE_USER}"
-INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
 SERVICE="exsiem"
+# BACKUP_ROOT must be derived from INSTALL_DIR so non-default --dir installs
+# don't write update snapshots into /opt/ on disks they may not own.
+BACKUP_ROOT="\${INSTALL_DIR%/}-backups"
 EOF
     cat >> /usr/local/bin/exsiem-update <<'UPDATEEOF'
-BACKUP_ROOT="/opt/exsiem-backups"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BACKUP_DIR="${BACKUP_ROOT}/pre-update-${TIMESTAMP}"
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
@@ -1969,8 +1975,8 @@ UPDATEEOF
 # ExSIEM Rollback — restores a previous version without touching DB data
 set -euo pipefail
 SVC_USER="${SERVICE_USER}"
-INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
-BACKUP_ROOT="/opt/exsiem-backups"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
+BACKUP_ROOT="\${INSTALL_DIR%/}-backups"
 EOF
     cat >> /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; BOLD='\033[1m'; NC='\033[0m'
@@ -2190,7 +2196,7 @@ display_summary() {
     echo "  ${log_cmd}"
     echo "  cat /var/log/exsiem-installer/install.log → installer log"
     echo "  exsiem-update                → update to latest version"
-    echo "  /opt/exsiem-backup/backup.sh → manual backup"
+    echo "  ${INSTALL_DIR%/}-backup/backup.sh → manual backup"
     echo ""
     echo -e "${YELLOW}Security reminders:${NC}"
     echo "  Enable firewall:     ufw allow 22,80,443/tcp && ufw allow 5514 && ufw enable"
