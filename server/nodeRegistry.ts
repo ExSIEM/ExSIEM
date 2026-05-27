@@ -34,6 +34,13 @@ async function ensureClusterNodesTable(): Promise<void> {
     // Idempotent migrations for older installs that pre-date tenant_id / node_secret.
     await db.execute(sql.raw(`ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS tenant_id VARCHAR`));
     await db.execute(sql.raw(`ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS node_secret TEXT`));
+    // The register endpoint uses ON CONFLICT (node_name, ip_address) — requires
+    // a matching unique constraint or unique index. Without this every cluster
+    // node registration after the first hit 'no unique or exclusion constraint
+    // matching the ON CONFLICT specification' and failed with HTTP 500.
+    await db.execute(sql.raw(
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_cluster_nodes_name_ip ON cluster_nodes (node_name, ip_address)`
+    ));
   } catch {
     // Table already exists (created by drizzle-kit push) — no action needed
   }
