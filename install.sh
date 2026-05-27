@@ -1284,7 +1284,10 @@ setup_mock_ai() {
     # Ensure log dir exists before anything tries to write to it
     mkdir -p /var/log/exsiem
     chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem 2>/dev/null || true
-    chmod 755 /var/log/exsiem
+    # 750: root + service user (and their group) can list, others cannot.
+    # SIEM log filenames (ExSIEM-security-*.log etc.) reveal subsystem
+    # state; world-listable is an unnecessary info leak.
+    chmod 750 /var/log/exsiem
 
     # Only install if no real AI key is configured
     if grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "$INSTALL_DIR/.env" 2>/dev/null; then
@@ -1741,10 +1744,16 @@ NGINX
 setup_log_rotation() {
     mkdir -p /var/log/exsiem
     chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
-    chmod 755 /var/log/exsiem
+    # 750: root + service user (and their group) can list, others cannot.
+    # SIEM log filenames (ExSIEM-security-*.log etc.) reveal subsystem
+    # state; world-listable is an unnecessary info leak.
+    chmod 750 /var/log/exsiem
     mkdir -p /var/log/exsiem-installer
     chown root:root /var/log/exsiem-installer
-    chmod 755 /var/log/exsiem-installer
+    # 750: root + service user (and their group) can list, others cannot.
+    # SIEM log filenames (ExSIEM-security-*.log etc.) reveal subsystem
+    # state; world-listable is an unnecessary info leak.
+    chmod 750 /var/log/exsiem-installer
 
     cat > /etc/logrotate.d/exsiem <<EOF
 /var/log/exsiem/*.log {
