@@ -391,32 +391,14 @@ async function checkSmallModelExcellence(tenantId: string): Promise<void> {
   }
 }
 
-// Repeated invalid_json health events for a task → suggest prompt revision
+// Repeated invalid_json health events for a task → suggest prompt revision.
+// Note: there used to be a per-task group-by query here too, but it joined
+// aiHealthEvents to a one-row subquery from aiInferenceEvents and the result
+// was never read — likely a partial refactor. Removed.
 async function checkRepeatedInvalidJson(tenantId: string): Promise<void> {
-  const rows = await db
-    .select({
-      taskType: aiInferenceEvents.taskType,
-      cnt: count(),
-    })
-    .from(aiHealthEvents)
-    .innerJoin(
-      aiInferenceEvents,
-      sql`${aiInferenceEvents.id} = (
-        SELECT id FROM ai_inference_events
-        WHERE tenant_id = ${tenantId}
-        ORDER BY created_at DESC
-        LIMIT 1
-      )`
-    )
-    .where(eq(aiHealthEvents.status, "invalid_json"))
-    .groupBy(aiInferenceEvents.taskType)
-    .limit(20);
-
-  // Count invalid_json health events in the last 7 days. The previous version
-  // counted EVERY row in ai_health_events with status='invalid_json' since the
-  // beginning of time — unbounded scan that gets slow as the audit trail
-  // grows, and the threshold ('< 5') only makes sense for recent failures
-  // anyway.
+  // Count invalid_json health events in the last 7 days. The threshold below
+  // ('< 5') only makes sense for recent failures, and an unbounded count over
+  // all-time scans get slow once the audit trail crosses a few million rows.
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
   const healthRows = await db
     .select({ cnt: count() })
