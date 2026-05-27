@@ -72,6 +72,19 @@ interface AlertInvestigateResponse {
   generatedAt: string;
 }
 
+// HTML-escape AI output before applying the restricted markdown-ish
+// substitutions below. Matches the pattern used in AiInvestigationPanel —
+// AI prompt injection can otherwise insert <script>/<img onerror>/etc into
+// the alert investigation panel via the model's response.
+function _escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
   const [result, setResult] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -127,7 +140,7 @@ function AlertAiInvestigateButton({ alert }: { alert: Alert }) {
                 <p
                   key={i}
                   dangerouslySetInnerHTML={{
-                    __html: para
+                    __html: _escapeHtml(para)
                       .replace(/\*\*(.+?)\*\*/g, '<strong class="text-foreground">$1</strong>')
                       .replace(/^- /gm, '• ')
                       .replace(/\n/g, '<br/>'),

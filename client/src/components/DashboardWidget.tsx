@@ -217,10 +217,16 @@ function TopSourcesWidget({ config }: { config: any }) {
 
   const { data: logsRaw, isLoading } = useQuery<any[]>({
     queryKey: ["/api/dashboard-data/security-logs", "top-sources"],
-    queryFn: () =>
-      fetch("/api/dashboard-data/security-logs?limit=500", { credentials: "include" }).then((r) =>
-        r.ok ? r.json() : []
-      ),
+    // Pass React Query's AbortSignal into fetch so the request is cancelled
+    // when the widget unmounts or the query is invalidated. Without this,
+    // a quickly-toggled dashboard widget kept dozens of in-flight fetches
+    // resolving onto unmounted components, producing 'state update on
+    // unmounted component' warnings and unnecessary network noise.
+    queryFn: ({ signal }) =>
+      fetch("/api/dashboard-data/security-logs?limit=500", {
+        credentials: "include",
+        signal,
+      }).then((r) => (r.ok ? r.json() : [])),
     select: (data) => (Array.isArray(data) ? data : []),
   });
 

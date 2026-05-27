@@ -33,9 +33,16 @@ export async function apiJson<T = unknown>(
   method: string = "GET",
   data?: unknown,
 ): Promise<T> {
+  // Always send X-Requested-With on cookie-authed requests. The browser's
+  // preflight rules block cross-origin requests from forging custom headers
+  // without a CORS preflight, so requiring this on the server (any write
+  // method) is a robust CSRF defense layered on top of SameSite=Lax. Cheap
+  // here, valuable defense-in-depth on the server side.
+  const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+  if (data) headers["Content-Type"] = "application/json";
   const res = await fetch(url, {
     method,
-    headers: data ? { "Content-Type": "application/json" } : {},
+    headers,
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
   });
