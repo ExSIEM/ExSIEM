@@ -2214,11 +2214,14 @@ display_summary() {
     echo -e "${GREEN}${BOLD}└─────────────────────────────────────────────────────┘${NC}"
     echo ""
 
-    # Quick reachability check
-    if curl -sf --max-time 5 "http://127.0.0.1:5000/api/health" >/dev/null 2>&1; then
-        print_success "Backend health check: OK (http://127.0.0.1:5000/api/health)"
+    # Quick reachability check on the configured APP_PORT (not the literal :5000).
+    # The previous version was hardcoded to :5000 so any install with --port set
+    # to a different value reported a false "not yet responding" warning even when
+    # the backend was healthy.
+    if curl -sf --max-time 5 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
+        print_success "Backend health check: OK (http://127.0.0.1:${APP_PORT}/api/health)"
     else
-        print_warning "Backend not yet responding on port 5000 — may still be starting up"
+        print_warning "Backend not yet responding on port ${APP_PORT} — may still be starting up"
     fi
 }
 
