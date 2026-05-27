@@ -1731,9 +1731,15 @@ setup_log_rotation() {
     delaycompress
     notifempty
     create 640 ${SERVICE_USER} ${SERVICE_USER}
-    postrotate
-        systemctl reload exsiem >/dev/null 2>&1 || true
-    endscript
+    # copytruncate works regardless of init system (systemd / sysv / docker).
+    # The previous postrotate sent 'systemctl reload exsiem' which is a no-op
+    # in environments without systemd, AND even with systemd doesn't make
+    # Node re-open its log file descriptors — so post-rotation logs were
+    # being written into the renamed-but-still-open .log.1 file.
+    # copytruncate keeps writers happy at the cost of a small window where
+    # lines mid-write may be duplicated; for stdout/stderr capture that's
+    # the right tradeoff.
+    copytruncate
 }
 
 /var/log/exsiem-installer/*.log {
