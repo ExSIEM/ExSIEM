@@ -1835,6 +1835,11 @@ SERVICE="exsiem"
 # BACKUP_ROOT must be derived from INSTALL_DIR so non-default --dir installs
 # don't write update snapshots into /opt/ on disks they may not own.
 BACKUP_ROOT="\${INSTALL_DIR%/}-backups"
+# APP_PORT must be expanded at install time — it's referenced inside the
+# single-quoted UPDATEEOF heredoc below, which doesn't expand vars at runtime.
+# Without this the health-check URL becomes 'http://127.0.0.1:/api/health'
+# (empty port) and every update would falsely fail the health check.
+APP_PORT="${APP_PORT}"
 EOF
     cat >> /usr/local/bin/exsiem-update <<'UPDATEEOF'
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
