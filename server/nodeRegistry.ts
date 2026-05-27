@@ -148,7 +148,12 @@ export function registerNodeRegistryRoutes(app: Express): void {
       // where the node kept its secret across restarts.
       return res.json({ id: row?.id, nodeSecret: row?.node_secret });
     } catch (error: any) {
-      log.error(`Error registering node: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      // Include the underlying pg error code/detail when present — drizzle
+      // wraps the SQL and message in its own Error but the original cause
+      // carries the PG-specific code (e.g. 23505 unique violation).
+      const cause: any = (error as any)?.cause;
+      const detail = cause ? ` | pg=${cause.code ?? ''} ${cause.detail ?? cause.message ?? ''}` : '';
+      log.error(`Error registering node: ${error?.message ?? String(error)}${detail}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
     }
   });
