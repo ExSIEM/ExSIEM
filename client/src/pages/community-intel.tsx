@@ -574,7 +574,7 @@ export default function CommunityIntel() {
                     <div>
                       <CardTitle className="text-base">Community IOC Feed</CardTitle>
                       <CardDescription>
-                        {feedData?.pagination.total
+                        {feedData?.pagination?.total
                           ? `${feedData.pagination.total.toLocaleString()} indicators — refreshes every 60s`
                           : "Live threat intelligence from the community"}
                       </CardDescription>
@@ -658,10 +658,10 @@ export default function CommunityIntel() {
                         </table>
                       </div>
                       {/* Pagination */}
-                      {feedData.pagination.pages > 1 && (
+                      {(feedData.pagination?.pages ?? 0) > 1 && (
                         <div className="flex items-center justify-between px-4 py-3 border-t border-border">
                           <p className="text-sm text-muted-foreground">
-                            Page {feedData.pagination.page} of {feedData.pagination.pages}
+                            Page {feedData.pagination?.page ?? 1} of {feedData.pagination?.pages ?? 1}
                           </p>
                           <div className="flex gap-2">
                             <Button
@@ -671,7 +671,7 @@ export default function CommunityIntel() {
                             >Previous</Button>
                             <Button
                               variant="outline" size="sm"
-                              disabled={feedPage >= feedData.pagination.pages}
+                              disabled={feedPage >= (feedData.pagination?.pages ?? 1)}
                               onClick={() => setFeedPage((p) => p + 1)}
                             >Next</Button>
                           </div>
@@ -993,14 +993,14 @@ export default function CommunityIntel() {
                               </tbody>
                             </table>
                           </div>
-                          {contribData.pagination.pages > 1 && (
+                          {(contribData.pagination?.pages ?? 0) > 1 && (
                             <div className="flex items-center justify-between px-4 py-3 border-t border-border">
                               <p className="text-sm text-muted-foreground">
-                                Page {contribData.pagination.page} of {contribData.pagination.pages}
+                                Page {contribData.pagination?.page ?? 1} of {contribData.pagination?.pages ?? 1}
                               </p>
                               <div className="flex gap-2">
                                 <Button variant="outline" size="sm" disabled={contribPage <= 1} onClick={() => setContribPage((p) => p - 1)}>Previous</Button>
-                                <Button variant="outline" size="sm" disabled={contribPage >= contribData.pagination.pages} onClick={() => setContribPage((p) => p + 1)}>Next</Button>
+                                <Button variant="outline" size="sm" disabled={contribPage >= (contribData.pagination?.pages ?? 1)} onClick={() => setContribPage((p) => p + 1)}>Next</Button>
                               </div>
                             </div>
                           )}

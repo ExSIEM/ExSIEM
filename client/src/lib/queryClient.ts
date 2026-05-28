@@ -12,9 +12,14 @@ export async function apiRequest(
   method: string,
   data?: unknown | undefined,
 ): Promise<Response> {
+  // Mirror apiJson — always send X-Requested-With so the server can
+  // distinguish XHR/fetch from a forged cross-origin form post (CSRF defense
+  // layered on top of SameSite=Lax cookies).
+  const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+  if (data) headers["Content-Type"] = "application/json";
   const res = await fetch(url, {
     method,
-    headers: data ? { "Content-Type": "application/json" } : {},
+    headers,
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
   });

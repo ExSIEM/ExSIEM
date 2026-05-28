@@ -23,7 +23,7 @@ export default function ReportGenerator() {
 
   const generateReportMutation = useMutation({
     mutationFn: async (data: { type: string; dateRange: string; format: string }) => {
-      const response = await apiRequest('POST', '/api/reports/generate', data);
+      const response = await apiRequest('/api/reports/generate', 'POST', data);
       return response.json();
     },
     onSuccess: () => {

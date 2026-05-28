@@ -1502,7 +1502,7 @@ export class DatabaseStorage implements IStorage {
   // Note insert + activity log are wrapped in a transaction so a failed activity
   // insert doesn't leave an orphan note (audit trail must stay consistent with notes).
   async createOffenseNote(note: InsertOffenseNote): Promise<OffenseNote> {
-    return await db.transaction(async (tx) => {
+    return await db.transaction(async (tx: any) => {
       const [result] = await tx.insert(offenseNotes).values(note).returning();
       if (!result) throw new Error("OffenseNote creation returned no row");
       await tx.insert(offenseActivities).values({
@@ -1597,7 +1597,7 @@ export class DatabaseStorage implements IStorage {
   // Artifact insert + offense counter increment are wrapped in a transaction so a
   // partial failure can't leave artifact_count out of sync with the actual rows.
   async createOffenseArtifact(artifact: InsertOffenseArtifact): Promise<OffenseArtifact> {
-    return await db.transaction(async (tx) => {
+    return await db.transaction(async (tx: any) => {
       const [result] = await tx.insert(offenseArtifacts).values(artifact).returning();
       if (artifact.offenseId) {
         await tx.execute(sql`
@@ -1648,7 +1648,7 @@ export class DatabaseStorage implements IStorage {
       : eq(offenseArtifacts.id, id);
     // Delete + decrement counter in a single transaction so the count can't
     // drift from reality if the second statement fails.
-    await db.transaction(async (tx) => {
+    await db.transaction(async (tx: any) => {
       await tx.delete(offenseArtifacts).where(whereClause);
       if (artifact?.offenseId) {
         await tx.execute(sql`

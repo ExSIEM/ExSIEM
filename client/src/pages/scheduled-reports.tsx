@@ -254,7 +254,7 @@ export default function ScheduledReportsPage() {
   // Create mutation
   const createMutation = useMutation({
     mutationFn: (data: Partial<ScheduledReport>) =>
-      apiJson("POST", "/api/scheduled-reports", data),
+      apiJson("/api/scheduled-reports", "POST", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/scheduled-reports"] });
       setShowNewDialog(false);
@@ -267,7 +267,7 @@ export default function ScheduledReportsPage() {
 
   // Delete mutation
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => apiJson("DELETE", `/api/scheduled-reports/${id}`),
+    mutationFn: (id: string) => apiJson(`/api/scheduled-reports/${id}`, "DELETE"),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/scheduled-reports"] });
       toast({ title: "Schedule deleted" });
@@ -279,7 +279,7 @@ export default function ScheduledReportsPage() {
 
   // Run-now mutation
   const runNowMutation = useMutation({
-    mutationFn: (id: string) => apiJson("POST", `/api/scheduled-reports/${id}/run-now`, {}),
+    mutationFn: (id: string) => apiJson(`/api/scheduled-reports/${id}/run-now`, "POST", {}),
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: ["/api/scheduled-reports"] });
       toast({ title: "Report triggered", description: "Report is running now." });

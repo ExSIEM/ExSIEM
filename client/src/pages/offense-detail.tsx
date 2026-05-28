@@ -1839,6 +1839,8 @@ export default function OffenseDetail() {
               <AiInvestigationPanel
                 offenseId={offense.id}
                 existingInvestigation={(offense as any).impactAssessment?.startsWith('**') ? (offense as any).impactAssessment : null}
+                offenseTitle={offense.title}
+                offenseSeverity={offense.severity}
               />
 
               {/* SOAR One-Click Actions */}

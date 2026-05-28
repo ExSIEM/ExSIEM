@@ -10,6 +10,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 interface Props {
   offenseId: string;
   existingInvestigation?: string | null;
+  offenseTitle?: string;
+  offenseSeverity?: string;
 }
 
 interface InvestigateResponse {
@@ -17,9 +19,10 @@ interface InvestigateResponse {
   offenseId: string;
   generatedAt: string;
   aiUnavailable?: boolean;
+  modelUsed?: string;
 }
 
-export function AiInvestigationPanel({ offenseId, existingInvestigation }: Props) {
+export function AiInvestigationPanel({ offenseId, existingInvestigation, offenseTitle, offenseSeverity }: Props) {
   const [expanded, setExpanded] = useState(!!existingInvestigation);
   const [result, setResult] = useState<string | null>(existingInvestigation || null);
 
@@ -28,6 +31,15 @@ export function AiInvestigationPanel({ offenseId, existingInvestigation }: Props
       apiJson<InvestigateResponse>(`/api/offenses/${offenseId}/investigate`, 'POST'),
     onSuccess: (data) => {
       setResult(data.investigation);
+      setExpanded(true);
+    },
+    onError: () => {
+      // Show a deterministic fallback so the user gets actionable guidance even
+      // when no AI provider is configured (pilot installs, network down, etc.).
+      // Matches the pattern used by AlertAiInvestigateButton in siem-alerts.tsx.
+      setResult(
+        `**Attack Summary**\nOffense "${offenseTitle || offenseId}" triggered with ${offenseSeverity || 'unknown'} severity. Manual investigation required.\n\n**AI Unavailable**\nNo AI provider is currently configured for this tenant. Configure one in **AI Models** to enable automated analysis.\n\n**Recommended Actions**\n- Review correlated alerts and source IPs\n- Check the offense timeline for kill-chain progression\n- Escalate via the **Escalate** button if confidence is high`
+      );
       setExpanded(true);
     },
   });

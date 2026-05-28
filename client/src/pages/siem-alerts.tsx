@@ -197,18 +197,9 @@ export default function SIEMAlerts() {
   const { subscribe } = useWebSocket();
 
   const bulkAcknowledge = useMutation({
-    mutationFn: async () => {
-      const res = await fetch("/api/alerts/bulk/acknowledge", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alertIds: [...selectedAlertIds] }),
-      });
-      if (!res.ok) throw new Error("Bulk acknowledge failed");
-      return res.json();
-    },
+    mutationFn: () => apiJson<any>("/api/alerts/bulk/acknowledge", "POST", { alertIds: [...selectedAlertIds] }),
     onSuccess: (data: any) => {
-      toast({ title: `Acknowledged ${data.updated || selectedAlertIds.size} alerts` });
+      toast({ title: `Acknowledged ${data?.updated || selectedAlertIds.size} alerts` });
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
@@ -216,18 +207,9 @@ export default function SIEMAlerts() {
   });
 
   const bulkClose = useMutation({
-    mutationFn: async () => {
-      const res = await fetch("/api/alerts/bulk/close", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alertIds: [...selectedAlertIds] }),
-      });
-      if (!res.ok) throw new Error("Bulk close failed");
-      return res.json();
-    },
+    mutationFn: () => apiJson<any>("/api/alerts/bulk/close", "POST", { alertIds: [...selectedAlertIds] }),
     onSuccess: (data: any) => {
-      toast({ title: `Closed ${data.updated || selectedAlertIds.size} alerts` });
+      toast({ title: `Closed ${data?.updated || selectedAlertIds.size} alerts` });
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
@@ -235,18 +217,9 @@ export default function SIEMAlerts() {
   });
 
   const bulkEscalate = useMutation({
-    mutationFn: async () => {
-      const res = await fetch("/api/alerts/bulk/escalate", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alertIds: [...selectedAlertIds] }),
-      });
-      if (!res.ok) throw new Error("Bulk escalate failed");
-      return res.json();
-    },
+    mutationFn: () => apiJson<any>("/api/alerts/bulk/escalate", "POST", { alertIds: [...selectedAlertIds] }),
     onSuccess: (data: any) => {
-      toast({ title: `Escalated ${data.updated || selectedAlertIds.size} alerts` });
+      toast({ title: `Escalated ${data?.updated || selectedAlertIds.size} alerts` });
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'], exact: false });
     },
