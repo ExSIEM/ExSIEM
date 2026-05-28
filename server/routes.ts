@@ -89,6 +89,7 @@ import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, 
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
+import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch } from './savedSearches';
 import { getIpReputation, batchIpReputation } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
@@ -7025,6 +7026,101 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error polling threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to poll feeds" });
+    }
+  });
+
+  // ── Saved searches ───────────────────────────────────────────────────────
+  // Frontend at client/src/pages/saved-searches.tsx uses these endpoints.
+  // Underlying CRUD already exists in server/savedSearches.ts; this just
+  // exposes it over HTTP with tenant scoping.
+
+  app.get("/api/saved-searches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const searches = await listSavedSearches(tenantId);
+      res.json(searches);
+    } catch (error: any) {
+      routeLog.error(`Error listing saved searches: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list saved searches" });
+    }
+  });
+
+  app.post("/api/saved-searches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { name, query, description, schedule, isEnabled, alertOnResults, alertSeverity, alertMinResults, tags } = req.body ?? {};
+      if (!name || !query) return res.status(400).json({ message: "name and query are required" });
+      const ALLOWED_SEVERITY = new Set(["critical", "high", "medium", "low"]);
+      const sev = ALLOWED_SEVERITY.has(alertSeverity) ? alertSeverity : "medium";
+      const search = await createSavedSearch({
+        tenantId,
+        name: String(name).slice(0, 200),
+        query: String(query),
+        description: description ? String(description).slice(0, 2000) : undefined,
+        schedule: schedule ? String(schedule).slice(0, 200) : undefined,
+        isEnabled: isEnabled !== false,
+        alertOnResults: !!alertOnResults,
+        alertSeverity: sev,
+        alertMinResults: Number.isFinite(alertMinResults) ? Math.max(1, Math.min(100000, Number(alertMinResults))) : 1,
+        tags: Array.isArray(tags) ? tags.slice(0, 50).map((t: any) => String(t).slice(0, 100)) : [],
+        createdBy: (req as any).user?.claims?.sub,
+      });
+      res.status(201).json(search);
+    } catch (error: any) {
+      routeLog.error(`Error creating saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to create saved search" });
+    }
+  });
+
+  app.patch("/api/saved-searches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      // Verify the search exists and belongs to this tenant before patching
+      const existing = await getSavedSearch(String(req.params.id));
+      if (!existing || existing.tenantId !== tenantId) return res.status(404).json({ message: "Saved search not found" });
+      const patch: any = {};
+      const { name, query, description, schedule, isEnabled, alertOnResults, alertSeverity, alertMinResults, tags } = req.body ?? {};
+      if (name !== undefined)            patch.name = String(name).slice(0, 200);
+      if (query !== undefined)           patch.query = String(query);
+      if (description !== undefined)     patch.description = description === null ? null : String(description).slice(0, 2000);
+      if (schedule !== undefined)        patch.schedule = schedule === null ? null : String(schedule).slice(0, 200);
+      if (isEnabled !== undefined)       patch.isEnabled = !!isEnabled;
+      if (alertOnResults !== undefined)  patch.alertOnResults = !!alertOnResults;
+      if (alertSeverity !== undefined && ["critical","high","medium","low"].includes(alertSeverity)) patch.alertSeverity = alertSeverity;
+      if (alertMinResults !== undefined && Number.isFinite(alertMinResults))   patch.alertMinResults = Math.max(1, Math.min(100000, Number(alertMinResults)));
+      if (Array.isArray(tags))           patch.tags = tags.slice(0, 50).map((t: any) => String(t).slice(0, 100));
+      const updated = await updateSavedSearch(String(req.params.id), patch, tenantId);
+      if (!updated) return res.status(404).json({ message: "Saved search not found" });
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error(`Error updating saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update saved search" });
+    }
+  });
+
+  app.delete("/api/saved-searches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const ok = await deleteSavedSearch(String(req.params.id), tenantId);
+      if (!ok) return res.status(404).json({ message: "Saved search not found" });
+      res.json({ message: "Saved search deleted" });
+    } catch (error: any) {
+      routeLog.error(`Error deleting saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete saved search" });
+    }
+  });
+
+  app.post("/api/saved-searches/:id/run", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const search = await getSavedSearch(String(req.params.id));
+      if (!search || search.tenantId !== tenantId) return res.status(404).json({ message: "Saved search not found" });
+      const result = await runSavedSearch(String(req.params.id));
+      if (!result) return res.status(404).json({ message: "Saved search not found" });
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error(`Error running saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to run saved search" });
     }
   });
 
