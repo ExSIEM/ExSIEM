@@ -1441,15 +1441,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     const sendEvents = async () => {
       try {
-        // Query recent security_logs with source_ip grouping
+        // security_logs uses `level` (error/warn/info/debug), not `severity`.
+        // Group by level and map to the threat-map's severity enum below.
+        // Previously this query referenced a non-existent `severity` column
+        // and failed every 3s with "Failed query" — silently for the client
+        // because the SSE stream just paused.
         const rows = await db.execute(sql`
-          SELECT source_ip, severity, COUNT(*) AS cnt
+          SELECT source_ip, level, COUNT(*) AS cnt
           FROM security_logs
           WHERE tenant_id = ${tenantId}
             AND timestamp > NOW() - INTERVAL '5 minutes'
             AND source_ip IS NOT NULL
             AND source_ip != ''
-          GROUP BY source_ip, severity
+          GROUP BY source_ip, level
           ORDER BY cnt DESC
           LIMIT 100
         `);
@@ -1464,14 +1468,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
           source: string;
         }> = [];
 
-        const validSeverities = new Set(["critical", "high", "medium", "low"]);
+        // Map log level → frontend severity bucket
+        const levelToSeverity: Record<string, "critical" | "high" | "medium" | "low"> = {
+          error: "high",
+          warn:  "medium",
+          warning: "medium",
+          info:  "low",
+          debug: "low",
+        };
 
         for (const row of (rows as any).rows ?? rows) {
           const ip: string = (row.source_ip as string) ?? "";
           const count = parseInt(String(row.cnt ?? 1), 10);
-          const rawSev = String(row.severity ?? "low").toLowerCase();
-          const severity = (validSeverities.has(rawSev) ? rawSev : "low") as
-            "critical" | "high" | "medium" | "low";
+          const rawLevel = String(row.level ?? "info").toLowerCase();
+          const severity = levelToSeverity[rawLevel] ?? "low";
 
           // Skip private / loopback ranges
           if (
