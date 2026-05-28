@@ -2183,7 +2183,15 @@ export class DatabaseStorage implements IStorage {
   }
   async getAiModels(tenantId?: string): Promise<AiModel[]> {
     if (tenantId) {
-      return await db.select().from(aiModels).where(eq(aiModels.tenantId, tenantId)).limit(200);
+      // Return tenant-owned models PLUS platform-wide models (tenantId IS NULL).
+      // Auto-discovered models (server/localAiDiscovery.ts) and operator-
+      // configured platform defaults are inserted without a tenantId. Without
+      // the IS NULL branch every tenant-scoped lookup would miss them and the
+      // pilot install (which relies on auto-discovered mock-AI / Ollama)
+      // would behave as if no model exists.
+      return await db.select().from(aiModels)
+        .where(or(eq(aiModels.tenantId, tenantId), isNull(aiModels.tenantId)))
+        .limit(200);
     }
     return await db.select().from(aiModels).limit(200);
   }
@@ -4023,7 +4031,9 @@ export class MemStorage implements IStorage {
     this.aiModels = this.aiModels || new Map();
     const allModels = Array.from(this.aiModels.values());
     if (tenantId) {
-      return allModels.filter(model => model.tenantId === tenantId);
+      // Tenant-owned OR platform-wide (tenantId === null) — see the DB
+      // implementation in DatabaseStorage.getAiModels for the rationale.
+      return allModels.filter(model => model.tenantId === tenantId || model.tenantId == null);
     }
     return allModels;
   }

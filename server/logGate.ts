@@ -15,7 +15,7 @@ import { createHash } from 'crypto';
 import { parseLogLine } from './logParsers';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, or, sql, isNull } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { checkSourceRate } from './sourceRateLimiter';
 import { registerGateStats } from './gateStatsRegistry';
@@ -481,14 +481,18 @@ async function getActiveModel(tenantId?: string | null): Promise<any | null> {
   try {
     let model: any = null;
     if (tenantId) {
-      // Tenant-owned model first
+      // Tenant-owned model first, then platform-wide (tenantId IS NULL —
+      // auto-discovered / operator-installed default).
       [model] = await db.select().from(aiModels)
-        .where(and(eq(aiModels.tenantId, tenantId), eq(aiModels.isEnabled, true)))
+        .where(and(
+          or(eq(aiModels.tenantId, tenantId), isNull(aiModels.tenantId)),
+          eq(aiModels.isEnabled, true),
+        ))
         .limit(1);
     }
     if (!model) {
-      // Fall back to the global first-enabled model (no tenant_id, or any
-      // tenant's — operator-configured platform default).
+      // Final fallback: any enabled model (used when there's no tenant
+      // context at all, e.g. an unbatched flush from a global queue).
       [model] = await db.select().from(aiModels).where(eq(aiModels.isEnabled, true)).limit(1);
     }
     _modelCacheByTenant.set(key, { model: model ?? null, ts: Date.now() });
