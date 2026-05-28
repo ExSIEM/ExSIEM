@@ -1383,11 +1383,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Normalization failed" });
     }
   });
-  app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
-  app.use('/api', apiLimiter, featureRoutes);
-  app.use('/api', apiLimiter, missingRoutes);
-  app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api for convenience)
-  app.use('/api', apiLimiter, socOperations);
+  // Sub-routers are mounted AT THE END of registerRoutes (see below) so that
+  // direct app.get/post/etc. registrations in this file win over any
+  // accidentally-overlapping handler in a router. Several routers carried
+  // older copies of routes that were superseded by stronger versions here
+  // (approval gates, async exec, tighter validation) — Express picks
+  // first-match, so mount order determines which version actually runs.
 
   // Security logs API - returns real logs from database
   app.get("/api/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
@@ -12298,6 +12299,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: 'Failed to fetch report history' });
     }
   });
+
+  // Sub-router mounts (moved here from earlier in registerRoutes so direct
+  // app.get/post registrations above take precedence on overlapping paths).
+  app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
+  app.use('/api', apiLimiter, featureRoutes);
+  app.use('/api', apiLimiter, missingRoutes);
+  app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api for convenience)
+  app.use('/api', apiLimiter, socOperations);
 
   const httpServer = createServer(app);
   return httpServer;
