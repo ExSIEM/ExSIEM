@@ -33,8 +33,7 @@ import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } f
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
-import { getFeeds, addFeed, removeFeed, pollFeed, runThreatIntelCycle } from "../threatIntelHub";
-import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, getRunHistory } from "../savedSearches";
+import { getSavedSearch, getRunHistory } from "../savedSearches";
 import { aiTaskAssignments } from "@shared/schema";
 import {
   aiTaskPolicies, aiInferenceEvents, aiFeedbackEvents,
@@ -890,127 +889,12 @@ router.get("/exql/syntax", isAuthenticated, async (req: Request, res: Response) 
 });
 
 // ===== Threat Intelligence Hub =====
-
-
-router.get("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Response) => {
-  res.json(getFeeds());
-});
-
-router.post("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Response) => {
-  const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
-  if (userRole !== 'admin') {
-    return res.status(403).json({ error: "Admin access required" });
-  }
-  try {
-    const feed = addFeed(req.body);
-    res.status(201).json(feed);
-  } catch (error: any) {
-    featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(400).json({ error: "Internal server error" });
-  }
-});
-
-router.delete("/threat-intel/feeds/:id", isAuthenticated, async (req: Request, res: Response) => {
-  const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
-  if (userRole !== 'admin') {
-    return res.status(403).json({ error: "Admin access required" });
-  }
-  const removed = removeFeed(req.params.id);
-  res.json({ success: removed });
-});
-
-router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const result = await runThreatIntelCycle();
-    res.json(result);
-  } catch (error: any) {
-    featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Threat intel poll failed" });
-  }
-});
-
+// (CRUD endpoints live in server/routes.ts — see the /api/threat-intel/* block.
+// They predated this router and were missed during the original migration; the
+// previous duplicates here were dead code that bypassed tenant scoping.)
 
 // ===== Saved Searches (Scheduled Queries) =====
-
-
-router.get("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    res.json(await listSavedSearches(tenantId));
-  } catch (err: any) {
-    featureLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.status(500).json({ error: "Failed to list saved searches" });
-  }
-});
-
-router.post("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const userId = (req.user as any)?.claims?.sub;
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const search = await createSavedSearch({ ...req.body, tenantId, createdBy: userId, isEnabled: req.body.isEnabled ?? true, alertOnResults: req.body.alertOnResults ?? false, alertSeverity: req.body.alertSeverity || "medium", alertMinResults: req.body.alertMinResults || 1 });
-    res.status(201).json(search);
-  } catch (err: any) {
-    featureLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.status(500).json({ error: "Failed to create saved search" });
-  }
-});
-
-router.patch("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const existing = await getSavedSearch(req.params.id);
-    if (!existing || existing.tenantId !== tenantId) {
-      return res.status(404).json({ error: "Not found" });
-    }
-    const { name, description, query, schedule, isEnabled, tags, alertOnResults, alertSeverity, alertMinResults } = req.body;
-    const updates: Partial<any> = {};
-    if (name              !== undefined) updates.name              = name;
-    if (description       !== undefined) updates.description       = description;
-    if (query             !== undefined) updates.query             = query;
-    if (schedule          !== undefined) updates.schedule          = schedule;
-    if (isEnabled         !== undefined) updates.isEnabled         = isEnabled;
-    if (tags              !== undefined) updates.tags              = tags;
-    if (alertOnResults    !== undefined) updates.alertOnResults    = alertOnResults;
-    if (alertSeverity     !== undefined) updates.alertSeverity     = alertSeverity;
-    if (alertMinResults   !== undefined) updates.alertMinResults   = alertMinResults;
-    const result = await updateSavedSearch(req.params.id, updates, tenantId);
-    if (!result) return res.status(404).json({ error: "Not found" });
-    res.json(result);
-  } catch (err: any) {
-    featureLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.status(500).json({ error: "Failed to update saved search" });
-  }
-});
-
-router.delete("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const existing = await getSavedSearch(req.params.id);
-    if (!existing || existing.tenantId !== tenantId) {
-      return res.status(404).json({ error: "Not found" });
-    }
-    await deleteSavedSearch(req.params.id, tenantId);
-    res.json({ success: true });
-  } catch (err: any) {
-    featureLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.status(500).json({ error: "Failed to delete saved search" });
-  }
-});
-
-router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const result = await runSavedSearch(req.params.id);
-    if (!result) return res.status(404).json({ error: "Saved search not found" });
-    res.json(result);
-  } catch (error: any) {
-    featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Execution failed" });
-  }
-});
+// (CRUD endpoints live in server/routes.ts. /history endpoint kept here.)
 
 router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {

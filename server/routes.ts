@@ -6972,16 +6972,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Feed registry lives in threatIntelHub (in-memory, global) — adequate for
   // pilot deployments; a persistent per-tenant feed table is a follow-up.
 
-  app.get("/api/threat-intel/feeds", apiLimiter, isAuthenticated, enforceTenantIsolation, (_req: any, res) => {
+  app.get("/api/threat-intel/feeds", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      res.json(tiGetFeeds());
+      const feeds = await tiGetFeeds((req as any).tenantId);
+      res.json(feeds);
     } catch (error: any) {
       routeLog.error(`Error listing threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to list feeds" });
     }
   });
 
-  app.post("/api/threat-intel/feeds", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, (req: any, res) => {
+  app.post("/api/threat-intel/feeds", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { name, type, url, apiKey, isEnabled, pollIntervalMinutes } = req.body ?? {};
       if (!name || !type || !url) {
@@ -6993,7 +6994,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       try { new URL(url); } catch { return res.status(400).json({ message: "Invalid url" }); }
       const interval = Number.isFinite(pollIntervalMinutes) ? Math.max(5, Math.min(1440, Number(pollIntervalMinutes))) : 60;
-      const feed = tiAddFeed({
+      const feed = await tiAddFeed((req as any).tenantId, {
         name: String(name).slice(0, 200),
         type,
         url: String(url).slice(0, 2000),
@@ -7008,9 +7009,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.delete("/api/threat-intel/feeds/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, (req: any, res) => {
+  app.delete("/api/threat-intel/feeds/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const removed = tiRemoveFeed(String(req.params.id));
+      const removed = await tiRemoveFeed((req as any).tenantId, String(req.params.id));
       if (!removed) return res.status(404).json({ message: "Feed not found" });
       res.json({ message: "Feed removed" });
     } catch (error: any) {
@@ -7019,9 +7020,11 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/threat-intel/poll", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (_req: any, res) => {
+  app.post("/api/threat-intel/poll", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const result = await runThreatIntelCycle();
+      // Scope the poll cycle to the calling tenant — global polls are reserved
+      // for the background scheduler.
+      const result = await runThreatIntelCycle((req as any).tenantId);
       res.json(result);
     } catch (error: any) {
       routeLog.error(`Error polling threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });

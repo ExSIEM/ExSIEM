@@ -1166,6 +1166,25 @@ export const mispConfigurations = pgTable("misp_configurations", {
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
+// Threat intelligence feeds: persistent, per-tenant. Replaces the previous
+// in-memory feedRegistry in server/threatIntelHub.ts.
+export const threatIntelFeeds = pgTable("threat_intel_feeds", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  type: text("type", { enum: ["taxii", "misp", "csv", "json", "abusech", "otx"] }).notNull(),
+  url: text("url").notNull(),
+  apiKey: text("api_key"),
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  pollIntervalMinutes: integer("poll_interval_minutes").default(60).notNull(),
+  lastPollAt: timestamp("last_poll_at"),
+  iocCount: integer("ioc_count").default(0).notNull(),
+  status: text("status", { enum: ["active", "error", "disabled"] }).default("active").notNull(),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
 // IOC management system
 export const iocEntries = pgTable("ioc_entries", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

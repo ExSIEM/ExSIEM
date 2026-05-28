@@ -559,10 +559,12 @@ router.get("/stats/pipeline", isAuthenticated, async (req: Request, res: Respons
 });
 
 // Engine health overview
-router.get("/stats/engines", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/stats/engines", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { DETECTORS, BLADE_CONFIG } = await import("../uebaEngine");
     const { getFeeds } = await import("../threatIntelHub");
+    const tenantId = (req as any).tenantId;
+    const feeds = tenantId ? await getFeeds(tenantId) : [];
 
     res.json({
       pipeline: getPipelineStats(),
@@ -573,8 +575,8 @@ router.get("/stats/engines", isAuthenticated, async (req: Request, res: Response
         baselineWindowDays: BLADE_CONFIG.BASELINE_WINDOW_DAYS,
       },
       threatIntel: {
-        feeds: getFeeds().length,
-        activeFeeds: getFeeds().filter((f: any) => f.isEnabled).length,
+        feeds: feeds.length,
+        activeFeeds: feeds.filter((f: any) => f.isEnabled).length,
       },
       ingestion: batchLogWriter.getStats(),
     });
