@@ -44,6 +44,14 @@ const openaiClientCache = new Map<string, { client: OpenAI; expiry: number }>();
 const anthropicClientCache = new Map<string, { client: Anthropic; expiry: number }>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
+// Local/self-hosted runtimes — the operator's own endpoint IS the target, so the
+// loopback/private-range SSRF guard must NOT rewrite them. API keys are also
+// optional for these (mock-AI, Ollama, llamafile all accept any token).
+const LOCAL_MODEL_TYPES = new Set([
+  'local', 'ollama', 'vllm', 'llamafile', 'gguf',
+  'transformers', 'onnx', 'tensorrt',
+]);
+
 export class AIModelProvider {
   private static instance: AIModelProvider;
 
@@ -56,6 +64,11 @@ export class AIModelProvider {
 
   private getBaseUrl(modelType: string, endpoint?: string | null): string {
     if (endpoint) {
+      // Local self-hosted runtimes: operator's own endpoint is the target, so
+      // skip the SSRF guard entirely — loopback/private is the *expected* host.
+      if (LOCAL_MODEL_TYPES.has(modelType)) {
+        return endpoint;
+      }
       // SSRF guard: only allow HTTPS endpoints to external hosts
       let parsed: URL;
       try { parsed = new URL(endpoint); } catch { return 'https://api.openai.com/v1'; }
@@ -123,12 +136,24 @@ export class AIModelProvider {
   }
 
   /** Build the right SDK client for a given model type and API key. */
-  private buildClient(apiKey: string, modelType: string, endpoint?: string | null): AIClient {
+  private buildClient(apiKey: string | null | undefined, modelType: string, endpoint?: string | null): AIClient {
+    // Local runtimes (mock-AI, Ollama, llamafile, ...) ignore the API key but
+    // the OpenAI SDK constructor rejects empty strings, so substitute a sentinel.
+    const key = apiKey && apiKey.length > 0
+      ? apiKey
+      : (LOCAL_MODEL_TYPES.has(modelType) ? 'local-no-auth' : '');
     if (modelType === 'anthropic' && !endpoint) {
-      return { kind: 'anthropic', sdk: this.createAnthropicClient(apiKey) };
+      return { kind: 'anthropic', sdk: this.createAnthropicClient(key) };
     }
     const baseURL = this.getBaseUrl(modelType, endpoint);
-    return { kind: 'openai', sdk: this.createOpenAIClient(apiKey, baseURL) };
+    return { kind: 'openai', sdk: this.createOpenAIClient(key, baseURL) };
+  }
+
+  /** A model is usable if it has an API key OR is a local self-hosted runtime with an endpoint. */
+  private hasUsableCredentials(model: AiModel): boolean {
+    if (model.apiKey && model.apiKey.length > 0) return true;
+    if (LOCAL_MODEL_TYPES.has(model.modelType) && model.endpoint) return true;
+    return false;
   }
 
   private getThreatAnalysisTask(threatScore?: number): AiTaskType {
@@ -155,7 +180,7 @@ export class AIModelProvider {
         const assignment = assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))[0];
         const model = await storage.getAiModel(assignment.modelId);
 
-        if (model && model.isEnabled && model.apiKey) {
+        if (model && model.isEnabled && this.hasUsableCredentials(model)) {
           return {
             client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
             model: model.name,
@@ -178,13 +203,13 @@ export class AIModelProvider {
   async getFallbackClient(tenantId?: string): Promise<AIClientConfig | null> {
     try {
       const models = await storage.getAiModels(tenantId);
-      const enabledModels = models.filter(m => m.isEnabled && m.apiKey);
+      const enabledModels = models.filter(m => m.isEnabled && this.hasUsableCredentials(m));
       enabledModels.sort((a, b) => (a.priority || 999) - (b.priority || 999));
 
       if (enabledModels.length > 0) {
         const model = enabledModels[0];
         return {
-          client: this.buildClient(model.apiKey!, model.modelType, model.endpoint),
+          client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
           model: model.name,
           maxTokens: model.maxTokens || 4096,
           temperature: model.temperature || 0.7,
@@ -241,14 +266,17 @@ export class AIModelProvider {
     const startTime = Date.now();
 
     try {
-      if (!model.apiKey) {
-        return { success: false, latency: 0, error: 'No API key configured' };
+      if (!this.hasUsableCredentials(model)) {
+        return { success: false, latency: 0, error: 'No API key or local endpoint configured' };
       }
 
       const modelName = model.name || this.getDefaultModel(model.modelType);
+      const effectiveKey = (model.apiKey && model.apiKey.length > 0)
+        ? model.apiKey
+        : 'local-no-auth';
 
       if (model.modelType === 'anthropic' && !model.endpoint) {
-        const client = new Anthropic({ apiKey: model.apiKey });
+        const client = new Anthropic({ apiKey: effectiveKey });
         await client.messages.create({
           model: modelName,
           messages: [{ role: 'user', content: 'Hello' }],
@@ -256,7 +284,7 @@ export class AIModelProvider {
         });
       } else {
         const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-        const client = new OpenAI({ apiKey: model.apiKey, baseURL });
+        const client = new OpenAI({ apiKey: effectiveKey, baseURL });
         await client.chat.completions.create({
           model: modelName,
           messages: [{ role: 'user', content: 'Hello' }],
@@ -386,15 +414,21 @@ export class AIModelProvider {
     messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
     options?: { maxTokens?: number; temperature?: number; timeoutMs?: number }
   ): Promise<{ content: string; modelUsed: string }> {
-    if (!model.apiKey) throw new Error(`Model ${model.name} has no API key`);
+    if (!this.hasUsableCredentials(model)) {
+      throw new Error(`Model ${model.name} has no API key or local endpoint`);
+    }
 
     const timeoutMs = options?.timeoutMs ?? 60_000;
     const timeout = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()
     );
 
+    const effectiveKey = (model.apiKey && model.apiKey.length > 0)
+      ? model.apiKey
+      : 'local-no-auth';
+
     if (model.modelType === 'anthropic' && !model.endpoint) {
-      const client = this.createAnthropicClient(model.apiKey);
+      const client = this.createAnthropicClient(effectiveKey);
       const systemContent = messages.find(m => m.role === 'system')?.content;
       const nonSystemMessages = messages.filter(m => m.role !== 'system');
 
@@ -414,9 +448,9 @@ export class AIModelProvider {
       };
     }
 
-    // OpenAI and OpenAI-compatible providers (Google, custom endpoints)
+    // OpenAI and OpenAI-compatible providers (Google, custom endpoints, local)
     const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-    const client = this.createOpenAIClient(model.apiKey, baseURL);
+    const client = this.createOpenAIClient(effectiveKey, baseURL);
 
     const response = await Promise.race([
       client.chat.completions.create({

@@ -196,7 +196,8 @@ const SERVER_PROFILES: ServerProfile[] = [
   {
     name: 'OpenAI-compatible server',
     modelType: 'local',
-    ports: [8080, 8081, 5000, 5001, 7860, 3000],
+    // 11435 = ExSIEM mock-AI in pilot mode (when no real API key is set)
+    ports: [11435, 8080, 8081, 5000, 5001, 7860, 3000],
     probeUrl: b => `${b}/v1/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
     inferenceBase: b => `${b}/v1`,
@@ -253,11 +254,21 @@ export async function discoverAllLocalServers(): Promise<DiscoveredServer[]> {
 //   LOCAL_AI_ENDPOINTS=http://192.168.1.50:11434,http://gpu-server:8080
 
 export async function discoverEnvEndpoints(): Promise<DiscoveredServer[]> {
-  const raw = process.env.LOCAL_AI_ENDPOINTS || '';
-  if (!raw.trim()) return [];
+  const urls = new Set<string>();
 
-  const urls = raw.split(',').map(u => u.trim()).filter(Boolean);
-  const results = await Promise.all(urls.map(url => probeAnyEndpoint(url)));
+  // LOCAL_AI_ENDPOINTS — comma-separated list of arbitrary OpenAI-compatible servers
+  const raw = process.env.LOCAL_AI_ENDPOINTS || '';
+  if (raw.trim()) {
+    for (const u of raw.split(',').map(s => s.trim()).filter(Boolean)) urls.add(u);
+  }
+
+  // OLLAMA_BASE_URL — single endpoint, used by the installer to point at mock-AI
+  // (port 11435) in pilot mode, or a real Ollama daemon when present.
+  const ollamaBase = (process.env.OLLAMA_BASE_URL || '').trim();
+  if (ollamaBase) urls.add(ollamaBase);
+
+  if (urls.size === 0) return [];
+  const results = await Promise.all([...urls].map(url => probeAnyEndpoint(url)));
   return results.filter((r): r is DiscoveredServer => r !== null);
 }
 
