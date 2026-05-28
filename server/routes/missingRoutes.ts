@@ -234,21 +234,35 @@ router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, asy
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
     const userRole = (req as any).user?.role;
+    const callerTenantId = (req as any).tenantId;
+
+    // Tenant admins see only their own tenant's usage. Cross-tenant
+    // visibility (including tenant names — PII for B2B SaaS) is reserved
+    // for super admin. Without the role split below, any tenant admin
+    // could enumerate every other tenant's name and traffic volume.
     if (!isSuperAdmin && userRole !== 'admin') {
       return res.status(403).json({ message: "Admin access required" });
     }
 
-    // Get per-tenant usage breakdown (last 30 days)
+    // Build per-tenant usage breakdown (last 30 days), scoped by role
+    const sinceDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const usageWhere = isSuperAdmin
+      ? gte(securityLogs.timestamp, sinceDate)
+      : and(gte(securityLogs.timestamp, sinceDate), eq(securityLogs.tenantId, callerTenantId));
+
     const tenantUsage = await db.select({
       tenantId: securityLogs.tenantId,
       logCount: sql<number>`count(*)::int`,
     }).from(securityLogs)
-      .where(gte(securityLogs.timestamp, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)))
+      .where(usageWhere)
       .groupBy(securityLogs.tenantId)
       .limit(1000);
 
-    const allTenants = await db.select().from(tenants).limit(500);
-    const usage = allTenants.map((t: any) => {
+    const tenantsScope = isSuperAdmin
+      ? await db.select().from(tenants).limit(500)
+      : await db.select().from(tenants).where(eq(tenants.id, callerTenantId)).limit(1);
+
+    const usage = tenantsScope.map((t: any) => {
       const found = tenantUsage.find((u: any) => u.tenantId === t.id);
       return {
         tenantId: t.id,
