@@ -228,12 +228,16 @@ export async function callAIForAnalysis(
         : `${baseUrl}/chat/completions`;
 
       // SSRF guard: any model type with a user-supplied endpoint must not point to
-      // private ranges, with two operator-trusted exceptions:
-      //   - the OLLAMA_BASE_URL set in the deploy environment (typically the local
-      //     ollama daemon or mock-AI on 127.0.0.1:11435)
-      //   - any URL whose hostname matches AI_ALLOWED_LOCAL_HOSTS (comma-separated)
-      // Without those, an install with a legitimate local AI service would have
-      // every inference call rejected because 127.0.0.1 is "private".
+      // private ranges, with three operator-trusted exceptions:
+      //   - the model is a known LOCAL_MODEL_TYPES (ollama/vllm/llamafile/...) —
+      //     the operator's own host IS the target for these runtimes.
+      //   - the OLLAMA_BASE_URL set in the deploy environment.
+      //   - any URL whose hostname matches AI_ALLOWED_LOCAL_HOSTS (comma-separated).
+      // The exclusion for LOCAL_MODEL_TYPES does NOT apply to `custom_api` —
+      // custom_api is the catch-all type for tenant-configured external endpoints
+      // and must still go through the SSRF check (set type to `local`/`ollama`
+      // explicitly when self-hosting).
+      const localBypassTypes = new Set([...LOCAL_MODEL_TYPES].filter(t => t !== "custom_api"));
       if (model.endpoint) {
         try {
           const u = new URL(endpoint);
@@ -241,6 +245,7 @@ export async function callAIForAnalysis(
           const privateRanges = [/^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^169\.254\./, /^127\./, /^0\.0\.0\.0$/, /^::1$/];
           if (privateRanges.some(p => p.test(h))) {
             // Operator-trusted local endpoints bypass the block.
+            const trustedByType = localBypassTypes.has(modelType);
             const trustedBase = (process.env.OLLAMA_BASE_URL || "").replace(/\/$/, "").toLowerCase();
             const trustedHosts = new Set(
               (process.env.AI_ALLOWED_LOCAL_HOSTS || "")
@@ -248,7 +253,7 @@ export async function callAIForAnalysis(
             );
             const trustedByBase = trustedBase && endpoint.toLowerCase().startsWith(trustedBase);
             const trustedByHost = trustedHosts.has(h);
-            if (!trustedByBase && !trustedByHost) {
+            if (!trustedByType && !trustedByBase && !trustedByHost) {
               throw new Error(`endpoint resolves to a private address: ${h}`);
             }
           }
