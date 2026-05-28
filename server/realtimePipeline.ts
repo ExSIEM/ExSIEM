@@ -375,24 +375,17 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
 export function getStreamingMatchCount(): number { return streamingMatchCount; }
 
 // ── In-process caches to avoid per-log DB round-trips at 500K+ EPS ───────────
-// AI model list changes rarely — refresh every 60 s
-let _aiModelCache: any[] | null = null;
-let _aiModelCacheAt = 0;
+// AI model list changes rarely — refresh every 60 s. Cached PER-TENANT because
+// the realtime pipeline is multi-tenant: tenant A's logs must route to tenant
+// A's configured model, not the first active model the DB returns (which would
+// silently bill tenant B's API key for tenant A's traffic).
+const _aiModelCacheByTenant = new Map<string, { models: any[]; at: number }>();
 const AI_MODEL_TTL = 60_000;
 
-async function getCachedAiModels(): Promise<any[]> {
-  if (_aiModelCache && Date.now() - _aiModelCacheAt < AI_MODEL_TTL) return _aiModelCache;
-  const dbModels = await storage.getAiModels();
-
-  if (dbModels.length > 0) {
-    _aiModelCache = dbModels;
-    _aiModelCacheAt = Date.now();
-    return _aiModelCache;
-  }
-
-  // No DB models — synthesise one from env vars so the pipeline can use
-  // ANTHROPIC_API_KEY / OPENAI_API_KEY / OLLAMA_BASE_URL without requiring
-  // the admin to manually create a DB record after install.
+function buildSyntheticEnvModels(): any[] {
+  // Used only as a fallback when no DB models are configured. Pilot installs
+  // can run with just env vars — ANTHROPIC_API_KEY / OPENAI_API_KEY /
+  // OLLAMA_BASE_URL — without an admin having to manually create rows.
   const synthetic: any[] = [];
   if (process.env.ANTHROPIC_API_KEY) {
     synthetic.push({
@@ -413,7 +406,6 @@ async function getCachedAiModels(): Promise<any[]> {
       isEnabled: true,
     });
   } else if (process.env.OLLAMA_BASE_URL) {
-    // Ollama doesn't need an API key — probe to see if it's reachable
     synthetic.push({
       id: "_env_ollama",
       name: process.env.OLLAMA_MODEL || "llama3",
@@ -423,10 +415,21 @@ async function getCachedAiModels(): Promise<any[]> {
       isEnabled: true,
     });
   }
+  return synthetic;
+}
 
-  _aiModelCache = synthetic;
-  _aiModelCacheAt = Date.now();
-  return _aiModelCache;
+async function getCachedAiModels(tenantId?: string): Promise<any[]> {
+  const cacheKey = tenantId || "_global";
+  const cached = _aiModelCacheByTenant.get(cacheKey);
+  if (cached && Date.now() - cached.at < AI_MODEL_TTL) return cached.models;
+
+  // tenantId-scoped query when we know the tenant; otherwise fall back to
+  // global (no-tenant) lookup for legacy callers.
+  const dbModels = await storage.getAiModels(tenantId);
+
+  const models = dbModels.length > 0 ? dbModels : buildSyntheticEnvModels();
+  _aiModelCacheByTenant.set(cacheKey, { models, at: Date.now() });
+  return models;
 }
 
 // Tenant config (autoOffenseThreshold etc.) — refresh every 120 s per tenant
@@ -771,8 +774,10 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
 
 async function analyzeLogWithAI(log: BatchLogEntry): Promise<void> {
   try {
-    // Get active AI models (cached — avoids a DB round-trip per sampled log)
-    const models = await getCachedAiModels();
+    // Get active AI models scoped to this log's tenant (cached per-tenant —
+    // avoids a DB round-trip per sampled log AND prevents cross-tenant model
+    // bleed where tenant A's logs would be analyzed by tenant B's API key).
+    const models = await getCachedAiModels(log.tenantId ?? undefined);
     const activeModel = models.find(m => m.isEnabled);
 
     if (!activeModel) {

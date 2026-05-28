@@ -903,6 +903,19 @@ export default function SoarPlaybooksPage() {
         name: builderPlaybook.name,
         isEnabled: builderPlaybook.isEnabled,
       });
+      // Delete steps that existed on the server but were removed locally
+      // (compare originally-loaded stepsData to current builderSteps).
+      // Without this, "delete a node" in the visual builder only updates
+      // local state — the step stays on the server until the playbook
+      // itself is deleted.
+      const liveStepIds = new Set(builderSteps.map(s => s.id));
+      const removed = (stepsData ?? []).filter(s => !liveStepIds.has(s.id));
+      for (const step of removed) {
+        await apiJson(
+          `/api/soar/playbooks/${builderPlaybook.id}/steps/${step.id}`,
+          "DELETE",
+        );
+      }
       // Upsert steps — POST each one that has a `new-` prefix id
       for (const step of builderSteps) {
         if (step.id.startsWith("new-")) {
