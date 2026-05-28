@@ -1887,7 +1887,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Single-CTE query: N×5 DB round-trips → 1 regardless of tenant count
       const tenantIds = tenantList.map(t => t.id);
       const tenantIdList = sql.join(tenantIds.map((id: string) => sql`${id}`), sql`, `);
-      const rows = await db.execute(sql`
+      const queryResult = await db.execute(sql`
         SELECT
           t.id,
           t.name,
@@ -1900,7 +1900,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         WHERE t.id IN (${tenantIdList})
         GROUP BY t.id, t.name
       `);
-      const health = (rows as any[]).map((row: any) => {
+      // db.execute() returns { rows, rowCount, ... } on node-postgres; the
+      // node-postgres-vs-Neon variants both expose .rows. Don't assume the
+      // top-level object is iterable.
+      const rows = (queryResult as any).rows ?? (Array.isArray(queryResult) ? queryResult : []);
+      const health = rows.map((row: any) => {
         const open = Number(row.open_offenses || 0);
         const critical = Number(row.crit_offenses || 0);
         return {
@@ -2361,7 +2365,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
       let heatmapData: { hour: number; day: string; value: number }[] = [];
       try {
-        const heatRows = await db.execute(sql`
+        const heatResult = await db.execute(sql`
           SELECT EXTRACT(DOW FROM timestamp)::int AS dow,
                  EXTRACT(HOUR FROM timestamp)::int AS hr,
                  COUNT(*)::int AS n
@@ -2369,7 +2373,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           WHERE tenant_id = ${tenantId}
             AND timestamp >= ${heatmapSince}
           GROUP BY dow, hr
-        `) as any[];
+        `);
+        const heatRows: any[] = (heatResult as any).rows ?? (Array.isArray(heatResult) ? heatResult : []);
         const heatMap: Record<string, number> = {};
         for (const r of heatRows) {
           const key = `${DAY_NAMES[r.dow ?? 0]}-${r.hr}`;
