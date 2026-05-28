@@ -769,8 +769,9 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
       logContent = logData.toString();
     }
 
-    // Get active AI models for the tenant
-    const aiModels = await storage.getAiModels();
+    // Get active AI models scoped to this tenant — without the tenantId
+    // filter we'd silently use another tenant's API key for this tenant's logs.
+    const aiModels = await storage.getAiModels(tenant.id);
     const activeModels = aiModels.filter((model: any) => model.isEnabled);
 
     if (activeModels.length === 0) {
@@ -836,8 +837,9 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
     // Update file status to processing
     await storage.updateFileStatus(uploadedFile.id, "processing");
 
-    // Get active AI models for the tenant
-    const aiModels = await storage.getAiModels();
+    // Get active AI models scoped to this tenant — without the tenantId
+    // filter we'd silently use another tenant's API key for this tenant's logs.
+    const aiModels = await storage.getAiModels(tenant.id);
     const activeModels = aiModels.filter((model: any) => model.isEnabled);
 
     if (activeModels.length === 0) {
@@ -4134,8 +4136,9 @@ Be specific, actionable, and concise. Use security terminology.`;
           // Get tenant for threshold config
           const tenant = tenantId ? await storage.getTenantById(tenantId) : null;
 
-          // Get active AI models
-          const aiModels = await storage.getAiModels();
+          // Get active AI models scoped to this tenant (without the
+          // filter we'd silently use a different tenant's API key).
+          const aiModels = await storage.getAiModels(tenantId);
           const activeModels = aiModels.filter((model: any) => model.isEnabled);
 
           const insights: any[] = [];
@@ -6109,8 +6112,10 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
 
       // Generate AI analysis for this offense
       let aiResponse: { summary: string; confidence: number; tokensUsed: number; estimatedCost: number };
-      
-      const aiModels = await storage.getAiModels();
+
+      // Scope models to this tenant — see other getAiModels(tenantId) call
+      // sites for the cross-tenant API-key bleed this prevents.
+      const aiModels = await storage.getAiModels(tenantId);
       const activeModel = aiModels.find((m: any) => m.isEnabled);
       
       if (activeModel) {

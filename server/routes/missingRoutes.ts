@@ -318,7 +318,9 @@ router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsola
     const { callAIForAnalysis, performRuleBasedAnalysis } = await import("../aiService");
     const { COMPREHENSIVE_THREAT_PROMPT } = await import("../mitreAttackLibrary");
 
-    const aiModels = await storage.getAiModels();
+    // Scope to caller's tenant — without the filter we'd silently use a
+    // different tenant's API key for this tenant's traffic.
+    const aiModels = await storage.getAiModels(tenantId);
     const activeModel = aiModels.find(m => m.isEnabled);
 
     let result;
