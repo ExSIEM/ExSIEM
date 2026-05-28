@@ -4946,7 +4946,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       const uploadURL = await objectStorageService.getObjectEntityUploadURL();
       res.json({ uploadURL });
     } catch (error: any) {
-      routeLog.error(`Error getting upload URL: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      // Object storage requires PRIVATE_OBJECT_DIR + bucket setup; on pilot
+      // installs without those, getObjectEntityUploadURL throws a config
+      // error. That's not a server crash — it's "feature unavailable" —
+      // return 503 with the actionable message so the UI can render a
+      // helpful banner instead of "Internal server error".
+      const msg = error?.message ?? String(error);
+      const isConfigError = /PRIVATE_OBJECT_DIR|Object Storage|bucket/i.test(msg);
+      if (isConfigError) {
+        return res.status(503).json({ message: "Object storage not configured", details: msg });
+      }
+      routeLog.error(`Error getting upload URL: ${msg}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to get upload URL" });
     }
   });
@@ -9823,7 +9833,34 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
       const userRole = req.user?.role || req.user?.claims?.role;
-      const { steps, ...playbookData } = req.body;
+
+      // Validate input before hitting the DB. Without this, a malformed body
+      // (e.g. empty {}) reached storage.createSoarPlaybook → all-default
+      // INSERT → DB rejected on NOT NULL columns → 500 to the client.
+      const _playbookSchema = z.object({
+        name: z.string().min(1).max(200),
+        description: z.string().max(2000).optional().nullable(),
+        category: z.string().min(1).max(100),
+        triggerType: z.enum(["manual", "alert_based", "offense_based", "scheduled", "threshold"]),
+        triggerConditions: z.any().optional(),
+        isEnabled: z.boolean().optional(),
+        priority: z.number().int().min(1).max(10).optional(),
+        requiresApproval: z.boolean().optional(),
+        tags: z.array(z.string()).max(50).optional(),
+        steps: z.array(z.object({
+          name: z.string().min(1).max(200),
+          actionType: z.string().min(1).max(50),
+          actionConfig: z.any(),
+          onSuccess: z.string().optional(),
+          onFailure: z.string().optional(),
+          stepOrder: z.number().int().min(0).max(10000).optional(),
+        })).optional(),
+      });
+      const parsed = _playbookSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      }
+      const { steps, ...playbookData } = parsed.data;
 
       // Steps with actionType=run_script execute shell scripts on the host.
       // Even with a per-script allowlist this is sensitive — restrict the
