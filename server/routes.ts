@@ -88,6 +88,7 @@ import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
+import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
 import { getIpReputation, batchIpReputation } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
@@ -6962,6 +6963,68 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error deleting IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete IOC" });
+    }
+  });
+
+  // ── Threat intelligence feeds ────────────────────────────────────────────
+  // The frontend at client/src/pages/threat-intel.tsx expects these endpoints.
+  // Feed registry lives in threatIntelHub (in-memory, global) — adequate for
+  // pilot deployments; a persistent per-tenant feed table is a follow-up.
+
+  app.get("/api/threat-intel/feeds", apiLimiter, isAuthenticated, enforceTenantIsolation, (_req: any, res) => {
+    try {
+      res.json(tiGetFeeds());
+    } catch (error: any) {
+      routeLog.error(`Error listing threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list feeds" });
+    }
+  });
+
+  app.post("/api/threat-intel/feeds", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, (req: any, res) => {
+    try {
+      const { name, type, url, apiKey, isEnabled, pollIntervalMinutes } = req.body ?? {};
+      if (!name || !type || !url) {
+        return res.status(400).json({ message: "name, type, and url are required" });
+      }
+      const ALLOWED_TYPES = new Set(["taxii", "misp", "csv", "json", "abusech", "otx"]);
+      if (!ALLOWED_TYPES.has(type)) {
+        return res.status(400).json({ message: `Unsupported feed type: ${type}` });
+      }
+      try { new URL(url); } catch { return res.status(400).json({ message: "Invalid url" }); }
+      const interval = Number.isFinite(pollIntervalMinutes) ? Math.max(5, Math.min(1440, Number(pollIntervalMinutes))) : 60;
+      const feed = tiAddFeed({
+        name: String(name).slice(0, 200),
+        type,
+        url: String(url).slice(0, 2000),
+        apiKey: apiKey ? String(apiKey).slice(0, 500) : undefined,
+        isEnabled: !!isEnabled,
+        pollIntervalMinutes: interval,
+      });
+      res.status(201).json(feed);
+    } catch (error: any) {
+      routeLog.error(`Error adding threat-intel feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to add feed" });
+    }
+  });
+
+  app.delete("/api/threat-intel/feeds/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, (req: any, res) => {
+    try {
+      const removed = tiRemoveFeed(String(req.params.id));
+      if (!removed) return res.status(404).json({ message: "Feed not found" });
+      res.json({ message: "Feed removed" });
+    } catch (error: any) {
+      routeLog.error(`Error removing threat-intel feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to remove feed" });
+    }
+  });
+
+  app.post("/api/threat-intel/poll", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (_req: any, res) => {
+    try {
+      const result = await runThreatIntelCycle();
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error(`Error polling threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to poll feeds" });
     }
   });
 
