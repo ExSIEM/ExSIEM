@@ -387,35 +387,51 @@ async function flushAIBatch(): Promise<void> {
   const batch = pendingUnknowns.splice(0, AI_BATCH_MAX);
   if (pendingUnknowns.length > 0) scheduleAIBatch();
 
-  let verdicts: AIVerdict[];
-  try {
-    verdicts = await classifyBatchWithAI(batch.map(p => p.raw));
-    gateStats.aiClassified += batch.length;
-  } catch (err) {
-    glog.warn(`AI gate batch failed — storing unknowns: ${(err as any)?.message ?? String(err)}`, { count: batch.length, stack: (err as any)?.stack });
-    verdicts = batch.map(() => ({ keep: true, reason: 'ai-failure-fallback' }));
+  // Group by tenantId so each tenant's unknowns are classified against
+  // that tenant's configured model (not the first global model the DB
+  // returns — which would silently bill another tenant's API key for
+  // this tenant's traffic).
+  const groups = new Map<string, PendingUnknown[]>();
+  for (const p of batch) {
+    const key = p.tenantId ?? "";
+    let g = groups.get(key);
+    if (!g) { g = []; groups.set(key, g); }
+    g.push(p);
   }
 
-  for (let i = 0; i < batch.length; i++) {
-    const v = verdicts[i] ?? { keep: true, reason: 'ai-no-verdict' };
-    const p = batch[i];
-
-    // Auto-promote: if AI identified a format pattern, save as custom parser
-    if (v.keep && v.detectPattern && v.detectedFormat) {
-      promoteToCustomParser(v, p).catch(() => {});
+  // Classify each tenant group in parallel — each call is one round-trip
+  // to that tenant's model.
+  await Promise.all([...groups.entries()].map(async ([tenantKey, group]) => {
+    let verdicts: AIVerdict[];
+    try {
+      verdicts = await classifyBatchWithAI(group.map(p => p.raw), tenantKey || null);
+      gateStats.aiClassified += group.length;
+    } catch (err) {
+      glog.warn(`AI gate batch failed for tenant ${tenantKey || '(none)'} — storing unknowns: ${(err as any)?.message ?? String(err)}`, { count: group.length, stack: (err as any)?.stack });
+      verdicts = group.map(() => ({ keep: true, reason: 'ai-failure-fallback' }));
     }
 
-    p.resolve({
-      action: v.keep ? 'store' : 'drop',
-      reason: `ai-gate:${v.reason}`,
-      level: p.level,
-      category: v.category ?? 'unknown',
-      message: p.raw,
-      parsedFields: v.fields ?? {},
-      parserUsed: 'ai-gate',
-      isDuplicate: false,
-    });
-  }
+    for (let i = 0; i < group.length; i++) {
+      const v = verdicts[i] ?? { keep: true, reason: 'ai-no-verdict' };
+      const p = group[i];
+
+      // Auto-promote: if AI identified a format pattern, save as custom parser
+      if (v.keep && v.detectPattern && v.detectedFormat) {
+        promoteToCustomParser(v, p).catch(() => {});
+      }
+
+      p.resolve({
+        action: v.keep ? 'store' : 'drop',
+        reason: `ai-gate:${v.reason}`,
+        level: p.level,
+        category: v.category ?? 'unknown',
+        message: p.raw,
+        parsedFields: v.fields ?? {},
+        parserUsed: 'ai-gate',
+        isDuplicate: false,
+      });
+    }
+  }));
 }
 
 async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown): Promise<void> {
@@ -450,23 +466,38 @@ async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown
 }
 
 // ── AI model cache ────────────────────────────────────────────────────────────
-
-let _modelCache: any | null = null;
-let _modelCacheTs = 0;
+// Cached per-tenant to prevent cross-tenant API-key bleed: classifying
+// tenant A's unknown logs against tenant B's configured Claude/OpenAI key
+// silently bills tenant B for tenant A's traffic. If a tenant has no model
+// configured, we fall back to the global first-enabled model (admin-supplied
+// platform default) — that's a deliberate operator choice, not a leak.
+const _modelCacheByTenant = new Map<string, { model: any | null; ts: number }>();
 const MODEL_CACHE_TTL = 30_000;
 
-async function getActiveModel(): Promise<any | null> {
-  if (_modelCache && Date.now() - _modelCacheTs < MODEL_CACHE_TTL) return _modelCache;
+async function getActiveModel(tenantId?: string | null): Promise<any | null> {
+  const key = tenantId || "_global";
+  const cached = _modelCacheByTenant.get(key);
+  if (cached && Date.now() - cached.ts < MODEL_CACHE_TTL) return cached.model;
   try {
-    const [model] = await db.select().from(aiModels).where(eq(aiModels.isEnabled, true)).limit(1);
-    _modelCache  = model ?? null;
-    _modelCacheTs = Date.now();
-    return _modelCache;
+    let model: any = null;
+    if (tenantId) {
+      // Tenant-owned model first
+      [model] = await db.select().from(aiModels)
+        .where(and(eq(aiModels.tenantId, tenantId), eq(aiModels.isEnabled, true)))
+        .limit(1);
+    }
+    if (!model) {
+      // Fall back to the global first-enabled model (no tenant_id, or any
+      // tenant's — operator-configured platform default).
+      [model] = await db.select().from(aiModels).where(eq(aiModels.isEnabled, true)).limit(1);
+    }
+    _modelCacheByTenant.set(key, { model: model ?? null, ts: Date.now() });
+    return model ?? null;
   } catch { return null; }
 }
 
-async function classifyBatchWithAI(rawLogs: string[]): Promise<AIVerdict[]> {
-  const model = await getActiveModel();
+async function classifyBatchWithAI(rawLogs: string[], tenantId?: string | null): Promise<AIVerdict[]> {
+  const model = await getActiveModel(tenantId);
   if (!model) return rawLogs.map(() => ({ keep: true, reason: 'no-ai-model' }));
 
   const prompt = `You are a security log classifier for an enterprise SIEM.
