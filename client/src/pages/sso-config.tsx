@@ -52,7 +52,7 @@ export default function SsoConfig() {
 
   const ldapSyncMutation = useMutation({
     mutationFn: () =>
-      apiJson("/api/auth/ldap/sync", "POST", {
+      apiJson("/api/ldap/sync", "POST", {
         baseDn: "",
         userFilter: "(objectClass=person)",
         groupMap: {},

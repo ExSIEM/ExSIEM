@@ -9875,6 +9875,100 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // ── SOAR playbook steps (used by visual builder) ─────────────────────────
+  // Tenant ownership is enforced by checking the parent playbook on every call.
+
+  app.get("/api/soar/playbooks/:id/steps", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      const steps = await storage.getSoarPlaybookSteps(req.params.id);
+      res.json(steps);
+    } catch (error: any) {
+      routeLog.error(`Error listing playbook steps: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list playbook steps" });
+    }
+  });
+
+  app.post("/api/soar/playbooks/:id/steps", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
+      if (!name || !actionType) return res.status(400).json({ message: "name and actionType are required" });
+      const step = await storage.createSoarPlaybookStep({
+        playbookId: req.params.id,
+        name: String(name).slice(0, 200),
+        description: description ? String(description).slice(0, 2000) : null,
+        actionType: String(actionType).slice(0, 50),
+        actionConfig: actionConfig ?? {},
+        stepOrder: Number.isFinite(stepOrder) ? Math.max(0, Math.min(10000, Number(stepOrder))) : 0,
+        onSuccess: onSuccess ?? "continue",
+        onFailure: onFailure ?? "stop",
+        retryCount: Number.isFinite(retryCount) ? Math.max(0, Math.min(10, Number(retryCount))) : 0,
+        retryDelaySeconds: Number.isFinite(retryDelaySeconds) ? Math.max(0, Math.min(3600, Number(retryDelaySeconds))) : 30,
+        timeoutSeconds: Number.isFinite(timeoutSeconds) ? Math.max(1, Math.min(86400, Number(timeoutSeconds))) : 300,
+        isParallel: !!isParallel,
+        conditionLogic: conditionLogic ?? null,
+      });
+      res.status(201).json(step);
+    } catch (error: any) {
+      routeLog.error(`Error creating playbook step: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to create playbook step" });
+    }
+  });
+
+  app.patch("/api/soar/playbooks/:id/steps/:stepId", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      // Verify the step belongs to this playbook (defence-in-depth against ID confusion)
+      const steps = await storage.getSoarPlaybookSteps(req.params.id);
+      if (!steps.some(s => s.id === req.params.stepId)) {
+        return res.status(404).json({ message: "Step not found" });
+      }
+      const allowed: any = {};
+      const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
+      if (name !== undefined)               allowed.name = String(name).slice(0, 200);
+      if (description !== undefined)        allowed.description = description === null ? null : String(description).slice(0, 2000);
+      if (actionType !== undefined)         allowed.actionType = String(actionType).slice(0, 50);
+      if (actionConfig !== undefined)       allowed.actionConfig = actionConfig;
+      if (stepOrder !== undefined && Number.isFinite(stepOrder))               allowed.stepOrder = Math.max(0, Math.min(10000, Number(stepOrder)));
+      if (onSuccess !== undefined)          allowed.onSuccess = onSuccess;
+      if (onFailure !== undefined)          allowed.onFailure = onFailure;
+      if (retryCount !== undefined && Number.isFinite(retryCount))             allowed.retryCount = Math.max(0, Math.min(10, Number(retryCount)));
+      if (retryDelaySeconds !== undefined && Number.isFinite(retryDelaySeconds)) allowed.retryDelaySeconds = Math.max(0, Math.min(3600, Number(retryDelaySeconds)));
+      if (timeoutSeconds !== undefined && Number.isFinite(timeoutSeconds))     allowed.timeoutSeconds = Math.max(1, Math.min(86400, Number(timeoutSeconds)));
+      if (isParallel !== undefined)         allowed.isParallel = !!isParallel;
+      if (conditionLogic !== undefined)     allowed.conditionLogic = conditionLogic;
+      const updated = await storage.updateSoarPlaybookStep(req.params.stepId, allowed);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error(`Error updating playbook step: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update playbook step" });
+    }
+  });
+
+  app.delete("/api/soar/playbooks/:id/steps/:stepId", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      const steps = await storage.getSoarPlaybookSteps(req.params.id);
+      if (!steps.some(s => s.id === req.params.stepId)) {
+        return res.status(404).json({ message: "Step not found" });
+      }
+      await storage.deleteSoarPlaybookStep(req.params.stepId);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error(`Error deleting playbook step: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete playbook step" });
+    }
+  });
+
   app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
