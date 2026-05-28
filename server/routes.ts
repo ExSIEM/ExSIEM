@@ -1814,7 +1814,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!['admin','superadmin'].includes(callerUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
-      const tenantData = insertTenantSchema.parse(req.body);
+      // safeParse so validation failures return a clean 400 with field-level
+      // detail instead of throwing into the generic catch (which logs at
+      // error-level and gives "Invalid tenant data" with no specifics).
+      const parsed = insertTenantSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid tenant data", details: parsed.error.errors });
+      }
+      const tenantData = parsed.data;
       const tenant = await storage.createTenant(tenantData);
       // Seed default detection rules for the new tenant (fire-and-forget)
       seedDefaultDetectionRules(tenant.id).catch((e: any) =>

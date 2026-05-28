@@ -4014,7 +4014,13 @@ router.get("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (r
 router.post("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantIdFromMiddleware = (req as any).tenantId;
-    const validatedData = dataFieldSchema.parse(req.body);
+    // safeParse — validation failures should return 400, not throw into the
+    // catch (which logs at error level even though it's a client mistake).
+    const parsed = dataFieldSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Validation error", details: parsed.error.errors });
+    }
+    const validatedData = parsed.data;
     
     // Verify tenant exists, otherwise use null for global scope
     let tenantId = null;
