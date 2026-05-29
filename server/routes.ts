@@ -7017,7 +7017,15 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/threat-intel/feeds", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const feeds = await tiGetFeeds((req as any).tenantId);
-      res.json(feeds);
+      // Mask api keys — they're operator credentials for paid feeds (OTX,
+      // commercial MISP, etc.) and should never reach the browser. The hub
+      // itself still uses the unmasked key when polling because pollFeed
+      // reads from the DB directly.
+      const masked = feeds.map((f: any) => ({
+        ...f,
+        apiKey: f.apiKey ? "***hidden***" : undefined,
+      }));
+      res.json(masked);
     } catch (error: any) {
       routeLog.error(`Error listing threat-intel feeds: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to list feeds" });
@@ -7044,7 +7052,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         isEnabled: !!isEnabled,
         pollIntervalMinutes: interval,
       });
-      res.status(201).json(feed);
+      // Mask the apiKey in the response (matches GET /api/threat-intel/feeds)
+      res.status(201).json({ ...feed, apiKey: feed.apiKey ? "***hidden***" : undefined });
     } catch (error: any) {
       routeLog.error(`Error adding threat-intel feed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to add feed" });
