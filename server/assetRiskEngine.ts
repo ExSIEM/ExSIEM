@@ -237,17 +237,30 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
   // Batch UPSERT using UNNEST (N queries → ceil(N/500))
   const UPSERT_CHUNK = 500;
   let updated = 0;
+  // Drizzle's sql template doesn't bind a JS array as a single PG array param —
+  // it inlines each element as a separate $N placeholder, which the query
+  // string `unnest($1, $2, $3, ...)::text[]` then rejects ("malformed array
+  // literal"). Same issue PR #35 fixed at 4 other sites. Build the PG array
+  // literals ourselves and let drizzle bind them as scalar text.
+  const escapeTextElem = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const buildTextArrLit = (xs: string[]) => '{' + xs.map(escapeTextElem).join(',') + '}';
+  const buildIntArrLit  = (xs: number[]) => '{' + xs.join(',') + '}';
+
   for (let i = 0; i < upsertRows.length; i += UPSERT_CHUNK) {
     const chunk = upsertRows.slice(i, i + UPSERT_CHUNK);
+    const idsLit       = buildTextArrLit(chunk.map(r => r.id));
+    const scoresLit    = buildIntArrLit (chunk.map(r => r.riskScore));
+    const catsLit      = buildTextArrLit(chunk.map(r => r.riskCategory));
+    const breakdownLit = buildTextArrLit(chunk.map(r => r.breakdown));
     try {
       await db.execute(sql`
         INSERT INTO asset_risk_scores (asset_id, tenant_id, risk_score, risk_category, breakdown, calculated_at)
         SELECT
-          unnest(${chunk.map(r => r.id)}::text[]),
+          unnest(${idsLit}::text[]),
           ${tenantId},
-          unnest(${chunk.map(r => r.riskScore)}::int[]),
-          unnest(${chunk.map(r => r.riskCategory)}::text[]),
-          unnest(${chunk.map(r => r.breakdown)}::text[])::jsonb,
+          unnest(${scoresLit}::int[]),
+          unnest(${catsLit}::text[]),
+          unnest(${breakdownLit}::text[])::jsonb,
           NOW()
         ON CONFLICT (asset_id, tenant_id) DO UPDATE
           SET risk_score    = EXCLUDED.risk_score,
