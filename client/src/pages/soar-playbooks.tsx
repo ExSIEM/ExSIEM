@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { useRole } from "@/hooks/useRole";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
@@ -377,6 +378,11 @@ interface VisualBuilderProps {
 
 function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: VisualBuilderProps) {
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  // Server gates run_script step creation to admin/superadmin (PR #52).
+  // Disable that option in the dropdown when the user can't actually save
+  // it, with a tooltip explaining why — otherwise content devs configure
+  // the step and get a confusing 403 when they hit Save.
+  const { isAdmin } = useRole();
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
@@ -539,11 +545,20 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {actionTypes.map((a) => (
-                      <SelectItem key={a.value} value={a.value}>
-                        {a.label}
-                      </SelectItem>
-                    ))}
+                    {actionTypes.map((a) => {
+                      const adminOnly = a.value === "run_script";
+                      const blocked = adminOnly && !isAdmin;
+                      return (
+                        <SelectItem
+                          key={a.value}
+                          value={a.value}
+                          disabled={blocked}
+                          title={blocked ? "Run Script steps execute shell commands on the host; only admins can save them." : undefined}
+                        >
+                          {a.label}{blocked ? " (admin only)" : ""}
+                        </SelectItem>
+                      );
+                    })}
                   </SelectContent>
                 </Select>
               </div>
