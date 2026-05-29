@@ -3015,6 +3015,11 @@ export class DatabaseStorage implements IStorage {
 
 
   async deleteSoarPlaybook(id: string, tenantId?: string): Promise<void> {
+    // soar_playbook_executions FKs the playbook without ON DELETE CASCADE,
+    // so a plain DELETE fails with 23503 the moment a user has ever
+    // executed the playbook. Drop dependent executions first.
+    // soar_playbook_steps already cascades via its own FK definition.
+    await db.delete(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, id));
     const whereClause = tenantId
       ? and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId))
       : eq(soarPlaybooks.id, id);
