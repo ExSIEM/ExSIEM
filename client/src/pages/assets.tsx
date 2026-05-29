@@ -976,6 +976,21 @@ export default function AssetsPage() {
                         </div>
                       </div>
                       <div className="flex items-center space-x-2">
+                        {typeof (asset as any).riskScore === 'number' && (
+                          <Badge
+                            variant="outline"
+                            title={`Risk score = criticalityWeight × alertScore × exposureMultiplier (last 30 days)`}
+                            className={
+                              (asset as any).riskCategory === 'critical' ? 'border-red-500 text-red-500' :
+                              (asset as any).riskCategory === 'high'     ? 'border-orange-500 text-orange-500' :
+                              (asset as any).riskCategory === 'medium'   ? 'border-yellow-500 text-yellow-600' :
+                              (asset as any).riskCategory === 'low'      ? 'border-blue-500 text-blue-500' :
+                                                                           'border-gray-500 text-gray-500'
+                            }
+                          >
+                            Risk {(asset as any).riskScore}
+                          </Badge>
+                        )}
                         <Badge variant={CRITICALITY_COLORS[asset.criticality as keyof typeof CRITICALITY_COLORS]}>
                           {asset.criticality}
                         </Badge>

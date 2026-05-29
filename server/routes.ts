@@ -4817,8 +4817,40 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Network Assets API
   async function handleGetNetworkAssets(req: any, res: any) {
     try {
-      const assets = await storage.getNetworkAssets((req as any).tenantId ?? undefined);
-      res.json(assets);
+      const tenantId = (req as any).tenantId;
+      const assets = await storage.getNetworkAssets(tenantId ?? undefined);
+
+      // Join the latest risk score per asset so the UI can render the
+      // riskScore / riskCategory badge without a second request. The
+      // assetRiskEngine writes to asset_risk_scores on a 15-min cycle;
+      // before its first run the join below returns nothing and the UI
+      // simply omits the badge.
+      const assetIds = assets.map((a: any) => a.id);
+      const scoreMap = new Map<string, { riskScore: number; riskCategory: string }>();
+      if (assetIds.length > 0 && tenantId) {
+        try {
+          const idsLit = '{' + assetIds.map((id: string) => `"${String(id).replace(/"/g, '\\"')}"`).join(',') + '}';
+          const r = await db.execute(sql`
+            SELECT asset_id, risk_score, risk_category
+            FROM asset_risk_scores
+            WHERE tenant_id = ${tenantId}
+              AND asset_id = ANY(${idsLit}::text[])
+          `);
+          const rows = ((r as any).rows ?? r) as Array<{ asset_id: string; risk_score: number; risk_category: string }>;
+          for (const row of rows) {
+            scoreMap.set(row.asset_id, { riskScore: row.risk_score, riskCategory: row.risk_category });
+          }
+        } catch {
+          // table may not exist yet on a brand-new install — engine creates
+          // it on first cycle. Just omit risk scores rather than 500.
+        }
+      }
+
+      const enriched = assets.map((a: any) => {
+        const score = scoreMap.get(a.id);
+        return score ? { ...a, riskScore: score.riskScore, riskCategory: score.riskCategory } : a;
+      });
+      res.json(enriched);
     } catch (error: any) {
       routeLog.error(`Error fetching network assets: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch network assets" });
