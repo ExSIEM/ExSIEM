@@ -2242,7 +2242,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Get AI models count (active models for this tenant)
       const aiModels = await storage.getAiModels(tenantId);
-      const activeModels = aiModels.filter((m: any) => m.status === 'active' || m.isActive).length;
+      // The schema field is `isEnabled` (column `is_enabled`); there is no
+      // `status` or `isActive` field on ai_models. Without this fix
+      // aiModelsActive was always 0 even when models were enabled — the home
+      // page status indicator showed "0/N models active" indefinitely.
+      const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
       
       // Get offenses for this tenant
       const offenses = await storage.getOffenses(tenantId);
