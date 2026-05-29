@@ -585,10 +585,26 @@ export default function LogSources() {
 
   const testMutation = useMutation({
     mutationFn: async (id: string) =>
-      apiJson<{ success: boolean; accepted: number; message: string }>(`/api/siem/log-sources/${id}/test`, 'POST'),
+      apiJson<{
+        success: boolean;
+        mode?: 'cloud_api' | 'synthetic';
+        accepted?: number;
+        latencyMs?: number;
+        eventCount?: number;
+        message: string;
+      }>(`/api/siem/log-sources/${id}/test`, 'POST'),
     onSuccess: (data) => {
+      // Server returns mode=cloud_api for real-endpoint probes and
+      // mode=synthetic for push-based sources that just enqueue a fake
+      // event. Title and variant reflect what was actually tested.
+      const isCloud = data.mode === 'cloud_api';
+      const title = data.success
+        ? (isCloud
+            ? `Source reachable (${data.eventCount ?? 0} event${data.eventCount === 1 ? '' : 's'} in ${data.latencyMs ?? '?'}ms)`
+            : "Test event sent")
+        : (isCloud ? "Test connection failed" : "Test event dropped");
       toast({
-        title: data.success ? "Test event sent" : "Test event dropped",
+        title,
         description: data.message,
         variant: data.success ? "default" : "destructive",
       });

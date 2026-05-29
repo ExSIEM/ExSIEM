@@ -36,6 +36,8 @@ import {
   Copy,
   Check,
   FlaskConical,
+  History,
+  Loader2,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -303,6 +305,27 @@ export default function CorrelationRules() {
     }
   });
 
+  // Backtest the rule against past N days of logs without firing alerts.
+  // Returns matching event count + sample matches + a recommendation.
+  // Content devs use this before enabling a new rule for live traffic.
+  const [backtestResult, setBacktestResult] = useState<any | null>(null);
+  const [backtestOpen, setBacktestOpen] = useState(false);
+  const backtestMutation = useMutation({
+    mutationFn: async (ruleId: string) =>
+      apiJson(`/api/siem/correlation-rules/${ruleId}/backtest`, "POST", { days: 7 }),
+    onSuccess: (data: any) => {
+      setBacktestResult(data);
+      setBacktestOpen(true);
+      toast({
+        title: `Backtest: ${data?.matchingEvents ?? 0} match(es) over ${data?.period ?? "?"}`,
+        description: data?.recommendation || `${data?.wouldHaveFired ?? 0} alert(s) would have fired.`,
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Backtest failed", description: error?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
   const applyAIGeneratedRule = () => {
     if (aiGeneratedRule) {
       setFormData({
@@ -557,6 +580,21 @@ export default function CorrelationRules() {
                             data-testid={`btn-edit-${rule.id}`}
                           >
                             <Edit className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-purple-500 hover:text-purple-700"
+                            onClick={() => backtestMutation.mutate(rule.id)}
+                            disabled={backtestMutation.isPending && backtestMutation.variables === rule.id}
+                            title="Backtest against last 7 days of logs — see how many alerts this rule would have produced"
+                            data-testid={`btn-backtest-${rule.id}`}
+                          >
+                            {backtestMutation.isPending && backtestMutation.variables === rule.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <History className="h-4 w-4" />
+                            )}
                           </Button>
                           <Button
                             size="sm"
@@ -1065,6 +1103,59 @@ export default function CorrelationRules() {
         open={!!testRule}
         onClose={() => setTestRule(null)}
       />
+
+      {/* Backtest result viewer — shows how many alerts this rule would have
+          produced against the last 7 days of logs, with sample matches and
+          a tuning recommendation. */}
+      <Dialog open={backtestOpen} onOpenChange={setBacktestOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Backtest — {backtestResult?.ruleName ?? ""}
+            </DialogTitle>
+          </DialogHeader>
+          {backtestResult && (
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-4 gap-2 text-xs">
+                <div className="rounded border p-2 text-center">
+                  <div className="text-muted-foreground">Period</div>
+                  <div className="font-medium">{backtestResult.period}</div>
+                </div>
+                <div className="rounded border p-2 text-center">
+                  <div className="text-muted-foreground">Events scanned</div>
+                  <div className="font-medium">{backtestResult.totalEvents?.toLocaleString?.() ?? backtestResult.totalEvents}</div>
+                </div>
+                <div className="rounded border p-2 text-center">
+                  <div className="text-muted-foreground">Matching</div>
+                  <div className="font-medium text-purple-500">{backtestResult.matchingEvents?.toLocaleString?.() ?? backtestResult.matchingEvents} ({backtestResult.matchRate})</div>
+                </div>
+                <div className="rounded border p-2 text-center">
+                  <div className="text-muted-foreground">Would have fired</div>
+                  <div className="font-medium text-orange-500">{backtestResult.wouldHaveFired?.toLocaleString?.() ?? backtestResult.wouldHaveFired}</div>
+                </div>
+              </div>
+              {backtestResult.recommendation && (
+                <div className="rounded border-l-4 border-blue-500 bg-blue-500/10 p-2 text-xs">
+                  💡 {backtestResult.recommendation}
+                </div>
+              )}
+              {backtestResult.sampleMatches?.length > 0 && (
+                <div>
+                  <div className="text-xs font-medium text-muted-foreground mb-1">Sample matches</div>
+                  <div className="space-y-1 max-h-72 overflow-y-auto">
+                    {backtestResult.sampleMatches.map((m: any, i: number) => (
+                      <div key={i} className="rounded border p-2 text-xs">
+                        <div className="text-muted-foreground">{m.timestamp} · {m.source}</div>
+                        <div className="font-mono">{m.message}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
     </RoleGuard>
   );

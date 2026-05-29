@@ -10142,6 +10142,105 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // POST /api/soar/playbooks/:id/test
+  //   Dry-run a playbook against an existing offense (or arbitrary inputData)
+  //   without executing any side effects (no firewall calls, no notifications,
+  //   no tickets). Returns the resolved step plan: for each step, what action
+  //   would run, with what target/config after template-variable substitution.
+  //
+  //   Body: { offenseId?: string, alertId?: string, inputData?: any }
+  //
+  //   Content devs use this to verify a playbook does what they expect against
+  //   real past data before enabling it for live triggers.
+  app.post("/api/soar/playbooks/:id/test", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+
+      // Build the trigger context — same fields the live executor sees.
+      const { offenseId, alertId, inputData } = req.body ?? {};
+      const context: Record<string, any> = { ...(inputData ?? {}) };
+      if (offenseId) {
+        const off = await storage.getOffense(offenseId);
+        if (!off || (off as any).tenantId !== tenantId) {
+          return res.status(404).json({ message: "Offense not found for this tenant" });
+        }
+        context.offense = off;
+        context.offenseId = (off as any).id;
+        // Common shorthands that templates use
+        context.severity = (off as any).severity;
+        context.title    = (off as any).title;
+        context.sourceIp = (off as any).sourceIp ?? (off as any).source_ip ?? null;
+      }
+
+      // Load steps in order
+      const steps = await storage.getSoarPlaybookSteps(req.params.id);
+      if (steps.length === 0) {
+        return res.json({ playbookId: req.params.id, dryRun: true, context, steps: [], warning: "Playbook has no steps." });
+      }
+
+      // Substitute {{path.to.field}} → context value. Same syntax as the live
+      // engine's templating (server/soarEngine.ts) so the plan matches
+      // what an actual execution would do.
+      function resolveTemplate(tmpl: any, ctx: any): any {
+        if (typeof tmpl !== "string") return tmpl;
+        return tmpl.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_match, path) => {
+          const parts = String(path).split(".");
+          let cur: any = ctx;
+          for (const p of parts) {
+            if (cur && typeof cur === "object" && p in cur) cur = cur[p];
+            else return _match; // keep placeholder if missing
+          }
+          return cur == null ? _match : String(cur);
+        });
+      }
+      function deepResolve(o: any, ctx: any): any {
+        if (Array.isArray(o)) return o.map((x) => deepResolve(x, ctx));
+        if (o && typeof o === "object") {
+          const out: Record<string, any> = {};
+          for (const k of Object.keys(o)) out[k] = deepResolve(o[k], ctx);
+          return out;
+        }
+        return resolveTemplate(o, ctx);
+      }
+
+      const plan = steps.map((s: any, idx: number) => {
+        const resolvedConfig = deepResolve(s.actionConfig ?? {}, context);
+        const unresolved = JSON.stringify(resolvedConfig).match(/\{\{[\w. ]+\}\}/g) ?? [];
+        return {
+          stepNumber: idx + 1,
+          stepId: s.id,
+          name: s.name,
+          actionType: s.actionType,
+          stepOrder: s.stepOrder,
+          onSuccess: s.onSuccess,
+          onFailure: s.onFailure,
+          timeoutSeconds: s.timeoutSeconds,
+          resolvedConfig,
+          unresolvedTemplates: unresolved,
+          wouldExecute: true,
+        };
+      });
+
+      res.json({
+        playbookId: req.params.id,
+        playbookName: playbook.name,
+        dryRun: true,
+        requiresApproval: !!(playbook as any).requiresApproval,
+        contextProvided: { offenseId, alertId, inputData },
+        contextResolved: { severity: context.severity, title: context.title, sourceIp: context.sourceIp, offenseId: context.offenseId },
+        stepCount: steps.length,
+        plan,
+        notes: "No side effects were performed. Submit POST /api/soar/playbooks/:id/execute to run for real.",
+      });
+    } catch (error: any) {
+      routeLog.error(`Error dry-running playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to dry-run playbook" });
+    }
+  });
+
   app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;

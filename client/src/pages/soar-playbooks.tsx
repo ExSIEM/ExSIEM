@@ -53,6 +53,8 @@ import {
   LayoutDashboard,
   Save,
   X,
+  TestTube,
+  Loader2,
 } from "lucide-react";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -874,6 +876,30 @@ export default function SoarPlaybooksPage() {
     },
   });
 
+  // Dry-run: walk the playbook against a real offense without side effects.
+  // Lets content devs see exactly what each step would do (after template
+  // substitution) before committing to enable the playbook for live alerts.
+  const [dryRunResult, setDryRunResult] = useState<any | null>(null);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
+  const dryRunMutation = useMutation({
+    mutationFn: async ({ playbookId, offenseId }: { playbookId: string; offenseId?: string }) =>
+      apiJson(`/api/soar/playbooks/${playbookId}/test`, "POST", { offenseId }),
+    onSuccess: (data: any) => {
+      setDryRunResult(data);
+      setDryRunOpen(true);
+      const unresolved = (data?.plan ?? []).reduce((n: number, s: any) => n + (s.unresolvedTemplates?.length ?? 0), 0);
+      toast({
+        title: `Dry-run resolved ${data?.stepCount ?? 0} step${data?.stepCount === 1 ? "" : "s"}`,
+        description: unresolved > 0
+          ? `${unresolved} template variable(s) left unresolved — check the plan.`
+          : "All step templates resolved cleanly. Plan ready for review.",
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Dry-run failed", description: error?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
   const toggleMutation = useMutation({
     mutationFn: async ({ id, isEnabled }: { id: string; isEnabled: boolean }) =>
       apiJson(`/api/soar/playbooks/${id}`, "PATCH", { isEnabled }),
@@ -1390,6 +1416,26 @@ export default function SoarPlaybooksPage() {
                             onCheckedChange={(v) => toggleMutation.mutate({ id: playbook.id, isEnabled: v })}
                           />
                           <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              const offenseId = window.prompt(
+                                "Dry-run against an offense (optional). Enter an offense UUID to template the steps with its data, or leave blank to dry-run without context:"
+                              );
+                              if (offenseId === null) return; // user cancelled
+                              dryRunMutation.mutate({ playbookId: playbook.id, offenseId: offenseId.trim() || undefined });
+                            }}
+                            disabled={dryRunMutation.isPending}
+                            title="Walk through steps without side effects — see what each action would do"
+                          >
+                            {dryRunMutation.isPending && dryRunMutation.variables?.playbookId === playbook.id ? (
+                              <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                            ) : (
+                              <TestTube className="h-4 w-4 mr-1" />
+                            )}
+                            Test
+                          </Button>
+                          <Button
                             variant="outline"
                             size="sm"
                             onClick={() => executeMutation.mutate(playbook.id)}
@@ -1530,6 +1576,53 @@ export default function SoarPlaybooksPage() {
           </TabsContent>
         </Tabs>
       </div>
+
+      {/* Dry-run result viewer — shows the resolved step plan from POST
+          /api/soar/playbooks/:id/test so content devs can verify what
+          their playbook would actually do against a real offense. */}
+      <Dialog open={dryRunOpen} onOpenChange={setDryRunOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Dry-run plan — {dryRunResult?.playbookName ?? ""}
+            </DialogTitle>
+          </DialogHeader>
+          {dryRunResult && (
+            <div className="space-y-3 text-sm">
+              <div className="text-xs text-muted-foreground">
+                {dryRunResult.notes}
+              </div>
+              {dryRunResult.contextResolved && (
+                <div className="rounded border bg-muted/50 p-2 text-xs font-mono">
+                  context: {JSON.stringify(dryRunResult.contextResolved, null, 2)}
+                </div>
+              )}
+              <div className="space-y-2">
+                {(dryRunResult.plan ?? []).map((step: any) => (
+                  <div key={step.stepId} className="rounded border p-3 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <div className="font-medium">
+                        [{step.stepNumber}] {step.name}
+                      </div>
+                      <Badge variant="outline" className="font-mono text-xs">
+                        {step.actionType}
+                      </Badge>
+                    </div>
+                    <pre className="text-xs bg-muted rounded p-2 overflow-x-auto">
+{JSON.stringify(step.resolvedConfig, null, 2)}
+                    </pre>
+                    {step.unresolvedTemplates?.length > 0 && (
+                      <div className="text-xs text-orange-500">
+                        ⚠ unresolved templates: {step.unresolvedTemplates.join(", ")}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
     </RoleGuard>
   );

@@ -453,7 +453,15 @@ router.post("/log-sources/validate-endpoint", isAuthenticated, enforceTenantIsol
   }
 });
 
-// POST /api/siem/log-sources/:id/test — send a synthetic test event (session auth)
+// POST /api/siem/log-sources/:id/test — verify the source is reachable
+//   - syslog_udp / syslog_tcp / agent / generic: enqueue a synthetic event
+//     that flows through the same pipeline as live ingest; the user can then
+//     verify it appears in /api/security-logs to confirm the writer + storage
+//     stack is healthy for this source.
+//   - cloud_api: actually call the configured endpoint (using the saved
+//     credentials) and report the HTTP status, latency, and a sample of the
+//     parsed events. This catches real connection / auth / shape issues
+//     without committing log data, which the synthetic-event path can't do.
 router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const sourceId = req.params.id;
@@ -467,6 +475,36 @@ router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, as
     const [source] = await db.select().from(logIngestionSources).where(whereClause).limit(1);
     if (!source) return res.status(404).json({ error: "Log source not found" });
 
+    // For cloud_api sources, do a real probe against the saved endpoint.
+    if (source.sourceType === "cloud_api") {
+      if (!source.apiEndpoint) {
+        return res.json({
+          success: false,
+          mode: "cloud_api",
+          message: "Source has no apiEndpoint configured. Edit the source and set the URL.",
+        });
+      }
+      const t0 = Date.now();
+      const result = await validateCloudApiEndpoint({
+        apiEndpoint: source.apiEndpoint,
+        pollCredentials: source.pollCredentials as any,
+        eventsPath: source.eventsPath as any,
+        timestampField: source.timestampField as any,
+        messageField: source.messageField as any,
+      });
+      const latencyMs = Date.now() - t0;
+      return res.json({
+        success: result.ok,
+        mode: "cloud_api",
+        latencyMs,
+        ...result,
+        message: result.ok
+          ? `Reachable. Probe returned ${result.eventCount} event(s) in ${latencyMs}ms. ${result.sample.length} shown.`
+          : `Connection / response check failed: ${result.error ?? "unknown error"}`,
+      });
+    }
+
+    // Default path: enqueue a synthetic event for push-based sources.
     const testEntry = {
       tenantId: source.tenantId,
       timestamp: new Date(),
@@ -481,6 +519,7 @@ router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, as
     const { accepted, dropped } = batchLogWriter.enqueueMany([testEntry]);
     res.json({
       success: accepted > 0,
+      mode: "synthetic",
       accepted,
       dropped,
       message: accepted > 0
