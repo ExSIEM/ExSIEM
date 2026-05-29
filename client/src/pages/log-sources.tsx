@@ -1019,7 +1019,7 @@ export default function LogSources() {
                                 variant="outline"
                                 onClick={() => statusMutation.mutate({ id: source.id, status: 'paused' })}
                                 data-testid={`btn-pause-${source.id}`}
-                              >
+                               disabled={statusMutation.isPending}>
                                 <Pause className="h-4 w-4" />
                               </Button>
                             ) : source.status === 'paused' ? (
@@ -1028,7 +1028,7 @@ export default function LogSources() {
                                 variant="outline"
                                 onClick={() => statusMutation.mutate({ id: source.id, status: 'active' })}
                                 data-testid={`btn-resume-${source.id}`}
-                              >
+                               disabled={statusMutation.isPending}>
                                 <Play className="h-4 w-4" />
                               </Button>
                             ) : null}
@@ -1113,7 +1113,7 @@ export default function LogSources() {
                                 }
                               }}
                               data-testid={`btn-delete-${source.id}`}
-                            >
+                             disabled={deleteMutation.isPending}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>
@@ -2215,7 +2215,7 @@ function CustomParsersSection() {
                   <p className="text-xs text-muted-foreground font-mono mt-1">detect: {p.detectRegex?.substring(0, 60)}</p>
                   {p.matchCount > 0 && <p className="text-xs text-green-600 mt-0.5">{p.matchCount} matches</p>}
                 </div>
-                <Button size="sm" variant="ghost" onClick={() => { if (confirm("Delete this parser?")) deleteMutation.mutate(p.id); }}>
+                <Button size="sm" variant="ghost" onClick={() => { if (confirm("Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending}>
                   <Trash2 className="h-4 w-4 text-red-500" />
                 </Button>
               </div>

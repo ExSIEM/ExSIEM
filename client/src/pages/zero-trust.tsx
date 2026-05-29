@@ -310,7 +310,7 @@ export default function ZeroTrustPage() {
         <div className="flex-1 flex flex-col items-center justify-center gap-4 text-gray-500 dark:text-gray-400">
           <AlertTriangle className="h-10 w-10 text-red-400" />
           <p>Failed to load Zero Trust assessment.</p>
-          <Button onClick={() => assessMutation.mutate()} variant="outline">
+          <Button onClick={() => assessMutation.mutate()} variant="outline" disabled={assessMutation.isPending}>
             Retry Assessment
           </Button>
         </div>

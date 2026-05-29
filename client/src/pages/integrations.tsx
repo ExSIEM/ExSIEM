@@ -386,7 +386,7 @@ export default function Integrations() {
                                 }
                               }}
                               data-testid={`btn-delete-${integration.id}`}
-                            >
+                             disabled={deleteMutation.isPending}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>

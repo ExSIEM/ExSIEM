@@ -929,9 +929,10 @@ export default function StorageSettingsPage() {
                                         <AlertDialogCancel className="border-gray-700">Cancel</AlertDialogCancel>
                                         <AlertDialogAction
                                           onClick={() => deleteBucketMutation.mutate(bucket.id)}
+                                          disabled={deleteBucketMutation.isPending && deleteBucketMutation.variables === bucket.id}
                                           className="bg-red-600 hover:bg-red-700"
                                         >
-                                          Delete
+                                          {deleteBucketMutation.isPending && deleteBucketMutation.variables === bucket.id ? "Deleting…" : "Delete"}
                                         </AlertDialogAction>
                                       </AlertDialogFooter>
                                     </AlertDialogContent>

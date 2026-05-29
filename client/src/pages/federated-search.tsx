@@ -745,7 +745,7 @@ export default function FederatedSearchPage() {
                                     variant="ghost"
                                     className="h-7 px-2 text-destructive hover:text-destructive"
                                     onClick={() => deleteMutation.mutate(inst.id)}
-                                  >
+                                   disabled={deleteMutation.isPending}>
                                     <Trash2 className="h-3 w-3" />
                                   </Button>
                                 </div>

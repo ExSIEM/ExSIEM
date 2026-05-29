@@ -803,7 +803,7 @@ export default function UebaPage() {
                               isWatched: !selectedUser.isWatched,
                               reason: "Manual watch"
                             })}
-                          >
+                           disabled={watchUserMutation.isPending}>
                             <Eye className="h-4 w-4 mr-2" />
                             {selectedUser.isWatched ? "Stop Watching" : "Watch User"}
                           </Button>
@@ -970,14 +970,14 @@ export default function UebaPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "investigating" })}
-                              >
+                               disabled={updateAnomalyMutation.isPending}>
                                 Investigate
                               </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "false_positive" })}
-                              >
+                               disabled={updateAnomalyMutation.isPending}>
                                 False Positive
                               </Button>
                             </>
@@ -988,21 +988,21 @@ export default function UebaPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "confirmed" })}
-                              >
+                               disabled={updateAnomalyMutation.isPending}>
                                 Confirm
                               </Button>
                               <Button
                                 variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
-                              >
+                               disabled={updateAnomalyMutation.isPending}>
                                 Resolve
                               </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "false_positive" })}
-                              >
+                               disabled={updateAnomalyMutation.isPending}>
                                 False Positive
                               </Button>
                             </>
@@ -1012,7 +1012,7 @@ export default function UebaPage() {
                               variant="outline"
                               size="sm"
                               onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
-                            >
+                             disabled={updateAnomalyMutation.isPending}>
                               Resolve
                             </Button>
                           )}

@@ -323,12 +323,17 @@ export default function DarkWebMonitoringPage() {
                               <Button variant="outline" size="sm">
                                 <RefreshCw className="h-4 w-4" />
                               </Button>
-                              <Button 
-                                variant="ghost" 
+                              <Button
+                                variant="ghost"
                                 size="sm"
                                 onClick={() => deleteDomainMutation.mutate(domain.id)}
+                                disabled={deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id}
                               >
-                                <Trash2 className="h-4 w-4 text-red-600" />
+                                {deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin text-red-600" />
+                                ) : (
+                                  <Trash2 className="h-4 w-4 text-red-600" />
+                                )}
                               </Button>
                             </div>
                           </div>
@@ -403,14 +408,14 @@ export default function DarkWebMonitoringPage() {
                                   variant="outline" 
                                   size="sm"
                                   onClick={() => updateBreachMutation.mutate({ id: breach.id, status: "investigating" })}
-                                >
+                                 disabled={updateBreachMutation.isPending}>
                                   Investigate
                                 </Button>
                                 <Button 
                                   variant="ghost" 
                                   size="sm"
                                   onClick={() => updateBreachMutation.mutate({ id: breach.id, status: "resolved" })}
-                                >
+                                 disabled={updateBreachMutation.isPending}>
                                   Resolve
                                 </Button>
                               </>

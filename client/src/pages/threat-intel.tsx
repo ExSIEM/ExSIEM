@@ -226,9 +226,14 @@ export default function ThreatIntelHub() {
                       variant="ghost"
                       size="sm"
                       onClick={() => deleteFeedMutation.mutate(feed.id)}
+                      disabled={deleteFeedMutation.isPending && deleteFeedMutation.variables === feed.id}
                       className="text-red-600 hover:text-red-700"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      {deleteFeedMutation.isPending && deleteFeedMutation.variables === feed.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
                     </Button>
                   </div>
                 </div>

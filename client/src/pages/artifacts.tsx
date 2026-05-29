@@ -521,7 +521,7 @@ export default function ArtifactsPage() {
                                 }
                               }}
                               data-testid={`button-delete-artifact-${artifact.id}`}
-                            >
+                             disabled={deleteArtifactMutation.isPending}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>

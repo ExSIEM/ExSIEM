@@ -291,7 +291,7 @@ export default function SLAConfiguration() {
                             }
                           }}
                           data-testid={`btn-delete-${config.id}`}
-                        >
+                         disabled={deleteMutation.isPending}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>

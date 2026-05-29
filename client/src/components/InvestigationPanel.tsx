@@ -577,15 +577,19 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
       </div>
       <button
         onClick={() => investigateMutation.mutate()}
-        className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm cursor-pointer"
+        disabled={investigateMutation.isPending}
+        className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm cursor-pointer disabled:cursor-wait disabled:opacity-70"
         style={{
           background: "rgba(220,38,38,0.2)",
           border: "1px solid rgba(220,38,38,0.5)",
           color: "#fca5a5",
         }}
       >
-        <Play size={16} />
-        Investigate Now
+        {investigateMutation.isPending ? (
+          <><Loader2 size={16} className="animate-spin" /> Investigating…</>
+        ) : (
+          <><Play size={16} /> Investigate Now</>
+        )}
       </button>
     </div>
   );

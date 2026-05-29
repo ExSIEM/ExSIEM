@@ -361,8 +361,13 @@ export default function SavedSearchesPage() {
                           size="sm"
                           variant="ghost"
                           onClick={() => { if (confirm(`Delete "${search.name}"?`)) deleteMutation.mutate(search.id); }}
+                          disabled={deleteMutation.isPending && deleteMutation.variables === search.id}
                         >
-                          <Trash2 className="h-4 w-4 text-red-500" />
+                          {deleteMutation.isPending && deleteMutation.variables === search.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin text-red-500" />
+                          ) : (
+                            <Trash2 className="h-4 w-4 text-red-500" />
+                          )}
                         </Button>
                       </div>
                     </div>
