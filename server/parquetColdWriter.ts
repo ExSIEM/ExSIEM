@@ -25,6 +25,7 @@ import { ParquetSchema, ParquetWriter } from "@dsnp/parquetjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createChildLogger } from "./logger";
+import { buildBloom } from "./messageBloom";
 
 const log = createChildLogger("parquet-cold-writer");
 
@@ -176,8 +177,15 @@ export async function writeParquet(
     action: "action", protocol: "protocol",
   };
   const droppedHighCard = new Set<string>();
+  // Bloom filter over the message column — 4-gram tokenisation so the
+  // reader can probe any ≥4-char substring search and skip files that
+  // cannot contain a match. Built in the same loop to share the L1
+  // cache with the JSON.stringify pass.
+  const bloomMessages: string[] = [];
   for (const r of rows) {
     uncompressedBytes += JSON.stringify(r).length + 1; // +1 for the newline
+    const m = (r as any).message;
+    if (typeof m === "string" && m.length > 0) bloomMessages.push(m);
     for (const k of Object.keys(statKeysCamel)) {
       if (droppedHighCard.has(k)) continue;
       const v = (r as any)[k] ?? (r as any)[statKeysCamel[k]];
@@ -197,6 +205,11 @@ export async function writeParquet(
       (columnStats as any)[k] = Array.from(statSets[k]).sort();
     }
   }
+  // Build the message bloom and attach to column_stats so we can reuse
+  // the same JSONB column + GIN-indexed row. Base64 keeps it text-safe
+  // for JSON serialisation. ~16 KB per file is a fixed cost.
+  const { base64: msgBloomB64 } = buildBloom(bloomMessages);
+  (columnStats as any)._msg_bloom = msgBloomB64;
 
   // Make sure the destination directory exists. The bucket-driven path
   // can be deep (e.g. /var/lib/exsiem-cold/<bucket>/<tenant>/2026/05/29/).

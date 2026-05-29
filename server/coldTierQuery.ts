@@ -21,6 +21,7 @@ import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { searchParquetFiles, type ColdQuery, type ColdRow } from "./parquetColdReader";
+import { probeBloom } from "./messageBloom";
 import { createChildLogger } from "./logger";
 
 const clog = createChildLogger("cold-tier-query");
@@ -57,7 +58,27 @@ export interface ColdSearchResult {
  * query typically terminates after 1-2 files. The `limit` is applied
  * across all files; once met, remaining files are skipped (not opened).
  */
+/**
+ * Lazily ensure the columns the facade reads exist — covers the
+ * "operator installed v2.0 then upgraded to v2.1 before any cold
+ * transition fired" sequence where the runtime ALTER in the tiering
+ * engine hasn't been reached yet.
+ */
+let _facadeColumnsEnsured = false;
+async function ensureFacadeColumns(): Promise<void> {
+  if (_facadeColumnsEnsured) return;
+  try {
+    await db.execute(sql`ALTER TABLE log_object_references ADD COLUMN IF NOT EXISTS column_stats JSONB`);
+    await db.execute(sql`ALTER TABLE log_object_references ADD COLUMN IF NOT EXISTS uncompressed_bytes BIGINT`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS log_object_references_column_stats_gin ON log_object_references USING GIN (column_stats)`);
+    _facadeColumnsEnsured = true;
+  } catch (err: any) {
+    clog.warn(`failed to ensure facade columns: ${err?.message ?? String(err)}`);
+  }
+}
+
 export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearchResult> {
+  await ensureFacadeColumns();
   const startedAt = Date.now();
   const limit = input.limit ?? 10_000;
   const maxFiles = input.maxFiles ?? 1000;
@@ -95,6 +116,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // facade's contract.
   const parquetFiles: string[] = [];
   const ndjsonRefs: typeof refs = [];
+  let bloomPruned = 0;
   for (const ref of refs) {
     if ((ref.storageBackend ?? "local") !== "local") {
       clog.warn(`skipping non-local backend ref ${ref.id} (backend=${ref.storageBackend}) — remote read not wired in coldTierQuery yet`);
@@ -110,8 +132,22 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     }
     try { await fs.access(localPath); } catch { continue; }
 
+    // Bloom filter check on the message column — short-circuit whole
+    // files where the search term cannot be present. False positives
+    // are fine (we'll just scan a few extra files); false negatives
+    // would silently drop results, which the bloom can't produce by
+    // construction (we hash 4-grams of the message at write time).
+    if (input.textContains) {
+      const bloomB64 = (ref as any).columnStats?._msg_bloom as string | undefined;
+      const verdict = probeBloom(bloomB64, input.textContains);
+      if (verdict === "miss") { bloomPruned++; continue; }
+    }
+
     if (ref.fileFormat === "parquet") parquetFiles.push(localPath);
     else ndjsonRefs.push({ ...ref, _localPath: localPath } as any);
+  }
+  if (bloomPruned > 0) {
+    clog.info(`bloom pruned ${bloomPruned}/${refs.length} files for text="${input.textContains}"`);
   }
 
   let rows: ColdRow[] = [];

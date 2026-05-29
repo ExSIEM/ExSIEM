@@ -943,11 +943,20 @@ export const logObjectReferences = pgTable("log_object_references", {
   
   // Storage tier
   storageTier: text("storage_tier", { enum: ["hot", "warm", "cold", "frozen"] }).default("warm"),
-  
+
   // Indexing info for search
   indexedAt: timestamp("indexed_at"),
   searchIndexPath: text("search_index_path"), // Path to search index if separate
-  
+
+  // Compression telemetry — bytes of the source NDJSON-equivalent. Populated
+  // for parquet writes; used to render the per-bucket compression ratio.
+  uncompressedBytes: integer("uncompressed_bytes"),
+
+  // Column stats sidecar for SQL file pruning + bloom-filter substring
+  // probe. Shape: { source: [...], level: [...], ..., _msg_bloom: "<b64>" }.
+  // See server/parquetColdWriter.ts and server/messageBloom.ts.
+  columnStats: jsonb("column_stats"),
+
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
   index("idx_log_objects_tenant_date").on(table.tenantId, table.partitionDate),
