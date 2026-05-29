@@ -1061,6 +1061,13 @@ COOKIE_SECURE=${_cookie_secure}
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
+# ── Backups ───────────────────────────────────────────────────────────────────
+# Directory the in-app backup API writes to. Defaults to /opt/exsiem-backups
+# if unset, but /opt is root-owned so the service user cannot create it —
+# setting an absolute path the installer pre-creates avoids the EACCES on
+# first POST to /api/backups.
+BACKUP_DIR=${INSTALL_DIR%/}-backups
+
 # ── Registration & phone-home ─────────────────────────────────────────────────
 # EXSIEM_OFFLINE=true disables all outbound registration pings (air-gapped mode).
 EXSIEM_OFFLINE=${OFFLINE_MODE}
@@ -1790,14 +1797,26 @@ EOF
 
 # ── Daily backup ───────────────────────────────────────────────────────────────
 setup_backup() {
-    # Backup dir lives next to the install dir so --dir installs put their
-    # backups under the same parent (operators expect /srv/exsiem and
-    # /srv/exsiem-backup, not /srv/exsiem and /opt/exsiem-backup).
+    # Two distinct backup destinations:
+    #   1. ${INSTALL_DIR}-backup   — cron-managed nightly dumps, root-owned
+    #      (this function's primary purpose).
+    #   2. ${INSTALL_DIR}-backups  — runtime in-app backup API writes here,
+    #      owned by the service user. Without this dir + ownership, the
+    #      app's first POST /api/backups fails with EACCES because /opt
+    #      is root-owned and the exsiem user cannot mkdir there.
     local _backup_dir="${INSTALL_DIR%/}-backup"
     mkdir -p "$_backup_dir"
     # Root-only: backup dir contains DB dumps and .env copies
     chown root:root "$_backup_dir"
     chmod 750 "$_backup_dir"
+
+    # Runtime backup dir for the in-app /api/backups endpoint. Matches the
+    # BACKUP_DIR= value written into .env above so server/backupService.ts
+    # reads from the correct, pre-created path.
+    local _runtime_backup_dir="${INSTALL_DIR%/}-backups"
+    mkdir -p "$_runtime_backup_dir"
+    chown "$SERVICE_USER":"$SERVICE_USER" "$_runtime_backup_dir"
+    chmod 750 "$_runtime_backup_dir"
 
     # Use an unquoted heredoc so DB_NAME / INSTALL_DIR / SERVICE_USER expand into the script
     cat > "$_backup_dir/backup.sh" <<EOF
