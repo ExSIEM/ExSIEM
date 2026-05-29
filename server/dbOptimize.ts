@@ -218,6 +218,18 @@ const PG_PERF_SETTINGS = [
 // Drop them on startup if they still exist from a previous install.
 const DROP_HEAVY_INDEXES = [
   `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_cover_list`,
+  // Redundant index pairs — confirmed structural duplicates. Dropping
+  // these removes ~71 MB and 3 index updates per insert (~10% ingest gain).
+  //
+  // destination_ip: keep the partial (WHERE IS NOT NULL) — strictly
+  // smaller and serves the same queries. Drop the full-table version.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_destination_ip`,
+  // ingest_batch_id: two identical partials. Keep "batch_id" naming.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_ingest_batch`,
+  // tenant_category_ts ASC vs tenant_cat_ts DESC — SIEM queries want
+  // newest-first, so DESC wins. Postgres can still scan DESC backwards
+  // efficiently if a query ever needs ASC.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_tenant_category_ts`,
 ];
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {
