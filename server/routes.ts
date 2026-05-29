@@ -1639,6 +1639,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         delete bodyForSchema.password;
       }
 
+      // Required field guard: the users table allows null email/passwordHash
+      // at the column level (Replit Auth / SSO flows insert partial rows
+      // before the user picks a password). But /api/users is the *admin*
+      // create-user endpoint — a row without an email is unreachable and
+      // pollutes the user list. Reject the trivial empty-body case so a
+      // misclick or probe sweep can't seed zombie accounts.
+      if (!bodyForSchema.email || typeof bodyForSchema.email !== 'string' || !bodyForSchema.email.includes('@')) {
+        return res.status(400).json({ message: "email is required and must be a valid address" });
+      }
+
       const userData = insertUserSchema.parse(bodyForSchema);
 
       const user = await storage.createUser(userData);
