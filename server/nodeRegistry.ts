@@ -99,13 +99,26 @@ export function registerNodeRegistryRoutes(app: Express): void {
       // to a specific registered node (and therefore a specific tenantId).
       const nodeSecret = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
 
-      // Upsert by (node_name, ip_address). On conflict we keep the existing
-      // secret unless the caller proves they hold it (via x-node-secret header) —
-      // otherwise an attacker on the same network could re-register and steal
-      // the slot. For now: new registrations always get a fresh secret; existing
-      // rows keep their secret unless this caller presented it.
-      const _ps = (req.headers['x-node-secret'] as string | undefined)?.trim();
-      const presentedSecret: string | null = _ps && _ps.length > 0 ? _ps : null;
+      // Upsert by (node_name, ip_address). The presented secret (if any) is
+      // used to decide whether we recognize the caller as the existing
+      // node's legitimate owner:
+      //   - If they present the *current* secret, this is a legitimate
+      //     re-registration (e.g. ingest node restarted). Keep the existing
+      //     secret so in-flight heartbeats still authenticate. Rotating
+      //     here would lock the running node out for the duration of the
+      //     re-registration cycle.
+      //   - If they don't present a secret (or present a wrong one),
+      //     also keep the existing secret. We can't tell whether this is
+      //     a stranger trying to take over the slot or the legitimate
+      //     owner who lost their state, so reject the secret change.
+      //     They'll need manual cleanup if they really lost the secret.
+      //   - New nodes (no conflict) get a freshly-generated secret.
+      // Net effect: secret never rotates via the register endpoint. New
+      // rows get a new secret, existing rows keep theirs.
+      // (Reserved for future: x-node-secret could be used to gate
+      // re-registration if we ever want to reject mismatched callers
+      // outright instead of silently keeping the existing secret. For
+      // now we accept all callers and never rotate the secret here.)
       const result = await db.execute(sql`
         INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, version, status, last_heartbeat, tenant_id, node_secret)
         VALUES (
@@ -126,17 +139,9 @@ export function registerNodeRegistryRoutes(app: Express): void {
           port = EXCLUDED.port,
           version = EXCLUDED.version,
           last_heartbeat = NOW(),
-          -- Only rotate the secret when the caller presented the existing one.
-          -- Otherwise keep the old secret so this isn't a takeover vector.
-          -- The ::text casts are required: when presentedSecret is null the
-          -- bound parameter has no type context (only IS NOT NULL / =), and
-          -- PG rejects with 42P18 'could not determine data type of parameter'.
-          node_secret = CASE
-            WHEN (${presentedSecret ?? null})::text IS NOT NULL
-                 AND cluster_nodes.node_secret = (${presentedSecret ?? null})::text
-              THEN EXCLUDED.node_secret
-            ELSE cluster_nodes.node_secret
-          END,
+          -- node_secret intentionally NOT updated here. See comment above
+          -- the INSERT — we never rotate via this endpoint to keep the
+          -- existing node's in-flight heartbeats authenticated.
           tenant_id = COALESCE(cluster_nodes.tenant_id, EXCLUDED.tenant_id)
         RETURNING id, node_secret
       `);
