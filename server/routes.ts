@@ -9588,11 +9588,25 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Integration Webhooks Routes
+  // Webhook rows carry a `secret` (HMAC signing secret) and an `authentication`
+  // JSONB (e.g. {type:"bearer", token:"..."}). Neither should reach the
+  // browser — they're operator credentials. Mask uniformly across GET/POST/
+  // PATCH responses. The DB still holds the real values so the dispatcher
+  // can sign outbound calls.
+  const maskWebhook = (w: any) => {
+    if (!w) return w;
+    return {
+      ...w,
+      secret: w.secret ? "***hidden***" : undefined,
+      authentication: w.authentication ? { ...w.authentication, token: w.authentication.token ? "***hidden***" : undefined, password: w.authentication.password ? "***hidden***" : undefined } : undefined,
+    };
+  };
+
   app.get("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const webhooks = await storage.getIntegrationWebhooks(tenantId);
-      res.json(webhooks);
+      res.json(webhooks.map(maskWebhook));
     } catch (error: any) {
       routeLog.error(`Error fetching webhooks: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch webhooks" });
@@ -9612,7 +9626,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret,
         tenantId, createdBy: userId,
       });
-      res.json(webhook);
+      res.json(maskWebhook(webhook));
     } catch (error: any) {
       routeLog.error(`Error creating webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create webhook" });
@@ -9642,8 +9656,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      // Reject placeholder-mask round-trip: if the client posts the masked
+      // value back, drop it so we don't overwrite the real secret/token.
+      if (updateData.secret === "***hidden***") delete updateData.secret;
+      if (updateData.authentication?.token === "***hidden***") delete updateData.authentication.token;
+      if (updateData.authentication?.password === "***hidden***") delete updateData.authentication.password;
       const updated = await storage.updateIntegrationWebhook(req.params.id, updateData);
-      res.json(updated);
+      res.json(maskWebhook(updated));
     } catch (error: any) {
       routeLog.error(`Error updating webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update webhook" });
