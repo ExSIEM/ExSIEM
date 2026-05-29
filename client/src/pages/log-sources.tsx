@@ -408,7 +408,7 @@ export default function LogSources() {
   } | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const { isSuperAdmin } = useRole();
+  const { isSuperAdmin, isAdmin } = useRole();
 
   // ── Platform API Sources ────────────────────────────────────────────────────
   const [platformDialogOpen, setPlatformDialogOpen] = useState(false);
@@ -1052,9 +1052,9 @@ export default function LogSources() {
                                 size="sm"
                                 variant="ghost"
                                 className="text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-200"
-                                title="Poll Now — immediately fetch new events from this cloud API source"
+                                title={!isAdmin ? "Poll Now requires admin role." : "Poll Now — immediately fetch new events from this cloud API source"}
                                 onClick={() => pollNowMutation.mutate(source.id)}
-                                disabled={pollNowMutation.isPending}
+                                disabled={pollNowMutation.isPending || !isAdmin}
                                 data-testid={`btn-poll-${source.id}`}
                               >
                                 {pollNowMutation.isPending ? (
