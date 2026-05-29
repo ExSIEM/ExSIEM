@@ -173,6 +173,24 @@ const TRGM_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_title_trgm ON offenses USING gin (title gin_trgm_ops) WHERE title IS NOT NULL`,
 ];
 
+// GIN indexes for structured columns that benched as seq scans:
+//   - iocs (text[]): IOC hunt queries like `iocs @> ARRAY['evil.com']`.
+//   - normalized_payload (jsonb): parser-extracted field lookups
+//     (`normalized_payload @> '{"mitreTag":"T1078"}'`).
+//
+// jsonb_path_ops is ~30% the size of default jsonb_ops and supports
+// the @> operator — the one we actually use. Default ops also handle
+// ?, ?|, ?&, but we don't run those at scale.
+//
+// Always-on (not gated behind ENABLE_TRGM_INDEXES): write impact is
+// far smaller than trigrams because iocs is sparse (most rows NULL)
+// and normalized_payload writes happen at parse time, not at every
+// log insert.
+const STRUCTURED_GIN_INDEXES = [
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_iocs_gin ON security_logs USING gin (iocs) WHERE iocs IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_norm_payload_gin ON security_logs USING gin (normalized_payload jsonb_path_ops) WHERE normalized_payload IS NOT NULL`,
+];
+
 // PostgreSQL session-level performance settings applied once at startup.
 // These configure the connected role/database for optimal SIEM query performance.
 const PG_PERF_SETTINGS = [
@@ -226,9 +244,11 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     }
   }
 
+  // STRUCTURED_GIN_INDEXES always-on — modest write cost, big query win
+  // on IOC + JSONB lookups (benched 0ms vs 24-33ms seq scans on 200k rows).
   const stmts = TRGM_INDEXES_ENABLED
-    ? [...CRITICAL_INDEXES, ...TRGM_INDEXES]
-    : CRITICAL_INDEXES;
+    ? [...CRITICAL_INDEXES, ...STRUCTURED_GIN_INDEXES, ...TRGM_INDEXES]
+    : [...CRITICAL_INDEXES, ...STRUCTURED_GIN_INDEXES];
 
   if (TRGM_INDEXES_ENABLED) {
     dlog.info("ENABLE_TRGM_INDEXES=true — GIN trigram indexes will be created (reduces write throughput)");
