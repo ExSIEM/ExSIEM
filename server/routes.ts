@@ -213,11 +213,12 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
         data.tenantId = tenantId;
         
         if (importType === 'assets') {
-          // Validate and create network asset
+          // Validate and create network asset. Uses parse() (throws on
+          // invalid row) so the per-row try/catch below captures the
+          // failure into results.errors instead of aborting the import.
           const validatedData = insertNetworkAssetSchema.parse(data);
           await storage.createNetworkAsset(validatedData);
         } else if (importType === 'segments') {
-          // Validate and create network segment
           const validatedData = insertNetworkSegmentSchema.parse(data);
           await storage.createNetworkSegment(validatedData);
         }
@@ -1649,7 +1650,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "email is required and must be a valid address" });
       }
 
-      const userData = insertUserSchema.parse(bodyForSchema);
+      const _userDataParsed = insertUserSchema.safeParse(bodyForSchema);
+      if (!_userDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _userDataParsed.error.errors });
+      const userData = _userDataParsed.data;
 
       const user = await storage.createUser(userData);
       auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
@@ -3845,10 +3848,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const { apiKey: _redacted, ...loggableBody } = req.body;
       routeLog.info("Creating AI model", loggableBody);
-      const modelData = insertAiModelSchema.parse({
+      const _modelDataParsed = insertAiModelSchema.safeParse({
         ...req.body,
         tenantId,
       });
+      if (!_modelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _modelDataParsed.error.errors });
+      const modelData = _modelDataParsed.data;
       const model = await storage.createAiModel(modelData);
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       invalidateAiModelCache(tenantId);
@@ -4472,12 +4477,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const user = await storage.getUser(userId);
       // Client sends 'configuration', DB column is 'config'
       const { configuration, ...bodyRest } = req.body;
-      const channelData = insertNotificationChannelSchema.parse({
+      const _channelDataParsed = insertNotificationChannelSchema.safeParse({
         ...bodyRest,
         config: configuration ?? bodyRest.config ?? {},
         tenantId: (req as any).tenantId ?? user?.tenantId,
         createdBy: userId,
       });
+      if (!_channelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _channelDataParsed.error.errors });
+      const channelData = _channelDataParsed.data;
       const channel = await storage.createNotificationChannel(channelData);
       CacheService.getInstance().delete('query', `notif-channels:${(req as any).tenantId ?? user?.tenantId}`);
       res.json(channel);
@@ -4618,12 +4625,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const { cidr, parentId, ...rest } = req.body;
-      const segmentData = insertNetworkSegmentSchema.parse({
+      const _segmentDataParsed = insertNetworkSegmentSchema.safeParse({
         ...rest,
         networkRange: cidr ?? rest.networkRange,
         parentSegmentId: parentId ?? rest.parentSegmentId,
         tenantId: (req as any).tenantId ?? user?.tenantId,
       });
+      if (!_segmentDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _segmentDataParsed.error.errors });
+      const segmentData = _segmentDataParsed.data;
       const segment = await storage.createNetworkSegment(segmentData);
       res.json(segment);
     } catch (error: any) {
@@ -4824,12 +4833,14 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
-      const assetData = insertNetworkAssetSchema.parse({
+      const _assetDataParsed = insertNetworkAssetSchema.safeParse({
         ...req.body,
         tenantId: (req as any).tenantId ?? user?.tenantId,
         lastSeen: new Date(),
         discoveredAt: new Date(),
       });
+      if (!_assetDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _assetDataParsed.error.errors });
+      const assetData = _assetDataParsed.data;
       const asset = await storage.createNetworkAsset(assetData);
       res.json(asset);
     } catch (error: any) {
@@ -5571,7 +5582,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Derive title from content if not provided; normalise "note" → "general"
       const bodyNoteType = req.body.noteType === "note" ? "general" : req.body.noteType;
       const derivedTitle = req.body.title || (req.body.content ? String(req.body.content).slice(0, 80) : "Note");
-      const noteData = insertOffenseNoteSchema.parse({
+      const _noteDataParsed = insertOffenseNoteSchema.safeParse({
         ...req.body,
         noteType: bodyNoteType,
         title: derivedTitle,
@@ -5579,6 +5590,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         authorId: userId,
         tenantId: tenantId || offense.tenantId,
       });
+      if (!_noteDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _noteDataParsed.error.errors });
+      const noteData = _noteDataParsed.data;
       const note = await storage.createOffenseNote(noteData);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "note_added", noteId: note.id }, req);
       res.status(201).json(note);
@@ -7853,11 +7866,13 @@ Be specific, actionable, and concise. Use security terminology.`;
         delete body.layout;
       }
 
-      const dashboardData = insertCustomDashboardSchema.parse({
+      const _dashboardDataParsed = insertCustomDashboardSchema.safeParse({
         ...body,
         tenantId,
         createdBy: userId
       });
+      if (!_dashboardDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _dashboardDataParsed.error.errors });
+      const dashboardData = _dashboardDataParsed.data;
 
       const dashboard = await storage.createCustomDashboard(dashboardData);
 
@@ -8359,10 +8374,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(403).json({ message: "Access denied" });
       }
 
-      const widgetData = insertDashboardWidgetSchema.parse({
+      const _widgetDataParsed = insertDashboardWidgetSchema.safeParse({
         ...req.body,
         dashboardId
       });
+      if (!_widgetDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _widgetDataParsed.error.errors });
+      const widgetData = _widgetDataParsed.data;
 
       const widget = await storage.createDashboardWidget(widgetData);
       
@@ -8473,12 +8490,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(403).json({ message: "Access denied" });
       }
 
-      const shareData = insertDashboardSharedAccessSchema.parse({
+      const _shareDataParsed = insertDashboardSharedAccessSchema.safeParse({
         dashboardId,
         userId: targetUserId,
         accessLevel,
         grantedBy
       });
+      if (!_shareDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _shareDataParsed.error.errors });
+      const shareData = _shareDataParsed.data;
 
       const sharedAccess = await storage.shareDashboard(shareData);
       
@@ -9176,12 +9195,18 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const themeData = insertCustomThemeSchema.parse({ ...req.body, tenantId, createdBy: userId });
-      const theme = await storage.createCustomTheme(themeData);
+      // safeParse — validation failures should return 400 with details, not
+      // throw into the catch (which logs at ERROR level and gives "Failed
+      // to create theme" with no specifics).
+      const parsed = insertCustomThemeSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      }
+      const theme = await storage.createCustomTheme(parsed.data);
       res.json(theme);
     } catch (error: any) {
       routeLog.error(`Error creating theme: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(400).json({ message: "Failed to create theme" });
+      res.status(500).json({ message: "Failed to create theme" });
     }
   });
 
@@ -9255,7 +9280,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      const ruleData = insertDetectionRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const _ruleDataParsed = insertDetectionRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
+      const ruleData = _ruleDataParsed.data;
       const rule = await storage.createDetectionRule(ruleData);
       CacheService.getInstance().delete('query', `rules:${tenantId}`);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'create_detection_rule', ruleId: rule.id }, req);
@@ -9466,7 +9493,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      const templateData = insertReportTemplateSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const _templateDataParsed = insertReportTemplateSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      if (!_templateDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _templateDataParsed.error.errors });
+      const templateData = _templateDataParsed.data;
       const template = await storage.createReportTemplate(templateData);
       res.json(template);
     } catch (error: any) {
@@ -9524,7 +9553,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      const playbookData = insertAutomationPlaybookSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const _playbookDataParsed = insertAutomationPlaybookSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      if (!_playbookDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _playbookDataParsed.error.errors });
+      const playbookData = _playbookDataParsed.data;
       const playbook = await (storage as any).createAutomationPlaybook(playbookData);
       res.json(playbook);
     } catch (error: any) {
@@ -10571,7 +10602,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const metricData = insertCostMetricSchema.parse({ ...req.body, tenantId });
+      const _metricDataParsed = insertCostMetricSchema.safeParse({ ...req.body, tenantId });
+      if (!_metricDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _metricDataParsed.error.errors });
+      const metricData = _metricDataParsed.data;
       const metric = await storage.createCostMetric(metricData);
       res.status(201).json(metric);
     } catch (error: any) {
@@ -10785,12 +10818,14 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const domainData = insertCredentialMonitoringDomainSchema.parse({
+      const _domainDataParsed = insertCredentialMonitoringDomainSchema.safeParse({
         ...req.body,
         tenantId,
         createdBy: userId,
         verificationCode: randomBytes(8).toString('hex'),
       });
+      if (!_domainDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _domainDataParsed.error.errors });
+      const domainData = _domainDataParsed.data;
       const domain = await storage.createCredentialMonitoringDomain(domainData);
       res.status(201).json(domain);
     } catch (error: any) {
@@ -10846,7 +10881,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const breachData = insertCredentialBreachSchema.parse({ ...req.body, tenantId });
+      const _breachDataParsed = insertCredentialBreachSchema.safeParse({ ...req.body, tenantId });
+      if (!_breachDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _breachDataParsed.error.errors });
+      const breachData = _breachDataParsed.data;
       const breach = await storage.createCredentialBreach(breachData);
       res.status(201).json(breach);
     } catch (error: any) {
@@ -10886,7 +10923,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const mentionData = insertDarkWebMentionSchema.parse({ ...req.body, tenantId });
+      const _mentionDataParsed = insertDarkWebMentionSchema.safeParse({ ...req.body, tenantId });
+      if (!_mentionDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _mentionDataParsed.error.errors });
+      const mentionData = _mentionDataParsed.data;
       const mention = await storage.createDarkWebMention(mentionData);
       res.status(201).json(mention);
     } catch (error: any) {
@@ -10946,7 +10985,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const profileData = insertUebaUserProfileSchema.parse({ ...req.body, tenantId });
+      const _profileDataParsed = insertUebaUserProfileSchema.safeParse({ ...req.body, tenantId });
+      if (!_profileDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _profileDataParsed.error.errors });
+      const profileData = _profileDataParsed.data;
       const profile = await storage.createUebaUserProfile(profileData);
       res.status(201).json(profile);
     } catch (error: any) {
@@ -10986,7 +11027,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const anomalyData = insertUebaAnomalySchema.parse({ ...req.body, tenantId });
+      const _anomalyDataParsed = insertUebaAnomalySchema.safeParse({ ...req.body, tenantId });
+      if (!_anomalyDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _anomalyDataParsed.error.errors });
+      const anomalyData = _anomalyDataParsed.data;
       const anomaly = await storage.createUebaAnomaly(anomalyData);
       res.status(201).json(anomaly);
     } catch (error: any) {
@@ -11026,7 +11069,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const ruleData = insertUebaRiskRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const _ruleDataParsed = insertUebaRiskRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
+      const ruleData = _ruleDataParsed.data;
       const rule = await storage.createUebaRiskRule(ruleData);
       res.status(201).json(rule);
     } catch (error: any) {
