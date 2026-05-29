@@ -765,6 +765,13 @@ export default function LogSearchPage() {
                   </div>
                 </CardHeader>
                 <CardContent>
+                  {searchResults.logs.length === 0 ? (
+                    <div className="text-center py-12 text-muted-foreground">
+                      <Search className="h-10 w-10 mx-auto mb-3 opacity-40" />
+                      <p className="font-medium">No log entries matched this search</p>
+                      <p className="text-xs mt-1">Try widening the time range, removing filters, or rephrasing in natural language.</p>
+                    </div>
+                  ) : (
                   <div className="space-y-4">
                     {searchResults.logs.map((log) => (
                       <div 
@@ -881,6 +888,7 @@ export default function LogSearchPage() {
                       </div>
                     ))}
                   </div>
+                  )}
                 </CardContent>
               </Card>
             </div>
