@@ -4,7 +4,9 @@
 > Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
 > Remove this notice before public release.
 
-**Version 1.2.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.1.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.1.0) — Security & stability hardening:** closed cross-tenant AI-key bleed across the realtime pipeline, log gate, and routes; persisted threat-intel feeds per tenant (was global in-memory); masked operator secrets (`apiKey`, webhook `secret`, `authentication.token`) in 5 endpoints that were exposing them to the browser; fixed the asset-risk batch upsert that was failing every 15 min; restored SOAR approval gate via router-mount ordering; cleaned up `db.execute().rows` unwrap bugs (broke `/tenants/health` + dashboard heatmap); plus validation hardening on 4 write endpoints. See [CHANGELOG.md](CHANGELOG.md#210---2026-05-29) for the full list.
 
 ExSIEM is a fully open-source Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 

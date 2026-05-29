@@ -2,6 +2,79 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.1.0] - 2026-05-29
+
+### Security & Stability Hardening
+
+A focused round of cross-tenant correctness, secret hygiene, and runtime-bug fixes discovered by a live install probe.
+
+#### Cross-Tenant Isolation (closed real bleed paths)
+
+- **Realtime AI pipeline cache** (`server/realtimePipeline.ts`) — `analyzeLogWithAI` cached AI models in a module-level array with no tenant key, then picked the first enabled model across **all** tenants. Tenant A's sampled logs were being analyzed by tenant B's configured Claude/OpenAI key, silently billing B for A's traffic. Now cached per-tenant; falls back to platform-wide models (`tenant_id IS NULL`) only when a tenant has none of its own.
+- **Log-gate AI classifier** (`server/logGate.ts`) — same bleed shape on the batched unknown-log classifier (every 250ms tick). `flushAIBatch` now groups by `tenantId` and classifies each tenant's slice against that tenant's model in parallel.
+- **Routes `getAiModels()` callers** (`server/routes.ts`, `server/routes/missingRoutes.ts`) — 5 sites called `storage.getAiModels()` with no tenant filter then picked `.find(enabled)`. All scoped to the calling tenant.
+- **`storage.getAiModels(tenantId)`** (`server/storage.ts`) — now matches tenant rows **OR** `tenant_id IS NULL` so auto-discovered (mock-AI, Ollama) and operator-installed platform defaults are visible to every tenant.
+- **`GET /api/billing/tenant-usage`** (`server/routes/missingRoutes.ts`) — handler gated on "admin-or-super" then queried `tenants` and `security_logs` globally. Any tenant admin could enumerate every other tenant's id, name, and 30-day log volume. Super-admin sees all (operator view); tenant admin restricted to `req.tenantId`.
+
+#### Secret Masking (5 endpoints exposed raw credentials)
+
+Operator credentials were being returned verbatim in API responses, trivially extractable from browser devtools.
+
+- `GET /api/siem/ai-models` — exposed raw `apiKey` on every page load. Now masked.
+- `GET /api/threat-intel/feeds` — exposed raw `apiKey` for paid feeds (OTX, commercial MISP). Now masked on GET + POST responses.
+- `GET /api/webhooks` (and POST/PATCH responses) — exposed `secret` (HMAC signing key) **and** `authentication.token`/`password` from the JSONB auth field. Now masked uniformly; PATCH also drops `"***hidden***"` round-trips so a client posting the masked value doesn't overwrite the real DB secret.
+
+#### Persistent State (was lost on every restart)
+
+- **Threat-intelligence feeds** (`server/threatIntelHub.ts`) — feed registry was a global in-memory array, lost on every process restart **and** shared across tenants (any tenant admin could see/delete another tenant's feeds via the new endpoints). Now a real `threat_intel_feeds` table in `shared/schema.ts` with `tenant_id` FK, persistent + per-tenant. Two default abuse.ch feeds seeded automatically per tenant on first access. Runtime `CREATE TABLE IF NOT EXISTS` guard covers installs that haven't re-run `drizzle-kit push`.
+
+#### Runtime Bugs (silent failures + wrong dashboards)
+
+- **`asset_risk_scores` batch upsert** (`server/assetRiskEngine.ts`) — 5th drizzle-array bind site missed by PR #35. The 15-min scheduler ran every cycle, hit "malformed array literal", and never persisted. Asset-risk dashboards showed 0 forever. Fix builds the PG array literal in JS (matches the PR #35 pattern).
+- **`db.execute().rows` unwrap** (`server/routes.ts`) — 2 sites used the wrapper object as if it were an array.
+  - `GET /api/tenants/health` 500'd for every admin/superadmin call ("rows.map is not a function").
+  - Dashboard heatmap (`GET /api/dashboard-stats`) silently returned 0 cells. Now returns 168 cells (24h × 7d) populated.
+- **`threat-map` SSE** (`server/routes.ts`) — query referenced a non-existent `severity` column on `security_logs`; spammed the error log every 3 seconds and the threat-map widget stayed empty. Now `GROUP BY level` and map to severity bucket.
+- **`GET /api/system-status`** (`server/routes.ts`) — checked `m.status === 'active' || m.isActive`; neither field exists on `ai_models` (the field is `isEnabled`). `aiModelsActive` was hard-coded to 0 even when models worked.
+
+#### AI Routing End-to-End
+
+- **`aiModelProvider`** (`server/aiModelProvider.ts`) — local-type models (`ollama`/`vllm`/`llamafile`/...) no longer need an `apiKey` to be considered "usable"; SSRF guard short-circuits for local types so loopback endpoints aren't rewritten to `api.openai.com`.
+- **`aiService` SSRF parity** (`server/aiService.ts`) — same LOCAL_MODEL_TYPES bypass extended to the realtime-pipeline AI path so a synthetic Ollama/`OLLAMA_BASE_URL` model actually reaches mock-AI in pilot mode.
+- **`autoDiscoverLocalAi`** (`server/localAiDiscovery.ts`) — also picks up `OLLAMA_BASE_URL` (the installer's pilot-mode setting), and added port 11435 to the OpenAI-compatible probe list so mock-AI is registered automatically.
+- **Investigate routes consolidated** (`server/routes.ts`) — `POST /api/offenses/:id/investigate` and `/api/alerts/:id/investigate` now route through `aiModelProvider.chat()` with `taskType: "threat_analysis_high"` instead of `new Anthropic({apiKey: process.env.ANTHROPIC_API_KEY})` directly. Removed the duplicate `/api/alerts/:id/investigate` registration (Express used the first match — the duplicate was dead code).
+
+#### Missing Endpoints Wired
+
+- `GET/POST/PATCH/DELETE /api/saved-searches` + `/:id/run` — server `savedSearches.ts` had the logic; nothing exposed it.
+- `GET/POST/DELETE /api/threat-intel/feeds` + `POST /api/threat-intel/poll` — frontend page rendered empty before this.
+- `GET/POST/PATCH/DELETE /api/soar/playbooks/:id/steps` — visual builder couldn't load or persist step changes.
+- Frontend bugs: `apiRequest('POST', url, data)` → `(url, 'POST', data)` at 1 site in `ReportGenerator.tsx` and 3 sites in `scheduled-reports.tsx` (the swap meant `fetch('POST', method='/api/reports/generate')` — report generation was completely broken). Plus missing `onError` on AI investigation panel and CSRF header parity in `apiRequest`/raw `fetch` callers.
+
+#### Validation & Logging Hygiene
+
+- `POST /api/soar/playbooks` had zero input validation — empty `{}` body → DB rejected NOT NULL → 500. Added zod `safeParse` with field-level errors.
+- `POST /api/objects/upload` now returns 503 with the actionable `PRIVATE_OBJECT_DIR` config message instead of generic 500 on pilot installs.
+- `POST /api/tenants` and `POST /api/siem/data-fields` switched from `parse()` → `safeParse()` so validation failures return 400 cleanly instead of throwing into a catch that logged at ERROR level (noisy error log).
+
+#### Router Mount Ordering
+
+- 14 paths in `routes.ts` were being shadowed by older overlapping handlers in `featureRoutes.ts` / `missingRoutes.ts` because the sub-routers mounted *earlier*. Notable: `POST /api/soar/playbooks/:id/execute` — `routes.ts` honors `requiresApproval` and runs async, the featureRoutes shadow runs sync and ignores the approval gate. Moved the four sub-router mounts to after the direct registrations.
+
+---
+
+### Live-install verification (post-fixes)
+
+- 175/176 frontend endpoints return 200 (the 1 = SAML 503, expected — not configured)
+- Syslog UDP → DB → detection → alerts → offenses pipeline: 30 logs ingested → 17 critical offenses, **zero errors**
+- AI investigation via mock-AI: 996-char response, `modelUsed: "OpenAI-compatible server: gpt-4o"`
+- Asset risk-scoring writes data (`asset_risk_scores` 0 → 6 rows)
+- SOAR step CRUD round-trips 0→3→0
+- Threat-intel feeds persist across restarts + invisible across tenants
+- Zero errors/warns in the log since the latest restart
+
+---
+
 ## [0.6.0] - 2026-03-27
 
 ### ExQL Query Language + Threat Intelligence Hub — World-Class SIEM Features
