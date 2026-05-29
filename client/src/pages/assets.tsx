@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { useRole } from "@/hooks/useRole";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -137,6 +138,10 @@ type CreateAssetForm = z.infer<typeof createAssetSchema>;
 type CreateSegmentForm = z.infer<typeof createSegmentSchema>;
 
 export default function AssetsPage() {
+  // POST /api/network-segments requires admin; the "Add Segment" button is
+  // visible to all analysts on this page (the page itself is analyst-min)
+  // so the button-level gate disables it for non-admins with an explanation.
+  const { isAdmin } = useRole();
   const [assetDialogOpen, setAssetDialogOpen] = useState(false);
   const [segmentDialogOpen, setSegmentDialogOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<NetworkAsset | null>(null);
@@ -547,9 +552,13 @@ export default function AssetsPage() {
               if (!open) { setEditingSegment(null); segmentForm.reset(); }
             }}>
               <DialogTrigger asChild>
-                <Button variant="outline">
+                <Button
+                  variant="outline"
+                  disabled={!isAdmin}
+                  title={!isAdmin ? "Adding a network segment requires admin role." : undefined}
+                >
                   <Network className="h-4 w-4 mr-2" />
-                  Add Segment
+                  Add Segment{!isAdmin ? " (admin only)" : ""}
                 </Button>
               </DialogTrigger>
               <DialogContent>
@@ -685,9 +694,12 @@ export default function AssetsPage() {
               if (!open) { setEditingAsset(null); assetForm.reset(); }
             }}>
               <DialogTrigger asChild>
-                <Button>
+                <Button
+                  disabled={!isAdmin}
+                  title={!isAdmin ? "Adding a network asset requires admin role." : undefined}
+                >
                   <Plus className="h-4 w-4 mr-2" />
-                  Add Asset
+                  Add Asset{!isAdmin ? " (admin only)" : ""}
                 </Button>
               </DialogTrigger>
               <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
