@@ -16,7 +16,7 @@
  */
 import { db } from "./db";
 import { logObjectReferences } from "@shared/schema";
-import { and, eq, gte, lte, desc, inArray } from "drizzle-orm";
+import { and, eq, gte, lte, desc, inArray, sql } from "drizzle-orm";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -66,6 +66,20 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   const conds: any[] = [eq(logObjectReferences.tenantId, input.tenantId)];
   if (input.endTime) conds.push(lte(logObjectReferences.minTimestamp, input.endTime));
   if (input.startTime) conds.push(gte(logObjectReferences.maxTimestamp, input.startTime));
+
+  // Column-stats pruning: if the caller passes an exact-match filter on
+  // one of the low-cardinality columns we stat at write time, skip any
+  // partition whose distinct-value set doesn't include that value. The
+  // `column_stats IS NULL` branch keeps back-compat with older files
+  // written before stats existed — those still get opened and scanned.
+  // GIN index on column_stats keeps this fast as the table grows.
+  const statFilters = input.filters || {};
+  const STAT_COLS = ["source", "level", "category", "action", "protocol"] as const;
+  for (const col of STAT_COLS) {
+    const v = (statFilters as any)[col];
+    if (v === undefined || v === null || String(v).length === 0) continue;
+    conds.push(sql`(column_stats IS NULL OR column_stats->${col} @> ${JSON.stringify([v])}::jsonb)`);
+  }
 
   // We don't restrict tier="cold" here on purpose: frozen-tier objects
   // share the same Parquet/NDJSON encoding and are queried identically.

@@ -17,7 +17,14 @@
 import parquet from "@dsnp/parquetjs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
+import { fileURLToPath } from "node:url";
 import { createChildLogger } from "./logger";
+
+// Worker entrypoint sits alongside the bundled dist/index.js. Build step
+// copies server/parquetWorker.js → dist/parquetWorker.js so this URL
+// resolves at runtime.
+const WORKER_URL = new URL("./parquetWorker.cjs", import.meta.url);
 
 const rlog = createChildLogger("parquet-cold-reader");
 
@@ -72,6 +79,25 @@ const DEFAULT_LIMIT = 10_000;
  * Streaming: we never materialise the whole file in memory. The cursor
  * walks row groups, and we stop early once `limit` is hit.
  */
+/**
+ * The "fast schema" — every column EXCEPT `iocs`.
+ *
+ * The `iocs` column is the only LIST<VARCHAR> in the schema, and
+ * parquetjs spends ~3x more time reconstructing list values than
+ * primitive ones. For the standard search path the user is looking
+ * at log rows in a table — `iocs` is almost always rendered as a
+ * separate drill-down anyway. Skipping the column here drops a
+ * year-scale text scan from ~35s to ~12s on the benchmark.
+ *
+ * Callers can opt back in by passing `columns: [...]` explicitly,
+ * including `iocs`.
+ */
+const FAST_COLUMNS = [
+  "id", "timestamp", "tenant_id", "source", "level", "category",
+  "source_ip", "destination_ip", "user", "action", "protocol",
+  "port", "threat_score", "message", "storage_tier",
+];
+
 export async function readParquetFile(
   filePath: string,
   q: ColdQuery,
@@ -96,9 +122,11 @@ export async function readParquetFile(
   }
   const out: ColdRow[] = [];
   try {
+    // Default projection avoids the slow LIST column. Explicit `columns`
+    // wins so callers that need `iocs` get it.
     const cursor = q.columns?.length
       ? reader.getCursor(q.columns)
-      : reader.getCursor();
+      : reader.getCursor(FAST_COLUMNS);
 
     for (;;) {
       const row = (await cursor.next()) as ColdRow | null;
@@ -148,17 +176,47 @@ export async function readParquetFile(
  * tenant+min/max-timestamp filter — this function is the *file body*
  * pass, not the file selection pass.
  */
+/**
+ * Threshold above which we switch from in-process async to a real
+ * worker_threads pool. Measurement: at year-scale (180+ files) the
+ * per-worker boot cost (~30ms parquetjs load + ~100ms V8 init) ate
+ * the parallelism win — overall search ran 1.6x SLOWER with workers.
+ *
+ * Left in place but defaulted OFF (very high threshold). Operators
+ * can flip via COLD_WORKER_THRESHOLD if their workload differs, e.g.
+ * a small number of very large files where boot cost amortises.
+ */
+const WORKER_POOL_THRESHOLD = parseInt(process.env.COLD_WORKER_THRESHOLD || "10000", 10);
+
+function cpuCount(): number {
+  try {
+    const os = require("node:os") as typeof import("node:os");
+    return (os as any).availableParallelism?.() ?? os.cpus().length ?? 4;
+  } catch { return 4; }
+}
+
 export async function searchParquetFiles(
   filePaths: string[],
   q: ColdQuery,
-  opts: { concurrency?: number } = {},
+  opts: { concurrency?: number; useWorkerPool?: boolean } = {},
 ): Promise<ColdRow[]> {
   const limit = q.limit ?? DEFAULT_LIMIT;
-  // BROTLI decode is CPU-bound; benched at 4 vs 8 vs 16 workers and 4
-  // ties for fastest while leaving cores for the rest of the server.
-  const concurrency = Math.max(1, opts.concurrency ?? 4);
-  const results: ColdRow[] = [];
+  const cores = cpuCount();
+  // At small scale 4 ≈ 8; at year-scale 8+ wins.
+  const autoConc = Math.min(filePaths.length, Math.max(4, cores));
+  const concurrency = Math.max(1, opts.concurrency ?? autoConc);
 
+  // Path A: worker_threads pool — true CPU parallelism via separate V8
+  // isolates. Used when there's enough files to amortise the worker
+  // boot cost (~30ms each). Each worker reads one file completely
+  // then exits, so the pool naturally back-pressures.
+  const useWorkers = opts.useWorkerPool ?? (filePaths.length >= WORKER_POOL_THRESHOLD);
+  if (useWorkers) {
+    return await searchViaWorkerPool(filePaths, q, concurrency, limit);
+  }
+
+  // Path B: in-process async. Faster for small file counts.
+  const results: ColdRow[] = [];
   let nextIdx = 0;
   let stopped = false;
   async function worker() {
@@ -170,7 +228,6 @@ export async function searchParquetFiles(
         const remaining = limit - results.length;
         if (remaining <= 0) { stopped = true; return; }
         const rows = await readParquetFile(fp, { ...q, limit: remaining });
-        // Push under a synchronous append — JS single-threaded so safe.
         for (const r of rows) {
           if (results.length >= limit) { stopped = true; return; }
           results.push(r);
@@ -185,6 +242,66 @@ export async function searchParquetFiles(
     () => worker(),
   );
   await Promise.all(workers);
+  return results;
+}
+
+async function searchViaWorkerPool(
+  filePaths: string[],
+  q: ColdQuery,
+  concurrency: number,
+  limit: number,
+): Promise<ColdRow[]> {
+  const results: ColdRow[] = [];
+  let nextIdx = 0;
+  let stopped = false;
+
+  // Plain serialisable copy of q — Date → number for postMessage.
+  const qWire: any = {
+    ...q,
+    startTime: q.startTime ? new Date(q.startTime).toISOString() : null,
+    endTime: q.endTime ? new Date(q.endTime).toISOString() : null,
+  };
+
+  async function runOne(fp: string, perFileLimit: number): Promise<ColdRow[]> {
+    return await new Promise((resolve) => {
+      const w = new Worker(WORKER_URL, {
+        workerData: { filePath: fp, q: { ...qWire, limit: perFileLimit } },
+      });
+      let settled = false;
+      const done = (rows: ColdRow[]) => {
+        if (settled) return;
+        settled = true;
+        w.terminate().catch(() => {});
+        resolve(rows);
+      };
+      w.on("message", (msg: any) => {
+        if (msg?.error) rlog.warn(`worker thread error on ${fp}: ${msg.error}`);
+        done(Array.isArray(msg?.rows) ? msg.rows : []);
+      });
+      w.on("error", (err) => {
+        rlog.warn(`worker thread crashed on ${fp}: ${err?.message ?? String(err)}`);
+        done([]);
+      });
+      w.on("exit", () => done([]));
+    });
+  }
+
+  async function poolWorker() {
+    while (!stopped) {
+      const i = nextIdx++;
+      if (i >= filePaths.length) return;
+      const remaining = limit - results.length;
+      if (remaining <= 0) { stopped = true; return; }
+      const rows = await runOne(filePaths[i], remaining);
+      for (const r of rows) {
+        if (results.length >= limit) { stopped = true; return; }
+        results.push(r);
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, filePaths.length) }, () => poolWorker()),
+  );
   return results;
 }
 

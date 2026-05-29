@@ -76,6 +76,19 @@ async function ensureLogObjectReferencesUncompressedColumn(): Promise<void> {
       ALTER TABLE log_object_references
       ADD COLUMN IF NOT EXISTS uncompressed_bytes BIGINT
     `);
+    // Column stats for SQL-side file pruning. The reader passes the
+    // user's filter values through a JSONB containment check (@>) so
+    // partitions whose distinct-value sets don't include the filter
+    // value are skipped before any Parquet open. GIN index keeps the
+    // pruning cheap as the references table grows into millions.
+    await db.execute(sql`
+      ALTER TABLE log_object_references
+      ADD COLUMN IF NOT EXISTS column_stats JSONB
+    `);
+    await db.execute(sql`
+      CREATE INDEX IF NOT EXISTS log_object_references_column_stats_gin
+      ON log_object_references USING GIN (column_stats)
+    `);
     // Also ensure log_storage_buckets.storage_format exists on installs
     // that pre-date the column. The cold-write branch needs to read it
     // to decide between ndjson and parquet.
@@ -167,6 +180,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
     let compressionFormat: "gzip" | "brotli" | "zstd" | "none";
     let fileSizeBytes: number;
     let uncompressedBytes: number;
+    let columnStats: Record<string, string[]> | null = null;
 
     if (useParquet) {
       // Write Parquet to a tmp path then either upload to the bucket or
@@ -179,6 +193,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       const result = await writeParquet(warmLogs as any[], { outputPath: tmpPath, compression: "BROTLI" });
       uncompressedBytes = result.uncompressedBytes;
       fileSizeBytes = result.compressedBytes;
+      columnStats = result.columnStats as any;
       if (coldBucket) {
         const buf = await fs.readFile(tmpPath);
         await writeToBucket(coldBucket, objectKey, buf);
@@ -253,6 +268,15 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       WHERE tenant_id = ${tenantId}
         AND object_key = ${objectKey}
     `).catch(() => {});
+    // Column stats sidecar — enables SQL file-pruning in coldTierQuery.
+    if (columnStats && Object.keys(columnStats).length > 0) {
+      await db.execute(sql`
+        UPDATE log_object_references
+        SET column_stats = ${JSON.stringify(columnStats)}::jsonb
+        WHERE tenant_id = ${tenantId}
+          AND object_key = ${objectKey}
+      `).catch(() => {});
+    }
 
     // Also insert into ClickHouse cold tier (non-blocking if enabled)
     if (clickhouse.isEnabled) {

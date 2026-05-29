@@ -44,7 +44,30 @@ export interface ParquetWriteResult {
   compressedBytes: number;
   /** Codec that was actually used. */
   compression: ParquetCompression;
+  /**
+   * Per-column distinct-value set for the low-cardinality columns we
+   * stat. The reader uses these to skip whole files when a SIEM filter
+   * value can't appear (file pruning in SQL via JSONB containment).
+   * Only emitted for columns whose cardinality stayed within
+   * STATS_MAX_CARDINALITY — high-card columns aren't useful for set
+   * pruning and would balloon the sidecar.
+   */
+  columnStats: ColumnStats;
 }
+
+export type ColumnStats = Partial<Record<
+  "source" | "level" | "category" | "action" | "protocol",
+  string[]
+>>;
+
+/**
+ * If a column has more distinct values than this in the batch, we drop
+ * its stats — the set wouldn't prune anything in practice and would
+ * just bloat the sidecar / the JSONB column. SIEM low-card fields like
+ * level, source, action almost always stay well under this; it acts as
+ * a safety belt for noisy partitions.
+ */
+const STATS_MAX_CARDINALITY = 64;
 
 // One schema for the whole writer — matches the columns the cold tier
 // historically dumped. New columns can be appended (Parquet is forward-
@@ -140,12 +163,39 @@ export async function writeParquet(
   });
 
   // Approximate "what would NDJSON have been" for compression-ratio
-  // telemetry. Cheap — we already have the rows in memory.
+  // telemetry, and accumulate distinct-value sets for the SIEM low-card
+  // columns so the reader can skip whole files in SQL. Single pass over
+  // the rows we already have in memory.
   let uncompressedBytes = 0;
+  const statSets: Record<string, Set<string>> = {
+    source: new Set(), level: new Set(), category: new Set(),
+    action: new Set(), protocol: new Set(),
+  };
+  const statKeysCamel: Record<string, string> = {
+    source: "source", level: "level", category: "category",
+    action: "action", protocol: "protocol",
+  };
+  const droppedHighCard = new Set<string>();
   for (const r of rows) {
-    // Match the existing NDJSON-export shape (rough — exact byte parity
-    // isn't required, the number is for ratio display only).
     uncompressedBytes += JSON.stringify(r).length + 1; // +1 for the newline
+    for (const k of Object.keys(statKeysCamel)) {
+      if (droppedHighCard.has(k)) continue;
+      const v = (r as any)[k] ?? (r as any)[statKeysCamel[k]];
+      if (v === null || v === undefined || v === "") continue;
+      const s = statSets[k];
+      s.add(String(v));
+      if (s.size > STATS_MAX_CARDINALITY) {
+        // High-card column — drop its stats, it won't prune anything.
+        droppedHighCard.add(k);
+        statSets[k] = new Set();
+      }
+    }
+  }
+  const columnStats: ColumnStats = {};
+  for (const k of Object.keys(statSets)) {
+    if (!droppedHighCard.has(k) && statSets[k].size > 0) {
+      (columnStats as any)[k] = Array.from(statSets[k]).sort();
+    }
   }
 
   // Make sure the destination directory exists. The bucket-driven path
@@ -178,5 +228,6 @@ export async function writeParquet(
     uncompressedBytes,
     compressedBytes,
     compression,
+    columnStats,
   };
 }
