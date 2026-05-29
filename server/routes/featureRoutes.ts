@@ -1101,7 +1101,14 @@ router.get("/siem/ai-models", isAuthenticated, enforceTenantIsolation, async (re
   try {
     const tenantId = (req as any).tenantId;
     const models = await storage.getAiModels(tenantId);
-    res.json(models);
+    // Mask stored API keys — never expose them to the browser. The parallel
+    // /api/ai-models handler in routes.ts masks the same way; this endpoint
+    // was a forgotten exposure point.
+    const masked = (models as any[]).map((m) => ({
+      ...m,
+      apiKey: m.apiKey ? "***hidden***" : null,
+    }));
+    res.json(masked);
   } catch (err: any) {
     featureLog.error(`Route error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to load models" });

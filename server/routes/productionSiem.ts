@@ -3851,7 +3851,14 @@ router.get("/ai-models", isAuthenticated, enforceTenantIsolation, async (req: Re
   try {
     const tenantId = (req as any).tenantId;
     const models = await aiModelProvider.getAvailableModels(tenantId);
-    res.json(models);
+    // Mask stored API keys — never expose them to the browser. Matches
+    // the masking in /api/ai-models (routes.ts) and /api/siem/ai-models
+    // (featureRoutes.ts duplicate).
+    const masked = (models as any[]).map((m) => ({
+      ...m,
+      apiKey: m.apiKey ? "***hidden***" : null,
+    }));
+    res.json(masked);
   } catch (error: any) {
     siemLog.error(`Error fetching AI models: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch AI models" });
