@@ -99,6 +99,17 @@ export function registerNodeRegistryRoutes(app: Express): void {
       // to a specific registered node (and therefore a specific tenantId).
       const nodeSecret = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
 
+      // Read the presented secret. PR #63 disabled secret rotation on
+      // re-registration (legitimate owners shouldn't be locked out of
+      // their in-flight heartbeats). This presented secret is now used
+      // for a SECOND purpose: deciding whether to RETURN the existing
+      // secret in the response. Without this, anyone with the shared
+      // CLUSTER_KEY could call register against an existing (name, ip)
+      // pair and receive that node's secret — i.e. CLUSTER_KEY alone
+      // would let an attacker hijack any registered node.
+      const _ps = (req.headers['x-node-secret'] as string | undefined)?.trim();
+      const presentedSecret: string | null = _ps && _ps.length > 0 ? _ps : null;
+
       // Upsert by (node_name, ip_address). The presented secret (if any) is
       // used to decide whether we recognize the caller as the existing
       // node's legitimate owner:
@@ -149,12 +160,31 @@ export function registerNodeRegistryRoutes(app: Express): void {
       const rows = result.rows as Array<{ id: string; node_secret: string }>;
       const row = rows[0];
 
-      log.info(`Node registered: ${nodeName} (${nodeType}) @ ${ipAddress} tenant=${tenantId ?? 'none'}`);
-      // Return node_secret only on this first response. Subsequent register
-      // calls that don't present the prior secret return the existing one
-      // unchanged, so this still works for legitimate re-registration loops
-      // where the node kept its secret across restarts.
-      return res.json({ id: row?.id, nodeSecret: row?.node_secret });
+      // Was this a brand-new node (no conflict, so the row's secret is
+      // the one we just generated) or an existing row whose secret we
+      // kept? Compare the returned secret to the one we minted.
+      const isFreshlyInserted = row?.node_secret === nodeSecret;
+      // Return the secret only when the caller is provably authorized:
+      //   - new insert: nobody could have had this secret before, safe
+      //     to disclose so the node can start authenticating heartbeats
+      //   - existing row + matching presented secret: caller already
+      //     knows it (proves they own the slot), safe to re-confirm
+      // Otherwise: the row's secret stays server-side. The caller
+      // already lost it OR is impersonating a different node.
+      const callerIsLegitimateOwner = !isFreshlyInserted &&
+        presentedSecret !== null &&
+        row?.node_secret === presentedSecret;
+      const reveal = isFreshlyInserted || callerIsLegitimateOwner;
+
+      if (!reveal) {
+        log.warn(`Re-register without valid secret: ${nodeName} @ ${ipAddress} — not disclosing secret to caller`);
+      } else {
+        log.info(`Node registered: ${nodeName} (${nodeType}) @ ${ipAddress} tenant=${tenantId ?? 'none'}${isFreshlyInserted ? ' [new]' : ' [confirmed]'}`);
+      }
+      return res.json({
+        id: row?.id,
+        ...(reveal ? { nodeSecret: row?.node_secret } : {}),
+      });
     } catch (error: any) {
       // Include the underlying pg error code/detail when present — drizzle
       // wraps the SQL and message in its own Error but the original cause

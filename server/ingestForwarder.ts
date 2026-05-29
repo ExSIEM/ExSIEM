@@ -198,12 +198,24 @@ export function startHeartbeatCycle(): void {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 10_000);
 
+        // Present our existing secret (when we have one) so the manager
+        // can recognize us as the legitimate owner and re-confirm the
+        // secret in the response. Without this, a restarted forwarder
+        // would call register, the manager would withhold the secret
+        // (hardening pass — manager only discloses secrets to provable
+        // owners), and we'd be stuck with no way to heartbeat. The
+        // header is omitted on first-time registration when we don't
+        // have a secret yet, which is exactly when the manager will
+        // create a new row and disclose the freshly-minted secret.
+        const registerHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          "x-cluster-key": clusterKey,
+        };
+        if (currentNodeSecret) registerHeaders["x-node-secret"] = currentNodeSecret;
+
         const response = await fetch(`${managerUrl}/api/cluster/nodes/register`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-cluster-key": clusterKey,
-          },
+          headers: registerHeaders,
           body: JSON.stringify({
             nodeName,
             nodeType: "ingest",
