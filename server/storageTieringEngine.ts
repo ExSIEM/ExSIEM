@@ -60,6 +60,37 @@ const BATCH_SIZE = 5000;
 const COLD_EXPORT_DIR = process.env.COLD_STORAGE_PATH || "/opt/exsiem/cold-storage";
 const FROZEN_EXPORT_DIR = process.env.FROZEN_STORAGE_PATH || "/opt/exsiem/frozen-storage";
 
+// ── Schema upkeep ────────────────────────────────────────────────────────────
+//
+// Tracks the original (pre-compression) byte size of each cold-tier object
+// so the storage settings UI can show a per-bucket compression ratio.
+// Older installs that pre-date this column get it added on first cold
+// write; new installs get it via drizzle-kit push. Defensive `IF NOT
+// EXISTS` matches the pattern used by other runtime ensure-table helpers
+// in the codebase (see e.g. server/threatIntelHub.ts).
+let _uncompressedColumnEnsured = false;
+async function ensureLogObjectReferencesUncompressedColumn(): Promise<void> {
+  if (_uncompressedColumnEnsured) return;
+  try {
+    await db.execute(sql`
+      ALTER TABLE log_object_references
+      ADD COLUMN IF NOT EXISTS uncompressed_bytes BIGINT
+    `);
+    // Also ensure log_storage_buckets.storage_format exists on installs
+    // that pre-date the column. The cold-write branch needs to read it
+    // to decide between ndjson and parquet.
+    await db.execute(sql`
+      ALTER TABLE log_storage_buckets
+      ADD COLUMN IF NOT EXISTS storage_format TEXT DEFAULT 'ndjson'
+    `);
+    _uncompressedColumnEnsured = true;
+  } catch (err: any) {
+    // Not fatal — write path doesn't depend on the column existing,
+    // we just lose the ratio in the UI for this row.
+    tlog.warn(`Could not ensure schema columns: ${err?.message ?? String(err)}`);
+  }
+}
+
 // ── Tier Transition: Hot → Warm ──────────────────────────────────────────────
 
 async function transitionHotToWarm(tenantId: string, config: TierConfig): Promise<number> {
@@ -117,38 +148,83 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       break;
     }
 
-    // Export to cold storage as compressed NDJSON
+    // Try to write to configured cold bucket, fall back to local filesystem
+    const coldBucket = await getColdBucket(tenantId);
+
+    // LogsDB-style path: when the cold bucket is configured for parquet,
+    // serialise the batch with parquetColdWriter (columnar + per-column
+    // BROTLI compression + pre-sort). Gives ~4-5x smaller files than gzip
+    // NDJSON on representative SIEM data; see server/parquetColdWriter.ts.
+    // Otherwise keep the historical gzip-NDJSON path so existing installs
+    // don't change format unless an operator flips the bucket flag.
+    const useParquet = (coldBucket?.storageFormat ?? "ndjson") === "parquet";
     const dateStr = warmLogs[0].timestamp
       ? new Date(warmLogs[0].timestamp).toISOString().split("T")[0]
       : new Date().toISOString().split("T")[0];
 
-    const objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.ndjson.gz`;
+    let objectKey: string;
+    let fileFormat: "ndjson" | "parquet";
+    let compressionFormat: "gzip" | "brotli" | "zstd" | "none";
+    let fileSizeBytes: number;
+    let uncompressedBytes: number;
 
-    // Serialize to NDJSON
-    const ndjson = warmLogs.map((log: any) => JSON.stringify({
-      id: log.id,
-      timestamp: log.timestamp,
-      source: log.source,
-      level: log.level,
-      category: log.category,
-      message: log.message,
-      sourceIp: log.sourceIp,
-      destinationIp: log.destinationIp,
-      tenantId: log.tenantId,
-    })).join("\n");
-
-    // Try to write to configured cold bucket, fall back to local filesystem
-    const coldBucket = await getColdBucket(tenantId);
-
-    if (coldBucket) {
-      // Write to object storage via the bucket
-      await writeToBucket(coldBucket, objectKey, Buffer.from(ndjson));
+    if (useParquet) {
+      // Write Parquet to a tmp path then either upload to the bucket or
+      // move it to the local cold dir, depending on backend.
+      objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.parquet`;
+      fileFormat = "parquet";
+      compressionFormat = "brotli";
+      const tmpPath = path.join(COLD_EXPORT_DIR, ".tmp", `parquet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.parquet`);
+      const { writeParquet } = await import("./parquetColdWriter");
+      const result = await writeParquet(warmLogs as any[], { outputPath: tmpPath, compression: "BROTLI" });
+      uncompressedBytes = result.uncompressedBytes;
+      fileSizeBytes = result.compressedBytes;
+      if (coldBucket) {
+        const buf = await fs.readFile(tmpPath);
+        await writeToBucket(coldBucket, objectKey, buf);
+        await fs.unlink(tmpPath).catch(() => {});
+      } else {
+        // Local fallback: move tmp file into the cold dir at objectKey.
+        const finalPath = path.join(COLD_EXPORT_DIR, objectKey);
+        await fs.mkdir(path.dirname(finalPath), { recursive: true });
+        await fs.rename(tmpPath, finalPath);
+      }
     } else {
-      // Fall back to local cold storage
-      await writeToLocalColdStorage(tenantId, objectKey, ndjson);
+      objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.ndjson.gz`;
+      fileFormat = "ndjson";
+      compressionFormat = "gzip";
+
+      // Serialize to NDJSON
+      const ndjson = warmLogs.map((log: any) => JSON.stringify({
+        id: log.id,
+        timestamp: log.timestamp,
+        source: log.source,
+        level: log.level,
+        category: log.category,
+        message: log.message,
+        sourceIp: log.sourceIp,
+        destinationIp: log.destinationIp,
+        tenantId: log.tenantId,
+      })).join("\n");
+      uncompressedBytes = ndjson.length;
+
+      if (coldBucket) {
+        // writeToBucket compresses to gzip internally when writing locally;
+        // for the byte count we use the NDJSON length so the gzip path is
+        // consistent with existing telemetry.
+        await writeToBucket(coldBucket, objectKey, Buffer.from(ndjson));
+        fileSizeBytes = ndjson.length;
+      } else {
+        await writeToLocalColdStorage(tenantId, objectKey, ndjson);
+        fileSizeBytes = ndjson.length;
+      }
     }
 
-    // Create object reference for later retrieval
+    // Create object reference for later retrieval. We also persist the
+    // uncompressed byte count so the storage settings UI can show a
+    // per-bucket compression ratio (writes are no-op if the column
+    // doesn't exist on older installs — handled by ensureTable below).
+    await ensureLogObjectReferencesUncompressedColumn();
     await db.insert(logObjectReferences).values({
       tenantId,
       objectKey,
@@ -160,11 +236,23 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       minTimestamp: warmLogs[0].timestamp || new Date(),
       maxTimestamp: warmLogs[warmLogs.length - 1].timestamp || new Date(),
       partitionDate: warmLogs[0].timestamp || new Date(),
-      fileFormat: "ndjson",
-      compressionFormat: "gzip",
-      fileSizeBytes: ndjson.length,
+      fileFormat,
+      compressionFormat,
+      fileSizeBytes,
       isEncrypted: false,
+      // uncompressedBytes is appended via raw SQL below for back-compat
+      // with installs that haven't run drizzle-kit push since the column
+      // was added.
     } as any);
+    // Best-effort: stamp the uncompressed-bytes column on the row we
+    // just inserted, so the UI can compute the ratio. Silently no-op
+    // if the column doesn't exist (covers very old installs).
+    await db.execute(sql`
+      UPDATE log_object_references
+      SET uncompressed_bytes = ${uncompressedBytes}
+      WHERE tenant_id = ${tenantId}
+        AND object_key = ${objectKey}
+    `).catch(() => {});
 
     // Also insert into ClickHouse cold tier (non-blocking if enabled)
     if (clickhouse.isEnabled) {

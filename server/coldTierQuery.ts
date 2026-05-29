@@ -1,0 +1,242 @@
+/**
+ * Unified cold-tier query facade.
+ *
+ * Hot/warm queries hit Postgres directly via `executeExQL`. When the
+ * caller's time range extends past the warm-retention boundary, we
+ * pull file references from `log_object_references` and dispatch each
+ * to the correct decoder:
+ *
+ *   fileFormat=parquet  → parquetColdReader.searchParquetFiles
+ *   fileFormat=ndjson   → gunzip + line-by-line JSON parse
+ *
+ * The selection step uses tenant + timestamp + (optional) source/level
+ * filters indexed on `log_object_references` so old files are pruned
+ * before we ever touch the object store. The body-decode pass is
+ * bounded by `limit` so cancelling early skips remaining files.
+ */
+import { db } from "./db";
+import { logObjectReferences } from "@shared/schema";
+import { and, eq, gte, lte, desc, inArray } from "drizzle-orm";
+import { gunzipSync } from "node:zlib";
+import path from "node:path";
+import fs from "node:fs/promises";
+import { searchParquetFiles, type ColdQuery, type ColdRow } from "./parquetColdReader";
+import { createChildLogger } from "./logger";
+
+const clog = createChildLogger("cold-tier-query");
+
+const COLD_EXPORT_DIR = process.env.COLD_EXPORT_DIR || "/var/lib/exsiem/cold";
+
+export interface ColdSearchInput {
+  tenantId: string;
+  startTime?: Date | null;
+  endTime?: Date | null;
+  limit?: number;
+  textContains?: string;
+  filters?: ColdQuery["filters"];
+  columns?: string[];
+  /** Max files to inspect — guard against an unbounded scan. */
+  maxFiles?: number;
+}
+
+export interface ColdSearchResult {
+  rows: ColdRow[];
+  filesScanned: number;
+  filesEligible: number;
+  parquetFiles: number;
+  ndjsonFiles: number;
+  bytesRead: number;
+  truncated: boolean;
+  ms: number;
+}
+
+/**
+ * Run a tenant-scoped search across the cold tier.
+ *
+ * Streaming behavior: files are sorted newest-first so a "last hour"
+ * query typically terminates after 1-2 files. The `limit` is applied
+ * across all files; once met, remaining files are skipped (not opened).
+ */
+export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearchResult> {
+  const startedAt = Date.now();
+  const limit = input.limit ?? 10_000;
+  const maxFiles = input.maxFiles ?? 1000;
+
+  // ── 1. Pick candidate files using indexed columns ────────────────────
+  const conds: any[] = [eq(logObjectReferences.tenantId, input.tenantId)];
+  if (input.endTime) conds.push(lte(logObjectReferences.minTimestamp, input.endTime));
+  if (input.startTime) conds.push(gte(logObjectReferences.maxTimestamp, input.startTime));
+
+  // We don't restrict tier="cold" here on purpose: frozen-tier objects
+  // share the same Parquet/NDJSON encoding and are queried identically.
+  const refs = await db.select().from(logObjectReferences)
+    .where(and(...conds))
+    .orderBy(desc(logObjectReferences.partitionDate))
+    .limit(maxFiles);
+
+  // ── 2. Resolve each ref to a local path ──────────────────────────────
+  // S3/GCS-backed buckets need a download step we haven't built yet;
+  // for now we only handle local-backed buckets and skip remote refs
+  // with a warning so a future PR can add them without changing the
+  // facade's contract.
+  const parquetFiles: string[] = [];
+  const ndjsonRefs: typeof refs = [];
+  for (const ref of refs) {
+    if ((ref.storageBackend ?? "local") !== "local") {
+      clog.warn(`skipping non-local backend ref ${ref.id} (backend=${ref.storageBackend}) — remote read not wired in coldTierQuery yet`);
+      continue;
+    }
+    const basePath = await resolveBucketBasePath(ref.bucketId);
+    const localPath = path.resolve(basePath || COLD_EXPORT_DIR, ref.objectKey);
+    // Path-traversal guard
+    const baseResolved = path.resolve(basePath || COLD_EXPORT_DIR);
+    if (!localPath.startsWith(baseResolved + path.sep) && localPath !== baseResolved) {
+      clog.warn(`skipping path-traversal candidate ${ref.objectKey}`);
+      continue;
+    }
+    try { await fs.access(localPath); } catch { continue; }
+
+    if (ref.fileFormat === "parquet") parquetFiles.push(localPath);
+    else ndjsonRefs.push({ ...ref, _localPath: localPath } as any);
+  }
+
+  let rows: ColdRow[] = [];
+  let bytesRead = 0;
+
+  // ── 3a. Parquet reader — column-projected, bounded by limit ──────────
+  if (parquetFiles.length > 0 && rows.length < limit) {
+    const pq = await searchParquetFiles(parquetFiles, {
+      tenantId: input.tenantId,
+      startTime: input.startTime ?? null,
+      endTime: input.endTime ?? null,
+      textContains: input.textContains,
+      filters: input.filters,
+      columns: input.columns,
+      limit: limit - rows.length,
+    }, { concurrency: 4 });
+    rows.push(...pq);
+    for (const f of parquetFiles) {
+      try { bytesRead += (await fs.stat(f)).size; } catch {}
+    }
+  }
+
+  // ── 3b. Legacy gzip-NDJSON reader (back-compat) ──────────────────────
+  if (rows.length < limit) {
+    for (const ref of ndjsonRefs as any[]) {
+      if (rows.length >= limit) break;
+      try {
+        const raw = await fs.readFile(ref._localPath);
+        bytesRead += raw.length;
+        let txt: string;
+        try { txt = gunzipSync(raw).toString("utf-8"); }
+        catch { txt = raw.toString("utf-8"); } // some refs may be plain NDJSON
+        const linesToTake = limit - rows.length;
+        const matched = scanNdjson(txt, input, linesToTake);
+        rows.push(...matched);
+      } catch (err: any) {
+        clog.warn(`ndjson read failed for ${ref._localPath}: ${err?.message ?? String(err)}`);
+      }
+    }
+  }
+
+  return {
+    rows,
+    filesScanned: parquetFiles.length + ndjsonRefs.length,
+    filesEligible: refs.length,
+    parquetFiles: parquetFiles.length,
+    ndjsonFiles: ndjsonRefs.length,
+    bytesRead,
+    truncated: rows.length >= limit,
+    ms: Date.now() - startedAt,
+  };
+}
+
+// In-process LRU for bucket base paths — the same bucket gets hit
+// repeatedly within a single search, and bucket rows almost never change.
+const bucketCache = new Map<string, string | null>();
+async function resolveBucketBasePath(bucketId: string | null): Promise<string | null> {
+  if (!bucketId) return null;
+  if (bucketCache.has(bucketId)) return bucketCache.get(bucketId) ?? null;
+  try {
+    const { logStorageBuckets } = await import("@shared/schema");
+    const [b] = await db.select({ basePath: logStorageBuckets.basePath })
+      .from(logStorageBuckets)
+      .where(eq(logStorageBuckets.id, bucketId))
+      .limit(1);
+    const v = b?.basePath ?? null;
+    bucketCache.set(bucketId, v);
+    return v;
+  } catch (err: any) {
+    clog.warn(`bucket lookup failed for ${bucketId}: ${err?.message ?? String(err)}`);
+    return null;
+  }
+}
+
+function scanNdjson(text: string, q: ColdSearchInput, max: number): ColdRow[] {
+  const startMs = q.startTime ? new Date(q.startTime).getTime() : -Infinity;
+  const endMs = q.endTime ? new Date(q.endTime).getTime() : Infinity;
+  const needle = q.textContains?.toLowerCase();
+  const filters = q.filters || {};
+  const filterPairs = Object.entries(filters).filter(
+    ([, v]) => v !== undefined && v !== null && String(v).length > 0,
+  ) as [string, string][];
+
+  const out: ColdRow[] = [];
+  // Use indexOf-based line splitting so we don't allocate one Array entry
+  // per line for files with millions of rows — matters at the GB scale.
+  let i = 0;
+  while (i < text.length && out.length < max) {
+    const j = text.indexOf("\n", i);
+    const line = j === -1 ? text.slice(i) : text.slice(i, j);
+    i = j === -1 ? text.length : j + 1;
+    if (!line) continue;
+    let row: any;
+    try { row = JSON.parse(line); } catch { continue; }
+
+    if (row.timestamp) {
+      const t = new Date(row.timestamp).getTime();
+      if (t < startMs || t > endMs) continue;
+    }
+    if (row.tenantId && row.tenantId !== q.tenantId) continue;
+
+    let skip = false;
+    for (const [k, v] of filterPairs) {
+      // legacy NDJSON path used camelCase keys; map snake_case filters
+      const kCamel = k.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+      if (row[kCamel] !== v && row[k] !== v) { skip = true; break; }
+    }
+    if (skip) continue;
+
+    if (needle) {
+      const m = (row.message ?? "").toLowerCase();
+      if (!m.includes(needle)) continue;
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+/**
+ * Build a tenant×partition×format histogram. Cheap — pure SQL.
+ * Used by the Storage Settings UI to surface "you have N parquet
+ * files / M gzip files / X bytes" for the compression ratio card.
+ */
+export async function coldTierFileStats(tenantId: string) {
+  const refs = await db.select({
+    fileFormat: logObjectReferences.fileFormat,
+    compressionFormat: logObjectReferences.compressionFormat,
+    fileSizeBytes: logObjectReferences.fileSizeBytes,
+    rowCount: logObjectReferences.rowCount,
+  }).from(logObjectReferences)
+    .where(eq(logObjectReferences.tenantId, tenantId));
+
+  const agg: Record<string, { files: number; bytes: number; rows: number }> = {};
+  for (const r of refs) {
+    const key = `${r.fileFormat ?? "ndjson"}/${r.compressionFormat ?? "gzip"}`;
+    if (!agg[key]) agg[key] = { files: 0, bytes: 0, rows: 0 };
+    agg[key].files += 1;
+    agg[key].bytes += Number(r.fileSizeBytes ?? 0);
+    agg[key].rows += Number(r.rowCount ?? 0);
+  }
+  return agg;
+}

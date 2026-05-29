@@ -54,7 +54,6 @@ import {
   Save,
   X,
   TestTube,
-  Loader2,
 } from "lucide-react";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────

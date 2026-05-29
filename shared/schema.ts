@@ -645,7 +645,7 @@ export const securityLogs = pgTable("security_logs", {
   storageTier: text("storage_tier", { enum: ["hot", "warm", "cold", "frozen"] }).default("hot"),
   objectKey: text("object_key"), // Reference to cloud/local object storage (Parquet file)
   encryptionKeyId: text("encryption_key_id"), // Reference to encryption key used
-  compressionFormat: text("compression_format", { enum: ["zstd", "gzip", "lz4", "none"] }).default("zstd"),
+  compressionFormat: text("compression_format", { enum: ["zstd", "gzip", "lz4", "brotli", "snappy", "none"] }).default("zstd"),
   
   // AI prioritization fields
   aiPriorityScore: real("ai_priority_score"), // 0-1 score from AI triage
@@ -809,6 +809,11 @@ export const logStorageBuckets = pgTable("log_storage_buckets", {
   encryptionEnabled: boolean("encryption_enabled").default(true),
   compressionEnabled: boolean("compression_enabled").default(true),
   retentionDays: integer("retention_days"), // Override tenant retention for this bucket
+  // Storage format used by the cold-tier writer for this bucket. Defaults
+  // to ndjson for backwards compatibility — operators flip to "parquet"
+  // to opt the bucket into LogsDB-style columnar storage (~4-5x smaller
+  // files on representative SIEM data, see server/parquetColdWriter.ts).
+  storageFormat: text("storage_format", { enum: ["ndjson", "parquet"] }).default("ndjson"),
   
   // Cost tracking
   estimatedStorageCost: real("estimated_storage_cost").default(0),
@@ -921,7 +926,7 @@ export const logObjectReferences = pgTable("log_object_references", {
   // File metadata
   fileFormat: text("file_format", { enum: ["parquet", "ndjson", "orc", "avro"] }).notNull(),
   fileSizeBytes: integer("file_size_bytes").notNull(),
-  compressionFormat: text("compression_format", { enum: ["zstd", "gzip", "lz4", "none"] }).default("zstd"),
+  compressionFormat: text("compression_format", { enum: ["zstd", "gzip", "lz4", "brotli", "snappy", "none"] }).default("zstd"),
   rowCount: integer("row_count").notNull(),
   
   // Encryption info

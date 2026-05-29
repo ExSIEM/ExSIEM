@@ -3378,6 +3378,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         encryptionEnabled,
         compressionEnabled,
         retentionDays,
+        storageFormat,
         // Credentials
         gcpServiceAccountJson,
         awsAccessKeyId,
@@ -3396,6 +3397,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Name, storage backend, and bucket name are required" });
       }
 
+      // Allow-list the storageFormat enum so a bad value falls back to
+      // the safe default ('ndjson') instead of crashing the cold writer.
+      const _allowedFormats = new Set(["ndjson", "parquet"]);
+      const _storageFormat = _allowedFormats.has(storageFormat) ? storageFormat : "ndjson";
+
       // Prepare bucket data with encrypted credentials
       const bucketData: any = {
         tenantId,
@@ -3411,6 +3417,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         encryptionEnabled: encryptionEnabled ?? true,
         compressionEnabled: compressionEnabled ?? true,
         retentionDays,
+        storageFormat: _storageFormat,
         connectionStatus: 'untested',
       };
 
@@ -3501,6 +3508,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         encryptionEnabled,
         compressionEnabled,
         retentionDays,
+        storageFormat,
         gcpServiceAccountJson,
         awsAccessKeyId,
         awsSecretAccessKey,
@@ -3523,6 +3531,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (basePath !== undefined) updateData.basePath = basePath;
       if (customEndpoint !== undefined) updateData.customEndpoint = customEndpoint;
       if (role !== undefined) updateData.role = role;
+      if (storageFormat !== undefined && new Set(["ndjson","parquet"]).has(storageFormat)) {
+        updateData.storageFormat = storageFormat;
+      }
       if (encryptionEnabled !== undefined) updateData.encryptionEnabled = encryptionEnabled;
       if (compressionEnabled !== undefined) updateData.compressionEnabled = compressionEnabled;
       if (retentionDays !== undefined) updateData.retentionDays = retentionDays;

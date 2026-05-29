@@ -3610,6 +3610,68 @@ export async function executeExQL(query: string, tenantId: string | null, offset
             rows = [...rows, ...chRows].slice(0, queryLimit);
             totalCount = pgTotal + chTotal;
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chRows.length };
+          } else if (isLongRange && tenantId) {
+            // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
+            // when ClickHouse isn't available. Reads from log_object_references
+            // with file-level skipping by tenant + time-range, then streams
+            // each file through the format-appropriate decoder.
+            try {
+              const { searchColdTier } = await import("./coldTierQuery");
+              const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
+              const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
+              const sourceIpFilter = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+              const categoryFilter = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
+              const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
+                ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
+
+              const cold = await searchColdTier({
+                tenantId,
+                startTime: since,
+                endTime: parsed.timeRange?.end ?? null,
+                limit: Math.max(0, requestedLimit - rows.length),
+                textContains: searchFilter as string | undefined,
+                filters: {
+                  level: levelFilter as string | undefined,
+                  source: sourceFilter as string | undefined,
+                  source_ip: sourceIpFilter as string | undefined,
+                  category: categoryFilter as string | undefined,
+                },
+              });
+
+              // Normalize snake_case → camelCase so the front-end sees a
+              // uniform row shape regardless of which decoder served the row.
+              const normalized = cold.rows.map((r: any) => ({
+                id: r.id,
+                timestamp: r.timestamp,
+                tenantId: r.tenant_id ?? r.tenantId,
+                source: r.source,
+                level: r.level,
+                category: r.category,
+                sourceIp: r.source_ip ?? r.sourceIp,
+                destinationIp: r.destination_ip ?? r.destinationIp,
+                user: r.user,
+                action: r.action,
+                protocol: r.protocol,
+                port: r.port,
+                threatScore: r.threat_score ?? r.threatScore,
+                message: r.message,
+                iocs: r.iocs,
+                storageTier: r.storage_tier ?? r.storageTier ?? "cold",
+              }));
+              rows = [...rows, ...normalized].slice(0, requestedLimit);
+              totalCount += normalized.length;
+              fanoutMeta = {
+                enabled: true,
+                pgRows: rows.length - normalized.length,
+                chRows: normalized.length, // surfaces under the same UI counter
+                coldRows: normalized.length,
+                coldFilesScanned: cold.filesScanned,
+                coldBytesRead: cold.bytesRead,
+                coldMs: cold.ms,
+              } as any;
+            } catch (err: any) {
+              log.warn(`cold-tier fan-out failed: ${err?.message ?? String(err)}`);
+            }
           }
         }
         break;
