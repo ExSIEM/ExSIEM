@@ -9,8 +9,16 @@ export function registerLicenseRoutes(app: Express): void {
   // Returns current license status — always accessible (exempt from licenseGate)
   app.get("/api/license/status", isAuthenticated, async (_req: Request, res: Response) => {
     try {
-      const status = await getActiveLicense();
-      res.json(status);
+      const status: any = await getActiveLicense();
+      // Backward-compatible field aliasing — historically returned `valid`
+      // and `type`, but the frontend and external docs reference `active`
+      // and `tier`. Surface both so old AND new consumers see what they
+      // expect.
+      res.json({
+        ...status,
+        active: status?.active ?? status?.valid,
+        tier:   status?.tier   ?? status?.type,
+      });
     } catch (err) {
       log.error("Failed to get license status", {
         error: err instanceof Error ? err.message : String(err),

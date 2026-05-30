@@ -454,8 +454,18 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         };
         performanceLog('auth_check', 0, { userId: dbUser.id, method: 'native_session' });
 
-        // Enforce tenant-wide MFA requirement — exempt MFA setup and logout paths
-        const mfaExemptPaths = ['/api/auth/mfa-', '/api/auth/logout', '/api/auth/user'];
+        // Enforce tenant-wide MFA requirement — exempt MFA setup and logout
+        // paths. Also exempt /api/admin/mfa-policy: without this carve-out,
+        // an admin who flipped org-wide MFA on before configuring their own
+        // 2FA would lock themselves (and every other user) out of the
+        // application with no self-service recovery. They could no longer
+        // reach the very endpoint needed to turn the requirement off again.
+        const mfaExemptPaths = [
+          '/api/auth/mfa-',
+          '/api/auth/logout',
+          '/api/auth/user',
+          '/api/admin/mfa-policy',
+        ];
         const pathExempt = mfaExemptPaths.some(p => req.path.startsWith(p));
         if (!pathExempt) {
           const tenantMfaRequired = (req.session as any).tenantMfaRequired;

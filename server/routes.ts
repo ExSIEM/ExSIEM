@@ -1326,6 +1326,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Native local auth routes (username/password + TOTP 2FA)
   setupLocalAuth(app);
 
+  // ── API route aliases ────────────────────────────────────────────────
+  // Historical / README-referenced paths that didn't match the actual
+  // registered routes. Rewrite the URL before the router sees it so the
+  // canonical handler runs (with its auth + tenant guards intact) and
+  // existing API consumers / docs / frontend code don't 404.
+  //
+  // Mapping documented for ops as well — `/api/ai/models` etc. are
+  // first-class aliases, not deprecated. We don't 301 because the
+  // request continues into the canonical handler in-process.
+  app.use((req, _res, next) => {
+    const path = req.path;
+    // GET/POST/PATCH/DELETE alias map: alias-prefix → canonical-prefix
+    const PREFIX_ALIASES: Array<[string, string]> = [
+      ["/api/ai/models", "/api/ai-models"],
+      ["/api/siem/rules", "/api/detection-rules"],
+      ["/api/ioc", "/api/iocs"],
+    ];
+    for (const [from, to] of PREFIX_ALIASES) {
+      if (path === from || path.startsWith(from + "/")) {
+        req.url = to + req.url.substring(from.length);
+        break;
+      }
+    }
+    // Method-specific alias: POST /api/reports → POST /api/reports/generate.
+    // GET /api/reports stays as-is (lists reports), so we can't do a blanket
+    // prefix rewrite here.
+    if (req.method === "POST" && req.path === "/api/reports") {
+      req.url = req.url.replace(/^\/api\/reports/, "/api/reports/generate");
+    }
+    next();
+  });
+
   // Apply security hardening middleware (runs on EVERY request)
   
   applySecurityMiddleware(app);
@@ -6282,7 +6314,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (tags        !== undefined) updateData.mispTags    = Array.isArray(tags) ? tags : [tags];
       if (mispTags    !== undefined) updateData.mispTags    = Array.isArray(mispTags) ? mispTags : [mispTags];
       if (status !== undefined) {
-        const validStatuses = ["open", "investigating", "resolved", "closed", "false_positive"];
+        // `in_progress` is what the UI's "In Progress" button sends and
+        // matches the analyst lifecycle most users describe; kept alongside
+        // `investigating` for back-compat with consumers that already pin
+        // to the older naming.
+        const validStatuses = ["open", "in_progress", "investigating", "resolved", "closed", "false_positive"];
         if (!validStatuses.includes(status)) {
           return res.status(400).json({ message: `Invalid status. Must be one of: ${validStatuses.join(", ")}` });
         }
@@ -7588,6 +7624,27 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!tenantId) return res.status(400).json({ error: "No tenant context" });
       const { mfaRequired } = req.body;
       if (typeof mfaRequired !== 'boolean') return res.status(400).json({ error: "mfaRequired must be a boolean" });
+
+      // Lockout prevention: an admin who flips org-wide MFA on before they
+      // have their own MFA set up would be unable to make any subsequent
+      // request once tenantMfaRequired is cached into their session. Even
+      // /api/admin/mfa-policy gets the carve-out in the middleware as a
+      // safety net, but defending in depth here too produces a clearer
+      // error than "mfaSetupRequired" with no actionable guidance.
+      if (mfaRequired === true) {
+        const userId = req.user?.claims?.sub || req.user?.id;
+        if (userId) {
+          const user = await storage.getUser(userId);
+          if (user && !(user as any).mfaEnabled) {
+            return res.status(400).json({
+              error: "Set up your own MFA first",
+              message: "Enable 2FA on your own account before requiring it organisation-wide. Otherwise you'll lock yourself out.",
+              requiresMfaSetup: true,
+            });
+          }
+        }
+      }
+
       await db.update(tenantsTable).set({ mfaRequired } as any).where(eq(tenantsTable.id, tenantId));
       auditLog(SecurityEvents.CONFIG_CHANGED, { setting: "mfaRequired", value: mfaRequired, tenantId });
       res.json({ success: true, mfaRequired });
@@ -10252,7 +10309,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         name: z.string().min(1).max(200),
         description: z.string().max(2000).optional().nullable(),
         category: z.string().min(1).max(100),
-        triggerType: z.enum(["manual", "alert_based", "offense_based", "scheduled", "threshold"]),
+        // `automatic` is the intuitive label that most UIs and integrations
+        // reach for; accept it alongside the historical `alert_based` name
+        // they map to the same semantics.
+        triggerType: z.enum(["manual", "alert_based", "automatic", "offense_based", "scheduled", "threshold"])
+          .transform(v => v === "automatic" ? "alert_based" : v),
         triggerConditions: z.any().optional(),
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
