@@ -957,6 +957,14 @@ export const logObjectReferences = pgTable("log_object_references", {
   // See server/parquetColdWriter.ts and server/messageBloom.ts.
   columnStats: jsonb("column_stats"),
 
+  // Cold-tier encryption-at-rest metadata. NULL means the file was
+  // written before encryption was enabled or to a bucket with encryption
+  // off. When set: algorithm names the cipher (e.g. "aes-256-gcm"), iv
+  // and auth_tag are hex-encoded. See server/coldTierEncryption.ts.
+  encryptionAlgorithm: text("encryption_algorithm"),
+  encryptionIv: text("encryption_iv"),
+  encryptionAuthTag: text("encryption_auth_tag"),
+
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
   index("idx_log_objects_tenant_date").on(table.tenantId, table.partitionDate),

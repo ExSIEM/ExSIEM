@@ -89,6 +89,14 @@ async function ensureLogObjectReferencesUncompressedColumn(): Promise<void> {
       CREATE INDEX IF NOT EXISTS log_object_references_column_stats_gin
       ON log_object_references USING GIN (column_stats)
     `);
+    // Cold-tier encryption-at-rest metadata. Required for the reader to
+    // decrypt; absence means the file is plaintext (back-compat).
+    await db.execute(sql`
+      ALTER TABLE log_object_references
+      ADD COLUMN IF NOT EXISTS encryption_algorithm TEXT,
+      ADD COLUMN IF NOT EXISTS encryption_iv        TEXT,
+      ADD COLUMN IF NOT EXISTS encryption_auth_tag  TEXT
+    `);
     // Also ensure log_storage_buckets.storage_format exists on installs
     // that pre-date the column. The cold-write branch needs to read it
     // to decide between ndjson and parquet.
@@ -181,6 +189,20 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
     let fileSizeBytes: number;
     let uncompressedBytes: number;
     let columnStats: Record<string, string[]> | null = null;
+    // Optional encryption-at-rest. The bucket's encryptionEnabled flag
+    // governs whether we encrypt; if true but no master key is configured
+    // we fail loudly rather than silently writing plaintext.
+    let encryptionAlgorithm: string | null = null;
+    let encryptionIv: string | null = null;
+    let encryptionAuthTag: string | null = null;
+    const shouldEncrypt = coldBucket?.encryptionEnabled === true;
+    if (shouldEncrypt) {
+      const { coldEncryptionAvailable } = await import("./coldTierEncryption");
+      if (!coldEncryptionAvailable()) {
+        tlog.error(`bucket ${coldBucket?.id} has encryptionEnabled=true but EXSIEM_COLD_MASTER_KEY is missing — skipping this batch`);
+        break;
+      }
+    }
 
     if (useParquet) {
       // Write Parquet to a tmp path then either upload to the bucket or
@@ -194,15 +216,31 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       uncompressedBytes = result.uncompressedBytes;
       fileSizeBytes = result.compressedBytes;
       columnStats = result.columnStats as any;
+      // Read the plaintext Parquet, optionally encrypt, then place it
+      // at its final location. We always go through Buffer here so
+      // encryption fits the same pipeline whether we're uploading
+      // to a bucket or moving into the local cold dir.
+      let blob = await fs.readFile(tmpPath);
+      if (shouldEncrypt) {
+        const { encryptColdBlob } = await import("./coldTierEncryption");
+        const enc = encryptColdBlob(blob);
+        blob = enc.ciphertext;
+        encryptionAlgorithm = enc.algorithm;
+        encryptionIv = enc.iv.toString("hex");
+        encryptionAuthTag = enc.authTag.toString("hex");
+        fileSizeBytes = blob.length;
+      }
       if (coldBucket) {
-        const buf = await fs.readFile(tmpPath);
-        await writeToBucket(coldBucket, objectKey, buf);
+        await writeToBucket(coldBucket, objectKey, blob);
         await fs.unlink(tmpPath).catch(() => {});
       } else {
-        // Local fallback: move tmp file into the cold dir at objectKey.
+        // Local fallback: write the (possibly encrypted) blob into the
+        // cold dir at objectKey. We can't simply rename the tmp file
+        // because encryption rewrites the bytes.
         const finalPath = path.join(COLD_EXPORT_DIR, objectKey);
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
-        await fs.rename(tmpPath, finalPath);
+        await fs.writeFile(finalPath, blob);
+        await fs.unlink(tmpPath).catch(() => {});
       }
     } else {
       objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.ndjson.gz`;
@@ -254,11 +292,28 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       fileFormat,
       compressionFormat,
       fileSizeBytes,
-      isEncrypted: false,
+      isEncrypted: encryptionAlgorithm !== null,
       // uncompressedBytes is appended via raw SQL below for back-compat
       // with installs that haven't run drizzle-kit push since the column
       // was added.
     } as any);
+    // Stamp encryption metadata if we encrypted this batch. Same back-
+    // compat shape as uncompressed_bytes / column_stats — raw SQL with
+    // catch so installs that haven't run drizzle-kit push gracefully
+    // skip the columns. The reader handles null encryption_* columns
+    // as "this file is plaintext".
+    if (encryptionAlgorithm) {
+      await db.execute(sql`
+        UPDATE log_object_references
+        SET encryption_algorithm = ${encryptionAlgorithm},
+            encryption_iv        = ${encryptionIv},
+            encryption_auth_tag  = ${encryptionAuthTag}
+        WHERE tenant_id = ${tenantId}
+          AND object_key = ${objectKey}
+      `).catch((err: any) => {
+        tlog.warn(`Could not persist encryption metadata (column may not exist on older installs): ${err?.message ?? String(err)}`);
+      });
+    }
     // Best-effort: stamp the uncompressed-bytes column on the row we
     // just inserted, so the UI can compute the ratio. Silently no-op
     // if the column doesn't exist (covers very old installs).

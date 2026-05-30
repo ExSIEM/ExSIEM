@@ -20,6 +20,7 @@ import { and, eq, gte, lte, desc, inArray, sql } from "drizzle-orm";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import fs from "node:fs/promises";
+import * as os from "node:os";
 import { searchParquetFiles, type ColdQuery, type ColdRow } from "./parquetColdReader";
 import { probeBloom } from "./messageBloom";
 import { createChildLogger } from "./logger";
@@ -71,6 +72,12 @@ async function ensureFacadeColumns(): Promise<void> {
     await db.execute(sql`ALTER TABLE log_object_references ADD COLUMN IF NOT EXISTS column_stats JSONB`);
     await db.execute(sql`ALTER TABLE log_object_references ADD COLUMN IF NOT EXISTS uncompressed_bytes BIGINT`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS log_object_references_column_stats_gin ON log_object_references USING GIN (column_stats)`);
+    // Encryption-at-rest metadata. Reader queries log_object_references
+    // for these columns; missing column would crash the SELECT (Drizzle
+    // schema declares them so the planner expects them).
+    await db.execute(sql`ALTER TABLE log_object_references ADD COLUMN IF NOT EXISTS encryption_algorithm TEXT`);
+    await db.execute(sql`ALTER TABLE log_object_references ADD COLUMN IF NOT EXISTS encryption_iv TEXT`);
+    await db.execute(sql`ALTER TABLE log_object_references ADD COLUMN IF NOT EXISTS encryption_auth_tag TEXT`);
     _facadeColumnsEnsured = true;
   } catch (err: any) {
     clog.warn(`failed to ensure facade columns: ${err?.message ?? String(err)}`);
@@ -116,6 +123,9 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // facade's contract.
   const parquetFiles: string[] = [];
   const ndjsonRefs: typeof refs = [];
+  // Track per-query tmp dirs so we can clean them up at the end. Plaintext
+  // decrypted files live on disk for the duration of the search only.
+  const tmpDecryptDirs: string[] = [];
   let bloomPruned = 0;
   for (const ref of refs) {
     if ((ref.storageBackend ?? "local") !== "local") {
@@ -143,8 +153,38 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       if (verdict === "miss") { bloomPruned++; continue; }
     }
 
-    if (ref.fileFormat === "parquet") parquetFiles.push(localPath);
-    else ndjsonRefs.push({ ...ref, _localPath: localPath } as any);
+    // Encryption-at-rest decryption. If the ref has encryption metadata,
+    // decrypt the file to a per-process tmp path and route the reader at
+    // the decrypted file. Plaintext refs (legacy + encryption-disabled
+    // buckets) go through unchanged.
+    let readPath = localPath;
+    const encAlgo = (ref as any).encryptionAlgorithm as string | null | undefined;
+    if (encAlgo) {
+      const ivHex = (ref as any).encryptionIv as string | null | undefined;
+      const tagHex = (ref as any).encryptionAuthTag as string | null | undefined;
+      if (!ivHex || !tagHex) {
+        clog.warn(`ref ${ref.id} marked encrypted but missing iv/auth_tag — skipping`);
+        continue;
+      }
+      try {
+        const { decryptColdBlob } = await import("./coldTierEncryption");
+        const ciphertext = await fs.readFile(localPath);
+        const plaintext = decryptColdBlob(ciphertext, Buffer.from(ivHex, "hex"), Buffer.from(tagHex, "hex"), encAlgo);
+        // Tmp path is process-scoped and torn down at end of query; we
+        // intentionally don't cache decrypted plaintext on disk between
+        // queries — defeats the point of encryption-at-rest.
+        const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "exsiem-decrypt-"));
+        tmpDecryptDirs.push(tmpDir);
+        readPath = path.join(tmpDir, path.basename(localPath));
+        await fs.writeFile(readPath, plaintext);
+      } catch (err: any) {
+        clog.error(`decrypt failed for ref ${ref.id}: ${err?.message ?? String(err)} — skipping`);
+        continue;
+      }
+    }
+
+    if (ref.fileFormat === "parquet") parquetFiles.push(readPath);
+    else ndjsonRefs.push({ ...ref, _localPath: readPath } as any);
   }
   if (bloomPruned > 0) {
     clog.info(`bloom pruned ${bloomPruned}/${refs.length} files for text="${input.textContains}"`);
@@ -187,6 +227,13 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         clog.warn(`ndjson read failed for ${ref._localPath}: ${err?.message ?? String(err)}`);
       }
     }
+  }
+
+  // Wipe per-query decrypted plaintext from /tmp. Done last so the
+  // reader has had its time. Failure is non-fatal — OS will eventually
+  // reclaim the tmp dirs.
+  for (const d of tmpDecryptDirs) {
+    fs.rm(d, { recursive: true, force: true }).catch(() => {});
   }
 
   return {
