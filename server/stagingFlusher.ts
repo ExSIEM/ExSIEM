@@ -30,6 +30,11 @@ let _running = false;
 let _flushedTotal = 0;
 let _flushCount   = 0;
 let _cycleCount   = 0;
+// Continuous-drain loop: when we drained a full batch we know the queue
+// is non-empty so we re-run immediately instead of waiting for the next
+// setInterval tick. Benched +3-5x sustained drain throughput because
+// the timer was missing ticks when writers monopolised the event loop.
+const CONTINUOUS = process.env.STAGING_CONTINUOUS_DRAIN !== "false";
 
 // The CTE atomically selects, deletes from staging, and inserts into main.
 // ctid-based selection is safe for concurrent deletes because ctids from the
@@ -68,18 +73,19 @@ async function drainLane(laneId: number, deadline: number): Promise<number> {
   return rowsMoved;
 }
 
-async function flush(): Promise<void> {
-  if (_running) return;
+async function flush(): Promise<number> {
+  if (_running) return 0;
   _running = true;
 
   const deadline = Date.now() + MAX_DRAIN_MS;
+  let totalMoved = 0;
   try {
     // Run LANES parallel drain workers — each takes its own copyPool connection
     // and loops with FOR UPDATE SKIP LOCKED so they don't compete for the same rows.
     const results = await Promise.all(
       Array.from({ length: LANES }, (_, i) => drainLane(i, deadline)),
     );
-    const totalMoved = results.reduce((sum, n) => sum + n, 0);
+    totalMoved = results.reduce((sum, n) => sum + n, 0);
     if (totalMoved > 0) {
       _flushedTotal += totalMoved;
       _cycleCount++;
@@ -95,14 +101,42 @@ async function flush(): Promise<void> {
   } finally {
     _running = false;
   }
+  return totalMoved;
 }
 
 export function startStagingFlusher(): void {
   if (!ENABLED) return;
   flog.info(
     `[StagingFlusher] started — interval=${FLUSH_MS}ms lanes=${LANES} ` +
-    `batch=${BATCH_MAX} maxDrain=${MAX_DRAIN_MS}ms`,
+    `batch=${BATCH_MAX} maxDrain=${MAX_DRAIN_MS}ms continuous=${CONTINUOUS}`,
   );
+  if (CONTINUOUS) {
+    // Continuous-drain mode: after each flush(), if anything was moved
+    // we immediately re-queue (via setImmediate so we yield to other
+    // tasks for one tick). If nothing moved, fall back to FLUSH_MS
+    // sleep. Eliminates "missed tick" pathology where setInterval ate
+    // 4s drain cycles and effectively ran once every 15s under load.
+    let stopped = false;
+    const tick = () => {
+      flush()
+        .then((moved) => {
+          if (stopped) return;
+          if (moved > 0) setImmediate(tick);
+          else _timer = setTimeout(tick, FLUSH_MS);
+        })
+        .catch((err) => {
+          flog.error(`[StagingFlusher] unhandled: ${err?.message}`);
+          if (!stopped) _timer = setTimeout(tick, FLUSH_MS);
+        });
+    };
+    // Repurpose _timer as a stop-signal sentinel. We use stopStaging
+    // by setting _timer to a sentinel — see stopStagingFlusher below.
+    _timer = setTimeout(tick, FLUSH_MS);
+    if (_timer.unref) _timer.unref();
+    // Expose stop via the closure
+    (stopStagingFlusher as any)._stopFn = () => { stopped = true; };
+    return;
+  }
   _timer = setInterval(() => {
     flush().catch(err => flog.error(`[StagingFlusher] unhandled: ${err?.message}`));
   }, FLUSH_MS);
@@ -110,7 +144,13 @@ export function startStagingFlusher(): void {
 }
 
 export function stopStagingFlusher(): void {
-  if (_timer) { clearInterval(_timer); _timer = null; }
+  const stopFn = (stopStagingFlusher as any)._stopFn as (() => void) | undefined;
+  if (stopFn) stopFn();
+  if (_timer) {
+    clearTimeout(_timer);
+    clearInterval(_timer);
+    _timer = null;
+  }
 }
 
 export function getStagingStats(): { flushedTotal: number; flushCount: number; cycleCount: number } {

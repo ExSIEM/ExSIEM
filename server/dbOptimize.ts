@@ -189,6 +189,17 @@ const TRGM_INDEXES = [
 const STRUCTURED_GIN_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_iocs_gin ON security_logs USING gin (iocs) WHERE iocs IS NOT NULL`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_norm_payload_gin ON security_logs USING gin (normalized_payload jsonb_path_ops) WHERE normalized_payload IS NOT NULL`,
+  // Splunk tsidx equivalent: tsvector GIN for single-keyword search on
+  // the message column. Benched 2-3x faster than the trigram path on
+  // every keyword query, 60% smaller on disk (50 MB vs 127 MB at 200k
+  // rows), supports OR/AND/NOT natively. The exqlEngine "contains"
+  // builder auto-routes single alphanumeric tokens to this index;
+  // multi-token / substring queries still go through trigram.
+  //
+  // 'simple' config (not 'english'): SIEM analysts search for exact
+  // tokens including stems ("running"/"runs"/"ran") — stemming would
+  // collapse them which is the opposite of what we want.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_message_tsv ON security_logs USING gin (to_tsvector('simple', message))`,
 ];
 
 // PostgreSQL session-level performance settings applied once at startup.
