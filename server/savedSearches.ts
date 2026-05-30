@@ -33,9 +33,14 @@ const CACHED_RESULT_MAX_ROWS = 500;
  * Lazy ensure for the cached_rows / cached_at columns. Mirrors the
  * pattern used by storageTieringEngine and coldTierQuery — keeps
  * older installs working without a manual drizzle-kit push.
+ *
+ * IMPORTANT: also invoked from the saved-search scheduler boot path
+ * (startSavedSearchScheduler) so the columns exist *before* the GET
+ * cached endpoint can be hit — otherwise a fresh install crashes the
+ * first dashboard load with "column does not exist".
  */
 let _cacheColsEnsured = false;
-async function ensureCacheColumns(): Promise<void> {
+export async function ensureCacheColumns(): Promise<void> {
   if (_cacheColsEnsured) return;
   try {
     await db.execute(sql`ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS cached_rows JSONB`);
@@ -348,6 +353,13 @@ async function schedulerCycle(): Promise<void> {
 
 export function startSavedSearchScheduler(): void {
   log.info("Saved search scheduler starting (DB-backed)");
+  // Ensure cache columns exist before the GET /api/saved-searches/:id/cached
+  // endpoint can be hit on a fresh install. The lazy ensure path inside
+  // runSavedSearch only fires when a search is actually run; the cache
+  // read path needs the columns to exist before that.
+  ensureCacheColumns().catch((err: any) =>
+    log.warn(`ensureCacheColumns at boot failed: ${err?.message ?? String(err)}`),
+  );
   schedulerTimer = setInterval(schedulerCycle, 60_000);
   schedulerTimer.unref();
 }
