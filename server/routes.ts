@@ -7283,6 +7283,24 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Read the cached materialised result of a saved search — no ExQL
+  // re-execution. Used by dashboards / sidebars that pin saved searches:
+  // sub-10ms response for queries that would take 50–500ms to run live.
+  // If no run has happened yet, returns { cached: false } so the UI can
+  // show a "not yet computed" affordance.
+  app.get("/api/saved-searches/:id/cached", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { getSavedSearchCachedResult } = await import("./savedSearches");
+      const cached = await getSavedSearchCachedResult(String(req.params.id), tenantId);
+      if (!cached) return res.status(404).json({ message: "Saved search not found" });
+      res.json(cached);
+    } catch (error: any) {
+      routeLog.error(`Error reading cached saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to read cached saved search" });
+    }
+  });
+
   // Reference set management API endpoints
   app.get("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

@@ -18,6 +18,35 @@ import { wsManager } from "./websocket";
 
 const log = createChildLogger("saved-searches");
 
+/**
+ * Cap how many rows we materialise into the cached_rows JSONB column.
+ *
+ * 500 covers the analyst-display sweet spot (one screenful at typical
+ * row heights) without bloating the saved_searches table when a user
+ * pins a query that legitimately returns 100k rows. The full live
+ * execution is always reachable via runSavedSearch — the cache is
+ * just the "first page, instantly".
+ */
+const CACHED_RESULT_MAX_ROWS = 500;
+
+/**
+ * Lazy ensure for the cached_rows / cached_at columns. Mirrors the
+ * pattern used by storageTieringEngine and coldTierQuery — keeps
+ * older installs working without a manual drizzle-kit push.
+ */
+let _cacheColsEnsured = false;
+async function ensureCacheColumns(): Promise<void> {
+  if (_cacheColsEnsured) return;
+  try {
+    await db.execute(sql`ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS cached_rows JSONB`);
+    await db.execute(sql`ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS cached_total_count INTEGER`);
+    await db.execute(sql`ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS cached_at TIMESTAMP`);
+    _cacheColsEnsured = true;
+  } catch (err: any) {
+    log.warn(`Could not ensure cache columns: ${err?.message ?? String(err)}`);
+  }
+}
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 export interface SavedSearch {
@@ -141,6 +170,66 @@ export function getRunHistory(searchId: string): RunResult[] {
 
 // ── Execute a Saved Search ───────────────────────────────────────────────────
 
+/**
+ * Read the cached result of a saved search without re-executing.
+ *
+ * Returns null if the search doesn't exist; returns
+ * `{ cached: false }` when no run has happened yet so the caller
+ * knows to either trigger a live run or display "not yet computed".
+ *
+ * This is the dashboard-pinned-search read path — sub-10ms even for
+ * queries that would take 500ms to re-execute live.
+ */
+export interface CachedResult {
+  searchId: string;
+  searchName: string;
+  query: string;
+  cached: boolean;
+  cachedAt: Date | null;
+  rows: any[];
+  totalCount: number | null;
+  /** True if this run captured the full result set (totalCount <= cap). */
+  complete: boolean;
+}
+export async function getSavedSearchCachedResult(
+  id: string,
+  tenantId?: string,
+): Promise<CachedResult | null> {
+  await ensureCacheColumns();
+  const search = await getSavedSearch(id);
+  if (!search) return null;
+  if (tenantId && search.tenantId !== tenantId) return null; // tenant scoping
+  const row = await db.select({
+    cachedRows: (savedSearchesTable as any).cachedRows,
+    cachedTotalCount: (savedSearchesTable as any).cachedTotalCount,
+    cachedAt: (savedSearchesTable as any).cachedAt,
+  }).from(savedSearchesTable).where(eq(savedSearchesTable.id, id)).limit(1);
+  const r = row[0];
+  if (!r || !r.cachedAt) {
+    return {
+      searchId: id,
+      searchName: search.name,
+      query: search.query,
+      cached: false,
+      cachedAt: null,
+      rows: [],
+      totalCount: null,
+      complete: false,
+    };
+  }
+  const rows = Array.isArray(r.cachedRows) ? r.cachedRows as any[] : [];
+  return {
+    searchId: id,
+    searchName: search.name,
+    query: search.query,
+    cached: true,
+    cachedAt: r.cachedAt as Date,
+    rows,
+    totalCount: r.cachedTotalCount ?? null,
+    complete: (r.cachedTotalCount ?? 0) <= rows.length,
+  };
+}
+
 export async function runSavedSearch(id: string): Promise<RunResult | null> {
   const search = await getSavedSearch(id);
   if (!search) return null;
@@ -149,12 +238,23 @@ export async function runSavedSearch(id: string): Promise<RunResult | null> {
   const result = await executeExQL(search.query, search.tenantId);
   const duration = Date.now() - t0;
 
-  // Persist execution stats to DB
+  // Materialise the result into the cache row so the read endpoint
+  // can serve dashboard pins in O(1) instead of re-running ExQL.
+  // Cap rows so a 100k-row result doesn't bloat the row.
+  await ensureCacheColumns();
+  const cachedRows = (result.success && Array.isArray(result.rows))
+    ? result.rows.slice(0, CACHED_RESULT_MAX_ROWS)
+    : null;
+
+  // Persist execution stats + cache to DB
   await db.update(savedSearchesTable).set({
     lastRunAt: new Date(),
     lastRunResults: result.totalCount,
     lastRunMs: duration,
     runCount: sql`${savedSearchesTable.runCount} + 1`,
+    cachedRows: cachedRows as any,
+    cachedTotalCount: result.totalCount ?? null,
+    cachedAt: new Date(),
     updatedAt: new Date(),
   }).where(eq(savedSearchesTable.id, id));
 

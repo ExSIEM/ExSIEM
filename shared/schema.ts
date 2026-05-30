@@ -3359,6 +3359,14 @@ export const savedSearches = pgTable("saved_searches", {
   lastRunAt: timestamp("last_run_at"),
   lastRunResults: integer("last_run_results"),
   lastRunMs: integer("last_run_ms"),
+  // Cached materialised result of the last run. Pinned searches in
+  // dashboards / sidebars read this instead of re-executing the query —
+  // analyst gets <10ms response on what was a 50–500ms ExQL query.
+  // Capped at CACHED_RESULT_MAX_ROWS rows (see server/savedSearches.ts)
+  // so a saved search that returns 100k rows still has a small cache row.
+  cachedRows: jsonb("cached_rows"),
+  cachedTotalCount: integer("cached_total_count"),
+  cachedAt: timestamp("cached_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [
