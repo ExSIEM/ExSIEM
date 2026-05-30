@@ -3449,3 +3449,35 @@ export const insertSoarActionSchema = createInsertSchema(soarActions).omit({ id:
 export type InsertSoarAction = z.infer<typeof insertSoarActionSchema>;
 export type SoarAction = typeof soarActions.$inferSelect;
 
+
+// ── Hourly Log Rollup (dashboard acceleration) ──────────────────────────────
+// Pre-aggregated counts per (tenant, hour, source, level, category) so the
+// hot dashboards ("top sources today", "events over time", "errors by hour")
+// hit constant-time index seeks instead of full table aggregations.
+//
+// Refresh strategy: a worker re-aggregates the trailing 2-hour window once
+// per minute and UPSERTs the deltas. Late-arriving events (clock skew,
+// retries) get re-counted on the next refresh — accuracy converges within
+// 2 minutes of the latest event timestamp.
+//
+// Pure Postgres — we don't depend on TimescaleDB. Sized for ~5M rollup
+// rows over 90 days of retention even at 1000-source environments.
+export const logRollupHourly = pgTable("log_rollup_hourly", {
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  hourBucket: timestamp("hour_bucket").notNull(),
+  source: text("source").notNull(),
+  level: text("level").notNull(),
+  category: text("category").notNull(),
+  count: integer("count").notNull().default(0),
+  lastRefreshed: timestamp("last_refreshed").notNull().defaultNow(),
+}, (table) => [
+  // The dimension tuple IS the primary key — no surrogate id needed and
+  // makes the ON CONFLICT upsert path index-driven.
+  uniqueIndex("idx_log_rollup_hourly_pk").on(
+    table.tenantId, table.hourBucket, table.source, table.level, table.category,
+  ),
+  // Most dashboards filter by tenant + time range first.
+  index("idx_log_rollup_hourly_tenant_bucket").on(table.tenantId, table.hourBucket),
+]);
+
+export type LogRollupHourly = typeof logRollupHourly.$inferSelect;

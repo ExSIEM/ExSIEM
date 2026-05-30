@@ -2346,6 +2346,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Fast rollup-backed dashboards: hourly counts per (source, level,
+  // category) served from log_rollup_hourly. Returns in O(buckets-in-
+  // window × cardinality) instead of scanning security_logs.
+  //
+  // Query params:
+  //   ?windowHours=24                   default 24
+  //   ?groupBy=source|level|category|hour   default source
+  //   ?limit=20                         default 50
+  app.get("/api/dashboards/top", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const windowHours = Math.min(Math.max(parseInt(String(req.query.windowHours ?? 24), 10) || 24, 1), 24 * 90);
+      const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? 50), 10) || 50, 1), 500);
+      const allowedGroup = new Set(["source", "level", "category", "hour"]);
+      const groupBy = allowedGroup.has(String(req.query.groupBy)) ? String(req.query.groupBy) : "source";
+
+      const { db } = await import("./db");
+      const { sql } = await import("drizzle-orm");
+      const startedAt = Date.now();
+      const col = groupBy === "hour" ? sql`hour_bucket` : sql.raw(`"${groupBy}"`);
+      const rows = await db.execute(sql`
+        SELECT ${col} AS bucket, SUM(count)::int AS n
+        FROM log_rollup_hourly
+        WHERE tenant_id = ${tenantId}
+          AND hour_bucket >= NOW() - (${windowHours} || ' hours')::interval
+        GROUP BY ${col}
+        ORDER BY n DESC
+        LIMIT ${limit}
+      `);
+      res.json({
+        groupBy, windowHours, limit,
+        ms: Date.now() - startedAt,
+        rows: (rows as any).rows,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message ?? String(err) });
+    }
+  });
+
   // Get comprehensive dashboard statistics for threat visualization
   app.get("/api/dashboard-stats", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {

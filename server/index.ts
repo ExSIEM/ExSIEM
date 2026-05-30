@@ -21,6 +21,7 @@ import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
 import { startStagingFlusher } from "./stagingFlusher";
+import { startRollupRefresher } from "./rollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions } from "./soarEngine";
 import { startAlertStitching } from "./alertStitchingEngine";
@@ -275,6 +276,11 @@ async function startServer(): Promise<void> {
 
       // Start daily partition manager (only one scheduler needed across all workers)
       startPartitionScheduler();
+
+      // Dashboard rollup refresher — pre-aggregates security_logs into
+      // log_rollup_hourly every 60s so dashboards hit constant-time
+      // index seeks instead of full-table aggregations.
+      startRollupRefresher();
     }
 
     // Seed AI harness task policies (no-op if already present) and warm hardware cache
