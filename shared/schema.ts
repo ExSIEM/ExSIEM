@@ -21,6 +21,10 @@ export const tenants = pgTable("tenants", {
   emailEnabled: boolean("email_enabled").default(true),
   autoOffenseThreshold: real("auto_offense_threshold").notNull().default(8.0), // 1-10 scale for automatic offense creation
   mfaRequired: boolean("mfa_required").default(false),
+  // Per-tenant API quota in requests/minute. NULL → use TENANT_DEFAULT_QUOTA
+  // env (default 1000/min). 0 → unlimited (trusted internal). Enforced by
+  // tenantQuotaMiddleware on every /api request after tenant resolution.
+  apiQuotaPerMinute: integer("api_quota_per_minute"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

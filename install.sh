@@ -1098,6 +1098,44 @@ EXSIEM_LICENSE_KEY=
 # SENDGRID_API_KEY=SG....
 # SLACK_BOT_TOKEN=xoxb-...
 
+# ── Cold-tier encryption-at-rest (PCI / HIPAA / SOC2 / GDPR) ──────────────────
+# AES-256-GCM applied to Parquet/NDJSON cold files. Required when any
+# log_storage_buckets.encryptionEnabled=true. Generate once with:
+#   openssl rand -hex 32 > /etc/exsiem/cold-master.key
+#   chmod 600 /etc/exsiem/cold-master.key
+# EXSIEM_COLD_MASTER_KEY=<64-hex-chars>
+# EXSIEM_COLD_MASTER_KEY_FILE=/etc/exsiem/cold-master.key
+
+# ── Dashboard rollups + HLL distinct counts ───────────────────────────────────
+# Both refreshers run by default; uncomment to tune or disable.
+# ROLLUP_REFRESHER=true
+# ROLLUP_REFRESH_MS=60000        # how often to re-aggregate
+# ROLLUP_REAGG_HOURS=2           # trailing window covered each cycle
+# DISTINCT_ROLLUP_REFRESHER=true
+# DISTINCT_ROLLUP_REFRESH_MS=60000
+
+# ── Per-tenant API quotas ─────────────────────────────────────────────────────
+# Default cap for tenants whose api_quota_per_minute column is NULL.
+# 0 = unlimited (trusted internal). Set per-tenant via /api/tenants.
+# TENANT_DEFAULT_QUOTA=1000
+
+# ── Staging-table ingest (high-EPS mode) ──────────────────────────────────────
+# Off by default; turn on past ~25k EPS to bypass index updates on COPY.
+# SYSLOG_STAGING_TABLE=true
+# STAGING_FLUSH_MS=500
+# STAGING_BATCH_MAX=100000
+# STAGING_LANES=4
+# STAGING_MAX_DRAIN_MS=4000
+# STAGING_CONTINUOUS_DRAIN=true
+
+# ── ExQL cross-tier query planner ────────────────────────────────────────────
+# Time-range past this triggers fan-out (ClickHouse if enabled, else cold tier).
+# CH_FANOUT_DAYS=30
+
+# ── Cold-tier reader concurrency ─────────────────────────────────────────────
+# Worker_threads pool kicks in past this many candidate Parquet files.
+# COLD_WORKER_THRESHOLD=10000
+
 # ── Enterprise high-throughput pipeline (optional, 500K+ EPS) ─────────────────
 # Uncomment and configure to enable ClickHouse + Redpanda/Kafka pipeline.
 # Use 'docker compose up -d' to spin up the full enterprise stack instead of
