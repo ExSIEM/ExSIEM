@@ -910,6 +910,18 @@ export default function Dashboard() {
     refetchInterval: 60000,
   });
 
+  // HLL-backed distinct-count widgets — unique users + unique source IPs
+  // over the last 24 hours, served from log_rollup_distinct_hourly. Sub-
+  // 50ms response regardless of underlying event count.
+  const { data: distinctUsersResp } = useQuery<{ rows: Array<{ bucket: string; distinct_count: number }>; ms: number }>({
+    queryKey: ["/api/dashboards/distinct?dimension=user&groupBy=source&windowHours=24"],
+    refetchInterval: 60000,
+  });
+  const { data: distinctIpsResp } = useQuery<{ rows: Array<{ bucket: string; distinct_count: number }>; ms: number }>({
+    queryKey: ["/api/dashboards/distinct?dimension=source_ip&groupBy=source&windowHours=24"],
+    refetchInterval: 60000,
+  });
+
   if (metricsError || dashboardStatsError) return (
     <div className="p-6">
       <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
@@ -1212,13 +1224,13 @@ export default function Dashboard() {
               <RealTimeAlerts />
             </div>
 
-            {/* Rollup-backed Top Sources widget (sub-5ms response) */}
-            <div className="mt-6">
+            {/* Rollup-backed analytics widgets (sub-5ms / sub-50ms responses) */}
+            <div className="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center space-x-2">
                     <Globe className="h-5 w-5 text-blue-600" />
-                    <span>Top Sources (Last 24h)</span>
+                    <span>Top Sources (24h)</span>
                     {topSourcesResp?.ms !== undefined && (
                       <Badge variant="outline" className="text-xs">{topSourcesResp.ms}ms</Badge>
                     )}
@@ -1226,7 +1238,7 @@ export default function Dashboard() {
                 </CardHeader>
                 <CardContent>
                   {!topSourcesResp || topSourcesResp.rows.length === 0 ? (
-                    <p className="text-sm text-gray-400">No rollup data yet — events ingested today will appear here within 60s.</p>
+                    <p className="text-sm text-gray-400">No rollup data yet.</p>
                   ) : (
                     <ul className="space-y-2">
                       {topSourcesResp.rows.slice(0, 10).map((r, i) => {
@@ -1234,11 +1246,79 @@ export default function Dashboard() {
                         const pct = max > 0 ? (r.n / max) * 100 : 0;
                         return (
                           <li key={i} className="flex items-center gap-3">
-                            <span className="w-32 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
+                            <span className="w-28 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
                             <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded h-2 overflow-hidden">
                               <div className="bg-blue-500 h-full" style={{ width: `${pct}%` }} />
                             </div>
-                            <span className="w-16 text-right text-sm font-mono text-gray-600 dark:text-gray-400">{r.n.toLocaleString()}</span>
+                            <span className="w-12 text-right text-sm font-mono text-gray-600 dark:text-gray-400">{r.n.toLocaleString()}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* HLL: unique users by source over 24h */}
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center space-x-2">
+                    <Brain className="h-5 w-5 text-purple-600" />
+                    <span>Unique Users (24h)</span>
+                    {distinctUsersResp?.ms !== undefined && (
+                      <Badge variant="outline" className="text-xs">{distinctUsersResp.ms}ms · HLL</Badge>
+                    )}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {!distinctUsersResp || distinctUsersResp.rows.length === 0 ? (
+                    <p className="text-sm text-gray-400">No distinct-count rollup yet.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {distinctUsersResp.rows.slice(0, 10).map((r, i) => {
+                        const max = Math.max(...distinctUsersResp.rows.map(x => x.distinct_count));
+                        const pct = max > 0 ? (r.distinct_count / max) * 100 : 0;
+                        return (
+                          <li key={i} className="flex items-center gap-3">
+                            <span className="w-28 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
+                            <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded h-2 overflow-hidden">
+                              <div className="bg-purple-500 h-full" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="w-12 text-right text-sm font-mono text-gray-600 dark:text-gray-400">~{r.distinct_count.toLocaleString()}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* HLL: unique source IPs by source over 24h */}
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center space-x-2">
+                    <Shield className="h-5 w-5 text-emerald-600" />
+                    <span>Unique Source IPs (24h)</span>
+                    {distinctIpsResp?.ms !== undefined && (
+                      <Badge variant="outline" className="text-xs">{distinctIpsResp.ms}ms · HLL</Badge>
+                    )}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {!distinctIpsResp || distinctIpsResp.rows.length === 0 ? (
+                    <p className="text-sm text-gray-400">No distinct-count rollup yet.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {distinctIpsResp.rows.slice(0, 10).map((r, i) => {
+                        const max = Math.max(...distinctIpsResp.rows.map(x => x.distinct_count));
+                        const pct = max > 0 ? (r.distinct_count / max) * 100 : 0;
+                        return (
+                          <li key={i} className="flex items-center gap-3">
+                            <span className="w-28 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
+                            <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded h-2 overflow-hidden">
+                              <div className="bg-emerald-500 h-full" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="w-12 text-right text-sm font-mono text-gray-600 dark:text-gray-400">~{r.distinct_count.toLocaleString()}</span>
                           </li>
                         );
                       })}

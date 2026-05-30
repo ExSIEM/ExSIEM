@@ -28,6 +28,59 @@ import {
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
+interface CachedResult {
+  cached: boolean;
+  cachedAt: string | null;
+  totalCount: number | null;
+  complete: boolean;
+}
+
+function timeAgo(iso: string | null): string {
+  if (!iso) return "";
+  const ms = Date.now() - new Date(iso).getTime();
+  if (ms < 0) return "now";
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+/**
+ * Renders a small "Last result: N · X ago" badge per saved-search row.
+ * Hits /api/saved-searches/:id/cached — sub-10ms response from the
+ * materialised result cache, no ExQL re-execution.
+ *
+ * Silently renders nothing on error so a broken cache lookup never
+ * breaks list rendering. Refetches every 60s so the timestamp stays
+ * roughly fresh without hammering the API.
+ */
+function CachedPreview({ searchId }: { searchId: string }) {
+  const { data } = useQuery<CachedResult>({
+    queryKey: [`/api/saved-searches/${searchId}/cached`],
+    refetchInterval: 60_000,
+    retry: false,
+  });
+  if (!data) return null;
+  if (!data.cached) {
+    return (
+      <Badge variant="outline" className="text-xs bg-gray-50 text-gray-500" data-testid={`cached-${searchId}`}>
+        Not yet run
+      </Badge>
+    );
+  }
+  const ago = timeAgo(data.cachedAt);
+  const count = data.totalCount ?? 0;
+  const truncated = !data.complete;
+  return (
+    <Badge variant="outline" className="text-xs bg-blue-50 text-blue-700" data-testid={`cached-${searchId}`}>
+      Last result: {count.toLocaleString()}{truncated ? "+" : ""} · {ago}
+    </Badge>
+  );
+}
+
 interface SavedSearch {
   id: string;
   name: string;
@@ -373,7 +426,8 @@ export default function SavedSearchesPage() {
                     </div>
                   </CardHeader>
                   <CardContent>
-                    <div className="flex items-center gap-4 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
+                      <CachedPreview searchId={search.id} />
                       <span>Runs: {search.runCount || 0}</span>
                       {search.lastRunAt && !isNaN(new Date(search.lastRunAt).getTime()) && <span>Last: {new Date(search.lastRunAt).toLocaleString()}</span>}
                       {search.lastRunResults != null && <span>Last results: {search.lastRunResults}</span>}

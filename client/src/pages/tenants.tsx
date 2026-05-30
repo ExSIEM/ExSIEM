@@ -510,7 +510,34 @@ export default function TenantsPage() {
                     </FormItem>
                   )}
                 />
-                
+
+                <FormField
+                  control={form.control}
+                  name="apiQuotaPerMinute"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>API Quota (requests/minute)</FormLabel>
+                      <FormControl>
+                        <Input
+                          type="number"
+                          min={0}
+                          placeholder="1000"
+                          value={field.value ?? ""}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            field.onChange(v === "" ? null : parseInt(v, 10));
+                          }}
+                          data-testid="input-api-quota"
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        Per-tenant API rate limit. Blank uses the system default (1000/min). Set to 0 for unlimited (trusted internal tenants).
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
                 <DialogFooter>
                   <Button type="submit" disabled={createTenantMutation.isPending}>
                     {createTenantMutation.isPending ? "Creating..." : "Create Tenant"}
@@ -636,10 +663,19 @@ export default function TenantsPage() {
                   <Mail className="h-4 w-4" />
                   Email Alerts
                 </Label>
-                <Switch 
+                <Switch
                   checked={Boolean(tenant.emailEnabled)}
                   onCheckedChange={(checked) => toggleEmailNotifications(tenant.id, checked)}
                 />
+              </div>
+
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-gray-600 dark:text-gray-400">API quota</span>
+                <span className="font-mono">
+                  {(tenant as any).apiQuotaPerMinute === 0
+                    ? "unlimited"
+                    : `${((tenant as any).apiQuotaPerMinute ?? 1000).toLocaleString()}/min`}
+                </span>
               </div>
               
               <div className="space-y-2">
