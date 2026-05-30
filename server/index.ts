@@ -22,6 +22,7 @@ import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
 import { startStagingFlusher } from "./stagingFlusher";
 import { startRollupRefresher } from "./rollupRefresher";
+import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions } from "./soarEngine";
 import { startAlertStitching } from "./alertStitchingEngine";
@@ -281,6 +282,12 @@ async function startServer(): Promise<void> {
       // log_rollup_hourly every 60s so dashboards hit constant-time
       // index seeks instead of full-table aggregations.
       startRollupRefresher();
+
+      // HLL distinct-cardinality rollup — sibling to startRollupRefresher
+      // that maintains hourly sketches of distinct users / source-IPs so
+      // "unique users per hour" panels merge a tiny number of mergeable
+      // sketches instead of deduplicating millions of raw rows.
+      startDistinctRollupRefresher();
     }
 
     // Seed AI harness task policies (no-op if already present) and warm hardware cache

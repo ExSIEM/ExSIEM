@@ -113,6 +113,17 @@ export interface ExQLResult {
   format?: "table" | "json" | "csv";
   error?: string;
   fanout?: { enabled: boolean; pgRows: number; chRows: number };
+  /**
+   * Cross-tier query plan — surfaces which tiers were inspected, why,
+   * and how many rows came back from each. Powers a "this query hit
+   * hot+warm+cold (file-pruned 12/15)" badge in the search UI and lets
+   * operators understand cost.
+   */
+  plan?: {
+    tiers: ("hot_warm" | "clickhouse" | "cold_parquet")[];
+    reason: string;
+    perTier: Array<{ tier: string; rows: number; ms?: number; filesScanned?: number; filesPruned?: number; bytesRead?: number }>;
+  };
 }
 
 type ExQLSource =
@@ -2527,6 +2538,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
     let rows: any[] = [];
     let totalCount = 0;
     let fanoutMeta: { enabled: boolean; pgRows: number; chRows: number } | undefined;
+    let queryPlan: ExQLResult["plan"] | undefined;
 
     switch (parsed.source) {
 
@@ -3628,6 +3640,14 @@ export async function executeExQL(query: string, tenantId: string | null, offset
             rows = [...rows, ...chRows].slice(0, queryLimit);
             totalCount = pgTotal + chTotal;
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chRows.length };
+            queryPlan = {
+              tiers: ["hot_warm", "clickhouse"],
+              reason: `time range crosses ${CH_FANOUT_DAYS}d boundary; ClickHouse enabled — using as long-range tier`,
+              perTier: [
+                { tier: "hot_warm", rows: pgRowCount },
+                { tier: "clickhouse", rows: chRows.length },
+              ],
+            };
           } else if (isLongRange && tenantId) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
             // when ClickHouse isn't available. Reads from log_object_references
@@ -3687,9 +3707,31 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 coldBytesRead: cold.bytesRead,
                 coldMs: cold.ms,
               } as any;
+              const filesPruned = Math.max(0, cold.filesEligible - cold.filesScanned);
+              queryPlan = {
+                tiers: ["hot_warm", "cold_parquet"],
+                reason: `time range crosses ${CH_FANOUT_DAYS}d boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}`,
+                perTier: [
+                  { tier: "hot_warm", rows: rows.length - normalized.length },
+                  { tier: "cold_parquet", rows: normalized.length, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead },
+                ],
+              };
             } catch (err: any) {
               log.warn(`cold-tier fan-out failed: ${err?.message ?? String(err)}`);
             }
+          }
+
+          // No-fanout case: only hot/warm Postgres was queried. Still
+          // useful to surface so the UI can show "hot_warm only — no
+          // historical tier inspected" instead of an empty plan.
+          if (!queryPlan) {
+            queryPlan = {
+              tiers: ["hot_warm"],
+              reason: since
+                ? `time range within ${CH_FANOUT_DAYS}d — no long-range fanout needed`
+                : "no time range — defaulted to hot/warm only",
+              perTier: [{ tier: "hot_warm", rows: rows.length }],
+            };
           }
         }
         break;
@@ -4144,6 +4186,7 @@ export async function executeExQL(query: string, tenantId: string | null, offset
       success: true, query, rows, totalCount, executionMs, columns,
       format: (formatPipe?.args.fmt ?? "table") as any,
       ...(fanoutMeta ? { fanout: fanoutMeta } : {}),
+      ...(queryPlan ? { plan: queryPlan } : {}),
     };
 
     // Store in result cache for non-live sources (alerts, offenses, iocs, assets, rules, users)

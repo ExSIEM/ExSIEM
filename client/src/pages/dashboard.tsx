@@ -903,6 +903,13 @@ export default function Dashboard() {
     refetchInterval: 60000, // Refresh every 60 seconds
   });
 
+  // Rollup-backed Top Sources widget — sub-5ms response thanks to the
+  // log_rollup_hourly pre-aggregation table.
+  const { data: topSourcesResp } = useQuery<{ rows: Array<{ bucket: string; n: number }>; ms: number }>({
+    queryKey: ["/api/dashboards/top?groupBy=source&windowHours=24&limit=10"],
+    refetchInterval: 60000,
+  });
+
   if (metricsError || dashboardStatsError) return (
     <div className="p-6">
       <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
@@ -1203,6 +1210,42 @@ export default function Dashboard() {
               <IOCTracker />
               <ThreatIntelligencePanel />
               <RealTimeAlerts />
+            </div>
+
+            {/* Rollup-backed Top Sources widget (sub-5ms response) */}
+            <div className="mt-6">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center space-x-2">
+                    <Globe className="h-5 w-5 text-blue-600" />
+                    <span>Top Sources (Last 24h)</span>
+                    {topSourcesResp?.ms !== undefined && (
+                      <Badge variant="outline" className="text-xs">{topSourcesResp.ms}ms</Badge>
+                    )}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {!topSourcesResp || topSourcesResp.rows.length === 0 ? (
+                    <p className="text-sm text-gray-400">No rollup data yet — events ingested today will appear here within 60s.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {topSourcesResp.rows.slice(0, 10).map((r, i) => {
+                        const max = Math.max(...topSourcesResp.rows.map(x => x.n));
+                        const pct = max > 0 ? (r.n / max) * 100 : 0;
+                        return (
+                          <li key={i} className="flex items-center gap-3">
+                            <span className="w-32 truncate text-sm text-gray-700 dark:text-gray-300">{r.bucket}</span>
+                            <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded h-2 overflow-hidden">
+                              <div className="bg-blue-500 h-full" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="w-16 text-right text-sm font-mono text-gray-600 dark:text-gray-400">{r.n.toLocaleString()}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
             </div>
           </div>
 

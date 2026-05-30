@@ -2385,6 +2385,108 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // HLL-backed distinct-cardinality rollup. Returns "unique users" or
+  // "unique source IPs" per hour / per source over the requested window
+  // by UNIONing pre-computed HLL sketches in log_rollup_distinct_hourly.
+  //
+  // Query params:
+  //   ?dimension=user|source_ip        which sketch column to read
+  //   ?groupBy=hour|source             default hour
+  //   ?windowHours=24                  default 24, max 90 days
+  app.get("/api/dashboards/distinct", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const windowHours = Math.min(Math.max(parseInt(String(req.query.windowHours ?? 24), 10) || 24, 1), 24 * 90);
+      const dim = String(req.query.dimension ?? "user");
+      if (dim !== "user" && dim !== "source_ip") {
+        return res.status(400).json({ error: "dimension must be 'user' or 'source_ip'" });
+      }
+      const groupBy = String(req.query.groupBy ?? "hour");
+      if (groupBy !== "hour" && groupBy !== "source") {
+        return res.status(400).json({ error: "groupBy must be 'hour' or 'source'" });
+      }
+
+      const { db } = await import("./db");
+      const { sql } = await import("drizzle-orm");
+      const { ensureDistinctRollupReady, isDistinctRollupExtensionActive } =
+        await import("./distinctRollupRefresher");
+      const { HLL } = await import("./hyperloglog");
+      type HLLType = InstanceType<typeof HLL>;
+
+      await ensureDistinctRollupReady();
+      const useExtension = isDistinctRollupExtensionActive();
+      const startedAt = Date.now();
+
+      const col = dim === "user" ? sql.raw("distinct_users_hll") : sql.raw("distinct_source_ips_hll");
+      const groupCol = groupBy === "hour" ? sql.raw("hour_bucket") : sql.raw("source");
+
+      if (useExtension) {
+        // Single round-trip — postgres-hll does the union + cardinality
+        // in-database. The sketch never crosses the wire.
+        const rows = await db.execute(sql`
+          SELECT ${groupCol} AS bucket,
+                 hll_cardinality(hll_union_agg(${col}))::bigint AS distinct_count
+          FROM log_rollup_distinct_hourly
+          WHERE tenant_id = ${tenantId}
+            AND hour_bucket >= NOW() - (${windowHours} || ' hours')::interval
+            AND ${col} IS NOT NULL
+          GROUP BY ${groupCol}
+          ORDER BY bucket
+        `);
+        return res.json({
+          dimension: dim, groupBy, windowHours,
+          path: "postgres-hll",
+          ms: Date.now() - startedAt,
+          rows: (rows as any).rows,
+        });
+      }
+
+      // JS fallback: pull sketches, union per group in Node. Sketches are
+      // ~16 KB each, so a 24h × 50 source query moves ~20 MB at worst —
+      // dashboards in this mode should keep windowHours modest. Still
+      // worlds better than scanning raw security_logs.
+      const rowsResult = await db.execute(sql`
+        SELECT ${groupCol} AS bucket, ${col} AS sketch
+        FROM log_rollup_distinct_hourly
+        WHERE tenant_id = ${tenantId}
+          AND hour_bucket >= NOW() - (${windowHours} || ' hours')::interval
+          AND ${col} IS NOT NULL
+      `);
+      const rows = (rowsResult as any).rows as Array<{ bucket: any; sketch: Buffer }>;
+      const byBucket = new Map<string, HLLType>();
+      const bucketKey = (b: any) => (b instanceof Date ? b.toISOString() : String(b));
+      for (const r of rows) {
+        const k = bucketKey(r.bucket);
+        let h = byBucket.get(k);
+        if (!h) { h = HLL.empty(); byBucket.set(k, h); }
+        h.merge(HLL.deserialize(r.sketch));
+      }
+      const out: Array<{ bucket: any; distinct_count: number }> = [];
+      // Preserve the original bucket value (Date for hour buckets) by
+      // joining back through the first occurrence in `rows`.
+      const firstByKey = new Map<string, any>();
+      for (const r of rows) {
+        const k = bucketKey(r.bucket);
+        if (!firstByKey.has(k)) firstByKey.set(k, r.bucket);
+      }
+      for (const [k, h] of byBucket) {
+        out.push({ bucket: firstByKey.get(k) ?? k, distinct_count: h.cardinality() });
+      }
+      out.sort((a, b) => {
+        const ak = bucketKey(a.bucket), bk = bucketKey(b.bucket);
+        return ak < bk ? -1 : ak > bk ? 1 : 0;
+      });
+      return res.json({
+        dimension: dim, groupBy, windowHours,
+        path: "js-fallback",
+        ms: Date.now() - startedAt,
+        rows: out,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message ?? String(err) });
+    }
+  });
+
   // Get comprehensive dashboard statistics for threat visualization
   app.get("/api/dashboard-stats", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {

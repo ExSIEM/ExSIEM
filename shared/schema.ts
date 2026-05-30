@@ -1,5 +1,12 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, jsonb, integer, serial, decimal, boolean, real, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, integer, serial, decimal, boolean, real, index, uniqueIndex, customType } from "drizzle-orm/pg-core";
+
+// Postgres BYTEA column mapped to Node Buffer — used by the HLL distinct
+// rollup table. Lives at module top so the schema export below can reference
+// it the same way Drizzle's built-in column factories are used.
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() { return "bytea"; },
+});
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -3497,3 +3504,32 @@ export const logRollupHourly = pgTable("log_rollup_hourly", {
 ]);
 
 export type LogRollupHourly = typeof logRollupHourly.$inferSelect;
+
+// Distinct-cardinality rollup. Same dimension keys as log_rollup_hourly, but
+// each cell holds a HyperLogLog sketch (BYTEA) instead of a count. Sketches
+// are mergeable: a 7-day "unique users" panel UNIONs 168 buckets' sketches
+// then asks for cardinality — constant space per bucket regardless of the
+// underlying distinct count.
+//
+// The sketch payload is either:
+//   - the postgres-hll extension's native `hll` type (cast to bytea), or
+//   - our pure-TS HLL serialization (16388-byte sketch, p=14, ~0.81% error).
+//
+// distinctRollupRefresher.ts picks whichever path is available at startup.
+export const logRollupDistinctHourly = pgTable("log_rollup_distinct_hourly", {
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  hourBucket: timestamp("hour_bucket").notNull(),
+  source: text("source").notNull(),
+  level: text("level").notNull(),
+  category: text("category").notNull(),
+  distinctUsersHll: bytea("distinct_users_hll"),
+  distinctSourceIpsHll: bytea("distinct_source_ips_hll"),
+  lastRefreshed: timestamp("last_refreshed").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("idx_log_rollup_distinct_hourly_pk").on(
+    table.tenantId, table.hourBucket, table.source, table.level, table.category,
+  ),
+  index("idx_log_rollup_distinct_hourly_tenant_bucket").on(table.tenantId, table.hourBucket),
+]);
+
+export type LogRollupDistinctHourly = typeof logRollupDistinctHourly.$inferSelect;

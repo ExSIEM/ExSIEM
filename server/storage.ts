@@ -161,6 +161,7 @@ import { eq, desc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } f
 import { randomUUID, createHash, randomBytes } from "crypto";
 import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
+import { computeThreatScore } from "./ingestThreatScoring";
 import { Readable } from 'stream';
 
 // Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
@@ -1137,6 +1138,19 @@ export class DatabaseStorage implements IStorage {
 
   async createSecurityLogBatch(logs: InsertSecurityLog[]): Promise<SecurityLog[]> {
     if (logs.length === 0) return [];
+
+    // Inline anomaly score on every event before persistence. ~5µs/log
+    // statistical heuristic. Stamps aiPriorityScore so downstream
+    // alerters/dashboards can threshold without an LLM call. Only
+    // computes if caller didn't already supply a score.
+    for (const l of logs as any[]) {
+      if (l.aiPriorityScore === null || l.aiPriorityScore === undefined) {
+        try {
+          const r = computeThreatScore(l);
+          l.aiPriorityScore = r.score;
+        } catch {/* never fail ingest on scoring */}
+      }
+    }
 
     // Helper: escape a value for PostgreSQL COPY CSV format (FORMAT csv, NULL '')
     // Empty string = NULL. Strings containing comma/quote/newline are double-quoted.

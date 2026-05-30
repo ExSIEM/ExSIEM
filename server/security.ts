@@ -2,6 +2,7 @@ import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import cors from "cors";
 import type { Express, Request, Response, NextFunction } from "express";
+import { tenantQuotaMiddleware } from "./tenantQuotas";
 
 // Rate limiting configuration with proper IPv6 support
 export const createRateLimiter = (windowMs: number, max: number, message: string) => {
@@ -153,6 +154,13 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
   }
   (req as any).tenantId = userTenantId;
   (req as any).isSuperAdmin = false;
+
+  // Per-tenant API quota — fair-share rate limit so one noisy tenant
+  // can't degrade other tenants' workloads. Runs after tenantId is set
+  // so it has the right key; skips when no tenant (global admin paths).
+  if (userTenantId) {
+    return tenantQuotaMiddleware(req, res, next);
+  }
   next();
 };
 
