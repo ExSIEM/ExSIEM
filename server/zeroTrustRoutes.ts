@@ -34,7 +34,7 @@ export function registerZeroTrustRoutes(app: Express): void {
    * GET /api/zero-trust/assessment
    * Get the latest assessment. If none exists, auto-runs one.
    */
-  app.get("/api/zero-trust/assessment", isAuthenticated, async (req: Request, res: Response) => {
+  app.get(["/api/zero-trust/assessment", "/api/zero-trust/policies"], isAuthenticated, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
 

@@ -284,8 +284,8 @@ export function registerThreatHuntingRoutes(app: any) {
     ensureTableExists().catch((err) => log.warn(`threat_hunts table init deferred to worker 1: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }
 
-  // GET /api/threat-hunts
-  app.get("/api/threat-hunts", isAuthenticated, async (req: any, res: any) => {
+  // GET /api/threat-hunts  (alias: /api/threat-hunting/hunts)
+  app.get(["/api/threat-hunts", "/api/threat-hunting/hunts"], isAuthenticated, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { status, priority, assignedTo } = req.query;

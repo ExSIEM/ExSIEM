@@ -7,6 +7,11 @@
 
 set -e
 
+# Run all apt-get / dpkg operations non-interactively so package installs never
+# block on a debconf prompt (e.g. PostgreSQL, keyboard/tzdata config) during an
+# automated/headless install. Exported once so every apt call inherits it.
+export DEBIAN_FRONTEND=noninteractive
+
 # ── Colors ─────────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'

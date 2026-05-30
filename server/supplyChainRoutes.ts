@@ -36,7 +36,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * List supply chain risks with optional filters.
    * Query params: status, severity, riskType, limit
    */
-  app.get("/api/supply-chain/risks", isAuthenticated, async (req: Request, res: Response) => {
+  app.get(["/api/supply-chain/risks", "/api/supply-chain/vendors"], isAuthenticated, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const { status, severity, riskType, limit } = req.query as Record<string, string>;

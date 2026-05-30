@@ -1400,7 +1400,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // POST /api/logs/normalize-auto — zero-parser LLM log normalization
-  app.post("/api/logs/normalize-auto", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post(["/api/logs/normalize-auto", "/api/siem/logs/ingest"], apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { line, lines } = req.body;
       const tenantId = (req as any).tenantId;
@@ -1886,7 +1886,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/tenants/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
-      const { id } = req.params;
+      // `current` is a convenience alias for the caller's own tenant.
+      const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       // Tenants can only modify their own record
       if (id !== (req as any).tenantId) {
         return res.status(403).json({ message: "Access denied" });
@@ -2037,7 +2038,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/tenants/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
-      const { id } = req.params;
+      // `current` is a convenience alias for the caller's own tenant.
+      const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       const callerTenantId = (req as any).tenantId;
       if (id !== callerTenantId && !(req as any).user?.isSystemAdmin) {
         return res.status(403).json({ message: "Access denied" });
@@ -2325,7 +2327,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get real-time system status for dashboard
-  app.get("/api/system-status", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.get(["/api/system-status", "/api/system/status"], isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       
@@ -2564,7 +2566,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get comprehensive dashboard statistics for threat visualization
-  app.get("/api/dashboard-stats", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.get(["/api/dashboard-stats", "/api/dashboard/stats"], isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       
@@ -4095,6 +4097,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       routeLog.info("Creating AI model", loggableBody);
       const _modelDataParsed = insertAiModelSchema.safeParse({
         ...req.body,
+        // `displayName` is required (NOT NULL) but callers commonly send only
+        // `name`. Fall back to the technical name so creation doesn't 400.
+        displayName: req.body.displayName || req.body.name,
         tenantId,
       });
       if (!_modelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _modelDataParsed.error.errors });
@@ -5131,7 +5136,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Alias
   app.get('/api/network/assets', apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetNetworkAssets);
 
-  app.post('/api/network-assets', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+  app.post(['/api/network-assets', '/api/network/assets'], apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
@@ -5413,6 +5418,11 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const offenseData = {
         ...req.body,
+        // `category` and `source` are NOT NULL columns. Manual/UI-created
+        // offenses often omit them — apply sensible defaults so creation
+        // succeeds instead of failing Zod validation with a 400.
+        category: req.body.category || "uncategorized",
+        source: req.body.source || "manual",
         tenantId: (req as any).tenantId,
         createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
@@ -7314,6 +7324,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         ...req.body,
         type: normalizedType,
         value: typeof req.body.value === "string" ? req.body.value.trim() : req.body.value,
+        // `source` is a NOT NULL column; default it when the caller omits it
+        // (e.g. manually-added IOCs) so creation doesn't 400 on validation.
+        source: req.body.source || "manual",
         tenantId: (req as any).tenantId,
         createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
@@ -7655,7 +7668,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // MFA API endpoints
-  app.get('/api/auth/mfa-status', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get(['/api/auth/mfa-status', '/api/auth/mfa/status'], apiLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -9664,7 +9677,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post(["/api/detection-rules", "/api/correlation-rules"], apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -10308,11 +10321,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const _playbookSchema = z.object({
         name: z.string().min(1).max(200),
         description: z.string().max(2000).optional().nullable(),
-        category: z.string().min(1).max(100),
+        // `category` and `triggerType` are NOT NULL columns but callers often
+        // omit them — default rather than reject so playbook creation succeeds.
+        category: z.string().min(1).max(100).default("general"),
         // `automatic` is the intuitive label that most UIs and integrations
         // reach for; accept it alongside the historical `alert_based` name
         // they map to the same semantics.
         triggerType: z.enum(["manual", "alert_based", "automatic", "offense_based", "scheduled", "threshold"])
+          .default("manual")
           .transform(v => v === "automatic" ? "alert_based" : v),
         triggerConditions: z.any().optional(),
         isEnabled: z.boolean().optional(),
@@ -11445,7 +11461,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // UEBA (User & Entity Behavior Analytics) API
   // ==========================================
 
-  app.get("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get(["/api/ueba/user-profiles", "/api/ueba/profiles"], apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const riskLevel = req.query.riskLevel as string | undefined;
@@ -11456,6 +11472,34 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error fetching UEBA user profiles: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch user profiles" });
+    }
+  });
+
+  // Aggregate UEBA stats for dashboard widgets — profile counts by risk level
+  // plus open-anomaly totals, scoped to the caller's tenant.
+  app.get("/api/ueba/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const profiles = await storage.getUebaUserProfiles(tenantId, undefined, 2000, 0);
+      const anomalies = await storage.getUebaAnomalies(undefined, tenantId);
+      const byRiskLevel: Record<string, number> = {};
+      let riskScoreSum = 0;
+      for (const p of profiles) {
+        const lvl = (p as any).riskLevel || "unknown";
+        byRiskLevel[lvl] = (byRiskLevel[lvl] || 0) + 1;
+        riskScoreSum += Number((p as any).riskScore) || 0;
+      }
+      const openAnomalies = anomalies.filter((a: any) => a.status === "open" || a.status === "new").length;
+      res.json({
+        totalProfiles: profiles.length,
+        byRiskLevel,
+        avgRiskScore: profiles.length ? Math.round((riskScoreSum / profiles.length) * 100) / 100 : 0,
+        totalAnomalies: anomalies.length,
+        openAnomalies,
+      });
+    } catch (error: any) {
+      routeLog.error(`Error fetching UEBA stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch UEBA stats" });
     }
   });
 
@@ -12137,7 +12181,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      const { query, offenseId } = req.body;
+      // Accept `question` as an alias for `query` — the frontend/UI sends the
+      // former while the original contract used the latter.
+      const query = req.body.query ?? req.body.question;
+      const { offenseId } = req.body;
 
       if (!query || typeof query !== "string" || query.trim().length === 0) {
         return res.status(400).json({ error: "query is required" });
@@ -12170,7 +12217,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/alerts/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const { alertIds } = req.body;
+      // Accept `ids` as an alias for `alertIds` — clients send either.
+      const alertIds = req.body.alertIds ?? req.body.ids;
       if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
       if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateAlerts(alertIds, "acknowledged", tenantId);
@@ -12184,7 +12232,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/alerts/bulk/close", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const { alertIds } = req.body;
+      // Accept `ids` as an alias for `alertIds` — clients send either.
+      const alertIds = req.body.alertIds ?? req.body.ids;
       if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
       if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateAlerts(alertIds, "closed", tenantId);
@@ -12198,7 +12247,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/alerts/bulk/escalate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const { alertIds } = req.body;
+      // Accept `ids` as an alias for `alertIds` — clients send either.
+      const alertIds = req.body.alertIds ?? req.body.ids;
       if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
       if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateAlerts(alertIds, "escalated", tenantId);
@@ -12206,6 +12256,47 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Bulk escalate failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Bulk escalate failed" });
+    }
+  });
+
+  // ─── Offenses: Bulk Operations ────────────────────────────────────────────
+  // Accept `offenseIds` or `ids`. Status changes are scoped to the caller's
+  // tenant so a bad id list can't touch another tenant's offenses.
+  async function bulkUpdateOffenses(offenseIds: string[], status: string, tenantId: string): Promise<number> {
+    if (!offenseIds?.length) return 0;
+    const result = await db.update(offensesTable)
+      .set({ status: status as any, ...(status === "resolved" || status === "closed" ? { resolvedAt: new Date() } : {}) })
+      .where(and(inArray(offensesTable.id, offenseIds), eq(offensesTable.tenantId, tenantId)));
+    return (result as any)?.rowCount ?? offenseIds.length;
+  }
+
+  app.post("/api/offenses/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const offenseIds = req.body.offenseIds ?? req.body.ids;
+      if (!Array.isArray(offenseIds) || offenseIds.length === 0) return res.status(400).json({ error: "offenseIds array required" });
+      if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
+      const updated = await bulkUpdateOffenses(offenseIds, "investigating", tenantId);
+      CacheService.getInstance().delete('query', `offenses:${tenantId}`);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      routeLog.error(`Bulk acknowledge offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Bulk acknowledge failed" });
+    }
+  });
+
+  app.post("/api/offenses/bulk/close", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const offenseIds = req.body.offenseIds ?? req.body.ids;
+      if (!Array.isArray(offenseIds) || offenseIds.length === 0) return res.status(400).json({ error: "offenseIds array required" });
+      if (offenseIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many offenseIds (max ${BULK_ALERT_MAX})` });
+      const updated = await bulkUpdateOffenses(offenseIds, "closed", tenantId);
+      CacheService.getInstance().delete('query', `offenses:${tenantId}`);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      routeLog.error(`Bulk close offenses failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Bulk close failed" });
     }
   });
 

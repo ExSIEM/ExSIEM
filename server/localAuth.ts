@@ -58,7 +58,7 @@ export async function isFirstInstall(): Promise<boolean> {
 }
 
 export function setupLocalAuth(app: Express) {
-  app.get('/api/auth/setup-status', async (req: Request, res: Response) => {
+  app.get(['/api/auth/setup-status', '/api/setup/status'], async (req: Request, res: Response) => {
     try {
       // Don't leak install state to public scanners. The setup wizard runs from
       // a browser on the operator's machine and is reachable over the local
