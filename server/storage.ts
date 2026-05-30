@@ -182,6 +182,7 @@ export interface IStorage {
 
   // User operations (authentication required)
   getUser(id: string): Promise<UserWithRole | undefined>;
+  getUserByEmail(email: string): Promise<UserWithRole | undefined>;
   upsertUser(user: UpsertUser): Promise<User>;
   getAllUsers(tenantId?: string): Promise<User[]>;
   createUser(user: InsertUser): Promise<User>;
@@ -727,8 +728,46 @@ export class DatabaseStorage implements IStorage {
       .from(users)
       .leftJoin(roles, eq(users.roleId, roles.id))
       .where(eq(users.id, id));
-    
+
     return result;
+  }
+
+  /**
+   * Resolve a user by email. Used by the offense-assignment endpoint to
+   * translate the UI's chosen email back to a UUID before persisting to
+   * the assignedTo FK column (which is users.id, not users.email).
+   *
+   * Returns the same shape as getUser (with role join) so callers can
+   * use it interchangeably.
+   */
+  async getUserByEmail(email: string): Promise<UserWithRole | undefined> {
+    const [result] = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        profileImageUrl: users.profileImageUrl,
+        roleId: users.roleId,
+        mfaEnabled: users.mfaEnabled,
+        mfaSecret: users.mfaSecret,
+        backupCodes: users.backupCodes,
+        lastLoginAt: users.lastLoginAt,
+        loginAttempts: users.loginAttempts,
+        lockedUntil: users.lockedUntil,
+        eulaAcceptedAt: users.eulaAcceptedAt,
+        eulaVersion: users.eulaVersion,
+        tenantId: users.tenantId,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
+        role: sql<string>`COALESCE(${roles.name}, ${users.role})`,
+        roleDisplayName: roles.displayName,
+      } as any)
+      .from(users)
+      .leftJoin(roles, eq(users.roleId, roles.id))
+      .where(eq(users.email, email))
+      .limit(1);
+    return result as any;
   }
 
   async upsertUser(userData: UpsertUser): Promise<User> {
@@ -3798,6 +3837,12 @@ export class MemStorage implements IStorage {
     return Array.from(this.users.values()).find(
       (user: any) => user.username === username,
     );
+  }
+
+  async getUserByEmail(email: string): Promise<UserWithRole | undefined> {
+    return Array.from(this.users.values()).find(
+      (user: any) => user.email === email,
+    ) as any;
   }
 
   async createUser(insertUser: InsertUser): Promise<User> {

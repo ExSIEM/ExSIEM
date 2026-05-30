@@ -46,13 +46,33 @@ export interface DiscoveredServer {
 // Tries every known probe strategy against an arbitrary URL.
 // Returns null if nothing responds, otherwise returns what was found.
 
+/**
+ * Build the canonical /v1 inference base from a user-supplied URL.
+ *
+ * Users routinely paste URLs that already end in /v1 (the OpenAI docs
+ * use that form, every SDK example does too). The naive `${base}/v1`
+ * append then produced /v1/v1, every probe 404'd, and the UI showed
+ * "endpoint unreachable" against a perfectly good URL.
+ *
+ * Idempotent: passing a URL with or without /v1 yields the same result.
+ */
+function withV1(base: string): string {
+  const cleaned = base.replace(/\/+$/, "");
+  return cleaned.endsWith("/v1") ? cleaned : `${cleaned}/v1`;
+}
+
+/** Same as withV1 but returns the bare /v1 path without dropping later segments. */
+function probeV1(base: string, suffix: string): string {
+  return `${withV1(base)}${suffix}`;
+}
+
 export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer | null> {
   // Normalise: strip trailing slash, ensure http scheme
   const base = rawUrl.replace(/\/+$/, '');
 
   // Strategy 1: OpenAI-compatible /v1/models
   try {
-    const resp = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(5000) });
+    const resp = await fetch(`${withV1(base)}/models`, { signal: AbortSignal.timeout(5000) });
     if (resp.ok) {
       const body = await resp.json() as any;
       const models: string[] = (body.data || [])
@@ -64,7 +84,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
           endpoint: base,
           modelType: 'custom_api',
           openAiCompat: true,
-          inferenceBase: `${base}/v1`,
+          inferenceBase: withV1(base),
           models,
         };
       }
@@ -87,7 +107,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
           endpoint: base,
           modelType: 'ollama',
           openAiCompat: true,
-          inferenceBase: `${base}/v1`,
+          inferenceBase: withV1(base),
           models,
         };
       }
@@ -97,7 +117,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
   // Strategy 3: probe /v1/chat/completions with a tiny test — some servers don't
   // expose /v1/models but still accept chat requests (e.g. llamafile defaults)
   try {
-    const resp = await fetch(`${base}/v1/chat/completions`, {
+    const resp = await fetch(`${withV1(base)}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'default', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }),
@@ -115,7 +135,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
         endpoint: base,
         modelType: 'custom_api',
         openAiCompat: true,
-        inferenceBase: `${base}/v1`,
+        inferenceBase: withV1(base),
         models: [modelName],
       };
     }
@@ -158,39 +178,39 @@ const SERVER_PROFILES: ServerProfile[] = [
     ports: [11434],
     probeUrl: b => `${b}/api/tags`,
     parseModels: body => (body.models || []).map((m: any) => m.name as string),
-    inferenceBase: b => `${b}/v1`,
+    inferenceBase: b => withV1(b),
   },
   {
     name: 'LM Studio',
     modelType: 'local',
     ports: [1234],
-    probeUrl: b => `${b}/v1/models`,
+    probeUrl: b => `${withV1(b)}/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    inferenceBase: b => `${b}/v1`,
+    inferenceBase: b => withV1(b),
   },
   {
     name: 'Jan',
     modelType: 'local',
     ports: [1337],
-    probeUrl: b => `${b}/v1/models`,
+    probeUrl: b => `${withV1(b)}/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    inferenceBase: b => `${b}/v1`,
+    inferenceBase: b => withV1(b),
   },
   {
     name: 'vLLM',
     modelType: 'vllm',
     ports: [8000],
-    probeUrl: b => `${b}/v1/models`,
+    probeUrl: b => `${withV1(b)}/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    inferenceBase: b => `${b}/v1`,
+    inferenceBase: b => withV1(b),
   },
   {
     name: 'GPT4All',
     modelType: 'local',
     ports: [4891],
-    probeUrl: b => `${b}/v1/models`,
+    probeUrl: b => `${withV1(b)}/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    inferenceBase: b => `${b}/v1`,
+    inferenceBase: b => withV1(b),
   },
   // Catch-all for llama.cpp, LocalAI, Koboldcpp, TabbyAPI, llamafile, text-gen-webui
   {
@@ -198,9 +218,9 @@ const SERVER_PROFILES: ServerProfile[] = [
     modelType: 'local',
     // 11435 = ExSIEM mock-AI in pilot mode (when no real API key is set)
     ports: [11435, 8080, 8081, 5000, 5001, 7860, 3000],
-    probeUrl: b => `${b}/v1/models`,
+    probeUrl: b => `${withV1(b)}/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    inferenceBase: b => `${b}/v1`,
+    inferenceBase: b => withV1(b),
   },
 ];
 

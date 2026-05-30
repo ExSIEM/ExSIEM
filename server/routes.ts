@@ -1879,11 +1879,55 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (isNaN(thresh) || thresh < 0 || thresh > 10) return res.status(400).json({ message: "autoOffenseThreshold must be a number between 0 and 10" });
         updateData.autoOffenseThreshold = thresh;
       }
-      const tenant = await storage.updateTenant(id, updateData);
-      const tenantCache = CacheService.getInstance();
-      tenantCache.delete('query', 'tenants:all');
-      tenantCache.delete('query', `tenant:${id}`);
-      res.json(tenant);
+
+      // Convenience: a single `retentionDays` field on the request body
+      // updates the matching retention_policies row for this tenant.
+      // Previously the field was silently dropped because PATCH /tenants
+      // only whitelists tenant-table columns — operators expected the
+      // unified "retention" number from the UI to take effect, didn't.
+      const requestedRetention = (req.body as any).retentionDays;
+      if (requestedRetention !== undefined) {
+        const days = parseInt(String(requestedRetention), 10);
+        if (!Number.isFinite(days) || days < 1 || days > 3650) {
+          return res.status(400).json({ message: "retentionDays must be an integer between 1 and 3650" });
+        }
+        try {
+          const { retentionPolicies } = await import("@shared/schema");
+          const { db: dbi } = await import("./db");
+          const { eq: eqi } = await import("drizzle-orm");
+          const [existing] = await dbi.select().from(retentionPolicies).where(eqi(retentionPolicies.tenantId, id)).limit(1);
+          if (existing) {
+            await dbi.update(retentionPolicies)
+              .set({ logRetentionDays: days, offenseRetentionDays: days, iocRetentionDays: days } as any)
+              .where(eqi(retentionPolicies.id, existing.id));
+          } else {
+            await dbi.insert(retentionPolicies).values({
+              tenantId: id,
+              name: "Default policy",
+              logRetentionDays: days,
+              offenseRetentionDays: days,
+              iocRetentionDays: days,
+            } as any);
+          }
+        } catch (err: any) {
+          routeLog.warn(`tenant retentionDays update skipped: ${err?.message ?? String(err)}`);
+        }
+      }
+
+      // When the only thing in the request was retentionDays, updateData is
+      // empty and storage.updateTenant() throws "No fields to update". Skip
+      // the call in that case and return a minimal success response — the
+      // retention-policy update above already handled the actual change.
+      let tenant: any = null;
+      if (Object.keys(updateData).length > 0) {
+        tenant = await storage.updateTenant(id, updateData);
+      }
+      try {
+        const tenantCache = CacheService.getInstance();
+        tenantCache.delete('query', 'tenants:all');
+        tenantCache.delete('query', `tenant:${id}`);
+      } catch {/* cache delete is best-effort */}
+      res.json(tenant ?? { id, updated: true });
     } catch (error: any) {
       routeLog.error(`Error updating tenant: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update tenant" });
@@ -4516,6 +4560,31 @@ Be specific, actionable, and concise. Use security terminology.`;
         return /^[=+\-@\t\r]/.test(s) ? `\t${s}` : s;
       };
 
+      // Respect the format extension in the requested filename instead of
+      // always returning CSV regardless of the user's request. Resolves the
+      // long-standing bug where a "?format=pdf" download produced a CSV file
+      // with a .pdf extension, confusing every downstream consumer.
+      const ext = (filename.split(".").pop() || "csv").toLowerCase();
+      const format: "csv" | "json" | "pdf" =
+        ext === "json" ? "json" : ext === "pdf" ? "pdf" : "csv";
+
+      if (format === "json") {
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.setHeader('Content-Type', 'application/json');
+        return res.send(JSON.stringify({ reports }, null, 2));
+      }
+
+      if (format === "pdf") {
+        // We don't bundle a PDF renderer (pdfkit/puppeteer would inflate
+        // dist/index.js by ~30 MB and need extra system deps). Return 501
+        // with a clear message so the UI can fall back to CSV/JSON instead
+        // of silently delivering the wrong content-type.
+        return res.status(501).json({
+          message: "PDF export not yet implemented. Use CSV or JSON for now.",
+          alternatives: ["csv", "json"],
+        });
+      }
+
       // Generate CSV content from actual report data
       const csvHeader = "id,title,type,status,severity,createdAt,summary\n";
       const csvRows = reports.map((r: any) =>
@@ -5780,9 +5849,22 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify tenant match
       if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
       
-      // Derive title from content if not provided; normalise "note" → "general"
+      // Derive title from noteType if not provided; normalise "note" → "general".
+      // Previously truncated the first 80 chars of content for the title which
+      // produced visibly ugly cards in the offense timeline ("Confirmed Log4Sh..").
+      // A short, semantically meaningful default reads better and matches what
+      // every other SIEM tools display in the same slot.
       const bodyNoteType = req.body.noteType === "note" ? "general" : req.body.noteType;
-      const derivedTitle = req.body.title || (req.body.content ? String(req.body.content).slice(0, 80) : "Note");
+      const NOTE_TYPE_DEFAULT_TITLE: Record<string, string> = {
+        general:       "Analyst Note",
+        investigation: "Investigation Update",
+        remediation:   "Remediation Action",
+        escalation:    "Escalation Note",
+        closure:       "Closure Summary",
+      };
+      const derivedTitle = req.body.title
+        || NOTE_TYPE_DEFAULT_TITLE[bodyNoteType as string]
+        || "Analyst Note";
       const _noteDataParsed = insertOffenseNoteSchema.safeParse({
         ...req.body,
         noteType: bodyNoteType,
@@ -6214,7 +6296,24 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       if (category    !== undefined) updateData.category    = category;
       if (source      !== undefined) updateData.source      = source;
-      if (assignedTo  !== undefined) updateData.assignedTo  = assignedTo;
+      if (assignedTo  !== undefined) {
+        // Accept either a UUID or an email. The UI sends email today which
+        // triggered FK violations on users.id — resolve the email to a UUID
+        // before persistence. Empty string → unassign.
+        let resolved: string | null = assignedTo;
+        if (typeof assignedTo === "string" && assignedTo.includes("@")) {
+          const u = await storage.getUserByEmail?.(assignedTo);
+          if (!u) {
+            return res.status(400).json({
+              message: `Cannot assign offense: no user found with email "${assignedTo}"`,
+            });
+          }
+          resolved = u.id;
+        } else if (assignedTo === "") {
+          resolved = null;
+        }
+        updateData.assignedTo  = resolved;
+      }
       if (offenseData !== undefined) updateData.offenseData = offenseData;
       // Convert date strings to Date objects for Drizzle ORM
       if (resolvedAt  !== undefined) updateData.resolvedAt  = resolvedAt  ? new Date(resolvedAt)  : null;
@@ -7164,8 +7263,21 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/iocs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // The IOC `type` field is a Zod enum (`IP` / `Domain` / `URL` / `Hash`
+      // / `Email` / `Registry` / `File`) — drop a naive `.toLowerCase()` that
+      // would silently fail validation. Tolerate UI-sent variants by
+      // case-folding to the canonical enum form. `value` gets whitespace
+      // trimmed only — hashes are case-significant.
+      const CANONICAL_TYPES: Record<string, string> = {
+        ip: "IP", domain: "Domain", url: "URL", hash: "Hash",
+        email: "Email", registry: "Registry", file: "File",
+      };
+      const rawType = typeof req.body.type === "string" ? req.body.type.trim() : req.body.type;
+      const normalizedType = typeof rawType === "string" ? (CANONICAL_TYPES[rawType.toLowerCase()] ?? rawType) : rawType;
       const iocData = {
         ...req.body,
+        type: normalizedType,
+        value: typeof req.body.value === "string" ? req.body.value.trim() : req.body.value,
         tenantId: (req as any).tenantId,
         createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
@@ -11335,7 +11447,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       const status = req.query.status as string | undefined;
       const userProfileId = req.query.userProfileId as string | undefined;
       const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status);
-      res.json(anomalies);
+      // The UI binds to `anomalyScore`, but the schema only has
+      // `riskContribution` (rule-output magnitude) and `baselineDeviation`
+      // (std-dev distance from baseline). Compute a single rendered value
+      // here so the dashboard cards stop showing "undefined" / NaN.
+      const withScore = (anomalies as any[]).map((a) => ({
+        ...a,
+        anomalyScore: a.anomalyScore
+          ?? a.riskContribution
+          ?? a.baselineDeviation
+          ?? 0,
+      }));
+      res.json(withScore);
     } catch (error: any) {
       routeLog.error(`Error fetching UEBA anomalies: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch anomalies" });
