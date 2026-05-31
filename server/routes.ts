@@ -7058,6 +7058,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       const { isActive, description: _desc, ...bodyRest } = req.body;
       const configData = {
         ...bodyRest,
+        // Accept `baseUrl` as alias for `url` (MISP web UI calls it base URL)
+        url: bodyRest.url ?? bodyRest.baseUrl ?? bodyRest.endpoint,
         isEnabled: isActive ?? bodyRest.isEnabled ?? true,
         tenantId: (req as any).tenantId,
         createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
@@ -7513,9 +7515,15 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/threat-intel/feeds", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const { name, type, url, apiKey, isEnabled, pollIntervalMinutes } = req.body ?? {};
+      // Accept `format` as a UI-friendly alias for `type` (the dropdown
+      // typically shows "Format: stix/csv/json"), and `feedUrl` for `url`.
+      const b = req.body ?? {};
+      const name = b.name;
+      const type = b.type ?? b.format;
+      const url = b.url ?? b.feedUrl;
+      const { apiKey, isEnabled, pollIntervalMinutes } = b;
       if (!name || !type || !url) {
-        return res.status(400).json({ message: "name, type, and url are required" });
+        return res.status(400).json({ message: "name, type (or format), and url are required" });
       }
       const ALLOWED_TYPES = new Set(["taxii", "misp", "csv", "json", "abusech", "otx"]);
       if (!ALLOWED_TYPES.has(type)) {
@@ -10309,9 +10317,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
       
+      // Pre-process common UI/CLI aliases before the strict schema rejects them.
+      // The schema is tier-aware (hot/warm/cold/frozen) but most callers just
+      // think in days. Translate a single `retentionDays` to logRetentionDays.
+      const { retentionDays, ...rest } = req.body ?? {};
+      const normalisedBody = retentionDays !== undefined
+        ? { ...rest, logRetentionDays: rest.logRetentionDays ?? Number(retentionDays) }
+        : rest;
       // Create a strict schema that excludes tenantId and createdBy - server assigns these
       const createSchema = insertRetentionPolicySchema.omit({ tenantId: true, createdBy: true }).strict();
-      const validation = createSchema.safeParse(req.body);
+      const validation = createSchema.safeParse(normalisedBody);
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
       }
@@ -12780,17 +12795,29 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const { name, report_type, framework, schedule, recipients, format } = req.body;
+      // Accept both camelCase (UI convention) and snake_case (raw SQL convention)
+      const b = req.body ?? {};
+      const name = b.name;
+      const report_type = b.report_type ?? b.reportType;
+      const framework = b.framework;
+      const schedule = b.schedule;
+      const recipients = b.recipients;
+      const format = b.format;
       if (!name || !report_type || !schedule) {
-        return res.status(400).json({ error: "name, report_type, and schedule are required" });
+        return res.status(400).json({ error: "name, reportType (or report_type), and schedule are required" });
       }
       if (!validateCronExpression(schedule)) {
         return res.status(400).json({ error: "Invalid cron expression" });
       }
+      // pg-node will JSON-stringify a JS array when bound as a single param,
+      // so `${array}::text[]` ends up casting a string and fails. Build the
+      // PG array literal explicitly (e.g. '{a,b,c}') and bind it as text.
+      const recipientList = Array.isArray(recipients) ? recipients.map(String) : [];
+      const recipientPg = `{${recipientList.map(r => `"${r.replace(/"/g, '\\"')}"`).join(',')}}`;
       const result = await db.execute(
         sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
             VALUES (${tenantId}, ${name}, ${report_type}, ${framework ?? null}, ${schedule},
-                    ${recipients ?? []}::text[], ${format ?? 'json'})
+                    ${recipientPg}::text[], ${format ?? 'json'})
             RETURNING *`
       );
       const rows = ((result as any).rows ?? result) as any[];
@@ -12808,7 +12835,15 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
-      const { name, report_type, framework, schedule, recipients, format, is_active } = req.body;
+      // Accept camelCase aliases on PUT for consistency with the POST handler.
+      const b = req.body ?? {};
+      const name = b.name;
+      const report_type = b.report_type ?? b.reportType;
+      const framework = b.framework;
+      const schedule = b.schedule;
+      const recipients = b.recipients;
+      const format = b.format;
+      const is_active = b.is_active ?? b.isActive;
       if (schedule !== undefined && !validateCronExpression(schedule)) {
         return res.status(400).json({ error: "Invalid cron expression" });
       }
