@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Brain, Bell, User, ArrowLeft, Globe, Activity, Shield, Target, AlertTriangle, Eye, Network, Zap, ExternalLink, Hash, Mail, Database, X, Copy, Search, MapPin, Clock, Download, Settings, TrendingUp, BarChart3 } from "lucide-react";
+import { Brain, Bell, User, ArrowLeft, Globe, Activity, Shield, Target, AlertTriangle, Eye, Network, Zap, ExternalLink, Hash, Mail, Database, X, Copy, Search, MapPin, Clock, Download, Settings, TrendingUp, BarChart3, Loader2 } from "lucide-react";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useAuth } from "@/hooks/useAuth";
 import { Link, useLocation } from "wouter";
@@ -1237,8 +1237,15 @@ export default function Dashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {!topSourcesResp || topSourcesResp.rows.length === 0 ? (
-                    <p className="text-sm text-gray-400">No rollup data yet.</p>
+                  {!topSourcesResp ? (
+                    <div className="flex items-center gap-2 text-sm text-gray-400">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Loading rollup…
+                    </div>
+                  ) : topSourcesResp.rows.length === 0 ? (
+                    <div className="text-sm text-gray-400 space-y-1">
+                      <p>No events ingested yet today.</p>
+                      <p className="text-xs">Send a log to <code className="font-mono bg-gray-100 dark:bg-gray-700 px-1 rounded">/api/logs/ingest</code> and this widget populates within 60 seconds.</p>
+                    </div>
                   ) : (
                     <ul className="space-y-2">
                       {topSourcesResp.rows.slice(0, 10).map((r, i) => {
@@ -1271,8 +1278,15 @@ export default function Dashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {!distinctUsersResp || distinctUsersResp.rows.length === 0 ? (
-                    <p className="text-sm text-gray-400">No distinct-count rollup yet.</p>
+                  {!distinctUsersResp ? (
+                    <div className="flex items-center gap-2 text-sm text-gray-400">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Loading HLL sketch…
+                    </div>
+                  ) : distinctUsersResp.rows.length === 0 ? (
+                    <div className="text-sm text-gray-400 space-y-1">
+                      <p>No distinct-user data yet.</p>
+                      <p className="text-xs">Sketches refresh from new events every 60 seconds.</p>
+                    </div>
                   ) : (
                     <ul className="space-y-2">
                       {distinctUsersResp.rows.slice(0, 10).map((r, i) => {
@@ -1305,8 +1319,15 @@ export default function Dashboard() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {!distinctIpsResp || distinctIpsResp.rows.length === 0 ? (
-                    <p className="text-sm text-gray-400">No distinct-count rollup yet.</p>
+                  {!distinctIpsResp ? (
+                    <div className="flex items-center gap-2 text-sm text-gray-400">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Loading HLL sketch…
+                    </div>
+                  ) : distinctIpsResp.rows.length === 0 ? (
+                    <div className="text-sm text-gray-400 space-y-1">
+                      <p>No distinct-IP data yet.</p>
+                      <p className="text-xs">Sketches refresh from new events every 60 seconds.</p>
+                    </div>
                   ) : (
                     <ul className="space-y-2">
                       {distinctIpsResp.rows.slice(0, 10).map((r, i) => {
