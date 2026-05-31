@@ -2386,6 +2386,8 @@ display_summary() {
     echo "  cat /var/log/exsiem-installer/install.log → installer log"
     echo "  exsiem-update                → update to latest version"
     echo "  ${INSTALL_DIR%/}-backup/backup.sh → manual backup"
+    echo "  sudo bash ${INSTALL_DIR}/tools/validate-install.sh → run install validator (54 checks)"
+    echo "  sudo bash ${INSTALL_DIR}/tools/validate-install.sh --fix → audit + auto-fix safe gaps"
     echo ""
     echo -e "${YELLOW}Security reminders:${NC}"
     echo "  Enable firewall:     ufw allow 22,80,443/tcp && ufw allow 5514 && ufw enable"

@@ -272,6 +272,29 @@ else
   fail "0 tenants — first login will fail (no tenant context)"
 fi
 
+# ── 16a. Network listeners ──────────────────────────────────────
+section "16a. Network listeners"
+APP_PORT="${APP_PORT:-5000}"
+SYSLOG_PORT="${SYSLOG_PORT:-5514}"
+# HTTP API
+if ss -tln 2>/dev/null | awk '{print $4}' | grep -qE ":${APP_PORT}\$"; then
+  pass "HTTP API listening on :$APP_PORT"
+else
+  fail "HTTP API NOT listening on :$APP_PORT"
+fi
+# Syslog TCP — non-fatal warning since some installs disable it
+if ss -tln 2>/dev/null | awk '{print $4}' | grep -qE ":${SYSLOG_PORT}\$"; then
+  pass "Syslog TCP listening on :$SYSLOG_PORT"
+else
+  echo "  (Syslog TCP not bound on :$SYSLOG_PORT — disabled?)"
+fi
+# Syslog UDP
+if ss -uln 2>/dev/null | awk '{print $4}' | grep -qE ":${SYSLOG_PORT}\$"; then
+  pass "Syslog UDP listening on :$SYSLOG_PORT"
+else
+  echo "  (Syslog UDP not bound on :$SYSLOG_PORT — disabled?)"
+fi
+
 # ── 16. Service log error scan ──────────────────────────────────
 section "16. Service log error scan (since last start)"
 LOG=/var/log/exsiem/exsiem.log

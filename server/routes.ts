@@ -3672,11 +3672,15 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/storage/buckets", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      // Accept common aliases: `provider` for storageBackend, derive
+      // bucketName from name if the operator is creating a local-filesystem
+      // bucket (where the "bucket name" is purely informational).
+      const b: any = req.body;
+      const storageBackend = b.storageBackend ?? b.provider ?? b.backend;
+      const bucketName = b.bucketName ?? b.bucket ?? b.name;
       const {
         name,
         description,
-        storageBackend,
-        bucketName,
         bucketRegion,
         basePath,
         customEndpoint,
@@ -3699,7 +3703,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         minioSecretKey,
       } = req.body;
 
-      // Validate required fields
+      // Validate required fields (with aliases already applied above)
       if (!name || !storageBackend || !bucketName) {
         return res.status(400).json({ message: "Name, storage backend, and bucket name are required" });
       }
@@ -4166,15 +4170,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const { apiKey: _redacted, ...loggableBody } = req.body;
       routeLog.info("Creating AI model", loggableBody);
-      // Accept `name` as an alias for `displayName` — the schema requires
-      // displayName (used in dropdowns), but many integrations / curl
-      // examples only supply `name`. Mirror so analysts don't have to
-      // duplicate the value.
-      // `displayName` is required (NOT NULL) but callers commonly send only
-      // `name`. Fall back to the technical name so creation doesn't 400.
+      // Accept common field aliases so curl / integration callers don't have
+      // to know the exact internal column names. Two-way mirroring between
+      // displayName↔name keeps both populated; provider→modelType handles
+      // OpenAI-SDK-shaped payloads; apiEndpoint→endpoint handles UI forms.
+      const b = req.body;
       const _normalisedModelBody = {
-        ...req.body,
-        displayName: req.body.displayName ?? req.body.name,
+        ...b,
+        name: b.name ?? b.displayName ?? b.modelName,
+        displayName: b.displayName ?? b.name ?? b.modelName,
+        modelType: b.modelType ?? b.provider,
+        endpoint: b.endpoint ?? b.apiEndpoint ?? b.baseUrl,
       };
       const _modelDataParsed = insertAiModelSchema.safeParse({
         ..._normalisedModelBody,
@@ -7686,6 +7692,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       const refSetData = {
         ...req.body,
+        // category required by schema; default to 'custom' so minimal payloads
+        // ({name, values}) work without forcing every caller to pick one.
+        category: req.body.category || "custom",
         owner: req.body.owner || userId,
         tenantId: (req as any).tenantId,
         createdBy: userId
@@ -8348,11 +8357,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(401).json({ message: "User not authenticated" });
       }
 
-      // Support both "layout" (legacy) and "layoutConfig" (canonical) field names
+      // Support both "layout" (legacy) and "layoutConfig" (canonical) field names.
+      // Default to an empty grid so callers can create an "empty dashboard"
+      // and populate widgets later — schema requires layoutConfig as NOT NULL.
       const body = { ...req.body };
       if (body.layout !== undefined && body.layoutConfig === undefined) {
         body.layoutConfig = body.layout;
         delete body.layout;
+      }
+      if (body.layoutConfig === undefined) {
+        body.layoutConfig = { grid: { cols: 12, rowHeight: 80 }, widgets: body.widgets ?? [] };
       }
 
       const _dashboardDataParsed = insertCustomDashboardSchema.safeParse({
@@ -9769,7 +9783,21 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      const _ruleDataParsed = insertDetectionRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      // Defaults for fields the schema requires but most UI forms / curl
+      // examples don't bother filling — give the common case a working
+      // baseline (categorise as 'custom', sev as 'medium', plain AND of
+      // conditions, type=correlation). Caller-supplied values still win
+      // via the spread-then-override pattern.
+      const b = req.body;
+      const ruleBody = {
+        ...b,
+        category: b.category ?? "custom",
+        severity: b.severity ?? b.outputSeverity ?? "medium",
+        outputSeverity: b.outputSeverity ?? b.severity ?? "medium",
+        ruleType: b.ruleType ?? "correlation",
+        ruleLogic: b.ruleLogic ?? { operator: "AND", conditions: b.conditions ?? [] },
+      };
+      const _ruleDataParsed = insertDetectionRuleSchema.safeParse({ ...ruleBody, tenantId, createdBy: userId });
       if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
       const ruleData = _ruleDataParsed.data;
       const rule = await storage.createDetectionRule(ruleData);
