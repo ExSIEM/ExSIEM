@@ -1456,6 +1456,16 @@ create_systemd_service() {
 
     print_step "Systemd service"
 
+    # Cold-tier export dir — required by storageTieringEngine for the
+    # warm→cold transition. Without it the tier scheduler logs ENOENT
+    # every cycle and cold writes fail silently until the operator
+    # notices the disk usage isn't growing. Created with service-user
+    # ownership so the daemon can rename Parquet files into place
+    # without privilege escalation.
+    mkdir -p /var/lib/exsiem/cold
+    chown -R "$SERVICE_USER":"$SERVICE_USER" /var/lib/exsiem 2>/dev/null || true
+    chmod 750 /var/lib/exsiem /var/lib/exsiem/cold 2>/dev/null || true
+
     local node_bin
     node_bin=$(command -v node)
 
