@@ -1475,6 +1475,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const tenantId = (req as any).tenantId;
       const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 500, 2000));
+      // If any filter params are present, use the paginated query that honours
+      // them. Otherwise the legacy fast path. The previous handler ignored
+      // ?search / ?level / ?from / ?to entirely — UI search box did nothing.
+      const q = req.query as Record<string, string | undefined>;
+      const hasFilters = !!(q.search || q.level || q.from || q.to || q.sourceIp || q.user);
+      if (hasFilters) {
+        const page = Math.max(1, parseInt(q.page as string) || 1);
+        const result = await storage.getSecurityLogsPaginated({
+          tenantId,
+          page,
+          limit,
+          level: q.level,
+          search: q.search,
+          startDate: q.from ? new Date(q.from) : undefined,
+          endDate: q.to ? new Date(q.to) : undefined,
+          userFilter: q.user,
+          sourceIp: q.sourceIp,
+        });
+        // Return the rows array directly to stay backwards-compatible with
+        // callers that expect a top-level array. Pagination meta moves to
+        // response headers so the UI's "load more" can still use them.
+        res.setHeader("X-Total-Count", String(result.total));
+        res.setHeader("X-Page", String(result.page));
+        res.setHeader("X-Total-Pages", String(result.totalPages));
+        return res.json(result.logs);
+      }
       const logs = await storage.getSecurityLogs(tenantId, limit);
       res.json(logs);
     } catch (error: any) {
