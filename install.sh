@@ -1489,7 +1489,7 @@ EnvironmentFile=${INSTALL_DIR}/.env
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /tmp
+ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /var/lib/exsiem /tmp
 LimitNOFILE=1048576
 LimitNPROC=65536
 

@@ -202,6 +202,102 @@ for path in /api/dashboards/top /api/dashboards/distinct; do
   [[ "$code" != "404" ]] && pass "$path registered (got $code)" || fail "$path returns 404 — route not registered"
 done
 
+# ── 13. Systemd unit sanity ─────────────────────────────────────
+section "13. Systemd unit sanity"
+UNIT=/etc/systemd/system/exsiem.service
+if [[ -f "$UNIT" ]]; then
+  pass "$UNIT exists"
+  # ProtectSystem=strict masks /var/lib read-only — must whitelist /var/lib/exsiem
+  # or the cold-tier writer hits EROFS at runtime even with correct ownership.
+  if grep -q '^ProtectSystem=strict' "$UNIT"; then
+    if grep -q '^ReadWritePaths=.*/var/lib/exsiem' "$UNIT"; then
+      pass "/var/lib/exsiem in ReadWritePaths"
+    else
+      fail "/var/lib/exsiem MISSING from ReadWritePaths — cold-tier writes will EROFS under systemd"
+    fi
+    if grep -q '^ReadWritePaths=.*/var/log/exsiem' "$UNIT"; then
+      pass "/var/log/exsiem in ReadWritePaths"
+    else
+      fail "/var/log/exsiem MISSING from ReadWritePaths — log writes will EROFS under systemd"
+    fi
+  fi
+  # EnvironmentFile is how secrets reach the service
+  if grep -q "^EnvironmentFile=$INSTALL_DIR/.env" "$UNIT"; then
+    pass "EnvironmentFile points to $INSTALL_DIR/.env"
+  else
+    fail "EnvironmentFile does not point to $INSTALL_DIR/.env — secrets won't load"
+  fi
+  # Service should be enabled (will survive reboot)
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    if systemctl is-enabled exsiem >/dev/null 2>&1; then
+      pass "exsiem.service enabled (survives reboot)"
+    else
+      fail "exsiem.service NOT enabled — won't restart on boot"
+    fi
+    if systemctl is-active exsiem >/dev/null 2>&1; then
+      pass "exsiem.service active"
+    else
+      fail "exsiem.service NOT active"
+    fi
+  else
+    pass "systemd not active (skipping is-enabled/is-active checks)"
+  fi
+else
+  # init.d fallback or container without systemd — informational only
+  echo "  (no systemd unit file — assuming init.d or container init)"
+fi
+
+# ── 14. Logrotate config ────────────────────────────────────────
+section "14. Logrotate"
+LROTATE=/etc/logrotate.d/exsiem
+if [[ -f "$LROTATE" ]]; then
+  pass "$LROTATE exists"
+  if grep -q "/var/log/exsiem" "$LROTATE"; then
+    pass "logrotate covers /var/log/exsiem"
+  else
+    fail "logrotate file present but doesn't cover /var/log/exsiem"
+  fi
+else
+  fail "$LROTATE missing — logs will grow unbounded"
+fi
+
+# ── 15. Default tenant exists ───────────────────────────────────
+section "15. Default tenant"
+TENANT_COUNT=$(sudo -u postgres psql -d "$DB_NAME" -tA -c "SELECT count(*) FROM tenants" 2>/dev/null || echo "ERR")
+if [[ "$TENANT_COUNT" == "ERR" ]]; then
+  fail "could not query tenants table"
+elif [[ "$TENANT_COUNT" -ge 1 ]]; then
+  pass "$TENANT_COUNT tenant(s) provisioned"
+else
+  fail "0 tenants — first login will fail (no tenant context)"
+fi
+
+# ── 16. Service log error scan ──────────────────────────────────
+section "16. Service log error scan (since last start)"
+LOG=/var/log/exsiem/exsiem.log
+if [[ -f "$LOG" ]]; then
+  # Only scan lines emitted since the most recent "Worker N serving" marker
+  # (or logger init as fallback). The serving marker fires after every
+  # successful cluster-worker boot and is the most reliable "service is up"
+  # signal. Prevents historical bugs (already fixed) from polluting the result.
+  # Fall back to last 500 lines if no marker is present.
+  SLICE=$(awk '/Worker [0-9]+ serving on port|ExSIEM logger initialized/{found=NR} END{print found}' "$LOG")
+  if [[ -n "$SLICE" && "$SLICE" -gt 0 ]]; then
+    RECENT=$(tail -n +"$SLICE" "$LOG" | grep -cE "uncaughtException|TypeError:|ReferenceError:|ECONNREFUSED" || true)
+    SCOPE="since logger init (line $SLICE)"
+  else
+    RECENT=$(tail -500 "$LOG" | grep -cE "uncaughtException|TypeError:|ReferenceError:|ECONNREFUSED" || true)
+    SCOPE="last 500 lines"
+  fi
+  if [[ "$RECENT" -eq 0 ]]; then
+    pass "no uncaught exceptions / TypeErrors ($SCOPE)"
+  else
+    fail "$RECENT uncaught/TypeError lines ($SCOPE) — tail $LOG"
+  fi
+else
+  fail "$LOG missing"
+fi
+
 # ── SUMMARY ─────────────────────────────────────────────────────
 echo ""
 echo "═══════════════════════════════════════════════════════════"

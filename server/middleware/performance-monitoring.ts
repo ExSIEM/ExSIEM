@@ -556,9 +556,18 @@ export class PerformanceMonitor {
     }
   }
 
-  private static normalizeRoute(path: string): string {
-    // Replace dynamic segments with placeholders
-    return path
+  private static normalizeRoute(path: unknown): string {
+    // req.route?.path can be a string, RegExp, or array of either in Express 5,
+    // and falls back to req.path (string) when route is undefined. Coerce
+    // anything non-string to string before the regex replacements run.
+    const p = typeof path === 'string'
+      ? path
+      : Array.isArray(path)
+        ? path.map(String).join(',')
+        : path == null
+          ? ''
+          : String(path);
+    return p
       .replace(/\/\d+/g, '/:id')
       .replace(/\/[a-f0-9-]{36}/g, '/:uuid')
       .replace(/\/[a-f0-9-]{32}/g, '/:hash');
