@@ -6404,11 +6404,15 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       // Whitelist updatable fields — prevents tenantId/id injection via req.body
       const { title, description, severity, status, category, source, assignedTo,
-              resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags } = req.body;
+              resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags,
+              riskScore, impactAssessment, responseActions } = req.body;
       const updateData: Record<string, any> = {};
       if (title       !== undefined) updateData.title       = title;
       if (description !== undefined) updateData.description = description;
       if (severity    !== undefined) updateData.severity    = severity;
+      if (riskScore   !== undefined) updateData.riskScore   = Number(riskScore);
+      if (impactAssessment !== undefined) updateData.impactAssessment = impactAssessment;
+      if (responseActions  !== undefined) updateData.responseActions  = responseActions;
       // Tags / MISP classification labels
       if (tags        !== undefined) updateData.mispTags    = Array.isArray(tags) ? tags : [tags];
       if (mispTags    !== undefined) updateData.mispTags    = Array.isArray(mispTags) ? mispTags : [mispTags];
@@ -7398,6 +7402,21 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Alias for backwards-compat
   app.get("/api/ioc-entries", apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetIocs);
 
+  // GET /api/iocs/:id — fetch a single IOC for detail view. The detail page
+  // previously fell back to filtering the full list, which doesn't scale
+  // past tens of thousands of IOCs.
+  app.get("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const ioc = await storage.getIocEntry(req.params.id);
+      if (!ioc) return res.status(404).json({ message: "IOC not found" });
+      if (!assertTenantAccess(req, res, (ioc as any).tenantId, "IOC")) return;
+      res.json(ioc);
+    } catch (error: any) {
+      routeLog.error(`GET /api/iocs/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch IOC" });
+    }
+  });
+
   app.post("/api/iocs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       // The IOC `type` field is a Zod enum (`IP` / `Domain` / `URL` / `Hash`
@@ -7449,15 +7468,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       const existingIoc = await storage.getIocEntry(id);
       if (!existingIoc) return res.status(404).json({ message: "IOC not found" });
       if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
-      // Whitelist mutable fields — prevent tenantId/id injection
-      const { type, value, description, severity, confidence, tags, expiresAt, isActive } = req.body;
+      // Whitelist mutable fields — prevent tenantId/id injection.
+      // `severity` and `threatLevel` are aliases (schema only has threatLevel).
+      const { type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive } = req.body;
       const updateData: Record<string, any> = {};
       if (type        !== undefined) updateData.type        = type;
       if (value       !== undefined) updateData.value       = value;
       if (description !== undefined) updateData.description = description;
-      if (severity    !== undefined) updateData.severity    = severity;
+      if (threatLevel !== undefined) updateData.threatLevel = threatLevel;
+      else if (severity !== undefined) updateData.threatLevel = severity;
       if (confidence  !== undefined) updateData.confidence  = confidence;
       if (tags        !== undefined) updateData.tags        = tags;
+      if (tlp         !== undefined) updateData.tlp         = tlp;
       if (isActive    !== undefined) updateData.isActive    = isActive;
       if (expiresAt   !== undefined) updateData.expiresAt   = expiresAt ? new Date(expiresAt) : null;
 
@@ -8427,11 +8449,14 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.put("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  // Accept both PUT (full replace) and PATCH (partial update) on the same
+  // handler — both verbs converge on a field-whitelist + storage.update.
+  // Several UI clients send PATCH for partial edits and PUT for full saves.
+  const updateCustomDashboard = async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const userId = req.user?.claims?.sub;
-      
+
       const existingDashboard = await storage.getCustomDashboard(id);
       if (!existingDashboard) {
         return res.status(404).json({ message: "Dashboard not found" });
@@ -8466,7 +8491,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       routeLog.error(`Error updating custom dashboard: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update custom dashboard" });
     }
-  });
+  };
+  app.put("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, updateCustomDashboard);
+  app.patch("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, updateCustomDashboard);
 
   app.delete("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
