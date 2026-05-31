@@ -1341,10 +1341,10 @@ export default function OffensesPage() {
                     <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
                       No Offenses Found
                     </h3>
-                    <p className="text-gray-600 dark:text-gray-300">
-                      {searchQuery || statusFilter !== "all" || severityFilter !== "all" 
+                    <p className="text-gray-600 dark:text-gray-300 max-w-md mx-auto">
+                      {searchQuery || statusFilter !== "all" || severityFilter !== "all"
                         ? "No offenses match your current filters."
-                        : "No security offenses have been created yet."}
+                        : "Offenses are auto-created when correlation rules match, when an alert exceeds the auto-offense threshold (configurable per tenant), or when an analyst creates one manually. Ingest some logs and enable rules to see them appear here."}
                     </p>
                   </div>
                 )}

@@ -529,7 +529,14 @@ export default function SIEMAlerts() {
                 ) : filteredAlerts.length === 0 ? (
                   <div className="text-center py-12 text-gray-500">
                     <Bell className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
-                    <p>No alerts found</p>
+                    {alerts.length === 0 ? (
+                      <>
+                        <p className="text-base font-medium mb-1">No alerts yet</p>
+                        <p className="text-sm">Correlation rules generate alerts when matching events are ingested. Enable rules under <span className="font-mono text-xs">Detection Rules</span> and feed logs to see results.</p>
+                      </>
+                    ) : (
+                      <p>No alerts match your filters</p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">

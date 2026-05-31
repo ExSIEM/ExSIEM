@@ -1310,6 +1310,20 @@ init_database() {
     fi
     print_success "Schema applied"
 
+    # Required Postgres extensions. pg_trgm powers fast substring search
+    # (ILIKE '%term%') against the message column; without it, our trigram
+    # GIN indexes can't be created and warm-tier text search falls back to
+    # full-table seq-scan. Created at install time so the runtime ALTER in
+    # dbOptimize is just a safety net, not load-bearing.
+    sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" PGPASSFILE="$pgpass_file" \
+        psql "$DATABASE_URL" -v ON_ERROR_STOP=0 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm" \
+        >/tmp/exsiem-pgtrgm.log 2>&1 || true
+    if grep -qE "CREATE EXTENSION|already exists" /tmp/exsiem-pgtrgm.log; then
+        print_success "pg_trgm extension enabled"
+    else
+        print_warning "Could not enable pg_trgm — substring search will fall back to seq-scan. Run \`CREATE EXTENSION pg_trgm\` manually as a superuser. Log: /tmp/exsiem-pgtrgm.log"
+    fi
+
     # Apply supplemental SQL migration files (indexes, new tables not in Drizzle schema).
     # Skip files matching 0000_*.sql — those are drizzle-kit's initial baseline
     # dump (raw CREATE TABLE without IF NOT EXISTS). drizzle-kit push above
@@ -2315,7 +2329,13 @@ display_summary() {
         echo "     /etc/init.d/exsiem restart"
     fi
     echo ""
-    echo "  3. Enable SSL/TLS with a free certificate:"
+    echo "  3. Cold-tier encryption-at-rest is on by default for new buckets."
+    echo "     A master key was generated in ${INSTALL_DIR}/.env (EXSIEM_COLD_MASTER_KEY)."
+    echo "     BACK IT UP — without the key, old encrypted Parquet partitions"
+    echo "     are unrecoverable. To use a KMS file instead, clear that var"
+    echo "     and set EXSIEM_COLD_MASTER_KEY_FILE=/path/to/key, then restart."
+    echo ""
+    echo "  4. Enable SSL/TLS with a free certificate:"
     echo "     apt install certbot python3-certbot-nginx"
     echo "     certbot --nginx -d your-domain.com"
     echo "     Then set COOKIE_SECURE=true in ${INSTALL_DIR}/.env and restart:"
@@ -2325,11 +2345,11 @@ display_summary() {
         echo "     /etc/init.d/exsiem restart"
     fi
     echo ""
-    echo "  4. Point your devices to ExSIEM:"
+    echo "  5. Point your devices to ExSIEM:"
     echo "     Syslog → ${ip}:5514 (UDP or TCP)"
     echo "     HTTP   → ${app_url}"
     echo ""
-    echo "  5. Connect cloud API log sources (CrowdStrike, Okta, AWS, etc.):"
+    echo "  6. Connect cloud API log sources (CrowdStrike, Okta, AWS, etc.):"
     echo "     Go to Log Sources → Add Source → Cloud API"
     echo "     Or use a quick-start template for popular vendors:"
     echo "       CrowdStrike Falcon   → Client ID + Client Secret (OAuth2)"
