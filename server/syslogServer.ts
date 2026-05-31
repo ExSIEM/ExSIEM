@@ -46,31 +46,56 @@ const workerJs  = fileURLToPath(new URL("./syslogWorker.js",  import.meta.url));
 let workerFile: string;
 try {
   // Prefer compiled JS (production); fall back to .ts only when no compiled
-  // file exists (dev mode running directly via tsx). The original logic was
-  // inverted — it picked the .ts file if present, which made production
-  // installations always try to spawn a worker via the tsx loader even though
-  // tsx is a devDependency not bundled into dist/index.js.
+  // file exists AND tsx is resolvable (dev mode). v8 regression: production
+  // installs that lost dist/syslogWorker.js (e.g. partial build, missing
+  // cp during deploy) silently fell back to .ts and crashed the cluster
+  // worker with ERR_MODULE_NOT_FOUND on tsx/esm. Hard-fail at startup with
+  // a clear error instead so the operator knows what to fix.
   const { existsSync } = await import("fs");
-  workerFile = existsSync(workerJs) ? workerJs : workerTs;
-} catch {
-  workerFile = workerJs;
+  if (existsSync(workerJs)) {
+    workerFile = workerJs;
+  } else if (existsSync(workerTs) && process.env.NODE_ENV !== "production") {
+    workerFile = workerTs;
+  } else {
+    throw new Error(
+      `Syslog worker bundle not found. Expected ${workerJs} (production) ` +
+      `or ${workerTs} (dev). Rebuild with 'npm run build' or check that ` +
+      `dist/syslogWorker.js was copied to the install directory.`
+    );
+  }
+} catch (err) {
+  // Don't let a worker-resolution failure kill the whole API process.
+  // Log it and disable syslog ingest — operator sees a clear log line +
+  // /api/health goes degraded, but the HTTP API keeps running.
+  sysLog.error(`Syslog ingest DISABLED: ${(err as Error).message}`);
+  workerFile = "";
 }
 
-// Only pass the tsx/esm loader when we're actually running a .ts worker.
-// In production we load syslogWorker.js directly, which doesn't need tsx —
-// and trying to import it crashes the worker with ERR_MODULE_NOT_FOUND.
+// If we couldn't find a worker file, skip Piscina pool creation entirely
+// and export a no-op pool. This module is imported at top level so we can't
+// just return; assign a sentinel and check in the listener handlers.
 const _piscinaExecArgv = workerFile.endsWith(".ts") ? ["--import", "tsx/esm"] : undefined;
 
-const pool = new Piscina({
-  filename: workerFile,
-  minThreads: WORKER_COUNT,
-  maxThreads: WORKER_COUNT,
-  idleTimeout: 60_000,
-  maxQueue: Infinity,  // allow unlimited queuing; backpressure handled by batchLogWriter
-  execArgv: _piscinaExecArgv,
-});
+// If worker file resolution failed (e.g. partial build), use a stub pool
+// that just throws on .run() — callers already handle write failures via
+// the batchLogWriter drop counter. Avoids `new Piscina({filename: ""})`
+// which throws synchronously and crashes the worker before the API binds.
+const pool = workerFile
+  ? new Piscina({
+      filename: workerFile,
+      minThreads: WORKER_COUNT,
+      maxThreads: WORKER_COUNT,
+      idleTimeout: 60_000,
+      maxQueue: Infinity,
+      execArgv: _piscinaExecArgv,
+    })
+  : { run: async () => { throw new Error("syslog worker disabled"); } } as unknown as Piscina;
 
-sysLog.info(`[Syslog] Piscina worker pool: ${WORKER_COUNT} threads (fast_lane=${FAST_LANE})`);
+if (workerFile) {
+  sysLog.info(`[Syslog] Piscina worker pool: ${WORKER_COUNT} threads (fast_lane=${FAST_LANE})`);
+} else {
+  sysLog.warn(`[Syslog] Piscina pool not started — worker bundle missing; syslog ingest disabled`);
+}
 
 // Visibility counters for dropped messages — readable via getSyslogStats()
 export const syslogDropStats = {

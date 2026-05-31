@@ -92,9 +92,28 @@ process.on('unhandledRejection', (reason: any, promise: Promise<any>) => {
   // Do NOT exit — let the worker continue serving other requests
 });
 
-// Catch synchronous errors that escape all try/catch blocks
+// Catch synchronous errors that escape all try/catch blocks.
+// Some recoverable errors should NOT kill the worker — most notably
+// syslog/Piscina worker boot failures (ERR_MODULE_NOT_FOUND on a missing
+// loader, transient ECONNREFUSED on PG warm-up). Those leak out as
+// uncaughtException in Node 22 from background promises. Exiting the
+// whole worker creates a crash loop that prevents the rest of the API
+// from coming up at all. Log and continue for those; only exit on truly
+// unrecoverable errors.
+const RECOVERABLE_PATTERNS = [
+  /ERR_MODULE_NOT_FOUND/,           // worker loader missing — log, keep serving HTTP
+  /Cannot find module.*syslogWorker/, // syslog worker resolution miss
+  /piscina/i,                       // any Piscina internal that bubbled out
+  /ECONNREFUSED.*5432/,             // PG hiccup during background refresh
+];
 process.on('uncaughtException', (err: Error) => {
   errorLog(err, { event: 'uncaughtException' });
+  const msg = `${err?.message || ''} ${err?.stack || ''}`;
+  if (RECOVERABLE_PATTERNS.some(p => p.test(msg))) {
+    // Don't exit — HTTP API can keep serving even if a background subsystem
+    // is degraded. Operator sees the error in the log and via /api/health.
+    return;
+  }
   // Give logger time to flush, then exit — cluster will restart the worker
   setTimeout(() => process.exit(1), 500);
 });
