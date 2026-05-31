@@ -536,9 +536,14 @@ export function registerCaseRoutes(app: any) {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
-      const { evidenceType, title, description, content, source } = req.body;
+      // Accept `name` as an alias for `title` — UI / file-upload integrations
+      // tend to send `name` (matches the filename field on multipart forms),
+      // while the schema column is `title`. Mirror so the create doesn't 400
+      // on a payload that clearly has a label, just under the other key.
+      const { evidenceType, description, content, source } = req.body;
+      const title = req.body.title ?? req.body.name;
 
-      if (!title) return res.status(400).json({ error: "title is required" });
+      if (!title) return res.status(400).json({ error: "title (or name) is required" });
 
       const c = await getCaseWithAccessCheck(req, res, id);
       if (!c) return;

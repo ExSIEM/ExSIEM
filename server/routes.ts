@@ -1367,7 +1367,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // external integrations and the canonical Express routes. URL rewrite
       // keeps the canonical handler authoritative (full auth + tenant guards).
       ["/api/dashboard/stats", "/api/dashboard-stats"],
-      ["/api/correlation-rules", "/api/detection-rules"],
+      // /api/correlation-rules used to alias /api/detection-rules, which
+      // writes to the detection_rules table. But the canonical SIEM
+      // correlation engine reads from the correlation_rules table via the
+      // productionSiem router at /api/siem/correlation-rules. Route the
+      // alias there so create-then-list returns the row the analyst just
+      // created (was previously: POST wrote to detection_rules, GET in the
+      // SIEM UI read from correlation_rules → row vanished from the list).
+      ["/api/correlation-rules", "/api/siem/correlation-rules"],
       ["/api/ueba/profiles", "/api/ueba/user-profiles"],
       ["/api/auth/mfa/status", "/api/auth/mfa-status"],
       ["/api/system/status", "/api/system-status"],
@@ -4647,14 +4654,21 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || null;
+      // We don't bundle a PDF renderer (pdfkit/puppeteer would inflate dist
+      // by ~30 MB). Default to CSV — the download endpoint returns 501 for
+      // pdf, so defaulting to 'pdf' here produced misleading download URLs
+      // that always 501'd. Only honour an explicit, supported format.
+      const supportedFormats = new Set(["csv", "json"]);
+      const requestedFormat = String(req.body.format || "").toLowerCase();
+      const format = supportedFormats.has(requestedFormat) ? requestedFormat : "csv";
       const reportData = {
         title: req.body.title || `${req.body.type} Report`,
         type: req.body.type,
         dateRange: typeof req.body.dateRange === 'object'
           ? `${req.body.dateRange.start} to ${req.body.dateRange.end}`
           : req.body.dateRange,
-        format: req.body.format || 'pdf',
-        downloadUrl: `/api/reports/download/${Date.now()}.${req.body.format || 'pdf'}`,
+        format,
+        downloadUrl: `/api/reports/download/${Date.now()}.${format}`,
         tenantId,
         userId,
       };
@@ -4732,10 +4746,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         });
       }
 
-      // Generate CSV content from actual report data
-      const csvHeader = "id,title,type,status,severity,createdAt,summary\n";
+      // Generate CSV content from actual report data. The schema is
+      // {id, title, type, dateRange, format, generatedAt, userId, tenantId}
+      // — there's no status / severity / summary / createdAt column, so the
+      // previous header would print "general / completed / info" for every
+      // row regardless of the actual report.
+      const csvHeader = "id,title,type,format,dateRange,generatedAt,tenantId\n";
       const csvRows = reports.map((r: any) =>
-        `"${csvCell(r.id)}","${csvCell((r as any).title || 'Report')}","${csvCell((r as any).reportType || 'general')}","${csvCell((r as any).status || 'completed')}","${csvCell((r as any).severity || 'info')}","${csvCell((r as any).createdAt)}","${csvCell(((r as any).summary || '').substring(0, 200))}"`
+        `"${csvCell(r.id)}","${csvCell(r.title || 'Report')}","${csvCell(r.type || 'general')}","${csvCell(r.format || 'csv')}","${csvCell(r.dateRange || '')}","${csvCell(r.generatedAt)}","${csvCell(r.tenantId || '')}"`
       ).join("\n");
 
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -9840,7 +9858,11 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post(["/api/detection-rules", "/api/correlation-rules"], apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  // POST /api/correlation-rules is now URL-rewritten upstream to
+  // /api/siem/correlation-rules so it writes to the canonical
+  // correlation_rules table. This handler only covers /api/detection-rules
+  // (the simpler IDS-style ruleset, separate table, separate UI).
+  app.post("/api/detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;

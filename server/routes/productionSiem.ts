@@ -269,6 +269,23 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
   }
 });
 
+// GET /api/siem/log-sources/:id — fetch a single source for the detail
+// drawer. Previously missing — the UI's "Edit source" panel had to filter
+// the full list client-side, which broke past a few thousand sources.
+router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const tenantId = (req as any).tenantId;
+    const [source] = await db.select().from(logIngestionSources)
+      .where(and(eq(logIngestionSources.id, id), eq(logIngestionSources.tenantId, tenantId)));
+    if (!source) return res.status(404).json({ error: "Log source not found" });
+    res.json(source);
+  } catch (error: any) {
+    siemLog.error(`GET /log-sources/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to fetch log source" });
+  }
+});
+
 router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;

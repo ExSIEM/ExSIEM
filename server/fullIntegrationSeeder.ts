@@ -19,6 +19,7 @@ import {
   logOffenseMapping, uebaAnomalies, uebaUserProfiles, correlationRules,
   soarPlaybooks, soarPlaybookSteps, tenants, users,
   networkAssets, complianceFrameworks, uebaRiskRules,
+  roles, entityProfiles,
 } from "@shared/schema";
 import { eq, and, sql, desc } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -1023,6 +1024,83 @@ export async function runFullIntegrationSeed(tenantId: string, userId?: string):
   await db.insert(soarPlaybookSteps).values(steps).onConflictDoNothing();
   results.playbooks = playbooks.length;
   results.playbookSteps = steps.length;
+
+  // 12. Seed default RBAC roles. /api/roles was returning empty arrays out
+  // of the box because no installation step inserted built-in roles. Three
+  // baseline roles cover the common SOC org: admin (everything), analyst
+  // (read/triage/assign, no admin), viewer (read-only).
+  log.info("Seeding default roles...");
+  const defaultRoles = [
+    {
+      name: "admin",
+      displayName: "Administrator",
+      description: "Full access to all resources and settings",
+      permissions: [
+        "users:*", "tenants:*", "roles:*", "settings:*", "logs:*",
+        "alerts:*", "offenses:*", "iocs:*", "rules:*", "playbooks:*",
+        "reports:*", "integrations:*", "ai:*",
+      ],
+      isSystemRole: true,
+      tenantId,
+    },
+    {
+      name: "analyst",
+      displayName: "Analyst",
+      description: "Triage, investigate, and respond — no admin / billing",
+      permissions: [
+        "logs:read", "logs:search", "alerts:*", "offenses:*", "iocs:*",
+        "rules:read", "rules:create", "playbooks:read", "playbooks:execute",
+        "reports:read", "reports:create", "ai:use",
+      ],
+      isSystemRole: true,
+      tenantId,
+    },
+    {
+      name: "viewer",
+      displayName: "Viewer",
+      description: "Read-only access to dashboards and reports",
+      permissions: ["logs:read", "alerts:read", "offenses:read", "iocs:read", "reports:read"],
+      isSystemRole: true,
+      tenantId,
+    },
+  ];
+  await db.insert(roles).values(defaultRoles).onConflictDoNothing();
+  results.roles = defaultRoles.length;
+
+  // 13. Seed sample entity profiles so the Entities page isn't empty on a
+  // fresh install. Pull from the IOC + asset rows we already inserted so
+  // analysts see a realistic baseline.
+  log.info("Seeding sample entity profiles...");
+  const sampleEntities = iocs.slice(0, 30).map((ioc: any) => {
+    const entityType = ioc.type === "IP"      ? "ip_address"
+                     : ioc.type === "Domain"  ? "domain"
+                     : ioc.type === "URL"     ? "url"
+                     : ioc.type === "Hash"    ? "file_hash"
+                     : ioc.type === "Email"   ? "email"
+                     : "ip_address";
+    const riskLevel = ioc.threatLevel === "critical" ? "critical"
+                    : ioc.threatLevel === "high"     ? "high"
+                    : ioc.threatLevel === "medium"   ? "medium"
+                    : "low";
+    return {
+      tenantId,
+      entityType,
+      normalizedValue: String(ioc.value).toLowerCase(),
+      displayName: ioc.value,
+      riskScore: ioc.threatLevel === "critical" ? 90
+               : ioc.threatLevel === "high"     ? 70
+               : ioc.threatLevel === "medium"   ? 40
+               : 15,
+      riskLevel,
+      confidence: ioc.confidence ?? 60,
+      totalSightings: 1,
+      tags: ioc.tags ?? [],
+    };
+  });
+  if (sampleEntities.length > 0) {
+    await db.insert(entityProfiles).values(sampleEntities).onConflictDoNothing();
+  }
+  results.entityProfiles = sampleEntities.length;
 
   log.info("Full integration seed complete", results);
   return { success: true, results };
