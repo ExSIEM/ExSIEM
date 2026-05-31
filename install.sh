@@ -484,7 +484,7 @@ install_nodejs() {
 
     # Method 1: nodesource (standard)
     if curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1; then
-        apt-get install -y nodejs -qq && installed=true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs -qq && installed=true
     fi
 
     # Method 2: snap fallback
@@ -545,7 +545,7 @@ install_nodejs() {
 # ── PostgreSQL ─────────────────────────────────────────────────────────────────
 install_postgresql() {
     print_step "PostgreSQL"
-    apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
     svc_start postgresql
     svc_enable postgresql
     if ! wait_for_postgres; then
@@ -597,7 +597,7 @@ setup_database_node() {
     print_step "Database Node — PostgreSQL setup"
 
     # Install PostgreSQL + contrib + TimescaleDB if available
-    apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
 
     # Try to install TimescaleDB (non-fatal if unavailable)
     local pg_ver
@@ -743,7 +743,7 @@ EOF
 # ── Nginx ──────────────────────────────────────────────────────────────────────
 install_nginx() {
     print_step "Nginx"
-    apt-get install -y nginx -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y nginx -qq
     svc_start nginx
     svc_enable nginx
 

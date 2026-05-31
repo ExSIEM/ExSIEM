@@ -1326,6 +1326,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Native local auth routes (username/password + TOTP 2FA)
   setupLocalAuth(app);
 
+  // /api/setup/status — README/installer-friendly alias of the auth-side
+  // /api/auth/setup-status. Registered as a direct handler (not a URL
+  // rewrite) because the canonical target lives in setupLocalAuth above,
+  // which Express has already passed by the time our rewriter runs.
+  app.get('/api/setup/status', async (req, res) => {
+    try {
+      const { isFirstInstall } = await import("./localAuth");
+      // Same loopback / EXSIEM_ALLOW_REMOTE_REGISTRATION guard as the canonical
+      // route — public callers get a constant response so they can't tell
+      // unregistered installs apart from registered ones.
+      const ip = req.ip || (req.socket?.remoteAddress) || '';
+      const isLocal = /^(127\.|::1$|::ffff:127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+      if (!isLocal && process.env.EXSIEM_ALLOW_REMOTE_REGISTRATION !== 'true') {
+        return res.json({ firstInstall: false });
+      }
+      res.json({ firstInstall: await isFirstInstall() });
+    } catch {
+      res.status(500).json({ message: 'Failed to check setup status' });
+    }
+  });
+
   // ── API route aliases ────────────────────────────────────────────────
   // Historical / README-referenced paths that didn't match the actual
   // registered routes. Rewrite the URL before the router sees it so the
@@ -1342,7 +1363,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ["/api/ai/models", "/api/ai-models"],
       ["/api/siem/rules", "/api/detection-rules"],
       ["/api/ioc", "/api/iocs"],
+      // v6 QA report: additional path mismatches between README / frontend /
+      // external integrations and the canonical Express routes. URL rewrite
+      // keeps the canonical handler authoritative (full auth + tenant guards).
+      ["/api/dashboard/stats", "/api/dashboard-stats"],
+      ["/api/correlation-rules", "/api/detection-rules"],
+      ["/api/ueba/profiles", "/api/ueba/user-profiles"],
+      ["/api/auth/mfa/status", "/api/auth/mfa-status"],
+      ["/api/system/status", "/api/system-status"],
+      // Log ingest path used by some external collectors / k8s sidecars.
+      // Forward to the auto-normalising ingest endpoint.
+      ["/api/siem/logs/ingest", "/api/logs/normalize-auto"],
+      // Setup-status alias — canonical is /api/auth/setup-status (unauthenticated
+      // intentionally). README/installer docs reference /api/setup/status.
+      ["/api/setup/status", "/api/auth/setup-status"],
+      // Threat hunting — README says /api/threat-hunting/hunts; canonical
+      // workbench routes are /api/hunts. Forward there.
+      ["/api/threat-hunting/hunts", "/api/hunts"],
+      // Zero Trust policies — README path didn't match the canonical names
+      // (gaps / roadmap / assessment). Forward to gaps as the closest fit.
+      ["/api/zero-trust/policies", "/api/zero-trust/gaps"],
+      // Supply chain vendors — README path didn't match; risks is the
+      // closest semantic fit for the listing the UI expects.
+      ["/api/supply-chain/vendors", "/api/supply-chain/risks"],
     ];
+
     for (const [from, to] of PREFIX_ALIASES) {
       if (path === from || path.startsWith(from + "/")) {
         req.url = to + req.url.substring(from.length);
@@ -2034,6 +2079,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.error(`Error fetching tenant health: ${error?.message ?? String(error)}${_hc ? ` | cause: ${_hc}` : ''}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch tenant health" });
     }
+  });
+
+  // /api/tenants/current — convenience route that returns the calling user's
+  // tenant without needing to know its UUID first. Must come BEFORE the
+  // :id-parameterised route so "current" isn't treated as a UUID and rejected
+  // by the assertion in the parameterised handler.
+  app.get("/api/tenants/current", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tid = (req as any).tenantId;
+      if (!tid) return res.status(404).json({ message: "No tenant context" });
+      const tenant = await storage.getTenantById(tid);
+      if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+      res.json(tenant);
+    } catch (error: any) {
+      routeLog.error(`GET /api/tenants/current failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch current tenant" });
+    }
+  });
+
+  // Same convenience pattern for PATCH — accepts the same body shape as the
+  // generic PATCH /api/tenants/:id route. Forwards to the canonical handler
+  // via a URL rewrite so the validation + cache invalidation stay in one place.
+  app.patch("/api/tenants/current", isAuthenticated, apiLimiter, enforceTenantIsolation, (req, _res, next) => {
+    const tid = (req as any).tenantId;
+    if (tid) req.url = `/api/tenants/${tid}`;
+    next();
   });
 
   app.get("/api/tenants/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
@@ -4095,11 +4166,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const { apiKey: _redacted, ...loggableBody } = req.body;
       routeLog.info("Creating AI model", loggableBody);
-      const _modelDataParsed = insertAiModelSchema.safeParse({
+      // Accept `name` as an alias for `displayName` — the schema requires
+      // displayName (used in dropdowns), but many integrations / curl
+      // examples only supply `name`. Mirror so analysts don't have to
+      // duplicate the value.
+      // `displayName` is required (NOT NULL) but callers commonly send only
+      // `name`. Fall back to the technical name so creation doesn't 400.
+      const _normalisedModelBody = {
         ...req.body,
-        // `displayName` is required (NOT NULL) but callers commonly send only
-        // `name`. Fall back to the technical name so creation doesn't 400.
-        displayName: req.body.displayName || req.body.name,
+        displayName: req.body.displayName ?? req.body.name,
+      };
+      const _modelDataParsed = insertAiModelSchema.safeParse({
+        ..._normalisedModelBody,
         tenantId,
       });
       if (!_modelDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _modelDataParsed.error.errors });
@@ -5416,13 +5494,18 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // Pre-fill sensible defaults for fields the QA frequently sees missing
+      // on manual creation (category, source). The schema marks them
+      // required at the DB level — keep those required for INSERTs but let
+      // the API accept an offense with reasonable defaults so analysts
+      // posting from curl / the create modal don't 400 on minutiae.
+      // `category` and `source` are NOT NULL columns. Manual/UI-created
+      // offenses often omit them — apply sensible defaults so creation
+      // succeeds instead of failing Zod validation with a 400.
       const offenseData = {
         ...req.body,
-        // `category` and `source` are NOT NULL columns. Manual/UI-created
-        // offenses often omit them — apply sensible defaults so creation
-        // succeeds instead of failing Zod validation with a 400.
         category: req.body.category || "uncategorized",
-        source: req.body.source || "manual",
+        source:   req.body.source   || "manual",
         tenantId: (req as any).tenantId,
         createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
@@ -7321,6 +7404,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const rawType = typeof req.body.type === "string" ? req.body.type.trim() : req.body.type;
       const normalizedType = typeof rawType === "string" ? (CANONICAL_TYPES[rawType.toLowerCase()] ?? rawType) : rawType;
       const iocData = {
+        // `source` is a NOT NULL column but the README didn't document it as
+        // required. Default to "manual" when the caller (curl / quick-add UI)
+        // doesn't supply one. Frontends and integrations can still set
+        // their own source (misp, threat_intel, etc.); we set the default
+        // below so callers that omit it still pass NOT NULL validation.
         ...req.body,
         type: normalizedType,
         value: typeof req.body.value === "string" ? req.body.value.trim() : req.body.value,
@@ -10318,6 +10406,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Validate input before hitting the DB. Without this, a malformed body
       // (e.g. empty {}) reached storage.createSoarPlaybook → all-default
       // INSERT → DB rejected on NOT NULL columns → 500 to the client.
+      // Default `category` to a sensible value when the caller omits it —
+      // the schema requires the field but most quick-create UI / curl
+      // examples don't bother. Caller-supplied category still wins.
+      const _playbookBody = { category: "investigation", ...req.body };
       const _playbookSchema = z.object({
         name: z.string().min(1).max(200),
         description: z.string().max(2000).optional().nullable(),
@@ -10344,7 +10436,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           stepOrder: z.number().int().min(0).max(10000).optional(),
         })).optional(),
       });
-      const parsed = _playbookSchema.safeParse(req.body);
+      const parsed = _playbookSchema.safeParse(_playbookBody);
       if (!parsed.success) {
         return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
       }
@@ -11461,6 +11553,32 @@ Be specific, actionable, and concise. Use security terminology.`;
   // UEBA (User & Entity Behavior Analytics) API
   // ==========================================
 
+  // UEBA aggregate stats — used by the dashboard tile. Returns per-risk-level
+  // counts + total open anomalies. Pulled from the existing UEBA tables;
+  // tenant-scoped via storage methods.
+  app.get("/api/ueba/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const profiles = await storage.getUebaUserProfiles(tenantId, undefined);
+      const anomalies = await storage.getUebaAnomalies(undefined, tenantId, "open");
+      const byRisk = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
+      for (const p of profiles as any[]) {
+        const r = (p.riskLevel ?? "none") as keyof typeof byRisk;
+        if (r in byRisk) byRisk[r]++;
+      }
+      res.json({
+        totalProfiles: profiles.length,
+        openAnomalies: anomalies.length,
+        byRiskLevel: byRisk,
+      });
+    } catch (error: any) {
+      routeLog.error(`Error fetching UEBA stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch UEBA stats" });
+    }
+  });
+
+  // Accept both /api/ueba/user-profiles (canonical) and /api/ueba/profiles
+  // (README/legacy) on the same handler.
   app.get(["/api/ueba/user-profiles", "/api/ueba/profiles"], apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -12181,13 +12299,13 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      // Accept `question` as an alias for `query` — the frontend/UI sends the
-      // former while the original contract used the latter.
+      // Accept `question` as an alias for `query` — the chat UI sends the
+      // former, integrations and CLI examples send the latter.
       const query = req.body.query ?? req.body.question;
       const { offenseId } = req.body;
 
       if (!query || typeof query !== "string" || query.trim().length === 0) {
-        return res.status(400).json({ error: "query is required" });
+        return res.status(400).json({ error: "query is required (also accepts 'question')" });
       }
 
       const context = { tenantId, userId, offenseId };
