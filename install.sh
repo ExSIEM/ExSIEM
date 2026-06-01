@@ -171,6 +171,15 @@ on_error() {
     echo ""
     print_error "Installation failed on line $1."
     print_error "Fix the issue above, then re-run: sudo bash install.sh"
+    echo ""
+    print_error "Troubleshooting:"
+    print_error "  1. Install log:     ${INSTALL_LOG}"
+    print_error "  2. Recent journal:  journalctl -xe -n 100"
+    if [[ -d "${INSTALL_DIR:-/opt/exsiem}" ]]; then
+        print_error "  3. Validate state:  sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh"
+        print_error "  4. Auto-fix gaps:   sudo bash ${INSTALL_DIR:-/opt/exsiem}/tools/validate-install.sh --fix"
+    fi
+    print_error "  5. File an issue:   https://github.com/Arkus626/ExSIEM-fixed/issues"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Installation failed on line $1" >> "$INSTALL_LOG"
 }
 trap 'on_error $LINENO' ERR
@@ -265,10 +274,33 @@ preflight_checks() {
     command -v git   &>/dev/null || missing+=(git)
     command -v rsync &>/dev/null || missing+=(rsync)
     command -v curl  &>/dev/null || missing+=(curl)
+    command -v ss    &>/dev/null || missing+=(iproute2)
     if [[ ${#missing[@]} -gt 0 ]]; then
         print_status "Installing: ${missing[*]}"
         apt-get update -qq || true
         apt-get install -y "${missing[@]}" -qq
+    fi
+
+    # Port collision check. If something else is already bound on $APP_PORT
+    # (commonly: another node app, podman/docker, or a leftover exsiem from
+    # a partial install) the new install will look successful but the service
+    # will fail to bind, leading to a confusing "started but not healthy"
+    # state. Detect early and fail clearly. Exempt our own service so a
+    # re-run on a healthy install isn't blocked.
+    if command -v ss &>/dev/null; then
+        local _port_owner
+        _port_owner=$(ss -tlnp 2>/dev/null | awk -v p=":${APP_PORT}\$" '$4 ~ p {print $0}' | head -1)
+        if [[ -n "$_port_owner" ]]; then
+            # Allow if the owner is an existing exsiem process (re-install case)
+            if echo "$_port_owner" | grep -q "exsiem\|node.*dist/index"; then
+                print_status "Port ${APP_PORT} already bound by an existing ExSIEM process — will be replaced"
+            else
+                print_error "Port ${APP_PORT} is already in use by another process:"
+                print_error "  $_port_owner"
+                print_error "  Stop that service first, or rerun with --port <other-port>"
+                exit 1
+            fi
+        fi
     fi
 
     print_success "Pre-flight passed"
@@ -1010,10 +1042,34 @@ setup_application() {
         print_status "Pre-built dist found — skipping build"
     fi
 
-    [[ -f "$INSTALL_DIR/dist/index.js" ]] || \
-        { print_error "Build failed — dist/index.js not found."; exit 1; }
+    # Verify all build artifacts the service needs at runtime. Previously we
+    # only checked dist/index.js, so a partial build (e.g. dist/syslogWorker.js
+    # missing because esbuild ran out of memory mid-build) would slip through
+    # and surface as the v8 "syslog worker FATAL crash" regression — exactly
+    # the kind of silent gap the validator catches after the fact.
+    local _missing_artifacts=()
+    [[ -f "$INSTALL_DIR/dist/index.js"          ]] || _missing_artifacts+=(dist/index.js)
+    [[ -f "$INSTALL_DIR/dist/syslogWorker.js"   ]] || _missing_artifacts+=(dist/syslogWorker.js)
+    [[ -f "$INSTALL_DIR/dist/parquetWorker.cjs" ]] || _missing_artifacts+=(dist/parquetWorker.cjs)
+    [[ -d "$INSTALL_DIR/dist/public"            ]] || _missing_artifacts+=(dist/public)
+    if [[ ${#_missing_artifacts[@]} -gt 0 ]]; then
+        print_error "Build incomplete — missing: ${_missing_artifacts[*]}"
+        print_error "  Try: cd $INSTALL_DIR && sudo -u $SERVICE_USER npm run build"
+        exit 1
+    fi
 
-    print_success "Application built successfully"
+    # Sanity-check dist/index.js size — a successful build is ~7 MB. A
+    # ridiculously small bundle indicates a partial / interrupted build that
+    # the file-exists check above won't catch.
+    local _bundle_size
+    _bundle_size=$(stat -c%s "$INSTALL_DIR/dist/index.js" 2>/dev/null || echo 0)
+    if [[ "$_bundle_size" -lt 1000000 ]]; then
+        print_error "dist/index.js is suspiciously small ($_bundle_size bytes) — build likely interrupted."
+        print_error "  Re-run: cd $INSTALL_DIR && sudo -u $SERVICE_USER npm run build"
+        exit 1
+    fi
+
+    print_success "Application built successfully ($((_bundle_size / 1024 / 1024)) MB bundle)"
 }
 
 # ── Environment config ─────────────────────────────────────────────────────────
@@ -2110,6 +2166,23 @@ if [[ "$STATUS" == "healthy" ]]; then
     echo -e "${GREEN}${BOLD}║   Rollback point: ${TIMESTAMP}     ║${NC}"
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
+    # Post-update self-verification. Same auto-fix pass install.sh runs at
+    # the end of a fresh install — catches the case where a new commit
+    # added a column / extension / dir and the operator didn't rerun
+    # install.sh (just exsiem-update). --fix handles the safe gaps; any
+    # remaining failures are surfaced for follow-up.
+    if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
+        log "Running install validator..."
+        VLOG="/tmp/exsiem-update-validate.log"
+        if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+           bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$VLOG" 2>&1; then
+            PASSED=$(grep -c "✓" "$VLOG" 2>/dev/null || echo 0)
+            log "Validator: $PASSED checks passed"
+        else
+            FAILED=$(grep -c "❌" "$VLOG" 2>/dev/null || echo 0)
+            warn "Validator: $FAILED check(s) failed — see $VLOG"
+        fi
+    fi
     # Clean old backups (keep last 5)
     ls -dt "${BACKUP_ROOT}"/pre-update-* 2>/dev/null | tail -n +6 | xargs rm -rf 2>/dev/null || true
 else
@@ -2419,6 +2492,31 @@ display_summary() {
         print_success "Backend health check: OK (http://127.0.0.1:${APP_PORT}/api/health)"
     else
         print_warning "Backend not yet responding on port ${APP_PORT} — may still be starting up"
+    fi
+
+    # Self-verify: run the install validator with --fix to auto-remediate the
+    # three safe gaps it knows about (cold-tier dir, EXSIEM_COLD_MASTER_KEY,
+    # pg_trgm extension). The installer already creates all three, but --fix
+    # is a belt-and-suspenders for installs that hit a transient error during
+    # one of those steps. Surface the final pass/fail count so the operator
+    # sees install health at a glance instead of having to manually invoke it.
+    if [[ -x "$INSTALL_DIR/tools/validate-install.sh" ]]; then
+        echo ""
+        print_step "Install self-verification"
+        local _vlog="/tmp/exsiem-validate.log"
+        # Pass EXSIEM_URL so the validator hits the configured port, not :5000.
+        # Run with --fix so we auto-remediate before reporting.
+        if EXSIEM_URL="http://127.0.0.1:${APP_PORT}" EXSIEM_INSTALL_DIR="$INSTALL_DIR" \
+           bash "$INSTALL_DIR/tools/validate-install.sh" --fix > "$_vlog" 2>&1; then
+            local _passed
+            _passed=$(grep -c "✓" "$_vlog" 2>/dev/null || echo 0)
+            print_success "Validator: $_passed checks passed (see $_vlog for details)"
+        else
+            local _failed
+            _failed=$(grep -c "❌" "$_vlog" 2>/dev/null || echo 0)
+            print_warning "Validator: $_failed check(s) failed — inspect $_vlog"
+            print_warning "   Re-run: sudo bash $INSTALL_DIR/tools/validate-install.sh"
+        fi
     fi
 }
 
