@@ -227,6 +227,19 @@ if [[ -f "$UNIT" ]]; then
   else
     fail "EnvironmentFile does not point to $INSTALL_DIR/.env — secrets won't load"
   fi
+  # StartLimit settings prevent systemd from giving up after 5 fast restarts.
+  # Without these, a brief PG outage during boot can perma-fail the unit.
+  if grep -q '^StartLimitBurst=' "$UNIT"; then
+    pass "StartLimitBurst set (resilient to flap-recovery loops)"
+  else
+    fail "StartLimitBurst not set — systemd will give up after default 5/10s"
+  fi
+  # TimeoutStartSec — cluster cold start can exceed the systemd default 90s
+  if grep -q '^TimeoutStartSec=' "$UNIT"; then
+    pass "TimeoutStartSec set (cluster cold start fits)"
+  else
+    fail "TimeoutStartSec not set — slow boot may be killed at 90s default"
+  fi
   # Service should be enabled (will survive reboot)
   if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     if systemctl is-enabled exsiem >/dev/null 2>&1; then

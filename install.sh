@@ -464,8 +464,33 @@ select_deployment_mode() {
 }
 
 # ── System update ──────────────────────────────────────────────────────────────
+_wait_for_dpkg_lock() {
+    # Wait up to 5 minutes for any other apt/dpkg process to release the lock.
+    # Common offenders: unattended-upgrades immediately after boot, manual
+    # apt sessions in another shell, snap auto-update. Without this, the
+    # install fails confusingly with "Could not get lock /var/lib/dpkg/lock"
+    # — operator usually has no idea who's holding it. We just wait it out.
+    local _waited=0
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 \
+       || fuser /var/lib/apt/lists/lock     >/dev/null 2>&1; do
+        if (( _waited == 0 )); then
+            print_warning "Waiting for another apt/dpkg process to finish..."
+        fi
+        sleep 5
+        _waited=$((_waited + 5))
+        if (( _waited >= 300 )); then
+            print_error "dpkg lock held for >5 min by another process."
+            print_error "  Check: sudo fuser /var/lib/dpkg/lock-frontend"
+            print_error "  Often unattended-upgrades — wait for it or:"
+            print_error "    sudo systemctl stop unattended-upgrades"
+            exit 1
+        fi
+    done
+}
+
 update_system() {
     print_step "System packages"
+    _wait_for_dpkg_lock
     apt-get update -qq || true
     DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -q \
         -o Dpkg::Options::="--force-confdef" \
@@ -992,20 +1017,25 @@ setup_application() {
         elif [[ -f /etc/pki/tls/certs/ca-bundle.crt ]]; then
             _node_extra_ca="/etc/pki/tls/certs/ca-bundle.crt"
         fi
+        # Capture exit code explicitly — the previous `if [[ $? -ne 0 ]]` after
+        # the if/else was fragile because anything that runs between the npm
+        # invocation and the test (even shell internals) clobbers $?. Use the
+        # `|| _npm_rc=$?` idiom and check the explicit variable.
+        local _npm_rc=0
         if [[ -f "$INSTALL_DIR/package-lock.json" ]]; then
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
                 npm ci --no-audit --no-fund \
-                >"$_npm_log" 2>&1
+                >"$_npm_log" 2>&1 || _npm_rc=$?
         else
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
                 npm install --no-audit --no-fund \
-                >"$_npm_log" 2>&1
+                >"$_npm_log" 2>&1 || _npm_rc=$?
         fi
-        if [[ $? -ne 0 ]]; then
+        if [[ $_npm_rc -ne 0 ]]; then
             tail -40 "$_npm_log"
-            print_error "npm install failed — full log: $_npm_log"
+            print_error "npm install failed (exit $_npm_rc) — full log: $_npm_log"
             print_error "If your network uses a TLS-intercepting proxy, set"
             print_error "  NODE_EXTRA_CA_CERTS=/path/to/proxy-ca.crt"
             print_error "in the environment before re-running install.sh."
@@ -1529,7 +1559,13 @@ create_systemd_service() {
 [Unit]
 Description=ExSIEM SIEM Platform
 After=network.target postgresql.service exsiem-mock-ai.service
-Requires=postgresql.service
+# Wants= (soft dep) instead of Requires= (hard dep): a PG hiccup
+# shouldn't force-kill the API. The app already handles transient
+# ECONNREFUSED:5432 gracefully via the uncaughtException recovery
+# patterns (see server/index.ts).
+Wants=postgresql.service
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -1538,6 +1574,11 @@ WorkingDirectory=${INSTALL_DIR}
 ExecStart=${node_bin} dist/index.js
 Restart=on-failure
 RestartSec=10
+# Cluster master spawns 4 workers and runs schema sanity checks before
+# binding — on a small VM the cold start can take 60-90s. The systemd
+# default (90s) is right at the edge; bump to 180s so 'is-active' doesn't
+# transition to 'activating (start)' → 'failed' on slow boots.
+TimeoutStartSec=180
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=exsiem
@@ -1902,6 +1943,12 @@ setup_log_rotation() {
     cat > /etc/logrotate.d/exsiem <<EOF
 /var/log/exsiem/*.log {
     daily
+    # High-volume installs hit GB-scale log files between rotation
+    # passes. maxsize 500M asks logrotate to rotate out-of-band whenever
+    # a file crosses 500 MB. To make that actually trigger more often
+    # than once a day, we install an hourly cron below that re-runs
+    # logrotate against just this config.
+    maxsize 500M
     missingok
     rotate 52
     compress
@@ -1929,7 +1976,24 @@ setup_log_rotation() {
     create 644 root root
 }
 EOF
-    print_success "Log rotation configured (/var/log/exsiem/, /var/log/exsiem-installer/)"
+
+    # Hourly logrotate trigger so the maxsize cap above is honoured between
+    # the standard daily rotation windows. Without this, a noisy security
+    # event can write hundreds of MB / hour and one rotation/day means /var
+    # could fill before logrotate next runs at 06:25. Use --state with a
+    # dedicated state file so we don't trip the system-wide logrotate cron.
+    cat > /etc/cron.hourly/exsiem-logrotate <<'EOF'
+#!/bin/sh
+# Hourly rotation pass for ExSIEM logs only. The system-wide cron.daily
+# pass handles other configs; this one runs maxsize 500M between those.
+exec /usr/sbin/logrotate \
+    --state /var/lib/logrotate/exsiem.state \
+    /etc/logrotate.d/exsiem
+EOF
+    chmod 755 /etc/cron.hourly/exsiem-logrotate
+    mkdir -p /var/lib/logrotate
+
+    print_success "Log rotation configured (daily + hourly maxsize check)"
 }
 
 # ── Daily backup ───────────────────────────────────────────────────────────────
