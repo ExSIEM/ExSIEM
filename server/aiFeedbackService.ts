@@ -480,16 +480,27 @@ export async function getPendingRecommendations(tenantId: string): Promise<AiRec
 export async function updateRecommendationStatus(
   id: string,
   status: "approved" | "rejected",
-  reviewedBy: string
-): Promise<void> {
-  await db
+  reviewedBy: string,
+  tenantId: string
+): Promise<boolean> {
+  // Cross-tenant write guard: previously this query had no tenant filter,
+  // so any authenticated user could approve/reject a recommendation in any
+  // tenant just by knowing its UUID. Now the update only matches rows
+  // owned by the caller's tenant; rowCount tells the caller whether the
+  // row actually existed in their scope so we can return 404 (not silently
+  // 200) when it doesn't.
+  const result = await db
     .update(aiImprovementRecommendations)
     .set({
       status,
       reviewedAt: new Date(),
       reviewedBy,
     })
-    .where(eq(aiImprovementRecommendations.id, id));
+    .where(and(
+      eq(aiImprovementRecommendations.id, id),
+      eq(aiImprovementRecommendations.tenantId, tenantId),
+    ));
+  return (result as any).rowCount > 0;
 }
 
 export async function getFeedbackStats(tenantId: string): Promise<{

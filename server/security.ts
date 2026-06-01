@@ -98,13 +98,20 @@ export const validateInput = (req: Request, res: Response, next: NextFunction) =
     }
   }
 
-  // Validate and sanitize request body
+  // Body field sanitisation. The previous policy ".substring(0, 10000)" was
+  // a silent truncation applied to every string field on every route — it
+  // broke AI prompts (which legitimately run 50–100 KB), full-log parse
+  // requests, ExQL queries with embedded data, custom rule regex patterns,
+  // and the harness debug-route input cap that lives one layer up. The
+  // anti-DoS goal is already covered by `express.json({ limit: "10 mb" })`
+  // at the body parser; per-field length checks belong at the endpoint
+  // (zod max()), not here. Keep a generous 1 MB cap per string field as a
+  // last-ditch safety net for the cases nobody added schema validation to.
+  const MAX_FIELD_LEN = 1 * 1024 * 1024;
   if (req.body && typeof req.body === 'object') {
     for (const key in req.body) {
-      if (typeof req.body[key] === 'string') {
-        req.body[key] = req.body[key]
-          .trim()
-          .substring(0, 10000); // Limit length for body fields
+      if (typeof req.body[key] === 'string' && req.body[key].length > MAX_FIELD_LEN) {
+        req.body[key] = req.body[key].substring(0, MAX_FIELD_LEN);
       }
     }
   }

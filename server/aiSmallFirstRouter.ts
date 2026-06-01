@@ -49,7 +49,9 @@ export class AiHarnessError extends Error {
   constructor(
     message: string,
     public readonly taskType: string,
-    public readonly triedModels: string[]
+    public readonly triedModels: string[],
+    public readonly inferenceEventId?: string,
+    public readonly latencyMs?: number
   ) {
     super(message);
     this.name = "AiHarnessError";
@@ -348,10 +350,17 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
     })
     .returning({ id: aiInferenceEvents.id });
 
+  // Pass the persisted failure-event ID through the error so callers can
+  // attach feedback / debug context to the exact row we just wrote.
+  // Previously the ID was inserted, returned by the DB, then dropped on the
+  // floor — `routeWithFallback` always returned inferenceEventId: "" even
+  // though a real row existed.
   throw new AiHarnessError(
     `All models exhausted for task ${req.taskType}. Tried: ${previousModels.join(", ")}`,
     req.taskType,
-    previousModels
+    previousModels,
+    failedRow?.id,
+    latencyMs
   );
 }
 
@@ -367,18 +376,19 @@ export async function routeWithFallback(req: RoutingRequest): Promise<RoutingRes
     log.error(`routeTask totally failed for ${req.taskType}, returning fallback result`, {
       error: errMsg,
     });
+    const harnessErr = err instanceof AiHarnessError ? err : undefined;
     return {
       success: false,
       selectedModel: "none",
-      previousModels: err instanceof AiHarnessError ? err.triedModels : [],
+      previousModels: harnessErr?.triedModels ?? [],
       escalated: true,
       escalationReason: errMsg,
       confidence: 0,
       valid: false,
-      latencyMs: 0,
+      latencyMs: harnessErr?.latencyMs ?? 0,
       routingReason: "All models failed — rule-based fallback",
       result: null,
-      inferenceEventId: "",
+      inferenceEventId: harnessErr?.inferenceEventId ?? "",
     };
   }
 }

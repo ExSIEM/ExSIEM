@@ -73,24 +73,37 @@ export class AIModelProvider {
       let parsed: URL;
       try { parsed = new URL(endpoint); } catch { return 'https://api.openai.com/v1'; }
       if (parsed.protocol !== 'https:') return 'https://api.openai.com/v1';
-      // Block private/loopback ranges
+      // Block private/loopback ranges. IPv6 hostnames arrive bracketed
+      // ([::1]) per RFC 3986; URL.hostname strips the brackets but keeps
+      // the colons, so we match against the unbracketed form.
       const host = parsed.hostname.toLowerCase();
       if (
         host === 'localhost' ||
         host.startsWith('127.') ||
         host.startsWith('10.') ||
         host.startsWith('192.168.') ||
-        host === '0.0.0.0' ||
+        host.startsWith('0.') ||                 // 0.0.0.0/8
+        host.startsWith('169.254.') ||           // 169.254.0.0/16 link-local (covers all cloud metadata variants)
         host.endsWith('.internal') ||
         host.endsWith('.local') ||
-        host === '169.254.169.254' ||  // AWS metadata
-        host === 'metadata.google.internal'
+        host === 'metadata.google.internal' ||
+        // IPv6 loopback, link-local, ULA, IPv4-mapped private
+        host === '::1' ||
+        host === '::' ||
+        host.startsWith('fe80:') || host.startsWith('fe80::') ||  // link-local
+        host.startsWith('fc') || host.startsWith('fd') ||         // ULA fc00::/7
+        host.startsWith('::ffff:127.') ||                         // IPv4-mapped loopback
+        host.startsWith('::ffff:10.') ||
+        host.startsWith('::ffff:192.168.')
       ) {
         return 'https://api.openai.com/v1';
       }
       // Block 172.16.0.0/12 private range
       const m = host.match(/^172\.(\d+)\./);
       if (m && parseInt(m[1]) >= 16 && parseInt(m[1]) <= 31) return 'https://api.openai.com/v1';
+      // Block IPv4-mapped 172.16-31.x.x.x in IPv6 form
+      const m6 = host.match(/^::ffff:172\.(\d+)\./);
+      if (m6 && parseInt(m6[1]) >= 16 && parseInt(m6[1]) <= 31) return 'https://api.openai.com/v1';
       return endpoint;
     }
 

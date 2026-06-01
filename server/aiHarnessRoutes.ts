@@ -163,7 +163,8 @@ export function registerAiHarnessRoutes(
         return res.status(400).json({ error: "status must be approved or rejected" });
       }
       const userId: string = req.user?.claims?.sub ?? "unknown";
-      await updateRecommendationStatus(id, status, userId);
+      const ok = await updateRecommendationStatus(id, status, userId, req.tenantId);
+      if (!ok) return res.status(404).json({ error: "Recommendation not found" });
       res.json({ ok: true });
     } catch (err) {
       log.error(`recommendations patch error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
@@ -240,6 +241,14 @@ export function registerAiHarnessRoutes(
       const { taskType, input, strategy } = req.body;
       if (!taskType || !input) {
         return res.status(400).json({ error: "taskType and input are required" });
+      }
+      // Cap serialized input size. The harness ships the input to a remote
+      // model — without a cap, an admin could send a 50 MB blob and burn
+      // through the tenant's token quota in one request. 256 KB is well
+      // above any realistic single log line / IOC payload.
+      const _serialised = typeof input === "string" ? input : JSON.stringify(input);
+      if (_serialised.length > 256 * 1024) {
+        return res.status(413).json({ error: "input too large (max 256 KB)" });
       }
 
       const result = await routeWithFallback({

@@ -12,6 +12,7 @@ import { db } from "./db";
 import { hardwareProfiles } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import os from "os";
+import { statfs } from "fs/promises";
 
 const log = createChildLogger("ai-harness-profiler");
 
@@ -154,15 +155,18 @@ export async function getHardwareProfile(forceRefresh = false): Promise<HarnessH
     const multiGpu = hw.gpus.length > 1;
     const cudaAvailable = hw.gpus.some((g) => g.cudaSupport);
 
-    const diskFreeGb = (() => {
-      try {
-        // os.freemem is RAM — use a rough disk estimate from os
-        // (exact disk free requires fs.statfs which isn't in older Node versions)
-        return 0;
-      } catch {
-        return 0;
-      }
-    })();
+    // fs.statfs has been stable since Node 18.15; ExSIEM requires Node 22.
+    // Sample / (data tier sits there for most installs) — for split-mount
+    // installs, COLD_EXPORT_DIR's mount is what actually matters for the
+    // model-cache decision below, but / is a reasonable signal.
+    let diskFreeGb = 0;
+    try {
+      const probePath = process.env.COLD_EXPORT_DIR ?? "/";
+      const fs = await statfs(probePath);
+      diskFreeGb = Math.round((fs.bavail * fs.bsize / (1024 ** 3)) * 10) / 10;
+    } catch {
+      diskFreeGb = 0;
+    }
 
     const profile: HarnessHardwareProfile = {
       hostname: os.hostname(),
@@ -196,13 +200,18 @@ export async function getHardwareProfile(forceRefresh = false): Promise<HarnessH
       error: err instanceof Error ? err.message : String(err),
     });
     // Return a safe default so the rest of the harness doesn't crash
+    let fallbackDiskGb = 0;
+    try {
+      const fs = await statfs(process.env.COLD_EXPORT_DIR ?? "/");
+      fallbackDiskGb = Math.round((fs.bavail * fs.bsize / (1024 ** 3)) * 10) / 10;
+    } catch { /* keep 0 */ }
     const fallback: HarnessHardwareProfile = {
       hostname: os.hostname(),
       osName: process.platform,
       cpuModel: "Unknown",
       cpuCores: os.cpus().length,
       ramGb: Math.round((os.totalmem() / 1024 / 1024 / 1024) * 10) / 10,
-      diskFreeGb: 0,
+      diskFreeGb: fallbackDiskGb,
       gpuAvailable: false,
       gpuVendor: null,
       gpuModel: null,
