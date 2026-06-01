@@ -288,11 +288,30 @@ preflight_checks() {
     # state. Detect early and fail clearly. Exempt our own service so a
     # re-run on a healthy install isn't blocked.
     if command -v ss &>/dev/null; then
-        local _port_owner
+        local _port_owner _port_pids
         _port_owner=$(ss -tlnp 2>/dev/null | awk -v p=":${APP_PORT}\$" '$4 ~ p {print $0}' | head -1)
         if [[ -n "$_port_owner" ]]; then
-            # Allow if the owner is an existing exsiem process (re-install case)
-            if echo "$_port_owner" | grep -q "exsiem\|node.*dist/index"; then
+            # `ss -tlnp` shows the process name but truncates the command line,
+            # so we can't pattern-match dist/index.js on it directly. Pull the
+            # PIDs out of the LISTEN rows and read /proc/<pid>/cmdline (also
+            # owner UID) to decide whether the bound process is ours.
+            _port_pids=$(ss -tlnp 2>/dev/null | awk -v p=":${APP_PORT}\$" '$4 ~ p {print $0}' | \
+                grep -oP 'pid=\K[0-9]+' | sort -u)
+            local _ours=false
+            for _pid in $_port_pids; do
+                if [[ -r "/proc/${_pid}/cmdline" ]]; then
+                    if tr '\0' ' ' < "/proc/${_pid}/cmdline" 2>/dev/null | grep -q -E "dist/index\.js|exsiem"; then
+                        _ours=true; break
+                    fi
+                fi
+                # Owner UID matches the service user → almost certainly us
+                local _uid
+                _uid=$(stat -c %U "/proc/${_pid}" 2>/dev/null || true)
+                if [[ "$_uid" == "$SERVICE_USER" ]]; then
+                    _ours=true; break
+                fi
+            done
+            if [[ "$_ours" == true ]]; then
                 print_status "Port ${APP_PORT} already bound by an existing ExSIEM process — will be replaced"
             else
                 print_error "Port ${APP_PORT} is already in use by another process:"
