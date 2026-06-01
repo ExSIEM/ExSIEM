@@ -80,20 +80,33 @@ const _piscinaExecArgv = workerFile.endsWith(".ts") ? ["--import", "tsx/esm"] : 
 // that just throws on .run() — callers already handle write failures via
 // the batchLogWriter drop counter. Avoids `new Piscina({filename: ""})`
 // which throws synchronously and crashes the worker before the API binds.
-const pool = workerFile
-  ? new Piscina({
+//
+// v9 QA regression follow-up: also wrap the Piscina constructor itself in
+// try/catch. Even with workerFile resolved to a real path, Piscina can
+// throw synchronously during pool construction (worker thread spawn
+// failure, missing tsx loader in NODE_ENV=production, malformed ESM
+// import inside the worker entry). The v9 tester saw the worker crash
+// the cluster on every restart because that throw bypassed the local
+// fall-back and bubbled into the top-level module init.
+const stubPool = { run: async () => { throw new Error("syslog worker disabled"); } } as unknown as Piscina;
+let pool: Piscina;
+if (workerFile) {
+  try {
+    pool = new Piscina({
       filename: workerFile,
       minThreads: WORKER_COUNT,
       maxThreads: WORKER_COUNT,
       idleTimeout: 60_000,
       maxQueue: Infinity,
       execArgv: _piscinaExecArgv,
-    })
-  : { run: async () => { throw new Error("syslog worker disabled"); } } as unknown as Piscina;
-
-if (workerFile) {
-  sysLog.info(`[Syslog] Piscina worker pool: ${WORKER_COUNT} threads (fast_lane=${FAST_LANE})`);
+    });
+    sysLog.info(`[Syslog] Piscina worker pool: ${WORKER_COUNT} threads (fast_lane=${FAST_LANE})`);
+  } catch (err) {
+    pool = stubPool;
+    sysLog.error(`Piscina pool init FAILED — syslog ingest disabled: ${(err as Error).message}`, { stack: (err as Error).stack });
+  }
 } else {
+  pool = stubPool;
   sysLog.warn(`[Syslog] Piscina pool not started — worker bundle missing; syslog ingest disabled`);
 }
 

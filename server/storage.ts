@@ -843,7 +843,48 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteUser(id: string): Promise<void> {
-    await db.delete(users).where(eq(users.id, id));
+    // 52 of 56 FK constraints on users.id are NO ACTION (the default) —
+    // direct DELETE used to fail with "violates foreign key constraint"
+    // on any user who'd ever been assigned an offense, created a rule,
+    // or owned anything else. v9 QA report bug #7.
+    //
+    // Auditing data (audit_logs, security_events) intentionally stores
+    // user_id as TEXT (not FK) so it survives this delete. Everything
+    // else: NULL out the reference inside a transaction, then delete.
+    // pg_constraint introspection picks up new tables automatically — no
+    // hand-maintained list to fall out of sync.
+    //
+    // Identifier safety: table_name / column_name come from pg_catalog, not
+    // user input. We still validate against a tight regex before interpolating
+    // to keep the surface clean even if pg_catalog rows ever got injected.
+    await db.transaction(async (tx: any) => {
+      const result = await tx.execute(sql`
+        SELECT cls.relname AS table_name, att.attname AS column_name
+        FROM pg_constraint con
+        JOIN pg_class cls ON cls.oid = con.conrelid
+        JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+        JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = ANY(con.conkey)
+        WHERE con.confrelid = (SELECT oid FROM pg_class WHERE relname = 'users' AND relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = 'public'))
+          AND con.contype = 'f'
+          AND con.confdeltype = 'a'
+          AND ns.nspname = 'public'
+          AND NOT att.attnotnull
+      `);
+      const rows = ((result as any).rows ?? result) as Array<{ table_name: string; column_name: string }>;
+      const ident = /^[a-z_][a-z0-9_]*$/;
+      for (const r of rows) {
+        if (!ident.test(r.table_name) || !ident.test(r.column_name)) continue;
+        // Identifiers are pg_catalog-sourced + regex-validated; the user id
+        // is bound as a parameter so a malicious id (impossible via Express
+        // UUID params today, but cheap to harden) can't break out.
+        const tableSql = sql.raw(`"${r.table_name}"`);
+        const colSql = sql.raw(`"${r.column_name}"`);
+        await tx.execute(sql`UPDATE ${tableSql} SET ${colSql} = NULL WHERE ${colSql} = ${id}`);
+      }
+      // Any remaining NOT NULL or CASCADE refs handle themselves; anything
+      // else we missed will throw here and the transaction rolls back.
+      await tx.delete(users).where(eq(users.id, id));
+    });
   }
 
   // File operations (tenant-aware)
