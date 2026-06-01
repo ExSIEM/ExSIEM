@@ -1896,6 +1896,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
       res.status(204).send();
     } catch (error: any) {
+      // Surface FK-blocker details so the operator knows what to reassign /
+      // delete first instead of seeing a generic "Failed to delete user".
+      if (error?.code === "USER_DELETE_BLOCKED_BY_FK") {
+        return res.status(409).json({
+          message: error.message,
+          code: "USER_DELETE_BLOCKED_BY_FK",
+          blockers: error.blockers,
+        });
+      }
       routeLog.error(`Error deleting user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to delete user" });
     }

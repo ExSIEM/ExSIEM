@@ -854,9 +854,53 @@ export class DatabaseStorage implements IStorage {
     // pg_constraint introspection picks up new tables automatically — no
     // hand-maintained list to fall out of sync.
     //
-    // Identifier safety: table_name / column_name come from pg_catalog, not
-    // user input. We still validate against a tight regex before interpolating
-    // to keep the surface clean even if pg_catalog rows ever got injected.
+    // BUT some FK columns are NOT NULL (offense_notes.author_id,
+    // custom_dashboards.created_by, note_attachments.uploaded_by,
+    // dashboard_shared_access.granted_by). We can't NULL them — the
+    // operator has to reassign / delete those rows first. Pre-flight
+    // those before any UPDATE so we can return a useful error listing
+    // what's blocking instead of a generic FK-violation 400.
+    //
+    // Identifier safety: table_name / column_name come from pg_catalog,
+    // not user input. We still validate against a tight regex before
+    // interpolating to keep the surface clean even if pg_catalog rows
+    // ever got injected.
+    const ident = /^[a-z_][a-z0-9_]*$/;
+
+    // ── Pre-check NOT NULL FKs ──────────────────────────────────────────
+    const notNullCols = await db.execute(sql`
+      SELECT cls.relname AS table_name, att.attname AS column_name
+      FROM pg_constraint con
+      JOIN pg_class cls ON cls.oid = con.conrelid
+      JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+      JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = ANY(con.conkey)
+      WHERE con.confrelid = (SELECT oid FROM pg_class WHERE relname = 'users' AND relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = 'public'))
+        AND con.contype = 'f'
+        AND con.confdeltype = 'a'
+        AND ns.nspname = 'public'
+        AND att.attnotnull
+    `);
+    const notNullRows = ((notNullCols as any).rows ?? notNullCols) as Array<{ table_name: string; column_name: string }>;
+    const blockers: Array<{ table: string; column: string; count: number }> = [];
+    for (const r of notNullRows) {
+      if (!ident.test(r.table_name) || !ident.test(r.column_name)) continue;
+      const tableSql = sql.raw(`"${r.table_name}"`);
+      const colSql = sql.raw(`"${r.column_name}"`);
+      const c = await db.execute(sql`SELECT count(*)::int AS n FROM ${tableSql} WHERE ${colSql} = ${id}`);
+      const n = Number(((c as any).rows ?? c)?.[0]?.n ?? 0);
+      if (n > 0) blockers.push({ table: r.table_name, column: r.column_name, count: n });
+    }
+    if (blockers.length > 0) {
+      const summary = blockers.map(b => `${b.count} row(s) in ${b.table}.${b.column}`).join(", ");
+      const err: any = new Error(
+        `Cannot delete user: ${summary}. Reassign or delete those rows first.`
+      );
+      err.code = "USER_DELETE_BLOCKED_BY_FK";
+      err.blockers = blockers;
+      throw err;
+    }
+
+    // ── All nullable FKs: NULL them out + DELETE inside a transaction ─
     await db.transaction(async (tx: any) => {
       const result = await tx.execute(sql`
         SELECT cls.relname AS table_name, att.attname AS column_name
@@ -871,18 +915,14 @@ export class DatabaseStorage implements IStorage {
           AND NOT att.attnotnull
       `);
       const rows = ((result as any).rows ?? result) as Array<{ table_name: string; column_name: string }>;
-      const ident = /^[a-z_][a-z0-9_]*$/;
       for (const r of rows) {
         if (!ident.test(r.table_name) || !ident.test(r.column_name)) continue;
-        // Identifiers are pg_catalog-sourced + regex-validated; the user id
-        // is bound as a parameter so a malicious id (impossible via Express
-        // UUID params today, but cheap to harden) can't break out.
         const tableSql = sql.raw(`"${r.table_name}"`);
         const colSql = sql.raw(`"${r.column_name}"`);
         await tx.execute(sql`UPDATE ${tableSql} SET ${colSql} = NULL WHERE ${colSql} = ${id}`);
       }
-      // Any remaining NOT NULL or CASCADE refs handle themselves; anything
-      // else we missed will throw here and the transaction rolls back.
+      // 4 cascading constraints (ai_dashboard_requests, dashboard_shared_access.user_id,
+      // any user-scoped own data) handle themselves on DELETE.
       await tx.delete(users).where(eq(users.id, id));
     });
   }
