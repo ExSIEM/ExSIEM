@@ -830,15 +830,28 @@ router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsola
 // Inject timeRange and limit body params into the ExQL query text if not already present
 function enrichExQLQuery(query: string, timeRange?: string, limit?: number): string {
   let q = query.trim();
-  // Inject time range if not already in query
+  // Inject time range if not already in query.
+  // v10 BUG-F: normalise common UI/curl variants — `last_7d`, `last 7d`,
+  // `last-7d`, `7d`, `24h` all canonicalise to `Nx` (e.g. "7d") before
+  // we wrap with "last ". Previously only `^\d+[hdmws]$` was accepted,
+  // so the UI's `last_7d` was silently dropped → "no time range — defaulted
+  // to hot/warm only" plan with no filter applied.
   const hasTimeExpr = /\b(last\s+\d+|today|yesterday|this\s+week|this\s+month|after\s+\d{4}|before\s+\d{4})\b/i.test(q);
-  if (!hasTimeExpr && timeRange && /^\d+[hdmws]$/.test(timeRange)) {
-    const pipeIdx = q.indexOf("|");
-    const timeToken = `last ${timeRange}`;
-    if (pipeIdx >= 0) {
-      q = q.slice(0, pipeIdx).trimEnd() + " " + timeToken + " " + q.slice(pipeIdx);
-    } else {
-      q = q + " " + timeToken;
+  if (!hasTimeExpr && timeRange) {
+    let canonical: string | undefined;
+    const tr = String(timeRange).trim().toLowerCase();
+    const direct = tr.match(/^(\d+)\s*([hdmsw])$/);                  // "7d", "24 h"
+    const lastForm = tr.match(/^last[\s_-]+(\d+)\s*([hdmsw])$/);     // "last_7d", "last 7d", "last-7d"
+    if (direct)        canonical = `${direct[1]}${direct[2]}`;
+    else if (lastForm) canonical = `${lastForm[1]}${lastForm[2]}`;
+    if (canonical) {
+      const pipeIdx = q.indexOf("|");
+      const timeToken = `last ${canonical}`;
+      if (pipeIdx >= 0) {
+        q = q.slice(0, pipeIdx).trimEnd() + " " + timeToken + " " + q.slice(pipeIdx);
+      } else {
+        q = q + " " + timeToken;
+      }
     }
   }
   // Inject limit as head pipe if not already present

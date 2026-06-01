@@ -2367,12 +2367,20 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
         eq(correlationRules.isEnabled, true)
       ));
     
-    // Calculate coverage by technique
+    // Calculate coverage by technique. v10 QA: rules can reference technique
+    // IDs that don't exist in the mitre_attack_techniques table (operator
+    // typo, old MITRE version, custom IDs). If we count those toward
+    // coverage, coveredTechniques.size can exceed techniques.length and the
+    // % overflow to >100% (live: was 1223%). Only count techniques that
+    // actually exist in the catalog.
+    const knownTechniqueIds = new Set(techniques.map((t: any) => t.id));
     const coveredTechniques = new Set<string>();
     for (const rule of rules) {
       if (rule.mitreTechniqueIds) {
         for (const techId of rule.mitreTechniqueIds) {
-          coveredTechniques.add(techId);
+          if (knownTechniqueIds.has(techId)) {
+            coveredTechniques.add(techId);
+          }
         }
       }
     }

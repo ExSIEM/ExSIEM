@@ -4677,7 +4677,10 @@ Be specific, actionable, and concise. Use security terminology.`;
           ? `${req.body.dateRange.start} to ${req.body.dateRange.end}`
           : req.body.dateRange,
         format,
-        downloadUrl: `/api/reports/download/${Date.now()}.${format}`,
+        // Placeholder — updated below once we have the real report ID, so
+        // the download URL points at the new /api/reports/:id/download
+        // route that materialises actual security data (v10 BUG-B).
+        downloadUrl: "",
         tenantId,
         userId,
       };
@@ -4688,6 +4691,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const report = await storage.createReport(result.data);
+      // Rewrite downloadUrl now that the report row has an ID. Old route
+      // /api/reports/download/:filename stays for back-compat with any
+      // pre-v10 generated URLs analysts may have copied around.
+      (report as any).downloadUrl = `/api/reports/${(report as any).id}/download.${format}`;
       res.json(report);
     } catch (error: any) {
       routeLog.error(`Error generating report: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -4705,6 +4712,119 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`GET /api/reports failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch reports" });
+    }
+  });
+
+  // GET /api/reports/:id — fetch a single report row for the detail page.
+  // v10 QA: previously missing — UI's report detail drawer had to filter
+  // the full list client-side. Routed via the list query (no per-row
+  // accessor in storage) since reports is small and tenant-scoped.
+  app.get("/api/reports/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const all = await storage.getRecentReports(500, tenantId);
+      const found = all.find((r: any) => r.id === id);
+      if (!found) return res.status(404).json({ message: "Report not found" });
+      res.json(found);
+    } catch (error: any) {
+      routeLog.error(`GET /api/reports/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch report" });
+    }
+  });
+
+  // GET /api/reports/:id/download[.csv|.json] — v10 BUG-B fix.
+  //
+  // Materialises actual security data based on report.type, instead of
+  // exporting the reports-table metadata as the legacy /download/:filename
+  // route did. The dispatch is intentionally generous: anything that smells
+  // like "incident" or "summary" → offenses; "alert*" → alerts;
+  // "log*" → security_logs; otherwise → metadata (safe fallback).
+  app.get("/api/reports/:id/download:ext(.csv|.json)?", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const ext = (req.params.ext || "").replace(/^\./, "").toLowerCase() || "csv";
+
+      const all = await storage.getRecentReports(500, tenantId);
+      const report = all.find((r: any) => r.id === id);
+      if (!report) return res.status(404).json({ message: "Report not found" });
+
+      const csvCell = (val: any): string => {
+        const s = String(val ?? '').replace(/"/g, '""');
+        return /^[=+\-@\t\r]/.test(s) ? `\t${s}` : s;
+      };
+
+      // Parse report.dateRange ("start to end") into actual Date objects.
+      // Best-effort — unparseable falls through to "no date filter".
+      const drStr: string = (report as any).dateRange ?? "";
+      const drMatch = drStr.match(/(\S+)\s+to\s+(\S+)/);
+      const fromDt = drMatch ? new Date(drMatch[1]) : undefined;
+      const toDt   = drMatch ? new Date(drMatch[2]) : undefined;
+      const validRange = fromDt && toDt && !isNaN(+fromDt) && !isNaN(+toDt);
+
+      const type = String((report as any).type ?? "").toLowerCase();
+      let rows: any[] = [];
+      let columns: string[] = [];
+
+      if (/incident|summary|offense|executive/.test(type)) {
+        const offenses = await storage.getOffenses(tenantId);
+        rows = validRange
+          ? offenses.filter((o: any) => o.firstSeen && new Date(o.firstSeen) >= fromDt! && new Date(o.firstSeen) <= toDt!)
+          : offenses;
+        columns = ["id", "title", "severity", "status", "category", "riskScore", "assignedTo", "firstSeen", "lastUpdated", "resolvedAt"];
+      } else if (/alert/.test(type)) {
+        // storage has no list-alerts method — use a tenant-scoped raw query
+        // that also bounds rows so a giant alert backlog can't blow up the
+        // CSV download.
+        const alertResult = await db.execute(sql`
+          SELECT id, title, severity, category, status, source_ip AS "sourceIp", created_at AS "createdAt"
+          FROM alerts
+          WHERE tenant_id = ${tenantId}
+          ${validRange ? sql`AND created_at >= ${fromDt} AND created_at <= ${toDt}` : sql``}
+          ORDER BY created_at DESC
+          LIMIT 5000
+        `);
+        rows = ((alertResult as any).rows ?? alertResult) as any[];
+        columns = ["id", "title", "severity", "category", "status", "sourceIp", "createdAt"];
+      } else if (/log/.test(type)) {
+        const logs = await storage.getSecurityLogs(tenantId, 5000);
+        rows = validRange
+          ? logs.filter((l: any) => l.timestamp && new Date(l.timestamp) >= fromDt! && new Date(l.timestamp) <= toDt!)
+          : logs;
+        columns = ["id", "timestamp", "source", "level", "message", "sourceIp", "user", "category"];
+      } else if (/ioc/.test(type)) {
+        const iocs = await storage.getIocEntries(tenantId);
+        rows = iocs;
+        columns = ["id", "type", "value", "threatLevel", "confidence", "source", "firstSeen", "lastSeen"];
+      } else {
+        // Unknown type — fall back to metadata so the operator gets *something*
+        // instead of an empty CSV. Same shape as the legacy /download/:filename
+        // route used to produce.
+        rows = [report];
+        columns = ["id", "title", "type", "format", "dateRange", "generatedAt", "tenantId"];
+      }
+
+      const filename = `${(report as any).title || "report"}.${ext}`.replace(/[^a-zA-Z0-9._\-]/g, "_");
+
+      if (ext === "json") {
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.setHeader("Content-Type", "application/json");
+        return res.send(JSON.stringify({
+          report,
+          rowCount: rows.length,
+          data: rows,
+        }, null, 2));
+      }
+
+      const csvHeader = columns.join(",") + "\n";
+      const csvRows = rows.map(r => columns.map(c => `"${csvCell(r[c])}"`).join(",")).join("\n");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Content-Type", "text/csv");
+      res.send(csvHeader + csvRows);
+    } catch (error: any) {
+      routeLog.error(`Report :id download error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to download report" });
     }
   });
 
@@ -13314,8 +13434,13 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
   app.use('/api', apiLimiter, featureRoutes);
   app.use('/api', apiLimiter, missingRoutes);
-  app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api for convenience)
+  app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api and /api/soc for convenience)
   app.use('/api', apiLimiter, socOperations);
+  // v10 QA: UI calls /api/soc/response/block-ip but the router lives at
+  // /api/response/block-ip. Mount at /api/soc as well so the SOC-prefixed
+  // paths the dashboard uses ({/soc/response/, /soc/alerts/bulk/, /soc/iocs/})
+  // resolve to the same handlers.
+  app.use('/api/soc', apiLimiter, socOperations);
 
   const httpServer = createServer(app);
   return httpServer;

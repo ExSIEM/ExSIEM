@@ -74,7 +74,10 @@ try {
 // If we couldn't find a worker file, skip Piscina pool creation entirely
 // and export a no-op pool. This module is imported at top level so we can't
 // just return; assign a sentinel and check in the listener handlers.
-const _piscinaExecArgv = workerFile.endsWith(".ts") ? ["--import", "tsx/esm"] : undefined;
+// v10 QA defensive: guard the endsWith() against the empty-workerFile path
+// even though "".endsWith() is technically safe — clearer intent and one
+// less thing to grep through during the next "why is Piscina crashing" hunt.
+const _piscinaExecArgv = workerFile && workerFile.endsWith(".ts") ? ["--import", "tsx/esm"] : undefined;
 
 // If worker file resolution failed (e.g. partial build), use a stub pool
 // that just throws on .run() — callers already handle write failures via
