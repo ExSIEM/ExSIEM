@@ -78,8 +78,29 @@ const createIntegrationSchema = z.object({
 router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
-    
-    const validation = createIntegrationSchema.safeParse(req.body);
+
+    // Accept `type` as a common alias for `provider`. UI's provider dropdown
+    // emits `type:"slack"` but the schema column is `provider`. Infer a
+    // sensible `connectorType` from the provider so the caller only chooses
+    // one — slack/discord/teams etc. become 'chat', email_smtp → 'email',
+    // jira/servicenow → 'ticketing'. Saves operators from having to know
+    // the implementation taxonomy.
+    const PROVIDER_CONNECTOR_KIND: Record<string, string> = {
+      slack: "chat", discord: "chat", teams: "chat", telegram: "chat", mattermost: "chat",
+      email_smtp: "email",
+      jira: "ticketing", servicenow: "ticketing",
+      pagerduty: "notification", opsgenie: "notification", ntfy: "notification", custom_webhook: "notification",
+      twilio: "sms",
+      stix_taxii: "threat_intel",
+    };
+    const inferredProvider = req.body.provider ?? req.body.type;
+    const normalisedBody = {
+      ...req.body,
+      provider:      inferredProvider,
+      connectorType: req.body.connectorType ?? (inferredProvider ? PROVIDER_CONNECTOR_KIND[String(inferredProvider).toLowerCase()] : undefined),
+    };
+
+    const validation = createIntegrationSchema.safeParse(normalisedBody);
     if (!validation.success) {
       return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
     }

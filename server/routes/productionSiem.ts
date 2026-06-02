@@ -3103,8 +3103,28 @@ router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
-    const validation = integrationConnectorSchema.safeParse(req.body);
+    // Accept `type` as a common alias for `provider` (the UI's "Slack",
+    // "Discord", etc. dropdown sends `type`, but the schema column is
+    // `provider`). Infer a sensible `connectorType` from the provider so
+    // the caller only has to choose one — Slack/Discord/etc. become
+    // 'chat', email_smtp becomes 'email', jira/servicenow become
+    // 'ticketing', etc.
+    const PROVIDER_CONNECTOR_KIND: Record<string, string> = {
+      slack: "chat", discord: "chat", teams: "chat", telegram: "chat", mattermost: "chat",
+      email_smtp: "email",
+      jira: "ticketing", servicenow: "ticketing",
+      pagerduty: "notification", opsgenie: "notification", ntfy: "notification", custom_webhook: "notification",
+      twilio: "sms",
+      stix_taxii: "threat_intel",
+    };
+    const inferredProvider = req.body.provider ?? req.body.type;
+    const normalisedBody = {
+      ...req.body,
+      provider:      inferredProvider,
+      connectorType: req.body.connectorType ?? (inferredProvider ? PROVIDER_CONNECTOR_KIND[String(inferredProvider).toLowerCase()] : undefined),
+    };
+
+    const validation = integrationConnectorSchema.safeParse(normalisedBody);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }

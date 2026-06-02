@@ -316,8 +316,12 @@ export function registerNodeRegistryRoutes(app: Express): void {
     }
   });
 
-  // GET /api/cluster/status
-  app.get("/api/cluster/status", isAuthenticated, async (_req: any, res) => {
+  // GET /api/cluster/status — accepts /api/system/cluster-status alias too.
+  // Can't use the routes.ts URL rewriter because nodeRegistry is registered
+  // BEFORE registerRoutes (so unauth heartbeat endpoints aren't shadowed),
+  // which means the rewriter sits AFTER us in the Express stack and never
+  // catches requests destined for our handlers.
+  app.get(["/api/cluster/status", "/api/system/cluster-status"], isAuthenticated, async (_req: any, res) => {
     try {
       const result = await db.execute(sql`
         SELECT

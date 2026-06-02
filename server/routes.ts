@@ -1375,6 +1375,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ["/api/threat-hunting/hunts",           "/api/hunts"],
       ["/api/zero-trust/policies",            "/api/zero-trust/gaps"],
       ["/api/supply-chain/vendors",           "/api/supply-chain/risks"],
+      // UI uses /api/threat-feeds (legacy); canonical is /api/threat-intel/feeds.
+      ["/api/threat-feeds",                   "/api/threat-intel/feeds"],
+      // /api/system/cluster-status alias lives directly in nodeRegistry.ts
+      // because that module is mounted BEFORE this rewriter in the Express
+      // stack (so a rewrite here would route past its own handler).
     ];
     for (const [from, to] of PREFIX_ALIASES) {
       if (path === from || path.startsWith(from + "/")) {
@@ -5701,10 +5706,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       // `category` and `source` are NOT NULL columns. Manual/UI-created
       // offenses often omit them — apply sensible defaults so creation
       // succeeds instead of failing Zod validation with a 400.
+      // description is NOT NULL too — minimal-payload creators (curl, UI
+      // "quick add", etc.) often skip it. Default to the title (with a
+      // " (no description provided)" tag) so the row inserts cleanly
+      // instead of 400ing on the most uninteresting required field.
       const offenseData = {
         ...req.body,
-        category: req.body.category || "uncategorized",
-        source:   req.body.source   || "manual",
+        category:    req.body.category    || "uncategorized",
+        source:      req.body.source      || "manual",
+        description: req.body.description || `${req.body.title ?? "Offense"} (no description provided)`,
         tenantId: (req as any).tenantId,
         createdBy: (req as any).user?.claims?.sub || (req as any).user?.id
       };
