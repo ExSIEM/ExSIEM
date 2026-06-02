@@ -1376,7 +1376,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // SIEM UI read from correlation_rules → row vanished from the list).
       ["/api/correlation-rules", "/api/siem/correlation-rules"],
       ["/api/ueba/profiles", "/api/ueba/user-profiles"],
-      ["/api/auth/mfa/status", "/api/auth/mfa-status"],
+      // v12 QA Bug #8: every MFA setup route was hyphenated (mfa-generate,
+      // mfa-enable, etc.) but the frontend / standard REST convention uses
+      // the slash form (mfa/generate). Map all of them so both work.
+      ["/api/auth/mfa/status",                "/api/auth/mfa-status"],
+      ["/api/auth/mfa/generate",              "/api/auth/mfa-generate"],
+      ["/api/auth/mfa/enable",                "/api/auth/mfa-enable"],
+      ["/api/auth/mfa/disable",               "/api/auth/mfa-disable"],
+      ["/api/auth/mfa/verify",                "/api/auth/mfa-enable"],
+      ["/api/auth/mfa/setup",                 "/api/auth/mfa-generate"],
+      ["/api/auth/mfa/backup-codes",          "/api/auth/mfa-backup-codes"],
+      ["/api/auth/mfa/enterprise-setup",      "/api/auth/mfa-enterprise-setup"],
+      ["/api/auth/mfa/login-verify",          "/api/auth/mfa-login-verify"],
       ["/api/system/status", "/api/system-status"],
       // Log ingest path used by some external collectors / k8s sidecars.
       // Forward to the auto-normalising ingest endpoint.
@@ -4744,7 +4755,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
-      const ext = (req.params.ext || "").replace(/^\./, "").toLowerCase() || "csv";
+      // Respect both the URL extension AND a ?format=… query param, in that
+      // order. v12 QA caught us serving CSV (200) when callers asked for
+      // ?format=pdf — the route ignored the query param because ext was
+      // already defaulting to csv. Now an explicit pdf request gets 501
+      // with a clear message, same as the legacy /download/:filename route.
+      const queryFormat = String((req.query?.format ?? "")).toLowerCase();
+      const ext = (req.params.ext || "").replace(/^\./, "").toLowerCase() || queryFormat || "csv";
+      if (ext === "pdf") {
+        return res.status(501).json({
+          message: "PDF export not yet implemented. Use CSV or JSON for now.",
+          alternatives: ["csv", "json"],
+        });
+      }
 
       const all = await storage.getRecentReports(500, tenantId);
       const report = all.find((r: any) => r.id === id);

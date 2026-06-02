@@ -1220,6 +1220,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     const field = m[1].toLowerCase();
     if (KV_ALLOWED_FIELDS.has(field)) {
       const value = m[3] ?? m[4] ?? m[5] ?? "";
+      // v12 QA Bug #7: 'source=logs' is the default placeholder shown in the
+      // ExQL UI, meant as "data-source selector → security_logs table". We
+      // only have one data source, so the selector is implicit. Adding
+      // `WHERE source = 'logs'` as a column filter eliminates every row
+      // (real values are 'Windows Security', 'Palo Alto Firewall', etc.),
+      // making the entire feature look broken. Drop the filter when the
+      // source value is the literal selector word.
+      if (field === "source" && value.toLowerCase() === "logs" && m[2] === "=") continue;
       filters.push({ field: normalizeField(m[1]), operator: m[2] as any, value });
     }
   }

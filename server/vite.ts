@@ -85,6 +85,27 @@ export function serveStatic(app: Express) {
     if (/\bgzip\b/.test(ae)) {
       const gzPath = path.resolve(distPath, (req.path as string).replace(/^\//, "") + ".gz");
       if (fs.existsSync(gzPath)) {
+        // v12 QA bug: when we rewrite req.url to *.gz, express.static derives
+        // the Content-Type from the new extension and emits
+        // `Content-Type: application/gzip`. Browsers refuse to execute JS
+        // delivered with that MIME type — the React bundle never mounts and
+        // the UI is a blank page. Set Content-Type from the ORIGINAL request
+        // extension before delegating, and tell the browser the body is
+        // gzip-encoded via Content-Encoding.
+        const ext = path.extname(req.path as string).toLowerCase();
+        const mimeByExt: Record<string, string> = {
+          ".js":    "application/javascript; charset=utf-8",
+          ".mjs":   "application/javascript; charset=utf-8",
+          ".css":   "text/css; charset=utf-8",
+          ".html":  "text/html; charset=utf-8",
+          ".json":  "application/json; charset=utf-8",
+          ".svg":   "image/svg+xml",
+          ".woff":  "font/woff",
+          ".woff2": "font/woff2",
+          ".map":   "application/json; charset=utf-8",
+        };
+        const mime = mimeByExt[ext];
+        if (mime) res.set("Content-Type", mime);
         res.set("Content-Encoding", "gzip");
         res.set("Vary", "Accept-Encoding");
         req.url = req.path + ".gz";
