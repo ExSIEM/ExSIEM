@@ -1490,6 +1490,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // (approval gates, async exec, tighter validation) — Express picks
   // first-match, so mount order determines which version actually runs.
 
+  // Debug-only: directly call parseLogLine from logParsers.ts (the parser
+  // used by the syslog UDP worker). Used to compare against the
+  // autoLogNormalizer behaviour exposed by /api/logs/normalize-auto.
+  app.post("/api/_debug/parse-log", apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const { parseLogLine } = await import("./logParsers");
+      const r = (parseLogLine as any)(String(req.body?.line || ""));
+      res.json(r);
+    } catch (e: any) {
+      res.status(500).json({ error: e?.message });
+    }
+  });
+
   // Security logs API - returns real logs from database
   app.get("/api/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

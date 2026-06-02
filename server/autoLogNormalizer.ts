@@ -243,7 +243,11 @@ function tryLeef(line: string): RuleResult | null {
 }
 
 function tryRfc5424(line: string): RuleResult | null {
-  const re = /^<(\d+)>1 (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (\S+) (\S+) (\S+) (\S+) ((?:\[.*?\]\s*)*)(.*)/s;
+  // SD slot per RFC 5424 §6.3 is either zero-or-more [...] groups OR the
+  // NILVALUE '-'. The old regex only handled the bracketed form, so a
+  // log with NILVALUE SD ('<165>1 ts host app pid msgid - actual message')
+  // leaked the literal '-' into the message field. Accept both forms.
+  const re = /^<(\d+)>1 (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (\S+) (\S+) (\S+) (\S+) (?:-|((?:\[.*?\]\s*)+))\s*(.*)/s;
   const m = re.exec(line);
   if (!m) return null;
   const [, priStr, ts, hostname, appname, , , structuredData, msg] = m;
@@ -251,9 +255,11 @@ function tryRfc5424(line: string): RuleResult | null {
   const severity = pri & 0x7;
   const level = mapSyslogSeverity(severity);
   const fields: Record<string, string> = { syslogPri: priStr, hostname, appname };
-  for (const sd of structuredData.matchAll(/\[(\S+)\s+([^\]]*)\]/g)) {
-    for (const kv of sd[2].matchAll(/(\w+)="([^"]*)"/g)) {
-      fields[kv[1]] = kv[2];
+  if (structuredData) {
+    for (const sd of structuredData.matchAll(/\[(\S+)\s+([^\]]*)\]/g)) {
+      for (const kv of sd[2].matchAll(/(\w+)="([^"]*)"/g)) {
+        fields[kv[1]] = kv[2];
+      }
     }
   }
   return { detectedFormat: "rfc5424", confidence: 0.88, fields, timestamp: ts, source: `${hostname}/${appname}`, level, message: msg.trim(), sourceIp: fields["src"] ?? "", destinationIp: "" };
@@ -330,12 +336,43 @@ function tryWindowsEventLog(line: string): RuleResult | null {
 }
 
 function tryKeyValue(line: string): RuleResult | null {
-  const kvRe = /(?:^|\s)([\w.]+)=(?:"([^"]*)"|'([^']*)'|(\S+))/g;
+  // Two-pass parse:
+  //  1. Find every \w+= boundary. Bare \S+ values truncate at the first
+  //     space, so "msg=Connection blocked" was previously stored as
+  //     msg="Connection" — the actual security signal silently dropped.
+  //     We now slice each value from the end of one key= to the start
+  //     of the next, mirroring the CEF / Fortinet approach.
+  //  2. Quoted values ("..." / '...') still take precedence and are
+  //     unquoted before storage.
+  const QUOTED_KV = /(?:^|\s)([\w.]+)=(?:"([^"]*)"|'([^']*)')/g;
   const fields: Record<string, string> = {};
   let matchCount = 0;
-  for (const m of line.matchAll(kvRe)) {
-    fields[m[1]] = m[2] ?? m[3] ?? m[4] ?? "";
+  // Pass 1: pull out quoted values first; remember their spans so we don't
+  // re-process them in pass 2.
+  const consumed: Array<[number, number]> = [];
+  for (const m of line.matchAll(QUOTED_KV)) {
+    fields[m[1]] = m[2] ?? m[3] ?? "";
     matchCount++;
+    consumed.push([m.index!, m.index! + m[0].length]);
+  }
+  // Pass 2: unquoted values — slice between adjacent key= boundaries.
+  const KEY_BOUND = /(?:^|\s)(\w[\w.]*)=/g;
+  const boundaries: Array<{ key: string; valueStart: number; matchStart: number }> = [];
+  for (const m of line.matchAll(KEY_BOUND)) {
+    const ms = m.index!;
+    // Skip if this position falls inside a quoted-KV span already captured
+    if (consumed.some(([a, b]) => ms >= a && ms < b)) continue;
+    boundaries.push({ key: m[1], valueStart: ms + m[0].length, matchStart: ms });
+  }
+  for (let bi = 0; bi < boundaries.length; bi++) {
+    const start = boundaries[bi].valueStart;
+    const end = bi + 1 < boundaries.length ? boundaries[bi + 1].matchStart : line.length;
+    const raw = line.slice(start, end).trim();
+    // Don't overwrite a quoted value we already stored
+    if (raw && fields[boundaries[bi].key] === undefined) {
+      fields[boundaries[bi].key] = raw;
+      matchCount++;
+    }
   }
   if (matchCount < 3) return null;
   const ts = fields["timestamp"] ?? fields["time"] ?? fields["rt"] ?? fields["date"] ?? "";
@@ -349,17 +386,111 @@ function tryKeyValue(line: string): RuleResult | null {
   return { detectedFormat: "key_value", confidence: 0.82, fields, timestamp: ts, source: src, level: lvl, message: msg, sourceIp: sip, destinationIp: dip, user: usr, eventType: evt };
 }
 
+// nginx error log:
+//   YYYY/MM/DD HH:MM:SS [level] pid#tid: message, client: 10.0.0.5, server: hostname
+function tryNginxError(line: string): RuleResult | null {
+  const re = /^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+(\d+)#(\d+):\s*(.*?)(?:,\s*client:\s*([^,]+))?(?:,\s*server:\s*([^,]+))?(?:,\s*request:\s*"([^"]+)")?(?:,\s*host:\s*"([^"]+)")?\s*$/;
+  const m = re.exec(line);
+  if (!m) return null;
+  const [, ts, level, pid, tid, msg, client, server, request, host] = m;
+  const fields: Record<string, string> = { pid, tid };
+  if (server) fields["server"] = server.trim();
+  if (request) fields["request"] = request;
+  if (host) fields["host"] = host;
+  const clientIp = client?.trim() || "";
+  return {
+    detectedFormat: "nginx_error",
+    confidence: 0.9,
+    fields,
+    timestamp: ts.replace("/", "-").replace("/", "-"),
+    source: "nginx",
+    level: level === "error" || level === "crit" || level === "alert" || level === "emerg" ? "error"
+         : level === "warn" || level === "warning" ? "warning"
+         : "info",
+    message: msg.trim() || line,
+    sourceIp: clientIp,
+    eventType: level,
+  };
+}
+
+// Cisco ASA / FTD / Firepower:
+//   %ASA-N-NNNNNN: free-text message
+//   May be syslog-wrapped first; the %ASA- token is the canonical marker.
+function tryCiscoAsa(line: string): RuleResult | null {
+  const m = line.match(/%(?:ASA|FTD|FWSM|PIX|FIREPOWER)-(\d)-(\d{6}):\s*(.*)/i);
+  if (!m) return null;
+  const [, sevDigit, code, msg] = m;
+  const sevNum = Number(sevDigit);
+  // ASA severities: 0=emerg ... 7=debug
+  const level = sevNum <= 3 ? "error" : sevNum <= 4 ? "warning" : sevNum <= 5 ? "warn" : "info";
+  // Pull IPs from inside/outside:ip/port notation typical of ASA messages
+  const ipRe = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+  const ips = msg.match(ipRe) || [];
+  const fields: Record<string, string> = { messageCode: code, severityNum: sevDigit };
+  return {
+    detectedFormat: "cisco_asa",
+    confidence: 0.92,
+    fields,
+    source: "cisco-asa",
+    level,
+    message: msg,
+    sourceIp: ips[0] || "",
+    destinationIp: ips[1] || "",
+    eventType: code,
+  };
+}
+
+// Squid access log (native format):
+//   <epoch.ms> <duration> <client> <CODE/HTTPSTATUS> <bytes> <METHOD> <url> <ident> <peerstatus/peerhost> <type>
+function trySquidAccess(line: string): RuleResult | null {
+  const m = line.match(/^(\d{10}\.\d{1,3})\s+(\d+)\s+(\d{1,3}(?:\.\d{1,3}){3})\s+(\w+)\/(\d{3})\s+(\d+)\s+([A-Z_]+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)/);
+  if (!m) return null;
+  const [, epoch, dur, client, action, status, bytes, method, url, ident, peer, type] = m;
+  const ts = new Date(parseFloat(epoch) * 1000).toISOString();
+  const code = Number(status);
+  const isBlocked = action.includes("DENIED") || code === 403 || code === 407;
+  return {
+    detectedFormat: "squid_access",
+    confidence: 0.9,
+    fields: { action, status, bytes, method, url, ident, peer, type, duration: dur },
+    timestamp: ts,
+    source: "squid",
+    level: isBlocked ? "warning" : code >= 500 ? "error" : "info",
+    message: `${method} ${url} ${action} ${status}`,
+    sourceIp: client,
+    user: ident === "-" ? "" : ident,
+    eventType: action,
+  };
+}
+
 function runRuleBasedDetection(line: string): RuleResult | null {
+  // Strip optional RFC3164 envelope (PRI + 3-token date + host) so the
+  // vendor-specific detectors below see the actual payload. Many real
+  // logs (FortiGate, ASA, nginx, Squid, plain key=value) arrive wrapped
+  // in syslog but the inner is what tells us the format.
+  const stripped = line.replace(/^<\d{1,3}>\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+/, "").trim();
+
+  // Try in order: most-specific signatures first, generic envelopes last.
+  // For the syslog-stripped variant, we run a second pass through the
+  // vendor detectors before falling back to the generic envelopes.
+  const tryAll = (s: string): RuleResult | null =>
+    tryJson(s) ??
+    tryCef(s) ??
+    tryLeef(s) ??
+    tryCiscoAsa(s) ??
+    tryNginxError(s) ??
+    tryApacheNginx(s) ??
+    tryW3cIis(s) ??
+    trySquidAccess(s) ??
+    null;
+
   return (
-    tryJson(line) ??
-    tryCef(line) ??
-    tryLeef(line) ??
+    tryAll(line) ??
+    (stripped !== line ? tryAll(stripped) : null) ??
     tryRfc5424(line) ??
     tryRfc3164(line) ??
-    tryApacheNginx(line) ??
-    tryW3cIis(line) ??
     tryWindowsEventLog(line) ??
-    tryKeyValue(line)
+    tryKeyValue(stripped !== line ? stripped : line)
   );
 }
 

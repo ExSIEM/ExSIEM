@@ -87149,16 +87149,46 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
 
   // 5. Syslog RFC 3164 (starts with <PRI>Mon)
   if (/^<\d{1,3}>\w{3}\s/.test(trimmed)) {
+    // Even if parseSyslog3164's internal regex fails (it requires the
+    // appname token to end at the first ':' — which doesn't hold when
+    // the inner payload contains timestamps like '22:00:00'), the outer
+    // envelope is unambiguously syslog 3164. Strip <PRI> + 3-token date
+    // + host, then re-run the dispatcher on the inner payload so vendor-
+    // specific parsers (nginx_error, ASA, Squid, etc.) get their shot.
+    const envelopeStripped = trimmed.replace(/^<\d{1,3}>\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+/, "").trim();
     const parsed = parseSyslog3164(trimmed);
     if (parsed) {
-      const inner = (parsed as any).message?.trim();
-      if (inner && inner !== trimmed && inner.length > 8) {
-        const specific = parseLogLineInternal(inner, tenantId);
+      // v13 QA #1 recursive re-parse. Plus a stronger variant: the syslog
+      // 3164 regex eagerly consumes timestamps in the inner payload (e.g.
+      // for `<134>Jun 02 ... host01 2026/06/02 22:00:00 [error]...`, the
+      // outer regex captures `2026/06/02` as the appname and `:` from
+      // `22:00:00` as the colon — so the .message that drops out is
+      // `00:00 [error]…` rather than `2026/06/02 22:00:00 [error]…`).
+      // Try BOTH (a) parsed.message and (b) the line with the <PRI>+date+host
+      // stripped, taking whichever yields a specific parser hit.
+      const candidates: string[] = [];
+      const innerMsg = (parsed as any).message?.trim();
+      if (innerMsg) candidates.push(innerMsg);
+      if (envelopeStripped && envelopeStripped !== innerMsg) candidates.push(envelopeStripped);
+
+      for (const cand of candidates) {
+        if (cand.length <= 8) continue;
+        const specific = parseLogLineInternal(cand, tenantId);
         if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164") {
           return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
         }
       }
       return parsed;
+    }
+    // parseSyslog3164's internal regex didn't match (inner payload
+    // confuses its non-greedy appname). The outer envelope is still
+    // syslog 3164 by dispatch — try the stripped inner payload
+    // recursively so vendor-specific parsers get a chance.
+    if (envelopeStripped && envelopeStripped !== trimmed && envelopeStripped.length > 8) {
+      const fallback = parseLogLineInternal(envelopeStripped, tenantId);
+      if (fallback && fallback.parserUsed !== "raw" && fallback.parserUsed !== "syslog3164") {
+        return { ...fallback, rawLine: line };
+      }
     }
   }
 
