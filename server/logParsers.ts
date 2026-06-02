@@ -1928,29 +1928,51 @@ const SYSMON_EVENTS: Record<string, { category: string; level: "error" | "warn" 
 };
 
 function parseSysmon(line: string): NormalizedLog | null {
-  // XML: <EventID>1</EventID> with Microsoft-Windows-Sysmon
-  const isSysmon = /Sysmon|Microsoft-Windows-Sysmon/i.test(line);
+  // Sysmon arrives in two shapes:
+  //  1. Native XML export — `<Data Name="Image">C:\path\binary.exe</Data>`
+  //  2. Plain-text WEF/EVTX export — `Process Create: ... Image: C:\path\binary.exe`
+  // Earlier code matched both via a loose `Image[:\s]*(?:<[^>]*>)?([^<\r\n]+)`
+  // — but for the XML form the `(?:<[^>]*>)?` group only matched a literal `<`
+  // and the XML attribute is `Image">value` (no leading `<`). So the capture
+  // included `">` as a prefix on every extracted value.
+  // Two-pass: try XML-specific extractors first, then fall back to the
+  // text-form regex which the previous code was implicitly targeting.
+  const isSysmon = /Sysmon|Microsoft-Windows-Sysmon/i.test(line)
+    || /Process Create:|Process Tampering|Network connection:|FileCreate|RegistryEvent|DriverLoad|ImageLoad/i.test(line);
   if (!isSysmon) return null;
 
+  // Generic helper — checks XML form `<Data Name="key">VAL</Data>` first,
+  // falls back to text `key: VAL` (terminated by newline or another Data tag).
+  const xField = (key: string): string | undefined => {
+    const xml = new RegExp(`<Data\\s+Name=["']${key}["']>([^<]*)<\\/Data>`, "i").exec(line);
+    if (xml) return xml[1];
+    const txt = new RegExp(`\\b${key}[:\\s]+([^<\\r\\n]+?)(?=\\s+\\w+[:\\s]|$)`, "i").exec(line);
+    if (txt) return txt[1].trim();
+    return undefined;
+  };
+
   const eventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1] || line.match(/EventID[:\s]*(\d+)/)?.[1];
-  const image = line.match(/Image[:\s]*(?:<[^>]*>)?([^<\r\n]+)/)?.[1];
-  const cmdLine = line.match(/CommandLine[:\s]*(?:<[^>]*>)?([^<\r\n]+)/)?.[1];
-  const srcIp = line.match(/SourceIp[:\s]*(?:<[^>]*>)?([^<\r\n]+)/)?.[1];
-  const dstIp = line.match(/DestinationIp[:\s]*(?:<[^>]*>)?([^<\r\n]+)/)?.[1];
-  const dstPort = line.match(/DestinationPort[:\s]*(?:<[^>]*>)?(\d+)/)?.[1];
-  const user = line.match(/User[:\s]*(?:<[^>]*>)?([^<\r\n]+)/)?.[1];
-  const hash = line.match(/(?:SHA256|MD5|SHA1|IMPHASH)[=:]\s*([A-Fa-f0-9]+)/)?.[1];
-  const computer = line.match(/Computer[:\s]*(?:<[^>]*>)?([^<\r\n]+)/)?.[1];
-  const time = line.match(/SystemTime[='"]*([^'"<]+)/)?.[1];
+  const image   = xField("Image");
+  const cmdLine = xField("CommandLine");
+  const srcIp   = xField("SourceIp");
+  const dstIp   = xField("DestinationIp");
+  const dstPortRaw = xField("DestinationPort");
+  const user    = xField("User");
+  const hash    = line.match(/(?:SHA256|MD5|SHA1|IMPHASH)[=:]\s*([A-Fa-f0-9]+)/)?.[1];
+  const computer = xField("Computer") || line.match(/<Computer>([^<]+)<\/Computer>/)?.[1];
+  const time    = line.match(/SystemTime[='"]*([^'"<]+)/)?.[1]
+                ?? xField("UtcTime");
 
   const evt = SYSMON_EVENTS[eventId || ""] || { category: "sysmon", level: "info" as const };
 
   return {
     timestamp: time ? new Date(time) : new Date(),
     source: "sysmon", level: evt.level, category: evt.category,
-    message: cmdLine || image || `Sysmon EventID ${eventId}`,
-    sourceIp: srcIp || extractIPs(line)[0], destinationIp: dstIp,
-    port: dstPort ? parseInt(dstPort) : undefined, user, hostname: computer,
+    message: cmdLine || image || `Sysmon EventID ${eventId ?? "?"}`,
+    sourceIp: srcIp || extractIPs(line)[0],
+    destinationIp: dstIp,
+    port: safePort(dstPortRaw),
+    user, hostname: computer,
     rawLine: line, parserUsed: "sysmon",
   };
 }
@@ -87192,9 +87214,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     }
   }
 
-  // 6a. Windows Sysmon XML — must be checked before generic Windows Event Log
-  //     because Sysmon logs ARE Windows XML but require a specialized parser
-  if (/Sysmon|Microsoft-Windows-Sysmon/i.test(trimmed)) {
+  // 6a. Windows Sysmon — XML export, EVTX/WEF text, or syslog-forwarded.
+  //     Must be checked before generic Windows Event Log because Sysmon
+  //     logs ARE Windows XML but need the per-Operation extractor.
+  //     Detection extended to cover the text-form headers ('Process Create:',
+  //     'Network connection:', etc.) — those used to fall through to the
+  //     raw fallback when forwarded as plain text via WEC.
+  if (/Sysmon|Microsoft-Windows-Sysmon|Process Create:|Network connection:|FileCreate(?:Time)?|RegistryEvent|DriverLoad|ImageLoad/i.test(trimmed)) {
     const sysmonParsed = parseSysmon(trimmed);
     if (sysmonParsed) return sysmonParsed;
   }
@@ -93703,6 +93729,51 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/velociraptor|Velociraptor/i.test(trimmed) && /client_id=|hunt_id=|flow_id=|artifact=/i.test(trimmed)) {
     const parsed = parseVelociraptor(trimmed);
     if (parsed) return parsed;
+  }
+
+  // 30. Generic key=value fallback. Many vendor parsers above gate on a
+  // vendor-specific marker (devname=, ESM-NSM, hostname=fortinet…). If
+  // the line is unambiguously key=value-shaped but matches no vendor
+  // signature, harvest the IPs / action / msg / port at least so the
+  // gate sees the threat text and doesn't drop the line as opaque
+  // unknown.  Uses the same key-position slicing as parseCEF /
+  // parseFortinet so msg= values can span spaces.
+  if ((trimmed.match(/\b\w+=/g) || []).length >= 3) {
+    const fields: Record<string, string> = {};
+    const KEY = /\b(\w[\w.]*)=/g;
+    const bounds: Array<{ key: string; valStart: number; matchStart: number }> = [];
+    for (const m of trimmed.matchAll(KEY)) {
+      bounds.push({ key: m[1], valStart: m.index! + m[0].length, matchStart: m.index! });
+    }
+    for (let bi = 0; bi < bounds.length; bi++) {
+      const start = bounds[bi].valStart;
+      const end = bi + 1 < bounds.length ? bounds[bi + 1].matchStart : trimmed.length;
+      let v = trimmed.slice(start, end).trim();
+      // Strip surrounding quotes if present
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+      }
+      if (v && fields[bounds[bi].key] === undefined) fields[bounds[bi].key] = v;
+    }
+    const sip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"] ?? fields["client"];
+    const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"];
+    const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
+    const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
+    const message = fields["msg"] ?? fields["message"] ?? fields["description"] ?? trimmed;
+    return {
+      timestamp: new Date(),
+      source: "kv",
+      level: /error|fail|denied|blocked|reject|deny/i.test(action + " " + message) ? "warn" : "info",
+      category: action && /deny|block|reject|drop/i.test(action) ? "firewall" : "general",
+      message,
+      sourceIp: sip,
+      destinationIp: dip,
+      port: safePort(port),
+      action,
+      user: fields["user"] ?? fields["username"] ?? fields["suser"],
+      rawLine: line,
+      parserUsed: "kv-generic",
+    };
   }
 
   // 31. Fallback — raw line with best-effort level detection
