@@ -139,9 +139,24 @@ export async function activateLicense(key: string): Promise<LicenseStatus> {
     });
 
   _cache = null; // force re-read on next request
+  // v13 QA #7: tell the cluster primary to fan this invalidation out to
+  // every other worker — without it, the other workers keep the stale
+  // "no license" cache and 402 every log until the 5-minute TTL expires.
+  // Wrapped in try/catch because process.send is undefined when running
+  // outside cluster mode (dev / single-process) — fine to no-op there.
+  try { process.send?.({ type: "LICENSE_CACHE_INVALIDATE" }); } catch { /* not in cluster */ }
   return status;
 }
 
 export function invalidateLicenseCache(): void {
   _cache = null;
+}
+
+// Workers wire this up at boot — primary broadcasts LICENSE_CACHE_INVALIDATE
+// after one worker activates a key, every other worker drops its cache and
+// re-reads from DB on the next license check.
+if (typeof process !== "undefined" && process.on) {
+  process.on("message", (msg: any) => {
+    if (msg?.type === "LICENSE_CACHE_INVALIDATE") _cache = null;
+  });
 }

@@ -181,6 +181,20 @@ const workerStats = new Map<number, WorkerStats>();
 
 function setupPrimaryMetrics(): void {
   cluster.on("message", (worker, msg: any) => {
+    // v13 QA #7: license activation only updated the cache of the worker
+    // handling the /api/license/activate request. Other cluster workers
+    // kept the stale "no license" cache and rejected EVERY log with
+    // 402 Payment Required until they hit the 5-min TTL. Broadcast the
+    // invalidation to all live workers so they re-read on next request.
+    if (msg?.type === "LICENSE_CACHE_INVALIDATE") {
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (w && w.process.pid !== worker.process.pid) {
+          try { w.send({ type: "LICENSE_CACHE_INVALIDATE" }); } catch { /* worker dying */ }
+        }
+      }
+      return;
+    }
     if (msg?.type === "WORKER_STATS") {
       workerStats.set(worker.id, {
         workerId: worker.id,

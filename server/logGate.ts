@@ -79,6 +79,12 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   [/\bprivilege\s+escalat|\bsuid\s+bit\b|\bchmod\s+[u+]s\b|\bsudo\s+-i\b/i,         3],
   // Fixed: root login pattern now matches even with words between "root" and "login"
   [/\broot\b[\w\s]*\blogin\b|\bsu\s+-\s*$|\bsudo\s+su\b|\bsudoers\b/i,              3],
+  // v13 QA bugs #3 / #5 / #14 — kept in sync with syslogWorker.ts
+  [/\bCOMMAND=\/(?:usr\/)?bin\/(?:bash|sh|zsh|dash|ksh)\b/i,                        4],
+  [/\bexplicit\s+credentials?\b|\b(?:logon|login)\s+using\s+explicit/i,             3],
+  [/\bkerberos\s+(?:pre-?auth|TGT|service\s+ticket|tgs)\b|\beventid[=:\s]*4768\b/i, 3],
+  [/\beventid[=:\s]*4648\b/i,                                                       3],
+  [/\bAccess[-\s]?Reject\b|\bLogin\s+incorrect\b|\bRADIUS.*reject\b/i,              3],
   [/\bcve-\d{4}-\d{4,}\b/i,                                                          4],
   [/\bport\s*scan\b|\bnmap\b|\bmasscan\b|\bnetwork\s+scan\b/i,                       3],
   [/\bphish(?:ing)?\b|\bspam\b|\bmalicious\s+url\b|\bblacklisted?\b/i,               3],

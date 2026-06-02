@@ -155,6 +155,17 @@ class BatchLogWriter {
     // Ensure required fields have defaults
     if (!entry.id) (entry as any).id = randomUUID();
     if (!entry.timestamp) entry.timestamp = new Date();
+    // v13 QA bug #8: belt-and-suspenders for port int overflow.
+    // Real Palo Alto logs sometimes carry port=2147483648 (an internal
+    // sentinel beyond the PG `integer` max). Without clamping, the entire
+    // batch INSERT fails with "value out of range for type integer" and
+    // EVERY log in that batch — including legitimate threats — disappears.
+    // Parsers also clamp at extraction time; this is the last gate before
+    // the writer hands the row to drizzle.
+    const p = (entry as any).port;
+    if (p !== undefined && p !== null && (p < 0 || p > 65535 || !Number.isFinite(p))) {
+      (entry as any).port = undefined;
+    }
 
     // Pre-write hook: fires immediately for streaming correlation (sub-100ms detection).
     // Skipped in FAST_LANE — at 500k EPS the correlation overhead (even early-return)

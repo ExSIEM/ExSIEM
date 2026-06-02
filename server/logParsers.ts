@@ -79,6 +79,21 @@ function extractIPs(line: string): string[] {
   return line.match(IP_RE) || [];
 }
 
+// v13 QA bug #8: real-world Palo Alto logs sometimes carry a "port" field
+// of 2147483648 (an internal-use sentinel beyond the 32-bit signed max).
+// Postgres `integer` column then rejected the entire batch insert with
+// "value out of range for type integer", and EVERY log in that batch
+// disappeared. Clamp to the legal 0..65535 TCP/UDP range — anything
+// outside is non-meaningful for a port field anyway. Applied at every
+// parser that extracts a port + at the writer as a belt-and-suspenders.
+export function safePort(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === "") return undefined;
+  const n = typeof val === "number" ? val : parseInt(String(val), 10);
+  if (!Number.isFinite(n)) return undefined;
+  if (n < 0 || n > 65535) return undefined;
+  return Math.trunc(n);
+}
+
 function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
   const l = (level || "").toLowerCase();
   if (/^(emerg|alert|crit|critical|error|err|fatal|10|9|8)$/.test(l)) return "error";
@@ -191,10 +206,17 @@ function parseCEF(line: string): NormalizedLog | null {
     source: `${m[2]}/${m[3]}`,
     level: normalizeLevel(m[7]),
     category: m[5] || "cef",
-    message: m[6] || line,
+    // v13 QA #2: CEF Name (m[6]) is a SHORT label like "Traffic" or "Threat".
+    // The actual evidence — "C2 beaconing detected to 1.2.3.4" — lives in
+    // the msg= extension. Scoring ran against m[6] alone, so high-severity
+    // threats with a generic Name field scored 0 and were dropped. Append
+    // msg= to the message so the gate has the real text to score against.
+    message: extensions.msg
+      ? `${m[6] || "cef"}: ${extensions.msg}`
+      : (m[6] || line),
     sourceIp: extensions.src || extensions.shost,
     destinationIp: extensions.dst || extensions.dhost,
-    port: extensions.dpt ? parseInt(extensions.dpt) : undefined,
+    port: safePort(extensions.dpt),
     protocol: extensions.proto,
     action: extensions.act,
     user: extensions.suser || extensions.duser,
@@ -245,7 +267,12 @@ function parseLEEF(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSyslog5424(line: string): NormalizedLog | null {
-  const m = line.match(/^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:\[([^\]]*)\]\s*)?(.*)/);
+  // v13 QA #9: structured data slot is `-` (NILVALUE per RFC 5424 §6.3)
+  // when no SD is present. The previous regex only matched `[stuff]`, so
+  // a NILVALUE log fell through and the literal `-` was prepended to the
+  // captured message, breaking downstream parsers that try to match the
+  // inner CEF/Zeek/etc. text. Accept both forms — bracketed SD OR `-`.
+  const m = line.match(/^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-|\[([^\]]*)\])\s*(.*)/);
   if (!m) return null;
 
   const { level } = parseSeverityFromPRI(parseInt(m[1]));
@@ -712,7 +739,11 @@ function parsePaloAlto(line: string): NormalizedLog | null {
     message: `PAN-OS ${logType}/${subType}: ${fields[fields.length - 1] || ""}`,
     sourceIp: fields[7],
     destinationIp: fields[8],
-    port: fields[25] ? parseInt(fields[25]) : undefined,
+    // v13 QA #8: Palo Alto port field can carry the int32-max sentinel
+    // (2147483648) which overflows the PG `integer` column and aborts the
+    // whole batch insert. safePort clamps to valid 0..65535 or returns
+    // undefined for anything outside.
+    port: safePort(fields[25]),
     protocol: fields[29],
     action: fields[30] || subType,
     user: fields[12],
@@ -821,10 +852,26 @@ function parseFortinet(line: string): NormalizedLog | null {
     source: product,
     level,
     category,
-    message: fullMsg || fields.action || `${type}/${subtype}: ${fields.attack || fields.virus || fields.threatname || ""}` || line,
+    // v13 QA #10: when fullMsg/msg= is empty, the previous fallback was
+    // `fields.action` alone — so a denied connection would log as just
+    // "deny" with no IP / port / policy context, scoring 0 and getting
+    // dropped. Compose a descriptive synthetic message from the structured
+    // fields so the gate has actual text to score against.
+    message: fullMsg
+      || `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
+            fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}` : ""
+         }${
+            fields.dstip || fields.dst ? ` dst=${fields.dstip || fields.dst}` : ""
+         }${
+            fields.dstport ? ` port=${fields.dstport}` : ""
+         }${
+            fields.policyid ? ` policy=${fields.policyid}` : ""
+         }${
+            fields.attack || fields.virus || fields.threatname ? ` threat=${fields.attack || fields.virus || fields.threatname}` : ""
+         }`,
     sourceIp: fields.srcip || fields.src || fields.remip || fields.client_ip,
     destinationIp: fields.dstip || fields.dst,
-    port: fields.dstport ? parseInt(fields.dstport) : undefined,
+    port: safePort(fields.dstport),
     protocol: fields.proto || fields.service,
     action: fields.action || fields.status,
     user: fields.user || fields.srcuser || fields.sender || fields.recipient || fields.authuser,
@@ -1011,31 +1058,62 @@ function parseZeek(line: string): NormalizedLog | null {
   const fields = line.split("\t");
   if (fields.length < 8) return null;
 
-  // Zeek conn.log: ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto ...
-  const ts = parseFloat(fields[0]);
+  // v13 QA #11: Zeek logs forwarded via syslog often carry a log-type marker
+  // ("dns", "ssl", "conn", "http") in field 1, shifting all subsequent
+  // fields by one. The previous code assumed plain conn.log positions, so
+  // dns/ssl logs ended up with the wrong timestamp/IPs and scored 0.
+  // Detect the marker via the next field's float-parseability: in raw
+  // conn.log fields[0] is the timestamp (float seconds), but in
+  // forwarded-via-syslog dns.log fields[0] is "dns" and fields[1] is the
+  // ts float. Adjust the offset accordingly.
+  const ZEEK_LOG_TYPES = new Set(["conn", "dns", "ssl", "http", "x509", "files", "weird", "notice"]);
+  let off = 0;
+  if (ZEEK_LOG_TYPES.has(fields[0])) {
+    off = 1;
+  }
+  const logType = off === 1 ? fields[0] : "conn";
+
+  const ts = parseFloat(fields[off]);
   if (isNaN(ts)) return null;
 
-  const srcIp = fields[2];
-  const srcPort = fields[3];
-  const dstIp = fields[4];
-  const dstPort = fields[5];
-  const proto = fields[6];
-  const duration = fields[8] ? parseFloat(fields[8]) : undefined;
-  const origBytes = fields[9] ? parseInt(fields[9]) : undefined;
-  const zeekMsg = `zeek conn: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${proto}${duration !== undefined ? ` duration=${duration}s` : ""}${origBytes !== undefined ? ` bytes=${origBytes}` : ""}`;
+  const srcIp   = fields[off + 2];
+  const srcPort = fields[off + 3];
+  const dstIp   = fields[off + 4];
+  const dstPort = fields[off + 5];
+  const proto   = fields[off + 6];
+
+  // v13 QA #12: ssl.log carries the SNI server_name at column 9 (post-offset)
+  // and the TLS version at column 7. Those columns hold the malicious-domain
+  // signal — without surfacing them, ssl.log was getting scored as a bare
+  // network connection. Extract for ssl, dns answers for dns, and a default
+  // conn-shaped message otherwise.
+  let zeekMsg = "";
+  if (logType === "ssl") {
+    const tlsVer = fields[off + 6];
+    const sni    = fields[off + 9] || "";  // server_name field
+    zeekMsg = `zeek ssl: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
+  } else if (logType === "dns") {
+    const query  = fields[off + 8] || "";
+    const qtype  = fields[off + 11] || "";
+    zeekMsg = `zeek dns: ${srcIp} -> ${dstIp}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
+  } else {
+    const duration  = fields[off + 8] ? parseFloat(fields[off + 8]) : undefined;
+    const origBytes = fields[off + 9] ? parseInt(fields[off + 9]) : undefined;
+    zeekMsg = `zeek ${logType}: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${proto}${duration !== undefined ? ` duration=${duration}s` : ""}${origBytes !== undefined ? ` bytes=${origBytes}` : ""}`;
+  }
 
   return {
     timestamp: new Date(ts * 1000),
     source: "zeek",
     level: "info",
-    category: fields.length > 20 ? "connection" : "network",
+    category: logType === "dns" ? "dns" : logType === "ssl" ? "encrypted" : "network",
     message: zeekMsg,
     sourceIp: srcIp,
     destinationIp: dstIp,
-    port: parseInt(dstPort) || undefined,
+    port: safePort(dstPort),
     protocol: proto,
     rawLine: line,
-    parserUsed: "zeek",
+    parserUsed: `zeek-${logType}`,
   };
 }
 
@@ -1332,6 +1410,30 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
       message: line,
       rawLine: line,
       parserUsed: "mysql",
+    };
+  }
+
+  // v13 QA bug #4: standard MySQL error log format:
+  //   2026-06-01T12:34:56.789012Z 12 [ERROR] [MY-001045] Access denied for user 'foo'@'1.2.3.4'
+  //   2026-06-01T12:34:56.789012Z 0  [Warning] Aborted connection 5 to db: '...'
+  // Previously parseDatabaseLog only matched PostgreSQL + MySQL slow query
+  // — the actual auth/error path returned null, fell through to generic
+  // raw, scored 0, got dropped. Match the standard error format here.
+  const mysqlErr = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\](?:\s+\[[^\]]+\])?\s+(.*)/);
+  if (mysqlErr) {
+    const lvl = mysqlErr[2].toLowerCase();
+    const ip = (mysqlErr[3].match(/'([^']+)'@'(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'/) || [])[2];
+    const usr = (mysqlErr[3].match(/'([^']+)'@'\d/) || [])[1];
+    return {
+      timestamp: new Date(mysqlErr[1]),
+      source: "mysql",
+      level: lvl === "error" ? "error" : lvl === "warning" ? "warn" : "info",
+      category: "database",
+      message: mysqlErr[3],
+      sourceIp: ip,
+      user: usr,
+      rawLine: line,
+      parserUsed: "mysql-error",
     };
   }
 
@@ -48098,17 +48200,36 @@ function parseBoundary(line: string): NormalizedLog | null {
 //   guardduty: Finding: type=... severity=... accountId=... region=... resource=...
 function parseGuardDutySyslog(line: string): NormalizedLog | null {
   if (!/guardduty|GuardDuty|guard.duty/i.test(line)) return null;
-  const type = line.match(/\btype=([^\s,]+)/i)?.[1] || line.match(/Finding.*type:\s*([^\s,]+)/i)?.[1];
-  const sev = line.match(/\bseverity=([0-9.]+)/i)?.[1];
+  // v13 QA #13: real GuardDuty syslog exports come in two flavours:
+  //   Structured: "guardduty: type=Recon:EC2/Portscan severity=8.0 accountId=…"
+  //   Inline:     "GuardDuty ALERT: TorIPCaller — instance i-abc123 from 1.2.3.4"
+  // The parser only handled the structured shape. Inline alerts fell through
+  // and scored 0. Now we try the structured kv extractors first, then fall
+  // back to inline matching for the finding type / instance / IP.
+  let type    = line.match(/\btype=([^\s,]+)/i)?.[1] || line.match(/Finding.*type:\s*([^\s,]+)/i)?.[1];
+  const sev   = line.match(/\bseverity=([0-9.]+)/i)?.[1];
   const account = line.match(/\baccountId=([^\s,]+)/i)?.[1] || line.match(/\baccount[=:]\s*([^\s,]+)/i)?.[1];
-  const region = line.match(/\bregion=([^\s,]+)/i)?.[1];
+  const region  = line.match(/\bregion=([^\s,]+)/i)?.[1];
+
+  // Inline-text extraction
+  if (!type) {
+    // Capture words like "TorIPCaller", "Recon:EC2/Portscan", "CryptoCurrency:EC2/BitcoinTool.B"
+    type = line.match(/(?:ALERT[:\s]+|Finding[:\s]+|GuardDuty[:\s]+)([A-Za-z][\w./:-]+)/)?.[1];
+  }
+  const instance = line.match(/\b(i-[0-9a-f]{8,})\b/)?.[1];
+  const ip = line.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/)?.[1];
+
   const sevNum = parseFloat(sev || "0");
+  // Infer severity from inline-text alert keywords when severity= absent
+  const inferredHigh = !sev && /\b(critical|high|exfiltration|backdoor|cryptocurrency|tor|c2|command.and.control)\b/i.test(line);
+
   return {
     timestamp: new Date(),
     source: "guardduty",
-    level: sevNum >= 7 ? "error" : sevNum >= 4 ? "warn" : "info",
+    level: sevNum >= 7 || inferredHigh ? "error" : sevNum >= 4 ? "warn" : "info",
     category: "cloud-security",
-    message: `[GuardDuty] ${type || "finding"} sev=${sev || "?"} account=${account || ""} region=${region || ""}`,
+    message: `[GuardDuty] ${type || "finding"}${sev ? ` sev=${sev}` : ""}${account ? ` account=${account}` : ""}${region ? ` region=${region}` : ""}${instance ? ` instance=${instance}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    sourceIp: ip,
     action: "deny",
     rawLine: line,
     parserUsed: "guardduty-syslog",
@@ -87007,13 +87128,38 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 4. Syslog RFC 5424 (starts with <PRI>VERSION)
   if (/^<\d{1,3}>\d\s/.test(trimmed)) {
     const parsed = parseSyslog5424(trimmed);
-    if (parsed) return parsed;
+    if (parsed) {
+      // v13 QA #1: a generic syslog wrap (e.g. <134>2026-... host app -
+      // "CEF:0|...") used to short-circuit here, so the inner CEF/Squid/
+      // Zeek/MySQL etc. payload was never re-parsed by its specific
+      // handler. Re-run the dispatcher on the extracted inner message —
+      // if a specific parser matches, prefer its result; otherwise keep
+      // the generic envelope so we still record SOMETHING.
+      const inner = (parsed as any).message?.trim();
+      if (inner && inner !== trimmed && inner.length > 8) {
+        const specific = parseLogLineInternal(inner, tenantId);
+        if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog5424") {
+          // Preserve syslog-envelope metadata the inner line doesn't carry
+          return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
+        }
+      }
+      return parsed;
+    }
   }
 
   // 5. Syslog RFC 3164 (starts with <PRI>Mon)
   if (/^<\d{1,3}>\w{3}\s/.test(trimmed)) {
     const parsed = parseSyslog3164(trimmed);
-    if (parsed) return parsed;
+    if (parsed) {
+      const inner = (parsed as any).message?.trim();
+      if (inner && inner !== trimmed && inner.length > 8) {
+        const specific = parseLogLineInternal(inner, tenantId);
+        if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164") {
+          return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
+        }
+      }
+      return parsed;
+    }
   }
 
   // 6a. Windows Sysmon XML — must be checked before generic Windows Event Log
@@ -87101,8 +87247,15 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 18. Database logs (PostgreSQL/MySQL)
-  if (/^\d{4}-\d{2}-\d{2}.*\b(LOG|ERROR|WARNING|FATAL|PANIC):/.test(trimmed) || trimmed.startsWith("# Time:")) {
+  // 18. Database logs (PostgreSQL/MySQL slow + MySQL error)
+  // v13 QA #4: also dispatch on the MySQL error format
+  // "<iso-ts> <thread-id> [LEVEL] [code] message" — was previously only
+  // tried for the PG/slow-query patterns.
+  if (
+    /^\d{4}-\d{2}-\d{2}.*\b(LOG|ERROR|WARNING|FATAL|PANIC):/.test(trimmed) ||
+    trimmed.startsWith("# Time:") ||
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\]/.test(trimmed)
+  ) {
     const parsed = parseDatabaseLog(trimmed);
     if (parsed) return parsed;
   }

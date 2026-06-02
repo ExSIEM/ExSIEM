@@ -91,6 +91,20 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   [/\/dev\/tcp\/|\/dev\/udp\/|\bmkfifo\b|\bnc\s+-[elp]\b|\bbash\s+-i\s+>&/i,         5],
   [/\bprivilege\s+escalat|\bsuid\s+bit\b|\bchmod\s+[u+]s\b|\bsudo\s+-i\b/i,         3],
   [/\broot\b[\w\s]*\blogin\b|\bsu\s+-\s*$|\bsudo\s+su\b|\bsudoers\b/i,              3],
+  // v13 QA #3: standard sudo COMMAND=/bin/bash | /bin/sh — privilege
+  // escalation pattern that the previous root...login regex missed because
+  // real sudo logs don't have the word "login" anywhere on the line.
+  [/\bCOMMAND=\/(?:usr\/)?bin\/(?:bash|sh|zsh|dash|ksh)\b/i,                        4],
+  // v13 QA #5: CEF Windows EventID 4648 (explicit credentials) and 4768
+  // (Kerberos pre-auth). Both legitimate auth events that turn into
+  // ATT&CK Pass-the-Ticket / Kerberoasting evidence when they fire
+  // unexpectedly.
+  [/\bexplicit\s+credentials?\b|\b(?:logon|login)\s+using\s+explicit/i,             3],
+  [/\bkerberos\s+(?:pre-?auth|TGT|service\s+ticket|tgs)\b|\beventid[=:\s]*4768\b/i, 3],
+  [/\beventid[=:\s]*4648\b/i,                                                       3],
+  // v13 QA #14: RADIUS Access-Reject and "Login incorrect" — were below
+  // the drop threshold and disappearing into noise.
+  [/\bAccess[-\s]?Reject\b|\bLogin\s+incorrect\b|\bRADIUS.*reject\b/i,              3],
   [/\bcve-\d{4}-\d{4,}\b/i,                                                          4],
   [/\bport\s*scan\b|\bnmap\b|\bmasscan\b|\bnetwork\s+scan\b/i,                       3],
   [/\bphish(?:ing)?\b|\bspam\b|\bmalicious\s+url\b|\bblacklisted?\b/i,               3],

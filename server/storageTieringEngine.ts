@@ -57,8 +57,14 @@ const DEFAULT_CONFIG: TierConfig = {
 };
 
 const BATCH_SIZE = 5000;
-const COLD_EXPORT_DIR = process.env.COLD_STORAGE_PATH || "/opt/exsiem/cold-storage";
-const FROZEN_EXPORT_DIR = process.env.FROZEN_STORAGE_PATH || "/opt/exsiem/frozen-storage";
+// v13 QA bug #6: defaults used to be /opt/exsiem/{cold,frozen}-storage, but
+// /opt is root-owned — the service user can't mkdir there, every tier
+// transition EACCES'd until the operator noticed disk usage wasn't growing.
+// install.sh already creates /var/lib/exsiem/cold owned by the service user
+// (validator section 11 enforces it); use that as the default. Frozen falls
+// under the same parent so one chown covers both.
+const COLD_EXPORT_DIR = process.env.COLD_STORAGE_PATH || process.env.COLD_EXPORT_DIR || "/var/lib/exsiem/cold";
+const FROZEN_EXPORT_DIR = process.env.FROZEN_STORAGE_PATH || "/var/lib/exsiem/frozen";
 
 // ── Schema upkeep ────────────────────────────────────────────────────────────
 //
