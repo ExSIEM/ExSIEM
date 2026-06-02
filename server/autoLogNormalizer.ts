@@ -188,15 +188,32 @@ function tryCef(line: string): RuleResult | null {
   if (!m) return null;
   const [, vendor, product, , sigId, name, severity, extension] = m;
   const fields: Record<string, string> = { cefVendor: vendor, cefProduct: product, cefSignatureId: sigId, cefName: name, cefSeverity: severity };
-  for (const pair of extension.matchAll(/(\w+)=((?:[^\s\\]|\\.)*)/g)) {
-    fields[pair[1]] = pair[2].replace(/\\=/g, "=").replace(/\\\\/g, "\\");
+  // CEF extension values can contain spaces — the value runs until the NEXT
+  // `key=` boundary. The old regex `(\w+)=(non-space)*` stopped at the first
+  // space, so msg="C2 beaconing detected" was truncated to msg="C2" and the
+  // real threat text was lost (v13 QA #2 / re-test today).
+  // Same key-position slicing approach used in logParsers.ts:parseCEF.
+  const keyPositions: Array<{ key: string; start: number }> = [];
+  const keyRe = /\b(\w+)=/g;
+  let km: RegExpExecArray | null;
+  while ((km = keyRe.exec(extension)) !== null) {
+    keyPositions.push({ key: km[1], start: km.index + km[0].length });
+  }
+  for (let ki = 0; ki < keyPositions.length; ki++) {
+    const end = ki + 1 < keyPositions.length
+      ? keyPositions[ki + 1].start - keyPositions[ki + 1].key.length - 1
+      : extension.length;
+    fields[keyPositions[ki].key] = extension.slice(keyPositions[ki].start, end).trim();
   }
   const sip = fields["src"] ?? fields["sourceAddress"] ?? "";
   const dip = fields["dst"] ?? fields["destinationAddress"] ?? "";
   const usr = fields["suser"] ?? fields["duser"] ?? fields["act"] ?? "";
   const ts = fields["rt"] ?? fields["start"] ?? fields["end"] ?? "";
   const lvl = mapCefSeverity(Number(severity));
-  return { detectedFormat: "cef", confidence: 0.92, fields, timestamp: ts, source: `${vendor}|${product}`, level: lvl, message: name, sourceIp: sip, destinationIp: dip, user: usr, eventType: sigId };
+  // v13 QA #2: surface msg= in the normalised message field so the scorer
+  // sees the threat description, not just the CEF Name label.
+  const finalMessage = fields["msg"] ? `${name}: ${fields["msg"]}` : name;
+  return { detectedFormat: "cef", confidence: 0.92, fields, timestamp: ts, source: `${vendor}|${product}`, level: lvl, message: finalMessage, sourceIp: sip, destinationIp: dip, user: usr, eventType: sigId };
 }
 
 function mapCefSeverity(n: number): string {
