@@ -1616,7 +1616,17 @@ EOF
     if _has_systemd; then
         systemctl daemon-reload
         systemctl enable exsiem
-        systemctl start exsiem
+        # `systemctl start` is a no-op if the unit is already active — on a
+        # re-install with the service running, that means the operator gets
+        # the new dist/ artifacts and unit file installed on disk but the
+        # OLD code keeps serving until something else restarts the process.
+        # Use restart so the unit always reflects the just-installed state.
+        # Also kill any non-systemd 'node dist/index.js' processes left over
+        # from manual runs or earlier nohup invocations — those would race
+        # systemd for port $APP_PORT and only one wins.
+        pkill -u "$SERVICE_USER" -f 'node.*dist/index\.js' 2>/dev/null || true
+        sleep 1
+        systemctl restart exsiem
 
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
         local healthy=false
@@ -1713,8 +1723,11 @@ INITD
         update-rc.d exsiem defaults 2>/dev/null || true
         print_success "init.d service installed (auto-starts on boot)"
 
-        # Start ExSIEM now
+        # Start ExSIEM now. Kill any existing process first so a re-install
+        # doesn't race the old one for $APP_PORT (same fix as systemd path).
         print_status "Starting ExSIEM directly (no systemd)..."
+        pkill -u "$SERVICE_USER" -f 'node.*dist/index\.js' 2>/dev/null || true
+        sleep 1
         sudo -u "$SERVICE_USER" nohup "$node_bin" \
             --env-file="$INSTALL_DIR/.env" "$INSTALL_DIR/dist/index.js" \
             > /var/log/exsiem/exsiem.log 2>&1 &

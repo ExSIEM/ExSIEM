@@ -1323,6 +1323,74 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Auth middleware
   await setupAuth(app);
 
+  // ── URL rewriter (alias map) ─────────────────────────────────────────────
+  // Express resolves handlers in registration order. Aliases for routes
+  // registered INSIDE setupLocalAuth() — like /api/auth/mfa-login-verify —
+  // were silently broken when the rewriter sat after setupLocalAuth because
+  // by the time the rewriter rewrote req.url, Express had already walked
+  // past the localAuth handlers in the middleware stack. Install the
+  // rewriter BEFORE any route registrations so the rewritten URL gets a
+  // fresh shot at every downstream handler.
+  app.use((req, _res, next) => {
+    const path = req.path;
+    const PREFIX_ALIASES: Array<[string, string]> = [
+      ["/api/ai/models", "/api/ai-models"],
+      ["/api/siem/rules", "/api/detection-rules"],
+      ["/api/ioc", "/api/iocs"],
+      // v6 QA report: additional path mismatches between README / frontend /
+      // external integrations and the canonical Express routes. URL rewrite
+      // keeps the canonical handler authoritative (full auth + tenant guards).
+      ["/api/dashboard/stats", "/api/dashboard-stats"],
+      // /api/correlation-rules used to alias /api/detection-rules, which
+      // writes to the detection_rules table. But the canonical SIEM
+      // correlation engine reads from the correlation_rules table via the
+      // productionSiem router at /api/siem/correlation-rules. Route the
+      // alias there so create-then-list returns the row the analyst just
+      // created.
+      ["/api/correlation-rules", "/api/siem/correlation-rules"],
+      ["/api/ueba/profiles", "/api/ueba/user-profiles"],
+      // v12 QA Bug #8: every MFA setup route was hyphenated (mfa-generate,
+      // mfa-enable, etc.) but the frontend / standard REST convention uses
+      // the slash form (mfa/generate). Map all of them so both work.
+      ["/api/auth/mfa/status",                "/api/auth/mfa-status"],
+      ["/api/auth/mfa/generate",              "/api/auth/mfa-generate"],
+      ["/api/auth/mfa/enable",                "/api/auth/mfa-enable"],
+      ["/api/auth/mfa/disable",               "/api/auth/mfa-disable"],
+      ["/api/auth/mfa/verify",                "/api/auth/mfa-enable"],
+      ["/api/auth/mfa/setup",                 "/api/auth/mfa-generate"],
+      ["/api/auth/mfa/backup-codes",          "/api/auth/mfa-backup-codes"],
+      ["/api/auth/mfa/enterprise-setup",      "/api/auth/mfa-enterprise-setup"],
+      ["/api/auth/mfa/login-verify",          "/api/auth/mfa-login-verify"],
+      ["/api/auth/mfa/totp/setup",            "/api/auth/mfa-generate"],
+      ["/api/auth/mfa/totp/verify",           "/api/auth/mfa-enable"],
+      ["/api/auth/mfa/totp/validate",         "/api/auth/mfa-login-verify"],
+      ["/api/audit-logs",                     "/api/audit-events"],
+      ["/api/audit/get-siem-logs",            "/api/security-logs"],
+      ["/api/auth/ldap/sync",                 "/api/ldap/sync"],
+      ["/api/auth/ldap/test",                 "/api/ldap/test"],
+      ["/api/alerts",                         "/api/siem/alerts"],
+      ["/api/system/status",                  "/api/system-status"],
+      ["/api/siem/logs/ingest",               "/api/logs/normalize-auto"],
+      ["/api/setup/status",                   "/api/auth/setup-status"],
+      ["/api/threat-hunting/hunts",           "/api/hunts"],
+      ["/api/zero-trust/policies",            "/api/zero-trust/gaps"],
+      ["/api/supply-chain/vendors",           "/api/supply-chain/risks"],
+    ];
+    for (const [from, to] of PREFIX_ALIASES) {
+      if (path === from || path.startsWith(from + "/")) {
+        req.url = to + req.url.substring(from.length);
+        break;
+      }
+    }
+    // Method-specific alias: POST /api/reports → POST /api/reports/generate.
+    // GET /api/reports stays as-is (lists reports), so we can't do a blanket
+    // prefix rewrite here.
+    if (req.method === "POST" && req.path === "/api/reports") {
+      req.url = req.url.replace(/^\/api\/reports/, "/api/reports/generate");
+    }
+    next();
+  });
+
   // Native local auth routes (username/password + TOTP 2FA)
   setupLocalAuth(app);
 
@@ -1347,79 +1415,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // ── API route aliases ────────────────────────────────────────────────
-  // Historical / README-referenced paths that didn't match the actual
-  // registered routes. Rewrite the URL before the router sees it so the
-  // canonical handler runs (with its auth + tenant guards intact) and
-  // existing API consumers / docs / frontend code don't 404.
-  //
-  // Mapping documented for ops as well — `/api/ai/models` etc. are
-  // first-class aliases, not deprecated. We don't 301 because the
-  // request continues into the canonical handler in-process.
-  app.use((req, _res, next) => {
-    const path = req.path;
-    // GET/POST/PATCH/DELETE alias map: alias-prefix → canonical-prefix
-    const PREFIX_ALIASES: Array<[string, string]> = [
-      ["/api/ai/models", "/api/ai-models"],
-      ["/api/siem/rules", "/api/detection-rules"],
-      ["/api/ioc", "/api/iocs"],
-      // v6 QA report: additional path mismatches between README / frontend /
-      // external integrations and the canonical Express routes. URL rewrite
-      // keeps the canonical handler authoritative (full auth + tenant guards).
-      ["/api/dashboard/stats", "/api/dashboard-stats"],
-      // /api/correlation-rules used to alias /api/detection-rules, which
-      // writes to the detection_rules table. But the canonical SIEM
-      // correlation engine reads from the correlation_rules table via the
-      // productionSiem router at /api/siem/correlation-rules. Route the
-      // alias there so create-then-list returns the row the analyst just
-      // created (was previously: POST wrote to detection_rules, GET in the
-      // SIEM UI read from correlation_rules → row vanished from the list).
-      ["/api/correlation-rules", "/api/siem/correlation-rules"],
-      ["/api/ueba/profiles", "/api/ueba/user-profiles"],
-      // v12 QA Bug #8: every MFA setup route was hyphenated (mfa-generate,
-      // mfa-enable, etc.) but the frontend / standard REST convention uses
-      // the slash form (mfa/generate). Map all of them so both work.
-      ["/api/auth/mfa/status",                "/api/auth/mfa-status"],
-      ["/api/auth/mfa/generate",              "/api/auth/mfa-generate"],
-      ["/api/auth/mfa/enable",                "/api/auth/mfa-enable"],
-      ["/api/auth/mfa/disable",               "/api/auth/mfa-disable"],
-      ["/api/auth/mfa/verify",                "/api/auth/mfa-enable"],
-      ["/api/auth/mfa/setup",                 "/api/auth/mfa-generate"],
-      ["/api/auth/mfa/backup-codes",          "/api/auth/mfa-backup-codes"],
-      ["/api/auth/mfa/enterprise-setup",      "/api/auth/mfa-enterprise-setup"],
-      ["/api/auth/mfa/login-verify",          "/api/auth/mfa-login-verify"],
-      ["/api/system/status", "/api/system-status"],
-      // Log ingest path used by some external collectors / k8s sidecars.
-      // Forward to the auto-normalising ingest endpoint.
-      ["/api/siem/logs/ingest", "/api/logs/normalize-auto"],
-      // Setup-status alias — canonical is /api/auth/setup-status (unauthenticated
-      // intentionally). README/installer docs reference /api/setup/status.
-      ["/api/setup/status", "/api/auth/setup-status"],
-      // Threat hunting — README says /api/threat-hunting/hunts; canonical
-      // workbench routes are /api/hunts. Forward there.
-      ["/api/threat-hunting/hunts", "/api/hunts"],
-      // Zero Trust policies — README path didn't match the canonical names
-      // (gaps / roadmap / assessment). Forward to gaps as the closest fit.
-      ["/api/zero-trust/policies", "/api/zero-trust/gaps"],
-      // Supply chain vendors — README path didn't match; risks is the
-      // closest semantic fit for the listing the UI expects.
-      ["/api/supply-chain/vendors", "/api/supply-chain/risks"],
-    ];
-
-    for (const [from, to] of PREFIX_ALIASES) {
-      if (path === from || path.startsWith(from + "/")) {
-        req.url = to + req.url.substring(from.length);
-        break;
-      }
-    }
-    // Method-specific alias: POST /api/reports → POST /api/reports/generate.
-    // GET /api/reports stays as-is (lists reports), so we can't do a blanket
-    // prefix rewrite here.
-    if (req.method === "POST" && req.path === "/api/reports") {
-      req.url = req.url.replace(/^\/api\/reports/, "/api/reports/generate");
-    }
-    next();
-  });
+  // URL rewriter (alias map) lives ABOVE setupLocalAuth now — see the
+  // big comment block where it's installed. Old duplicate block removed.
 
   // Apply security hardening middleware (runs on EVERY request)
   
