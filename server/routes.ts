@@ -1394,6 +1394,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
             && (path.startsWith("/api/ioc/enrich") || path === "/api/ioc/enrichment-stats")) {
           break;
         }
+        // /api/correlation-rules/:id/backtest and /:id/stats are
+        // registered on the canonical /api/correlation-rules handler,
+        // NOT mirrored under /api/siem/correlation-rules. Skip the
+        // alias for those.
+        if (from === "/api/correlation-rules"
+            && /^\/api\/correlation-rules\/[^/]+\/(backtest|stats)$/.test(path)) {
+          break;
+        }
         req.url = to + req.url.substring(from.length);
         break;
       }
