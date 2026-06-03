@@ -26046,7 +26046,13 @@ function parseAppDynamicsJson(line: string): NormalizedLog | null {
 function parseElasticApmJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.elastic_apm && obj.vendor !== 'elastic' && !obj.transaction?.id) return null;
+    // Bare obj.transaction.id matches every payment / order / DB
+    // transaction JSON. Elastic APM ships a service / agent envelope and
+    // a transaction.type token (request/messaging/etc.) alongside.
+    const looksApm = obj.elastic_apm || obj.vendor === 'elastic'
+      || (obj.transaction?.id && (obj.service?.name || obj.agent?.name || obj.transaction?.type
+                                  || obj.span || obj.trace?.id || obj.observer?.type === 'apm-server'));
+    if (!looksApm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Elastic APM",
