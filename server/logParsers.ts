@@ -2415,6 +2415,14 @@ function parseAzureADSignIn(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseGuardDuty(obj: any): NormalizedLog | null {
+  // Bare obj.severity + obj.resource matches generic alert JSON.
+  // GuardDuty findings always carry schemaVersion / arn /
+  // service.serviceName=='guardduty' / detectorId.
+  if (!obj.schemaVersion && !obj.detectorId && obj.service?.serviceName !== 'guardduty'
+      && (typeof obj.arn !== "string" || !/^arn:aws:guardduty:/.test(obj.arn))
+      && obj.vendor !== 'guardduty' && obj.source !== 'guardduty') {
+    return null;
+  }
   if (!obj.type && !obj.severity && !obj.service?.serviceName) return null;
   if (!obj.accountId && !obj.resource) return null;
 
@@ -2816,9 +2824,13 @@ function parseElasticsearchAudit(obj: any): NormalizedLog | null {
   // Bare 'audit' (a string field) matches generic '{audit:"login"}' JSON.
   // Elasticsearch's audit envelope is an OBJECT (obj.audit.layer / .type)
   // or carries node/cluster keys.
+  // Real Elasticsearch audit always carries BOTH a layer / transport
+  // identifier AND a type (it's a structured event envelope). Bare
+  // audit.type matches generic { audit:{ type:"login" } } JSON.
   const audit = obj.audit;
   const hasEsAuditEnvelope = typeof audit === "object" && audit !== null
-    && (audit.layer || audit.type || audit.transport);
+    && (audit.layer || audit.transport)
+    && audit.type;
   if (
     !hasEsAuditEnvelope && !obj.elasticsearch
     && !obj["node.name"] && !obj["cluster.name"] && !obj["node.id"]
@@ -2890,11 +2902,11 @@ function parseSymantecEP(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSophosCentral(obj: any): NormalizedLog | null {
-  // 'name' is too generic. Require an actual Sophos-distinctive marker:
-  // endpoint_type, endpoint_id, customer_id, group, location (Sophos
-  // device hostname), threat field, or the Sophos vendor tag.
+  // 'name' and 'threat' alone are too generic. Require an actual
+  // Sophos-distinctive marker: endpoint_type, endpoint_id, customer_id,
+  // group, location (Sophos device hostname), or the Sophos vendor tag.
   if (!obj.endpoint_type && !obj.endpoint_id && !obj.customer_id
-      && !obj.location && !obj.threat && !obj.group
+      && !obj.location && !obj.group
       && obj.vendor !== 'sophos' && obj.source !== 'sophos-central' && !obj.sophos_central) {
     return null;
   }
@@ -28180,7 +28192,8 @@ function parsePuppetAuditJson(obj: any): NormalizedLog | null {
 }
 
 function parseChefAuditJson(obj: any): NormalizedLog | null {
-  if (!obj?.chef_version && !(obj?.node && obj?.run_status)) return null;
+  if (!obj?.chef_version && obj?.vendor !== 'chef' && obj?.source !== 'chef'
+      && !obj?.run_id && !obj?.cookbook && !obj?.resource_type && !obj?.recipe_name) return null;
   if (!(obj?.node || obj?.hostname) || !obj?.run_status) return null;
   const level = obj.run_status === "failed" ? "error" : "info";
   return {
@@ -28192,7 +28205,10 @@ function parseChefAuditJson(obj: any): NormalizedLog | null {
 }
 
 function parseSysAidJson(obj: any): NormalizedLog | null {
-  if (!obj?.sysaid_version && !(obj?.action && obj?.ticket && obj?.user)) return null;
+  // 'ticket' alone is generic. Require sysaid_version OR a SysAid
+  // vendor / source marker, or the SysAid-shaped ticket object.
+  if (!obj?.sysaid_version && obj?.vendor !== 'sysaid' && obj?.source !== 'sysaid'
+      && !obj?.sr_id && !obj?.ticket_subject) return null;
   if (!(obj?.action || obj?.Activity) || !(obj?.ticket || obj?.ServiceRecordID)) return null;
   const action = obj.action ?? obj.Activity;
   const ticket = obj.ticket ?? obj.ServiceRecordID;
@@ -28207,7 +28223,8 @@ function parseSysAidJson(obj: any): NormalizedLog | null {
 }
 
 function parseHaloITSMJson(obj: any): NormalizedLog | null {
-  if (!obj?.halo_version && !(obj?.action && obj?.ticket && obj?.user)) return null;
+  if (!obj?.halo_version && obj?.vendor !== 'halo' && obj?.source !== 'haloitsm'
+      && !obj?.halo && !obj?.assets && !obj?.ticket_type) return null;
   if (!(obj?.action || obj?.ActionType) || !(obj?.ticket || obj?.id)) return null;
   const action = obj.action ?? obj.ActionType;
   const ticket = obj.ticket ?? obj.id;
@@ -28241,6 +28258,13 @@ function parseFreshdeskJson(obj: any): NormalizedLog | null {
 }
 
 function parseIntercomJson(obj: any): NormalizedLog | null {
+  // Bare (action, workspace, user) matches any SaaS audit JSON.
+  // Demand an Intercom-distinctive marker (intercom_version, admin
+  // wrapper, conversation, contact, message_id) or the vendor tag.
+  if (!obj?.intercom_version && !obj?.admin && !obj?.conversation && !obj?.contact
+      && !obj?.message_id && obj?.vendor !== 'intercom' && obj?.source !== 'intercom') {
+    return null;
+  }
   if (!obj?.intercom_version && !(obj?.action && obj?.workspace && obj?.user)) return null;
   if (!(obj?.action || obj?.event_type) || !(obj?.user || obj?.admin)) return null;
   const action = obj.action ?? obj.event_type;
@@ -28255,7 +28279,8 @@ function parseIntercomJson(obj: any): NormalizedLog | null {
 }
 
 function parseIvantiITSMJson(obj: any): NormalizedLog | null {
-  if (!obj?.ivanti_itsm_version && !(obj?.action && obj?.change_id && obj?.user)) return null;
+  if (!obj?.ivanti_itsm_version && obj?.vendor !== 'ivanti' && obj?.source !== 'ivanti-itsm'
+      && !obj?.ivanti && !obj?.business_object && !obj?.change_status) return null;
   if (!(obj?.action || obj?.Activity) || !(obj?.change_id || obj?.RecId)) return null;
   const action = obj.action ?? obj.Activity;
   const changeId = obj.change_id ?? obj.RecId;
@@ -28270,7 +28295,8 @@ function parseIvantiITSMJson(obj: any): NormalizedLog | null {
 }
 
 function parseMatrix42Json(obj: any): NormalizedLog | null {
-  if (!obj?.matrix42_version && !(obj?.action && obj?.device && obj?.user)) return null;
+  if (!obj?.matrix42_version && obj?.vendor !== 'matrix42' && obj?.source !== 'matrix42'
+      && !obj?.empirum && !obj?.uem && !obj?.matrix42) return null;
   if (!(obj?.action || obj?.EventType) || !(obj?.device || obj?.DeviceId)) return null;
   const action = obj.action ?? obj.EventType;
   const device = obj.device ?? obj.DeviceId;
@@ -28329,7 +28355,8 @@ function parseKamailioJson(obj: any): NormalizedLog | null {
 }
 
 function parseTwilioJson(obj: any): NormalizedLog | null {
-  if (!obj?.twilio_version && !(obj?.account && obj?.resource && obj?.status)) return null;
+  if (!obj?.twilio_version && obj?.vendor !== 'twilio' && obj?.source !== 'twilio'
+      && !obj?.account_sid && !obj?.message_sid && !obj?.call_sid && !obj?.sid) return null;
   if (!(obj?.account || obj?.AccountSid) || !(obj?.resource || obj?.Direction)) return null;
   const account = obj.account ?? obj.AccountSid;
   const resource = obj.resource ?? obj.Direction;
@@ -28358,7 +28385,8 @@ function parseVonageJson(obj: any): NormalizedLog | null {
 // ── Batch 122 JSON parsers ────────────────────────────────────────────────────────────────────────
 
 function parseMattermostJson(obj: any): NormalizedLog | null {
-  if (!obj?.mattermost_version && !(obj?.user && obj?.action && obj?.team)) return null;
+  if (!obj?.mattermost_version && obj?.vendor !== 'mattermost' && obj?.source !== 'mattermost'
+      && !obj?.channel_id && !obj?.team_id && !obj?.post_id && !obj?.mm_event) return null;
   if (!(obj?.user || obj?.user_id) || !(obj?.action || obj?.event)) return null;
   const user = obj.user ?? obj.user_id;
   const action = obj.action ?? obj.event;
@@ -28372,6 +28400,13 @@ function parseMattermostJson(obj: any): NormalizedLog | null {
 }
 
 function parseNotionJson(obj: any): NormalizedLog | null {
+  // Bare (user, workspace, action) matches Intercom + every SaaS audit
+  // JSON. Demand a Notion-distinctive marker (notion_version, page,
+  // database, block_id, actor.person, or the vendor tag).
+  if (!obj?.notion_version && !obj?.page && !obj?.database && !obj?.block_id
+      && !obj?.actor?.person && obj?.vendor !== 'notion' && obj?.source !== 'notion') {
+    return null;
+  }
   if (!obj?.notion_version && !(obj?.user && obj?.workspace && obj?.action)) return null;
   if (!(obj?.user || obj?.actor) || !(obj?.action || obj?.event?.type)) return null;
   const user = obj.user ?? obj.actor?.person?.email;
@@ -28386,7 +28421,8 @@ function parseNotionJson(obj: any): NormalizedLog | null {
 }
 
 function parseTrelloJson(obj: any): NormalizedLog | null {
-  if (!obj?.trello_version && !(obj?.user && obj?.board && obj?.action)) return null;
+  if (!obj?.trello_version && obj?.vendor !== 'trello' && obj?.source !== 'trello'
+      && !obj?.card && !obj?.list && !obj?.idMember && !obj?.idOrganization) return null;
   if (!(obj?.user || obj?.idMemberCreator) || !(obj?.action || obj?.type)) return null;
   const user = obj.user ?? obj.idMemberCreator;
   const action = obj.action ?? obj.type;
@@ -28400,7 +28436,8 @@ function parseTrelloJson(obj: any): NormalizedLog | null {
 }
 
 function parseAsanaJson(obj: any): NormalizedLog | null {
-  if (!obj?.asana_version && !(obj?.user && obj?.workspace && obj?.event)) return null;
+  if (!obj?.asana_version && obj?.vendor !== 'asana' && obj?.source !== 'asana'
+      && !obj?.task && !obj?.project && !obj?.section && !obj?.asana) return null;
   if (!(obj?.user || obj?.created_by?.email) || !(obj?.event || obj?.type)) return null;
   const user = obj.user ?? obj.created_by?.email;
   const event = obj.event ?? obj.type;
@@ -28414,7 +28451,8 @@ function parseAsanaJson(obj: any): NormalizedLog | null {
 }
 
 function parseHubspotJson(obj: any): NormalizedLog | null {
-  if (!obj?.hubspot_version && !(obj?.portal && obj?.action && obj?.user)) return null;
+  if (!obj?.hubspot_version && obj?.vendor !== 'hubspot' && obj?.source !== 'hubspot'
+      && !obj?.portalId && !obj?.objectId && !obj?.subscriptionType && !obj?.hubspot) return null;
   if (!(obj?.user || obj?.userId) || !(obj?.action || obj?.eventType)) return null;
   const user = obj.user ?? obj.userId;
   const action = obj.action ?? obj.eventType;
@@ -28430,7 +28468,8 @@ function parseHubspotJson(obj: any): NormalizedLog | null {
 // ── Batch 121 JSON parsers ────────────────────────────────────────────────────────────────────────
 
 function parseAzureContainerRegistryJson(obj: any): NormalizedLog | null {
-  if (!obj?.acr_version && !(obj?.registry && obj?.repo && obj?.action)) return null;
+  if (!obj?.acr_version && obj?.vendor !== 'azure' && obj?.source !== 'azure-container-registry'
+      && !obj?.target && !obj?.request_id && !obj?.acr && !/\.azurecr\.io/.test(String(obj?.registry || ""))) return null;
   if (!(obj?.registry || obj?.loginServer) || !(obj?.action || obj?.operationName)) return null;
   const action = obj.action ?? obj.operationName;
   const level = action?.includes?.("delete") || obj.status === "failed" ? "warn" : "info";
@@ -28443,7 +28482,9 @@ function parseAzureContainerRegistryJson(obj: any): NormalizedLog | null {
 }
 
 function parseAzureMonitorJson(obj: any): NormalizedLog | null {
-  if (!obj?.monitor_version && !(obj?.alert && obj?.resource && obj?.severity !== undefined)) return null;
+  if (!obj?.monitor_version && obj?.vendor !== 'azure' && obj?.source !== 'azure-monitor'
+      && !obj?.alertRuleName && !obj?.affectedResource && !obj?.firedDateTime
+      && !(typeof obj?.resource === "string" && /^\/subscriptions\//i.test(obj.resource))) return null;
   if (!(obj?.alert || obj?.alertRuleName) || !(obj?.resource || obj?.affectedResource)) return null;
   const alert = obj.alert ?? obj.alertRuleName;
   const resource = obj.resource ?? obj.affectedResource;
@@ -28458,7 +28499,8 @@ function parseAzureMonitorJson(obj: any): NormalizedLog | null {
 }
 
 function parseGCPPubSubJson(obj: any): NormalizedLog | null {
-  if (!obj?.pubsub_version && !(obj?.topic && obj?.subscription)) return null;
+  if (!obj?.pubsub_version && obj?.vendor !== 'gcp' && obj?.source !== 'gcp-pubsub'
+      && !obj?.messageId && !obj?.publishTime && !obj?.attributes?.googclient_schemaname && !obj?.gcp_pubsub) return null;
   if (!(obj?.topic || obj?.topicName) || !(obj?.subscription || obj?.subscriptionName)) return null;
   const topic = obj.topic ?? obj.topicName;
   const sub = obj.subscription ?? obj.subscriptionName;
@@ -28484,7 +28526,9 @@ function parseGCPDataflowJson(obj: any): NormalizedLog | null {
 }
 
 function parseGCPSpannerJson(obj: any): NormalizedLog | null {
-  if (!obj?.spanner_version && !(obj?.instance && obj?.method?.startsWith?.("spanner"))) return null;
+  if (!obj?.spanner_version && obj?.vendor !== 'gcp' && obj?.source !== 'gcp-spanner'
+      && !obj?.database_id && !obj?.gcp_spanner
+      && !(obj?.method && typeof obj.method === "string" && obj.method.startsWith("google.spanner."))) return null;
   if (!(obj?.instance || obj?.resource?.labels?.instance_id) || !(obj?.method || obj?.methodName)) return null;
   const instance = obj.instance ?? obj.resource?.labels?.instance_id;
   const method = obj.method ?? obj.methodName;
@@ -28501,7 +28545,8 @@ function parseGCPSpannerJson(obj: any): NormalizedLog | null {
 // ── Batch 120 JSON parsers ────────────────────────────────────────────────────────────────────────
 
 function parseAWSGlueJson(obj: any): NormalizedLog | null {
-  if (!obj?.glue_version && !(obj?.job && obj?.state)) return null;
+  if (!obj?.glue_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-glue'
+      && !obj?.jobRunId && !obj?.crawlerName && !obj?.workflowName && !obj?.aws_glue) return null;
   if (!(obj?.job || obj?.jobName) || !obj?.state) return null;
   const job = obj.job ?? obj.jobName;
   const level = obj.state === "FAILED" ? "error" : "info";
@@ -28514,7 +28559,8 @@ function parseAWSGlueJson(obj: any): NormalizedLog | null {
 }
 
 function parseAWSElastiCacheJson(obj: any): NormalizedLog | null {
-  if (!obj?.elasticache_version && !(obj?.cluster && obj?.event)) return null;
+  if (!obj?.elasticache_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-elasticache'
+      && !obj?.cache_cluster_id && !obj?.snapshot_name && !obj?.replication_group_id && !obj?.aws_elasticache) return null;
   if (!(obj?.cluster || obj?.CacheClusterId) || !obj?.event) return null;
   const cluster = obj.cluster ?? obj.CacheClusterId;
   const level = obj.event === "FailoverComplete" || obj.event === "NodeReplacement" ? "warn" : "info";
@@ -28527,7 +28573,8 @@ function parseAWSElastiCacheJson(obj: any): NormalizedLog | null {
 }
 
 function parseAWSSNSJson(obj: any): NormalizedLog | null {
-  if (!obj?.sns_version && !(obj?.topic && obj?.status && obj?.message_id)) return null;
+  if (!obj?.sns_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-sns'
+      && !obj?.topic_arn && !obj?.subscription_arn && !obj?.endpoint_arn && !obj?.aws_sns) return null;
   if (!(obj?.topic || obj?.TopicArn) || !(obj?.status || obj?.Status)) return null;
   const topic = obj.topic ?? obj.TopicArn;
   const status = obj.status ?? obj.Status;
@@ -28541,7 +28588,8 @@ function parseAWSSNSJson(obj: any): NormalizedLog | null {
 }
 
 function parseAWSSQSJson(obj: any): NormalizedLog | null {
-  if (!obj?.sqs_version && !(obj?.queue && obj?.messages !== undefined)) return null;
+  if (!obj?.sqs_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-sqs'
+      && !obj?.queue_url && !obj?.queue_arn && !obj?.receipt_handle && !obj?.aws_sqs) return null;
   if (!(obj?.queue || obj?.QueueUrl) || obj?.messages === undefined) return null;
   const queue = obj.queue ?? obj.QueueUrl;
   const level = (obj.oldest_age_s ?? 0) > 3600 ? "warn" : "info";
@@ -28554,7 +28602,8 @@ function parseAWSSQSJson(obj: any): NormalizedLog | null {
 }
 
 function parseAWSKinesisJson(obj: any): NormalizedLog | null {
-  if (!obj?.kinesis_version && !(obj?.stream && obj?.shard)) return null;
+  if (!obj?.kinesis_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-kinesis'
+      && !obj?.stream_arn && !obj?.partition_key && !obj?.sequence_number && !obj?.aws_kinesis) return null;
   if (!(obj?.stream || obj?.StreamName) || !(obj?.shard || obj?.ShardId)) return null;
   const stream = obj.stream ?? obj.StreamName;
   const status = obj.status ?? obj.Status;
@@ -28597,7 +28646,8 @@ function parseAWSLambdaJson(obj: any): NormalizedLog | null {
 // AWS RDS JSON audit event
 //   { "instance": "mysql-prod-01", "db": "appdb", "user": "admin", "query_type": "SELECT", "object": "users", "rds_version": "8.0.36" }
 function parseAWSRDSJson(obj: any): NormalizedLog | null {
-  if (!obj?.rds_version && !(obj?.instance && (obj?.query_type || obj?.command))) return null;
+  if (!obj?.rds_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-rds'
+      && !obj?.db_instance_arn && !obj?.db_cluster_arn && !obj?.dbInstanceIdentifier && !obj?.aws_rds) return null;
   if (!(obj?.instance || obj?.dbInstanceIdentifier) || !(obj?.query_type || obj?.command)) return null;
   const instance = obj.instance ?? obj.dbInstanceIdentifier;
   const queryType = obj.query_type ?? obj.command;
@@ -28614,7 +28664,9 @@ function parseAWSRDSJson(obj: any): NormalizedLog | null {
 // AWS EKS JSON audit event
 //   { "cluster": "prod-cluster-01", "user": "system:admin", "verb": "delete", "resource": "pods", "namespace": "production", "eks_version": "1.29" }
 function parseAWSEKSJson(obj: any): NormalizedLog | null {
-  if (!obj?.eks_version && !(obj?.cluster && obj?.verb && obj?.resource)) return null;
+  if (!obj?.eks_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-eks'
+      && !obj?.cluster_arn && !obj?.fargate_profile && !obj?.eks_endpoint && !obj?.aws_eks
+      && !(typeof obj?.cluster === "string" && /^arn:aws:eks:/.test(obj.cluster))) return null;
   if (!(obj?.cluster || obj?.objectRef?.namespace) || !(obj?.verb || obj?.requestURI)) return null;
   const cluster = obj.cluster ?? obj.annotations?.["eks.amazonaws.com/cluster"];
   const verb = obj.verb;
@@ -28633,7 +28685,11 @@ function parseAWSEKSJson(obj: any): NormalizedLog | null {
 // AWS Cognito JSON auth event
 //   { "user": "bob@corp.com", "pool": "corp-users-prod", "event": "SignIn", "status": "Success", "cognito_version": "2024.1" }
 function parseAWSCognitoJson(obj: any): NormalizedLog | null {
-  if (!obj?.cognito_version && !(obj?.event && obj?.pool && (obj?.user || obj?.userName))) return null;
+  // 'pool' alone is generic. Require Cognito-shaped userPoolId / clientId
+  // / triggerSource fields, or the Cognito vendor tag.
+  if (!obj?.cognito_version && obj?.vendor !== 'cognito' && obj?.source !== 'aws-cognito'
+      && !obj?.userPoolId && !obj?.clientId && !obj?.triggerSource
+      && !obj?.userPool && !obj?.cognito) return null;
   if (!(obj?.event || obj?.eventType) || !(obj?.user || obj?.userName || obj?.userPoolId)) return null;
   const user = obj.user ?? obj.userName;
   const event = obj.event ?? obj.eventType;
@@ -28650,7 +28706,9 @@ function parseAWSCognitoJson(obj: any): NormalizedLog | null {
 // AWS Redshift JSON audit event
 //   { "cluster": "corp-dw-01", "db": "analytics", "user": "analyst01", "query_type": "SELECT", "bytes_scanned": 8589934592, "redshift_version": "1.0.75" }
 function parseAWSRedshiftJson(obj: any): NormalizedLog | null {
-  if (!obj?.redshift_version && !(obj?.cluster && (obj?.query_type || obj?.queryType))) return null;
+  if (!obj?.redshift_version && obj?.vendor !== 'aws' && obj?.source !== 'aws-redshift'
+      && !obj?.cluster_arn && !obj?.snapshot_identifier && !obj?.aws_redshift
+      && !(typeof obj?.cluster === "string" && /redshift/.test(obj.cluster))) return null;
   if (!(obj?.cluster || obj?.clusterIdentifier) || !(obj?.query_type || obj?.queryType || obj?.eventId)) return null;
   const cluster = obj.cluster ?? obj.clusterIdentifier;
   const queryType = obj.query_type ?? obj.queryType;
@@ -28669,7 +28727,8 @@ function parseAWSRedshiftJson(obj: any): NormalizedLog | null {
 // Microsoft Teams JSON audit event
 //   { "user": "alice@corp.com", "operation": "MessageCreated", "channel": "security-alerts", "teams_version": "2024.1" }
 function parseMicrosoftTeamsJson(obj: any): NormalizedLog | null {
-  if (!obj?.teams_version && !(obj?.operation && (obj?.user || obj?.UserId) && (obj?.channel || obj?.TeamName))) return null;
+  if (!obj?.teams_version && obj?.vendor !== 'microsoft' && obj?.source !== 'microsoft-teams'
+      && !obj?.TeamName && !obj?.ChannelGuid && !obj?.MessageId && !obj?.AADGroupId && !obj?.microsoft_teams) return null;
   if (!(obj?.operation || obj?.Operation) || !(obj?.user || obj?.UserId)) return null;
   const user = obj.user ?? obj.UserId;
   const operation = obj.operation ?? obj.Operation;
@@ -28687,7 +28746,9 @@ function parseMicrosoftTeamsJson(obj: any): NormalizedLog | null {
 // Azure Storage JSON audit event
 //   { "account": "corpsa01", "container": "backups", "operation": "GetBlob", "status": 200, "storage_version": "2024-01" }
 function parseAzureStorageJson(obj: any): NormalizedLog | null {
-  if (!obj?.storage_version && !(obj?.account && obj?.container && obj?.operation)) return null;
+  if (!obj?.storage_version && obj?.vendor !== 'azure' && obj?.source !== 'azure-storage'
+      && !obj?.blob_name && !obj?.requestId && !obj?.azure_storage
+      && !(typeof obj?.account === "string" && /\.blob\.core\.windows\.net|\.queue\.core\.windows\.net|\.table\.core\.windows\.net|\.file\.core\.windows\.net/.test(obj.account))) return null;
   if (!(obj?.account || obj?.StorageAccountName) || !(obj?.operation || obj?.operationName)) return null;
   const account = obj.account ?? obj.StorageAccountName;
   const container = obj.container ?? obj.properties?.containerName;
@@ -28705,7 +28766,9 @@ function parseAzureStorageJson(obj: any): NormalizedLog | null {
 // Azure Event Hub JSON audit event
 //   { "namespace": "corp-eh01", "hub": "security-events", "operation": "SendMessage", "status": "Accepted", "eventhub_version": "2024-01" }
 function parseAzureEventHubJson(obj: any): NormalizedLog | null {
-  if (!obj?.eventhub_version && !(obj?.namespace && obj?.hub && obj?.operation)) return null;
+  if (!obj?.eventhub_version && obj?.vendor !== 'azure' && obj?.source !== 'azure-eventhub'
+      && !obj?.partition_id && !obj?.consumer_group && !obj?.azure_eventhub
+      && !(typeof obj?.namespace === "string" && /\.servicebus\.windows\.net/.test(obj.namespace))) return null;
   if (!(obj?.namespace || obj?.NamespaceName) || !(obj?.operation || obj?.operationName)) return null;
   const ns = obj.namespace ?? obj.NamespaceName;
   const hub = obj.hub ?? obj.EventHubName;
@@ -28776,7 +28839,8 @@ function parsePrismaAccessJson(obj: any): NormalizedLog | null {
 // KubeArmor JSON security event
 //   { "namespace": "production", "pod": "api-server-xyz", "process": "/bin/bash", "action": "Block", "severity": 5, "kubearmor_version": "1.3.0" }
 function parseKubeArmorJson(obj: any): NormalizedLog | null {
-  if (!obj?.kubearmor_version && !(obj?.namespace && obj?.pod && obj?.action)) return null;
+  if (!obj?.kubearmor_version && obj?.vendor !== 'kubearmor' && obj?.source !== 'kubearmor'
+      && !obj?.policy_name && !obj?.severity && !obj?.tags && !obj?.kubearmor) return null;
   if (!obj?.namespace || !obj?.action) return null;
   const level = obj.action === "Block" || (obj.severity ?? 0) >= 5 ? "error" : obj.action === "Audit" ? "warn" : "info";
   return {
@@ -28826,7 +28890,8 @@ function parsePacketbeatJson(obj: any): NormalizedLog | null {
 // Rancher JSON cluster event
 //   { "cluster": "prod-eks-01", "namespace": "kube-system", "event": "NodeNotReady", "reason": "KubeletNotReady", "rancher_version": "2.8.0" }
 function parseRancherJson(obj: any): NormalizedLog | null {
-  if (!obj?.rancher_version && !(obj?.cluster && obj?.event)) return null;
+  if (!obj?.rancher_version && obj?.vendor !== 'rancher' && obj?.source !== 'rancher'
+      && !obj?.namespace && !obj?.reason && !obj?.rancher) return null;
   if (!obj?.cluster || !obj?.event) return null;
   const level = obj.event === "NodeNotReady" || obj.event === "CrashLoopBackOff" ? "error" : "warn";
   return {
@@ -28842,7 +28907,8 @@ function parseRancherJson(obj: any): NormalizedLog | null {
 // VMware NSX JSON security event
 //   { "rule": "Block_East_West", "src": "10.1.2.3", "dst": "10.1.4.5", "action": "DROP", "nsx_version": "4.1.0" }
 function parseVMwareNSXJson(obj: any): NormalizedLog | null {
-  if (!obj?.nsx_version && !(obj?.rule && obj?.action && (obj?.src || obj?.dst))) return null;
+  if (!obj?.nsx_version && obj?.vendor !== 'vmware' && obj?.source !== 'vmware-nsx'
+      && !obj?.rule_id && !obj?.firewall_rule_id && !obj?.section_id && !obj?.nsx_manager && !obj?.nsx) return null;
   if (!obj?.action || !(obj?.src || obj?.dst)) return null;
   const level = obj.action === "DROP" || obj.action === "REJECT" ? "warn" : "info";
   return {
@@ -28871,7 +28937,8 @@ function parseHarfangLabJson(obj: any): NormalizedLog | null {
 // Centreon JSON check event
 //   { "host": "server-db-01", "service": "CPU", "check_result": "CRITICAL", "centreon_version": "24.04.0" }
 function parseCentreonJson(obj: any): NormalizedLog | null {
-  if (!obj?.centreon_version && !(obj?.host && obj?.check_result)) return null;
+  if (!obj?.centreon_version && obj?.vendor !== 'centreon' && obj?.source !== 'centreon'
+      && !obj?.service_description && !obj?.host_id && !obj?.poller && !obj?.centreon) return null;
   if (!obj?.host || !obj?.check_result) return null;
   const level = obj.check_result === "CRITICAL" ? "error" : obj.check_result === "WARNING" ? "warn" : "info";
   return {
@@ -28899,7 +28966,12 @@ function parseCylanceOPTICSJson(obj: any): NormalizedLog | null {
 // Cisco Secure Endpoint JSON event
 //   { "hostname": "laptop-07", "event": "Threat_Detected", "file": "invoice.exe", "disposition": "Malicious", "connector_version": "8.2.0" }
 function parseCiscoSecureEndpointJson(obj: any): NormalizedLog | null {
-  if (!obj?.connector_version && !(obj?.event && obj?.hostname && obj?.disposition)) return null;
+  // 'hostname + event + disposition' matches generic EDR / scanner JSON.
+  // Require Cisco Secure Endpoint marker (connector_guid, group_guids,
+  // computer.connector_guid, the Cisco vendor tag).
+  if (!obj?.connector_version && !obj?.connector_guid && !obj?.group_guids
+      && !obj?.computer?.connector_guid && !obj?.amp
+      && obj?.vendor !== 'cisco-amp' && obj?.source !== 'cisco-secure-endpoint') return null;
   if (!obj?.hostname || !obj?.event) return null;
   const level = obj.disposition === "Malicious" ? "error" : obj.disposition === "Unknown" ? "warn" : "info";
   return {
@@ -28915,7 +28987,8 @@ function parseCiscoSecureEndpointJson(obj: any): NormalizedLog | null {
 // WhatsUp Gold JSON alert event
 //   { "device": "switch-core-01", "monitor": "Ping", "state": "Down", "wug_version": "23.1.0" }
 function parseWhatsUpGoldJson(obj: any): NormalizedLog | null {
-  if (!obj?.wug_version && !(obj?.device && obj?.monitor && obj?.state)) return null;
+  if (!obj?.wug_version && obj?.vendor !== 'whatsupgold' && obj?.source !== 'whatsupgold'
+      && !obj?.devicegroup && !obj?.notification_id && !obj?.action_policy && !obj?.whatsupgold) return null;
   if (!obj?.device || !obj?.state) return null;
   const level = obj.state === "Down" ? "error" : obj.state === "Warning" ? "warn" : "info";
   return {
@@ -28957,7 +29030,8 @@ function parseCiscoCrossworkJson(obj: any): NormalizedLog | null {
 // Cisco ThousandEyes JSON alert event
 //   { "test": "Corp_VPN_Health", "agent": "te-agent-nyc01", "type": "End-to-End Network", "loss": 18, "latency": 340, "thousandeyes_version": "2024.03" }
 function parseCiscoThousandEyesJson(obj: any): NormalizedLog | null {
-  if (!obj?.thousandeyes_version && !(obj?.test && obj?.agent && obj?.type)) return null;
+  if (!obj?.thousandeyes_version && obj?.vendor !== 'cisco' && obj?.source !== 'cisco-thousandeyes'
+      && !obj?.aid && !obj?.test_id && !obj?.account_group && !obj?.thousandeyes) return null;
   if (!obj?.test || !obj?.type) return null;
   const level = (obj.loss ?? 0) > 10 ? "error" : (obj.loss ?? 0) > 5 ? "warn" : "info";
   return {
@@ -28971,7 +29045,8 @@ function parseCiscoThousandEyesJson(obj: any): NormalizedLog | null {
 // Riverbed SteelCentral JSON app performance event
 //   { "app": "Salesforce", "client": "10.1.2.3", "server": "203.0.113.45", "response_time": 4500, "riverbed_version": "11.11.0" }
 function parseRiverbedJson(obj: any): NormalizedLog | null {
-  if (!obj?.riverbed_version && !(obj?.app && obj?.response_time)) return null;
+  if (!obj?.riverbed_version && obj?.vendor !== 'riverbed' && obj?.source !== 'riverbed-appresponse'
+      && !obj?.transaction_name && !obj?.steelhead_id && !obj?.appresponse && !obj?.riverbed) return null;
   if (!obj?.app || obj?.response_time === undefined) return null;
   const level = obj.response_time > 5000 ? "error" : obj.response_time > 2000 ? "warn" : "info";
   return {
@@ -29002,7 +29077,8 @@ function parseIcingaJson(obj: any): NormalizedLog | null {
 // LogicMonitor JSON alert event
 //   { "device": "webserver01.corp.com", "datasource": "HTTP", "datapoint": "ResponseTime", "alert_type": "Warning", "logicmonitor_version": "5.8.0" }
 function parseLogicMonitorJson(obj: any): NormalizedLog | null {
-  if (!obj?.logicmonitor_version && !(obj?.datasource && obj?.device)) return null;
+  if (!obj?.logicmonitor_version && obj?.vendor !== 'logicmonitor' && obj?.source !== 'logicmonitor'
+      && !obj?.instance && !obj?.collector && !obj?.logicmonitor && !obj?.alert_id) return null;
   if (!obj?.device || !obj?.datasource) return null;
   const level = obj.alert_type === "Critical" ? "error" : obj.alert_type === "Warning" ? "warn" : "info";
   return {
@@ -29016,7 +29092,8 @@ function parseLogicMonitorJson(obj: any): NormalizedLog | null {
 // ManageEngine OpManager JSON alarm event
 //   { "device": "router-edge-01", "alarm": "LinkDown", "severity": "Critical", "category": "Availability", "opmanager_version": "12.7.0" }
 function parseOpManagerJson(obj: any): NormalizedLog | null {
-  if (!obj?.opmanager_version && !(obj?.alarm && obj?.device)) return null;
+  if (!obj?.opmanager_version && obj?.vendor !== 'opmanager' && obj?.source !== 'opmanager'
+      && !obj?.entity && !obj?.opmanager && !obj?.manageengine) return null;
   if (!obj?.device || !obj?.alarm) return null;
   const level = obj.severity === "Critical" ? "error" : obj.severity === "Warning" ? "warn" : "info";
   return {
