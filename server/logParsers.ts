@@ -792,9 +792,15 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
     const allAccountNames = [...line.matchAll(/\bAccount Name[:=\s]+([^\s,;]+)/gi)].map(m => m[1]).filter(v => v && v !== "-");
     user = allAccountNames[allAccountNames.length - 1];
   }
-  const srcIp = line.match(/<Data\s+Name=["'](?:IpAddress|SourceAddress|ClientAddress)["']>([^<]+)<\/Data>/i)?.[1]
-    ?? line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Source\s+Network\s+Address)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
+  // Separator is ONE '=' or ':' (optionally followed by whitespace) or
+  // bare whitespace. '[=:\\s]+' was eating the leading '::' of an
+  // IPv4-mapped IPv6 value, turning '::ffff:1.2.3.4' into 'ffff:1.2.3.4'.
+  const rawSrcIp = line.match(/<Data\s+Name=["'](?:IpAddress|SourceAddress|ClientAddress)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Source\s+Network\s+Address)(?:\s*[=:]\s*|\s+)([\d.a-fA-F:]+)/i)?.[1]
     ?? extractIPs(line)[0];
+  // Normalise IPv4-mapped IPv6 ('::ffff:1.2.3.4') to the bare v4 address
+  // so downstream storage is consistent.
+  const srcIp = rawSrcIp?.replace(/^::ffff:/i, "");
   const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
 
   // Process execution fields (EventID 4688 and similar)
@@ -2884,7 +2890,14 @@ function parseSymantecEP(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSophosCentral(obj: any): NormalizedLog | null {
-  if (!obj.endpoint_type && !obj.threat && !obj.name) return null;
+  // 'name' is too generic. Require an actual Sophos-distinctive marker:
+  // endpoint_type, endpoint_id, customer_id, group, location (Sophos
+  // device hostname), threat field, or the Sophos vendor tag.
+  if (!obj.endpoint_type && !obj.endpoint_id && !obj.customer_id
+      && !obj.location && !obj.threat && !obj.group
+      && obj.vendor !== 'sophos' && obj.source !== 'sophos-central' && !obj.sophos_central) {
+    return null;
+  }
   if (!obj.severity && !obj.endpoint_id) return null;
   return {
     timestamp: obj.when || obj.created_at ? new Date(obj.when || obj.created_at) : new Date(),
@@ -33799,16 +33812,17 @@ function parseForeScoutJson(obj: any): NormalizedLog | null {
 //   { "alert_id": "abc123", "ip_str": "1.2.3.4", "port": 22, "vulns": { "CVE-2021-44228": {...} }, "tags": ["cloud"] }
 function parseShodanAlertJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // (id, ip, port) is a vast space of generic JSON. Require Shodan-specific
-  // ip_str OR the alert_id field, plus at least one Shodan-distinctive
-  // signal: vulns map, tags array, hostnames, data, or alert_id.
+  // (id, ip, port) is a vast space of generic JSON. Require ip_str
+  // (Shodan canonical key) AND at least one Shodan-distinctive signal:
+  // vulns map, tags array, hostnames list, data, or shodan envelope.
+  // (alert_id alone matches CB Cloud / Wiz / generic alerting JSON.)
   const alertId = obj.alert_id ?? "";
   const ipStr = obj.ip_str ?? "";
   const port = obj.port ?? 0;
   const vulns = obj.vulns ?? {};
   const tags = obj.tags ?? [];
-  if (!alertId && !ipStr) return null;
-  if (!alertId && Object.keys(vulns).length === 0 && tags.length === 0
+  if (!ipStr && obj.vendor !== 'shodan' && obj.source !== 'shodan' && !obj.shodan) return null;
+  if (Object.keys(vulns).length === 0 && tags.length === 0
       && !obj.hostnames && !obj.data && !obj.shodan) return null;
   const cveList = Object.keys(vulns).slice(0, 3).join(", ");
   const hasVulns = cveList.length > 0;
@@ -40913,10 +40927,10 @@ function parseRapid7InsightIDRJson(obj: any): NormalizedLog | null {
   const assetId = obj.asset_id ?? obj.assetId ?? "";
   if (!assetId && !obj.ingested_at && obj.vendor !== 'rapid7' && obj.source !== 'rapid7-insightidr' && !obj.rapid7 && !obj.insightidr) return null;
   if (!eventType && !assetId) return null;
-  if (!obj.user && !obj.source_ip && !obj.destination_ip) return null;
-  const user = obj.user?.name ?? obj.user ?? obj.username ?? "";
-  const srcIp = obj.source_ip ?? obj.src_ip ?? obj.sourceIp ?? "";
-  const hostname = obj.hostname ?? obj.host?.hostname ?? "";
+  if (!obj.user && !obj.source_ip && !obj.destination_ip && !obj.asset?.ip && !obj.asset?.hostname) return null;
+  const user = obj.user?.name ?? (typeof obj.user === "string" ? obj.user : "") ?? obj.username ?? "";
+  const srcIp = obj.source_ip ?? obj.src_ip ?? obj.sourceIp ?? obj.asset?.ip ?? obj.asset?.ip_address ?? obj.asset?.ipAddress ?? "";
+  const hostname = obj.hostname ?? obj.host?.hostname ?? obj.asset?.hostname ?? "";
   const result = obj.result ?? obj.outcome ?? "";
   const rule = obj.rule_name ?? obj.rule ?? obj.alert_name ?? "";
   const lvl: "error" | "warn" | "info" = /fail|block|alert|deny/i.test(String(result) + String(rule)) ? "warn" : "info";
@@ -40926,9 +40940,9 @@ function parseRapid7InsightIDRJson(obj: any): NormalizedLog | null {
     level: lvl,
     category: "siem",
     message: `Rapid7 InsightIDR ${eventType} user=${user} src=${srcIp} host=${hostname} result=${result} rule=${rule}`,
-    sourceIp: srcIp,
-    hostname,
-    user: String(user),
+    sourceIp: srcIp || undefined,
+    hostname: hostname || undefined,
+    user: user ? String(user) : undefined,
     action: String(result),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseRapid7InsightIDRJson",
@@ -41158,8 +41172,15 @@ function parseKnowBe4Json(obj: any): NormalizedLog | null {
 function parseSailPointINowJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // SailPoint IdentityNow event JSON: event + identityId + entitlementName + status
+  // Bare (event, action) matches a vast space of webhook JSON. Demand at
+  // least one SailPoint-distinctive field (identityId / identityName /
+  // entitlementName / applicationName / requesterId / SailPoint vendor tag).
   const event = obj.event ?? obj.eventType ?? obj.type ?? "";
   const identityId = obj.identityId ?? obj.identityName ?? obj.requesterId ?? "";
+  if (!identityId && !obj.entitlementName && !obj.applicationName && !obj.identity
+      && obj.vendor !== 'sailpoint' && obj.source !== 'sailpoint-identitynow' && !obj.sailpoint) {
+    return null;
+  }
   if (!event && !identityId) return null;
   if (!obj.entitlementName && !obj.applicationName && !obj.action) return null;
   const entitlement = obj.entitlementName ?? obj.applicationName ?? "";
@@ -41393,6 +41414,13 @@ function parseDatadogSecurityJson(obj: any): NormalizedLog | null {
   // Datadog Security Signal: type=signal + attributes.status + attributes.rule.name
   const type = obj.type ?? "";
   const ruleName = obj.attributes?.rule?.name ?? obj.rule_name ?? obj.name ?? "";
+  // Require type=='signal' OR a Datadog-distinctive marker (signal_id,
+  // attributes wrapper, ddsource, vendor=datadog). Bare 'name'+'severity'
+  // matches a vast space of generic alert JSON.
+  if (type !== "signal" && !obj.signal_id && !obj.attributes
+      && !obj.ddsource && obj.vendor !== 'datadog' && obj.source !== 'datadog-security') {
+    return null;
+  }
   if (type !== "signal" && !ruleName) return null;
   if (!obj.attributes && !obj.severity && !obj.signal_id) return null;
   const severity = obj.attributes?.status ?? obj.severity ?? "medium";
@@ -41418,9 +41446,11 @@ function parseDatadogSecurityJson(obj: any): NormalizedLog | null {
 function parseJuniperSRXJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Juniper SRX JSON (Security Events): event-tag + source-address + destination-address
-  const eventTag = obj["event-tag"] ?? obj.eventTag ?? obj.category ?? "";
+  // Don't fall back to generic obj.category — many tools tag firewall logs
+  // with category:'firewall' and would be mis-attributed to Juniper.
+  const eventTag = obj["event-tag"] ?? obj.eventTag ?? "";
   if (!eventTag) return null;
-  if (!/juniper|srx|junos|RT_FLOW|FIREWALL/i.test(eventTag + (obj.product ?? "") + (obj.vendor ?? ""))) return null;
+  if (!/juniper|srx|junos|RT_FLOW|RT_IDS|RT_UTM/i.test(eventTag + (obj.product ?? "") + (obj.vendor ?? ""))) return null;
   const srcIp = obj["source-address"] ?? obj.sourceAddress ?? obj.src_ip ?? "";
   const dstIp = obj["destination-address"] ?? obj.destinationAddress ?? obj.dst_ip ?? "";
   const dstPort = obj["destination-port"] ?? obj.destinationPort ?? "";
@@ -41758,9 +41788,17 @@ function parseElasticSecurityJson(obj: any): NormalizedLog | null {
 
 function parseSplunkNotableJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  const searchName = obj.search_name ?? obj.rule_name ?? "";
-  const ruleId = obj.rule_id ?? obj.event_id ?? "";
-  if (!searchName && !ruleId) return null;
+  // (event_id, severity) matches every alerting JSON. Demand a
+  // Splunk-distinctive marker: search_name (Splunk-specific),
+  // notable, _time, risk_score, or rule_name (vs the too-generic
+  // event_id fallback).
+  const searchName = obj.search_name ?? "";
+  const ruleId = obj.rule_id ?? "";
+  if (!searchName && !ruleId && !obj.notable && !obj.risk_score
+      && obj.vendor !== 'splunk' && obj.source !== 'splunk-siem' && !obj.splunk) {
+    return null;
+  }
+  if (!searchName && !ruleId && !obj.notable) return null;
   if (!obj.severity && !obj.risk_score && !obj.notable) return null;
   const severity = obj.severity ?? "medium";
   const srcIp = obj.src_ip ?? obj.src ?? "";
@@ -44026,11 +44064,12 @@ function parseDattoJson(obj: any): NormalizedLog | null {
   const site = obj?.siteName ?? obj?.site_name;
   const severity = obj?.severity ?? obj?.priority;
   const desc = obj?.description ?? obj?.message;
-  // Datto always carries deviceName / siteName (its asset namespace).
-  // alertType alone matches CB, Falco, and most security alerts. Require
-  // device OR site — those are Datto's MSP-specific shape.
+  // Datto always carries deviceName / siteName (its asset namespace)
+  // AND an alertType + severity/description. Bare deviceName matches
+  // any device-management JSON, so require the full Datto envelope.
   if (!device && !site) return null;
-  if (!alertType && !device && !site) return null;
+  if (!alertType) return null;
+  if (!severity && !desc) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", info: "info",
   };
@@ -44699,6 +44738,13 @@ function parseNexpose(obj: any): NormalizedLog | null {
 // IBM MaaS360 MDM JSON alert
 //   { "alertType": "...", "device": { "deviceName": "...", "udid": "...", "os": "..." }, "severity": "...", "username": "..." }
 function parseMaaS360(obj: any): NormalizedLog | null {
+  // (deviceName, alertType) matches Datto + many MDM JSON shapes.
+  // Require a MaaS360-distinctive marker: nested device wrapper with
+  // udid/os, complianceState, or the MaaS360 vendor tag.
+  if (!obj?.device?.udid && !obj?.device?.os && obj?.complianceState === undefined
+      && obj?.vendor !== 'maas360' && obj?.source !== 'ibm-maas360' && !obj?.maas360) {
+    return null;
+  }
   if (!obj?.device?.deviceName && !obj?.deviceName) return null;
   if (!obj?.alertType && !obj?.complianceState) return null;
   const alertType = String(obj.alertType ?? obj.complianceState ?? "");
@@ -45642,6 +45688,14 @@ function parseSafeBreachJson(obj: any): NormalizedLog | null {
 //   { "id": "...", "type": "indicator", "indicator": "1.2.3.4", "confidence": "high",
 //     "threat_rating": { "severity": "critical" }, "actors": [{ "name": "APT29" }] }
 function parseMandiantJson(obj: any): NormalizedLog | null {
+  // (id, alert_type, severity) matches a vast space of alert JSON.
+  // Demand a Mandiant-distinctive marker — indicator value, mandiant_id,
+  // threat_rating wrapper, actors array, or the vendor tag.
+  if (!obj?.indicator && !obj?.mandiant_id && !obj?.threat_rating
+      && !obj?.actors && !obj?.threat_actor
+      && obj?.vendor !== 'mandiant' && obj?.source !== 'mandiant' && !obj?.mandiant) {
+    return null;
+  }
   if (!obj?.indicator && !obj?.alert_type && !obj?.type) return null;
   if (!obj?.confidence && !obj?.threat_rating && !obj?.severity) return null;
   if (!obj?.id && !obj?.mandiant_id) return null;
