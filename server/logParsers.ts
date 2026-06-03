@@ -443,6 +443,10 @@ function parseAuthLog(line: string): NormalizedLog | null {
   // lines end with.
   const sshdInvalidUser = body.match(/\bfor\s+invalid\s+user\s+(\S+?)\s+from\b/i)?.[1];
   const sshdUser        = body.match(/\bfor\s+(\S+?)\s+from\b/i)?.[1];
+  // 'Accepted certificate signed by CA from alice from 1.2.3.4'
+  // 'User alice from 1.2.3.4 not allowed...'
+  const sshdCertUser    = body.match(/\bfrom\s+([A-Za-z_][\w.@-]*)\s+from\b/i)?.[1];
+  const sshdBannerUser  = body.match(/^User\s+([A-Za-z_][\w.@-]*)\s+from\b/i)?.[1];
   // sudo lines start 'username : TTY=pts/0 ; PWD=/...' — require the
   // 'TTY=' literal (or 'COMMAND=') so PAM-style 'pam_tally2(sshd:auth):
   // user admin' doesn't mistakenly capture the PAM module name.
@@ -464,7 +468,7 @@ function parseAuthLog(line: string): NormalizedLog | null {
   // 'su: (to root) alice on pts/0' — the "(to X)" form is su's signature
   // for a successful invocation. The user is the second token after.
   const suUser          = body.match(/^\(to\s+\S+\)\s+(\S+)\s+on\b/i)?.[1];
-  const rawUser = sshdInvalidUser || sshdUser || sudoUser || sessionUser || pamUser || kvUser || suUser || genericUser;
+  const rawUser = sshdInvalidUser || sshdUser || sshdCertUser || sshdBannerUser || sudoUser || sessionUser || pamUser || kvUser || suUser || genericUser;
   const user = rawUser?.replace(/[.,;:]+$/, "");
 
   // sudo lines also surface COMMAND=... — promote it to action so the
@@ -37133,8 +37137,10 @@ function parseOSSEC(line: string): NormalizedLog | null {
   const rule = line.match(/Rule:\s*(\d+)/i)?.[1];
   const level = line.match(/level\s+(\d+)/i)?.[1];
   const ruleDesc = line.match(/->?\s*"([^"]+)"/)?.[1];
-  const srcIp = line.match(/Src\s+IP:\s*([^\s,]+)/i)?.[1];
-  const user = line.match(/User:\s*([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/Src(?:[\s_]*IP|IP):\s*([^\s,;]+)/i)?.[1]
+              ?? line.match(/source_ip:\s*([^\s,;]+)/i)?.[1];
+  const user = line.match(/User:\s*([^\s,;]+)/i)?.[1]
+             ?? line.match(/Src(?:[\s_]+)?User:\s*([^\s,;]+)/i)?.[1];
   if (!rule && !ruleDesc) return null;
   const lvl = parseInt(level ?? "0");
   return {
