@@ -74,9 +74,34 @@ export interface NormalizedLog {
 }
 
 const IP_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b/g;
+// IPv6 — covers full (2001:0db8:85a3::8a2e:370:7334), compressed (2001:db8::1,
+// ::1, fe80::), and link-local. The hard part is the leading group when the
+// address starts with non-:: characters — e.g. `2001:db8::1`. We anchor on
+// 'one or more hex:hex group plus optional ::' to avoid greedy backtracking
+// matching only the tail.
+const IPV6_RE = /\b(?:(?:[0-9a-fA-F]{1,4}:)+(?::[0-9a-fA-F]{1,4})*(?:[0-9a-fA-F]{1,4})?|::[0-9a-fA-F:]{0,39})\b/g;
 
 function extractIPs(line: string): string[] {
-  return line.match(IP_RE) || [];
+  const v4 = line.match(IP_RE) || [];
+  // IPv6: scan token by token, validate each via Node URL parser (works
+  // for both bracketed [::1] and bare ::1 forms). Avoids the regex
+  // complexity that kept truncating compressed forms like 2001:db8::1.
+  const v6: string[] = [];
+  // Match tokens that look like IPv6: hex+colon runs surrounded by
+  // non-IPv6 chars. Use lookarounds instead of \b because \b doesn't
+  // fire before/after ':' (which is what ::1 and 2001::1 need).
+  for (const tok of (line.match(/(?<![0-9a-fA-F:])[0-9a-fA-F:]{2,45}(?![0-9a-fA-F:])/g) ?? [])) {
+    if (!tok.includes(":")) continue;
+    if (tok.includes(":::")) continue;
+    // Reject things that are clearly NOT IPv6: only digits+colons but
+    // forms like 12:34:56 (clock), 1:1:1 (ratio) won't be valid IPv6.
+    // Quick validate: try URL constructor with bracketed form.
+    try {
+      new URL(`http://[${tok}]`);
+      v6.push(tok);
+    } catch { /* not a valid IPv6 */ }
+  }
+  return [...v4, ...v6];
 }
 
 // v13 QA bug #8: real-world Palo Alto logs sometimes carry a "port" field
@@ -303,20 +328,36 @@ function parseSyslog5424(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSyslog3164(line: string): NormalizedLog | null {
-  const m = line.match(/^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[(\d+)\])?:\s*(.*)/);
-  if (!m) return null;
+  // Try strict app:msg form first; fall back to "no app token" form
+  // (some appliances emit '<134>Jun 02 22:00:00 host arbitrary text...'
+  // with no 'app:' separator). Without the fallback that input fell
+  // through to raw with the full '<PRI>date host …' kept in the message
+  // — losing the syslog framing entirely.
+  let m = line.match(/^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[(\d+)\])?:\s*(.*)/);
+  let hasApp = true;
+  if (!m) {
+    const m2 = line.match(/^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(.*)/);
+    if (!m2) return null;
+    // Reshape into the same capture-group layout: [_, pri, ts, host, app, pid, msg]
+    m = [m2[0], m2[1], m2[2], m2[3], "", undefined as any, m2[4]] as any;
+    hasApp = false;
+  }
+  // PRI must be 0..191 per RFC; out-of-range = malformed. Reject so the
+  // dispatcher can try other format detectors instead of stamping garbage.
+  const priNum = parseInt(m![1]);
+  if (priNum < 0 || priNum > 191) return null;
 
-  const { level } = parseSeverityFromPRI(parseInt(m[1]));
+  const { level } = parseSeverityFromPRI(priNum);
 
   return {
-    timestamp: new Date(`${m[2]} ${new Date().getFullYear()}`),
-    source: m[4],
+    timestamp: new Date(`${m![2]} ${new Date().getFullYear()}`),
+    source: hasApp ? m![4] : m![3],
     level,
     category: "syslog",
-    message: m[6] || "",
-    hostname: m[3],
-    application: m[4],
-    sourceIp: extractIPs(m[6] || "")[0],
+    message: m![6] || "",
+    hostname: m![3],
+    application: hasApp ? m![4] : undefined,
+    sourceIp: extractIPs(m![6] || "")[0],
     rawLine: line,
     parserUsed: "syslog3164",
   };
@@ -50888,8 +50929,26 @@ function parseObsidian(obj: any): NormalizedLog | null {
 }
 
 function parseJSON(line: string): NormalizedLog | null {
+  // Accept three shapes:
+  //  1. Pure JSON object — '{"...":"..."}'
+  //  2. JSON array — '[{...}, {...}]' → parse the FIRST element so something
+  //     gets stored; we don't synthesize multiple events from one line.
+  //  3. Text prefix + JSON suffix — '2026-06-02 22:00:00 INFO worker: {"event":...}'
+  //     Common in Docker / k8s / app logs. Strip everything up to the first
+  //     '{' and try JSON parse from there.
+  let candidate = line;
+  if (!line.startsWith("{") && !line.startsWith("[")) {
+    const firstBrace = line.indexOf("{");
+    if (firstBrace >= 0) candidate = line.slice(firstBrace);
+    else return null;
+  }
   try {
-    const obj = JSON.parse(line);
+    let obj = JSON.parse(candidate);
+    if (Array.isArray(obj)) {
+      if (obj.length === 0 || typeof obj[0] !== "object") return null;
+      obj = obj[0];
+    }
+    if (!obj || typeof obj !== "object") return null;
 
     // Try specialized JSON parsers first
     // ORDER MATTERS: more-specific parsers must come before less-specific ones
@@ -87129,8 +87188,10 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (custom) return custom;
   }
 
-  // 1. JSON first (most common in modern infra)
-  if (trimmed.startsWith("{")) {
+  // 1. JSON first (most common in modern infra). Accept three shapes —
+  // pure JSON object, JSON array, and text-prefix + JSON suffix (Docker
+  // / k8s / app logs that prepend a timestamp + level before the JSON).
+  if (trimmed.startsWith("{") || trimmed.startsWith("[") || /\s\{[\s\S]*\}\s*$/.test(trimmed)) {
     const parsed = parseJSON(trimmed);
     if (parsed) return parsed;
   }
@@ -93738,7 +93799,9 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // gate sees the threat text and doesn't drop the line as opaque
   // unknown.  Uses the same key-position slicing as parseCEF /
   // parseFortinet so msg= values can span spaces.
-  if ((trimmed.match(/\b\w+=/g) || []).length >= 3) {
+  // Gate at 2 pairs (not 3) — short kv lines like `src=… action=deny`
+  // are common from minimal firewall logs.
+  if ((trimmed.match(/\b\w+=/g) || []).length >= 2) {
     const fields: Record<string, string> = {};
     const KEY = /\b(\w[\w.]*)=/g;
     const bounds: Array<{ key: string; valStart: number; matchStart: number }> = [];
@@ -93759,7 +93822,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"];
     const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
     const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
-    const message = fields["msg"] ?? fields["message"] ?? fields["description"] ?? trimmed;
+    // Prefer explicit msg/message/description; otherwise synthesize
+    // something descriptive from the structured fields rather than dumping
+    // the raw line. Helps the scorer see the security signal.
+    const synthesised = action
+      ? `${action}${sip ? ` src=${sip}` : ""}${dip ? ` dst=${dip}` : ""}${port ? ` port=${port}` : ""}`
+      : trimmed;
+    const message = fields["msg"] ?? fields["message"] ?? fields["description"] ?? synthesised;
     return {
       timestamp: new Date(),
       source: "kv",
