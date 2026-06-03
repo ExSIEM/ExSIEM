@@ -1383,6 +1383,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     ];
     for (const [from, to] of PREFIX_ALIASES) {
       if (path === from || path.startsWith(from + "/")) {
+        // Some prefixes have specific sub-handlers that must NOT be
+        // rewritten. Without this guard the IOC alias '/api/ioc' →
+        // '/api/iocs' turns '/api/ioc/enrichment-stats' into
+        // '/api/iocs/enrichment-stats', which then matches
+        // '/api/iocs/:id' and the storage layer 404s with 'IOC not
+        // found'. Same shape for /api/ioc/enrich/* (handled by the
+        // enrichment service, not the storage IOC list).
+        if (from === "/api/ioc"
+            && (path.startsWith("/api/ioc/enrich") || path === "/api/ioc/enrichment-stats")) {
+          break;
+        }
         req.url = to + req.url.substring(from.length);
         break;
       }
