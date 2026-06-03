@@ -257,14 +257,23 @@ function parseCEF(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseLEEF(line: string): NormalizedLog | null {
+  // LEEF 1.0: '|' is the extension separator
+  // LEEF 2.0: extension separator is configurable, defaults to tab, but
+  //          some implementations also use '|' for compatibility with 1.0.
+  // Pre-fix the regex matched both versions but always split on tab —
+  // a real LEEF 1.0 line with pipe-separated extensions had ZERO
+  // extensions parsed, fallback message was 'Vendor EventID' with no
+  // signal. Detect the separator: tab if any present in the extension
+  // section, else fall back to '|'.
   const m = line.match(/LEEF:(\d+(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
   if (!m) return null;
 
-  const sep = m[1] === "2.0" ? "\t" : "\t"; // LEEF 2.0 allows custom separator
+  const extStr = m[6];
+  const sep = extStr.includes("\t") ? "\t" : "|";
   const extensions: Record<string, string> = {};
   // Cap at 1000 extensions — real LEEF logs have <100. A malformed line with
   // 100k tab-separated fragments would otherwise allocate a huge array.
-  for (const pair of m[6].split(sep).slice(0, 1000)) {
+  for (const pair of extStr.split(sep).slice(0, 1000)) {
     const eqIdx = pair.indexOf("=");
     if (eqIdx > 0) extensions[pair.substring(0, eqIdx)] = pair.substring(eqIdx + 1);
   }
@@ -274,10 +283,14 @@ function parseLEEF(line: string): NormalizedLog | null {
     source: `${m[2]}/${m[3]}`,
     level: normalizeLevel(extensions.sev || "info"),
     category: m[5] || "leef",
-    message: extensions.msg || `${m[2]} ${m[5]}`,
+    // Surface msg= alongside the EventID label so the scorer sees the
+    // threat description (mirrors the CEF Bug #2 fix).
+    message: extensions.msg
+      ? `${m[5] || "leef"}: ${extensions.msg}`
+      : `${m[2]} ${m[5]}`,
     sourceIp: extensions.src,
     destinationIp: extensions.dst,
-    port: extensions.dstPort ? parseInt(extensions.dstPort) : undefined,
+    port: safePort(extensions.dstPort),
     protocol: extensions.proto,
     action: extensions.action,
     user: extensions.usrName || extensions.identSrc,
@@ -1713,6 +1726,52 @@ function parseZscaler(obj: any): NormalizedLog | null {
     message: `${obj.action || ""} ${obj.url || obj.hostname || ""} ${obj.threatname || ""}`,
     sourceIp: obj.ClientIP || obj.clientpublicIP, user: obj.login || obj.user,
     action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "zscaler",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 42b. HAProxy access log (default "httplog" format)
+//      haproxy[pid]: client_ip:port [date] frontend backend/server Tq/Tw/Tc/Tr/Tt status bytes ...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseHAProxy(line: string): NormalizedLog | null {
+  if (!/\bhaproxy\b/i.test(line)) return null;
+  const m = line.match(/haproxy(?:\[\d+\])?:\s*(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+\S+\s+(\d{3})\s+(\d+|-)/);
+  if (!m) return null;
+  const [, clientIp, clientPort, ts, frontend, backendServer, status] = m;
+  const code = Number(status);
+  const request = line.match(/"([A-Z]+\s+[^"]+)"/)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "haproxy",
+    level: code >= 500 ? "error" : code >= 400 ? "warn" : "info",
+    category: "web",
+    message: request ? `${request} → ${status}` : `HAProxy ${frontend} ${backendServer} ${status}`,
+    sourceIp: clientIp,
+    port: safePort(clientPort),
+    application: backendServer,
+    rawLine: line,
+    parserUsed: "haproxy",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 42c. Kubernetes / container pod log line
+//      ISO_TIMESTAMP stdout|stderr (F|P) message
+//      F = full single-line, P = partial (truncated by k8s).
+// ══════════════════════════════════════════════════════════════════════════════
+function parseK8sPodLog(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(stdout|stderr)\s+(F|P)\s+(.*)/);
+  if (!m) return null;
+  const [, ts, stream, , msg] = m;
+  return {
+    timestamp: new Date(ts),
+    source: "k8s-pod",
+    level: stream === "stderr" || /error|fail|panic|fatal/i.test(msg) ? "error" : "info",
+    category: "container",
+    message: msg,
+    sourceIp: extractIPs(msg)[0],
+    rawLine: line,
+    parserUsed: "k8s-pod",
   };
 }
 
@@ -87419,6 +87478,20 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 25a. HAProxy access log — has the 'haproxy[' or 'haproxy:' marker
+  if (/\bhaproxy(?:\[\d+\])?:/i.test(trimmed)) {
+    const parsed = parseHAProxy(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 25b. Kubernetes pod log line — 'ISO_TS stream F|P message'.
+  //      Common when shipping container logs via Promtail / Filebeat /
+  //      Fluent-bit using the CRI parser. Used to fall to raw.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.*\s+(stdout|stderr)\s+(F|P)\s/.test(trimmed)) {
+    const parsed = parseK8sPodLog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 26. Squid proxy
   if (/^\d+\.\d+\s+\d+\s+\S+\s+TCP_/.test(trimmed)) {
     const parsed = parseSquidLog(trimmed);
@@ -93818,7 +93891,10 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       }
       if (v && fields[bounds[bi].key] === undefined) fields[bounds[bi].key] = v;
     }
-    const sip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"] ?? fields["client"];
+    const sip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"]
+              ?? fields["client"] ?? fields["client_ip"] ?? fields["clientip"]
+              ?? fields["rhost"] ?? fields["remote_addr"] ?? fields["remoteaddr"]
+              ?? fields["peer"] ?? fields["peeraddr"] ?? fields["addr"];
     const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"];
     const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
     const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
