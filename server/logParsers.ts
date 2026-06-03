@@ -2673,7 +2673,16 @@ function parseImperva(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAkamai(obj: any): NormalizedLog | null {
-  if (!obj.attackData && !obj.httpMessage && !obj.geo) return null;
+  // attackData / httpMessage / geo must be Akamai-shaped objects
+  // (with rules, method, path, etc.) — bare scalars in those fields
+  // matched generic test JSON.
+  const hasAttack = typeof obj.attackData === "object" && obj.attackData !== null
+    && (obj.attackData.rules || obj.attackData.policyId || obj.attackData.configId);
+  const hasHttp = typeof obj.httpMessage === "object" && obj.httpMessage !== null
+    && (obj.httpMessage.method || obj.httpMessage.path || obj.httpMessage.clientIp);
+  const hasGeo = typeof obj.geo === "object" && obj.geo !== null
+    && (obj.geo.ip || obj.geo.country);
+  if (!hasAttack && !hasHttp && !hasGeo) return null;
   return {
     timestamp: obj.httpMessage?.start ? new Date(obj.httpMessage.start) : new Date(),
     source: "akamai", level: obj.attackData ? "warn" : "info", category: "waf",
@@ -2958,7 +2967,14 @@ function parseOneLogin(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMimecast(obj: any): NormalizedLog | null {
-  if (!obj.senderAddress && !obj.recipientAddress && !obj.route) return null;
+  // Bare senderAddress / recipientAddress / route matches generic
+  // email JSON. Demand a Mimecast-distinctive marker.
+  if (!obj.aCode && !obj.acCode && !obj.policyName && !obj.heldReason
+      && !obj.senderIP && !obj.sourceIP && !obj.mailbox
+      && obj.vendor !== 'mimecast' && obj.source !== 'mimecast'
+      && !(obj.senderAddress && obj.recipientAddress && (obj.subject || obj.attachments || obj.spamScore))) {
+    return null;
+  }
   return {
     timestamp: obj.datetime || obj.received ? new Date(obj.datetime || obj.received) : new Date(),
     source: "mimecast", level: /reject|held|bounce|block/i.test(obj.route || obj.status || "") ? "warn" : "info",
@@ -28514,7 +28530,8 @@ function parseGCPPubSubJson(obj: any): NormalizedLog | null {
 }
 
 function parseGCPDataflowJson(obj: any): NormalizedLog | null {
-  if (!obj?.dataflow_version && !(obj?.job && obj?.state?.startsWith?.("JOB_STATE_"))) return null;
+  if (!obj?.dataflow_version && obj?.vendor !== 'gcp' && obj?.source !== 'gcp-dataflow'
+      && !obj?.job_id && !obj?.pipeline_options && !obj?.worker_pool && !obj?.gcp_dataflow) return null;
   if (!(obj?.job || obj?.id) || !obj?.state) return null;
   const level = obj.state === "JOB_STATE_FAILED" ? "error" : "info";
   return {
@@ -28854,7 +28871,11 @@ function parseKubeArmorJson(obj: any): NormalizedLog | null {
 // Security Onion JSON alert event
 //   { "alert": { "signature": "ET MALWARE CNC" }, "src_ip": "10.1.2.3", "dest_ip": "203.0.113.45", "severity": "high", "so_version": "2.4.60" }
 function parseSecurityOnionJson(obj: any): NormalizedLog | null {
-  if (!obj?.so_version && !(obj?.alert?.signature && (obj?.src_ip || obj?.source_ip))) return null;
+  if (!obj?.so_version && obj?.vendor !== 'security-onion' && obj?.source !== 'security-onion'
+      && !obj?.security_onion && !obj?.sguil && !obj?.suricata && !obj?.zeek
+      && !(typeof obj?.alert === "object" && obj.alert.signature_id && obj.alert.category)) {
+    return null;
+  }
   if (!(obj?.alert?.signature || obj?.rule?.name)) return null;
   const sig = obj.alert?.signature ?? obj.rule?.name;
   const level = obj.severity === "high" || obj.severity === "critical" ? "error" : obj.severity === "medium" ? "warn" : "info";
@@ -29062,7 +29083,16 @@ function parseRiverbedJson(obj: any): NormalizedLog | null {
 // Icinga 2 JSON check result event
 //   { "host": {"name": "webserver01"}, "service": {"name": "HTTP"}, "check_result": {"exit_status": 2, "output": "CRITICAL"}, "icinga_version": "2.14.0" }
 function parseIcingaJson(obj: any): NormalizedLog | null {
-  if (!obj?.icinga_version && !(obj?.host?.name && obj?.check_result)) return null;
+  // Bare {host:{name}, check_result} matches generic alert/monitoring
+  // JSON. Require icinga_version OR an Icinga-shaped check_result
+  // object (with exit_status / state numeric + output text).
+  if (!obj?.icinga_version && obj?.vendor !== 'icinga' && obj?.source !== 'icinga2'
+      && !obj?.icinga
+      && !(typeof obj?.check_result === "object"
+           && (typeof obj.check_result.exit_status === "number"
+               || typeof obj.check_result.state === "number"))) {
+    return null;
+  }
   if (!obj?.host?.name || obj.check_result === undefined) return null;
   const exitStatus = obj.check_result?.exit_status ?? obj.check_result?.state;
   const level = exitStatus === 2 || String(obj.check_result?.output ?? "").includes("CRITICAL") ? "error" : exitStatus === 1 ? "warn" : "info";
