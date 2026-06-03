@@ -1854,8 +1854,8 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
     timestamp: obj.agentDetectedAt ? new Date(obj.agentDetectedAt) : new Date(),
     source: "sentinelone", level: normalizeLevel(threat.confidenceLevel || threat.threatInfo?.confidenceLevel || "medium"),
     category: "edr", message: threat.threatName || threat.classification || JSON.stringify(obj).substring(0, 300),
-    sourceIp: obj.agentIpAddress || obj.networkInterfaces?.[0]?.inet?.[0],
-    user: obj.agentLastLoggedInUserName, hostname: obj.agentComputerName,
+    sourceIp: obj.agentIpAddress || obj.networkInterfaces?.[0]?.inet?.[0] || obj.sourceIp || obj.externalIp,
+    user: obj.agentLastLoggedInUserName || obj.threatInfo?.initiatedBy, hostname: obj.agentComputerName,
     rawLine: JSON.stringify(obj), parserUsed: "sentinelone",
   };
 }
@@ -2526,10 +2526,11 @@ function parseMeraki(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseUniFi(obj: any): NormalizedLog | null {
-  // Bare obj.key matches a torrent of unrelated JSON shapes. Require a
-  // UniFi-distinctive marker: switch/AP id, controller, site, or a
-  // specific UniFi subsystem.
-  if (!obj.sw && !obj.ap && !obj.controller && !obj.site_id
+  // sw / ap / site_id are pretty UniFi-distinctive; 'controller' is too
+  // generic (Rails / Spring / k8s all use it as a string). Drop the bare
+  // 'controller' check; UniFi installs always also expose a switch/AP id
+  // or a known subsystem.
+  if (!obj.sw && !obj.ap && !obj.site_id && !obj.mac
       && !(obj.subsystem && (obj.subsystem === "wan" || obj.subsystem === "lan" || obj.subsystem === "wlan" || /ids|ips|threat/i.test(obj.subsystem)))) {
     return null;
   }
@@ -27090,7 +27091,12 @@ function parseCheckmarxSastJson(line: string): NormalizedLog | null {
 function parseVeracodeJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.veracode && !obj.app_id && obj.vendor !== 'veracode') return null;
+    // 'app_id' alone is too generic (any SaaS app uses it). Veracode
+    // findings always come with build_id / flaw_id / category_name /
+    // analysis_type / scan-shape fields.
+    const looksVeracode = obj.veracode || obj.vendor === 'veracode'
+      || obj.app_id && (obj.build_id || obj.flaw_id || obj.category_name || obj.analysis_type || obj.cwe_id);
+    if (!looksVeracode) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Veracode",
@@ -33772,13 +33778,17 @@ function parseForeScoutJson(obj: any): NormalizedLog | null {
 //   { "alert_id": "abc123", "ip_str": "1.2.3.4", "port": 22, "vulns": { "CVE-2021-44228": {...} }, "tags": ["cloud"] }
 function parseShodanAlertJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  const alertId = obj.alert_id ?? obj.id ?? "";
-  const ipStr = obj.ip_str ?? obj.ip ?? "";
+  // (id, ip, port) is a vast space of generic JSON. Require Shodan-specific
+  // ip_str OR the alert_id field, plus at least one Shodan-distinctive
+  // signal: vulns map, tags array, hostnames, data, or alert_id.
+  const alertId = obj.alert_id ?? "";
+  const ipStr = obj.ip_str ?? "";
   const port = obj.port ?? 0;
   const vulns = obj.vulns ?? {};
   const tags = obj.tags ?? [];
-  if (!alertId || !ipStr) return null;
-  if (!Array.isArray(tags) && typeof vulns !== "object") return null;
+  if (!alertId && !ipStr) return null;
+  if (!alertId && Object.keys(vulns).length === 0 && tags.length === 0
+      && !obj.hostnames && !obj.data && !obj.shodan) return null;
   const cveList = Object.keys(vulns).slice(0, 3).join(", ");
   const hasVulns = cveList.length > 0;
   return {
@@ -55179,13 +55189,16 @@ function parseJSON(line: string): NormalizedLog | null {
         ?? (Array.isArray(obj?.request?.clientIPs) ? obj.request.clientIPs[0] : undefined)
         ?? (Array.isArray(obj?.clientIps) ? obj.clientIps[0] : undefined)
         ?? (Array.isArray(obj?.sourceIPs) ? obj.sourceIPs[0] : undefined)
+        ?? obj?.source?.ip ?? obj?.source?.address
+        ?? obj?.client?.address
         ?? obj?.attributes?.ip ?? obj?.attributes?.clientIp ?? obj?.attributes?.client_ip
-        ?? obj?.details?.ip ?? obj?.details?.ipAddress ?? obj?.details?.clientIp
+        ?? obj?.details?.ip ?? obj?.details?.ipAddress ?? obj?.details?.ip_address ?? obj?.details?.clientIp
         ?? (Array.isArray(obj?.asset?.ipv4) ? obj.asset.ipv4[0] : obj?.asset?.ipv4)
         ?? obj?.asset?.ip ?? obj?.asset?.ip_address
         ?? obj?.detail?.sourceIPAddress ?? obj?.detail?.clientIp ?? obj?.detail?.callerIp
         ?? obj?.data?.clientIp ?? obj?.data?.callerIp ?? obj?.data?.client_ip
-        ?? obj?.context?.ip ?? obj?.context?.clientIp ?? obj?.context?.client_ip;
+        ?? obj?.context?.ip ?? obj?.context?.clientIp ?? obj?.context?.client_ip
+        ?? (Array.isArray(obj?.records) ? (obj.records[0]?.properties?.clientIp ?? obj.records[0]?.properties?.callerIpAddress ?? obj.records[0]?.callerIpAddress) : undefined);
       if (typeof cand !== "string") return undefined;
       // x-forwarded-for can be 'origin, proxy1, proxy2' — take the first.
       const first = cand.split(",")[0].trim();
