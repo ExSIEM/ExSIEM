@@ -119,6 +119,18 @@ export function safePort(val: unknown): number | undefined {
   return Math.trunc(n);
 }
 
+// Coerce a JSON field to a clean string for our normalized fields. Used by
+// the generic JSON fallback because many ECS-shaped payloads put OBJECTS
+// where we expect primitives — `user: {name, roles}`, `host: {name, ip}`,
+// `source: {ip, port}` — and stashing the object into `source` / `user`
+// breaks the writer downstream. Return undefined for non-string values so
+// the `||` chain falls through to the next candidate.
+function _str(v: unknown): string | undefined {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return undefined;
+}
+
 function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
   const l = (level || "").toLowerCase();
   if (/^(emerg|alert|crit|critical|error|err|fatal|10|9|8)$/.test(l)) return "error";
@@ -321,14 +333,19 @@ function parseSyslog5424(line: string): NormalizedLog | null {
   const parsedTs = new Date(m[3]);
   const tsValid = !isNaN(parsedTs.getTime());
 
+  // Prefer the appname for source; if it's NILVALUE (`-`) fall back to
+  // hostname, and if that's also `-` use a literal "syslog" rather than
+  // storing the dash (which downstream gates can't reason about).
+  const app  = m[5] !== "-" ? m[5] : undefined;
+  const host = m[4] !== "-" ? m[4] : undefined;
   return {
     timestamp: tsValid ? parsedTs : new Date(),
-    source: m[5] || m[4],
+    source: app || host || "syslog",
     level,
     category: "syslog",
     message: m[9] || "",
-    hostname: m[4] !== "-" ? m[4] : undefined,
-    application: m[5] !== "-" ? m[5] : undefined,
+    hostname: host,
+    application: app,
     sourceIp: extractIPs(m[9] || "")[0],
     rawLine: line,
     parserUsed: "syslog5424",
@@ -362,14 +379,29 @@ function parseSyslog3164(line: string): NormalizedLog | null {
 
   const { level } = parseSeverityFromPRI(priNum);
 
+  // BSD syslog allows omitting the host token entirely — the tag arrives
+  // right after the timestamp ('<13>Jun  2 22:00:00 myapp[1234]: msg').
+  // In that case the fallback above captures `myapp[1234]:` as the host,
+  // which is wrong on two counts: it's the appname, and the trailing
+  // colon doesn't belong. Detect + repair.
+  let host = m![3];
+  let app: string | undefined = hasApp ? m![4] : undefined;
+  const hostTagM = host.match(/^([\w.-]+)(?:\[(\d+)\])?:?$/);
+  if (!hasApp && hostTagM && host.endsWith(":")) {
+    app = hostTagM[1];
+    host = "";
+  }
+  // And strip any stray trailing colon that snuck through.
+  host = host.replace(/:+$/, "");
+
   return {
     timestamp: new Date(`${m![2]} ${new Date().getFullYear()}`),
-    source: hasApp ? m![4] : m![3],
+    source: app || host,
     level,
     category: "syslog",
     message: m![6] || "",
-    hostname: m![3],
-    application: hasApp ? m![4] : undefined,
+    hostname: host || undefined,
+    application: app,
     sourceIp: extractIPs(m![6] || "")[0],
     rawLine: line,
     parserUsed: "syslog3164",
@@ -384,19 +416,44 @@ function parseAuthLog(line: string): NormalizedLog | null {
   const m = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
   if (!m) return null;
 
-  const isFailed = /failed|invalid|error|denied/i.test(m[4]);
-  const user = m[4].match(/(?:for|user)\s+(\S+)/i)?.[1];
+  const body = m[4];
+  const isFailed = /failed|invalid|error|denied/i.test(body);
+  // Pick a username with priority: sshd "for invalid user X from", sshd
+  // "for X from", sudo "username : TTY=", systemd "Session N of user X",
+  // PAM "for user X by Y" (PAM's su:session), and finally a /user|for X/
+  // catch-all. Strip trailing punctuation and collapse "." that systemd
+  // lines end with.
+  const sshdInvalidUser = body.match(/\bfor\s+invalid\s+user\s+(\S+?)\s+from\b/i)?.[1];
+  const sshdUser        = body.match(/\bfor\s+(\S+?)\s+from\b/i)?.[1];
+  const sudoUser        = body.match(/^(\S+?)\s*:\s*(?:TTY|user)/i)?.[1];
+  const sessionUser     = body.match(/\bSession\s+\d+\s+of\s+user\s+(\S+)/i)?.[1];
+  // PAM "session opened for user root by admin(uid=1000)" — pick root,
+  // not the literal word "user" that the looser fallback would grab.
+  const pamUser         = body.match(/\bfor\s+user\s+(\S+?)(?:\s+by\b|\s*$)/i)?.[1];
+  // openssh PAM auth failure "user=admin" key=value form
+  const kvUser          = body.match(/\buser=([^\s,;]+)/i)?.[1];
+  // Generic "X for Y" / "user Y" with a stop on "from"/"by" to avoid
+  // grabbing the next word like "user" from "for user X".
+  const genericUser     = body.match(/\buser\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$|[,;])/i)?.[1]
+                        ?? body.match(/\bfor\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$)/i)?.[1];
+  const rawUser = sshdInvalidUser || sshdUser || sudoUser || sessionUser || pamUser || kvUser || genericUser;
+  const user = rawUser?.replace(/[.,;:]+$/, "");
+
+  // sudo lines also surface COMMAND=... — promote it to action so the
+  // analyst sees the privileged command, not just "authentication".
+  const sudoCmd = body.match(/\bCOMMAND=(.+?)(?:$|\s+;)/)?.[1];
 
   return {
     timestamp: new Date(`${m[1]} ${new Date().getFullYear()}`),
     source: m[2],
     level: isFailed ? "warn" : "info",
     category: "authentication",
-    message: m[4],
-    sourceIp: extractIPs(m[4])[0],
+    message: body,
+    sourceIp: extractIPs(body)[0],
     user,
     hostname: m[2],
     application: m[3],
+    action: sudoCmd ? `sudo: ${sudoCmd.substring(0, 200)}` : undefined,
     rawLine: line,
     parserUsed: "authlog",
   };
@@ -676,15 +733,29 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   const eventId = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   // XML format: <EventID>4625</EventID>
   const xmlEventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
-  const eid = eventId || xmlEventId;
+  // Bare WEC / EVTX text format with no "EventID=" prefix:
+  //   "... Microsoft-Windows-Security-Auditing 4625 An account failed ..."
+  //   "... Microsoft-Windows-PowerShell 4104 ScriptBlockText: ..."
+  // The provider name is followed by the numeric event id, then the
+  // human description. This shape is what Windows Event Forwarding +
+  // a generic syslog agent produces and previously fell to raw.
+  const providerEid = line.match(/Microsoft-Windows-[\w-]+\s+(\d{1,5})\b/i)?.[1];
+  const eid = eventId || xmlEventId || providerEid;
   if (!eid) return null;
 
   const time = line.match(/TimeCreated[=:\s]+(\S+)/i)?.[1]
     ?? line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1];
   const computer = line.match(/\bComputer[=:\s]+(\S+)/i)?.[1]
     ?? line.match(/<Computer>([^<]+)<\/Computer>/)?.[1];
-  const user = line.match(/\b(?:TargetUserName|SubjectUserName|Account Name)[=:\s]+([^\s,;]+)/i)?.[1];
-  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
+  // "Account Name:" appears multiple times in 4625 text (Subject + Account
+  // For Which Logon Failed) — prefer the second hit (the failed account)
+  // when present. Greedy `match` returns the first, so do an explicit pass.
+  let user = line.match(/\b(?:TargetUserName|SubjectUserName)[=:\s]+([^\s,;]+)/i)?.[1];
+  if (!user) {
+    const allAccountNames = [...line.matchAll(/\bAccount Name[:=\s]+([^\s,;]+)/gi)].map(m => m[1]).filter(v => v && v !== "-");
+    user = allAccountNames[allAccountNames.length - 1];
+  }
+  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Source\s+Network\s+Address)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
     ?? extractIPs(line)[0];
   const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
 
@@ -812,17 +883,29 @@ function parsePaloAlto(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCiscoSyslog(line: string): NormalizedLog | null {
-  // %ASA-4-106023: Deny tcp src outside:10.0.0.1/1234 dst inside:192.168.1.1/80
-  const m = line.match(/%(\w+)-(\d)-(\d+):\s*(.*)/);
+  // Real format is %FACILITY-SEVERITY-MNEMONIC: ... where MNEMONIC is a
+  // text identifier (BGP, OSPF, LINK, LOGIN, NOTIFICATION, etc.) — not a
+  // digit. The old regex only matched all-digit mnemonics (%ASA-4-106023)
+  // and missed the routing/auth families entirely (%BGP-3-NOTIFICATION,
+  // %SEC-6-IPACCESSLOGP, ...). Accept word OR digits.
+  const m = line.match(/%(\w+)-(\d)-([\w_]+):\s*(.*)/);
   if (!m) return null;
 
   const severityNum = parseInt(m[2]);
+  const facility = m[1].toUpperCase();
+  const mnemonic = m[3].toUpperCase();
+  // Category heuristics by facility/mnemonic family.
+  let category = "network";
+  if (/^(SEC|AAA|AUTH|LOGIN|SSH)/.test(facility) || /AUTH|LOGIN|PASSWORD/.test(mnemonic)) category = "authentication";
+  else if (/^(BGP|OSPF|EIGRP|ISIS|RIP)/.test(facility)) category = "routing";
+  else if (/^(LINK|LINE|ETHER|IF|PORT)/.test(facility)) category = "network_link";
+  else if (/deny|drop|teardown/i.test(m[4])) category = "firewall";
 
   return {
     timestamp: new Date(),
-    source: `cisco-${m[1].toLowerCase()}`,
+    source: `cisco-${facility.toLowerCase()}`,
     level: severityNum <= 3 ? "error" : severityNum <= 5 ? "warn" : "info",
-    category: /deny|drop|teardown/i.test(m[4]) ? "firewall" : "network",
+    category,
     message: m[4],
     sourceIp: extractIPs(m[4])[0],
     destinationIp: extractIPs(m[4])[1],
@@ -1176,7 +1259,18 @@ function parseZeek(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCloudTrail(obj: any): NormalizedLog | null {
-  if (!obj.eventSource && !obj.eventName) return null;
+  // Require BOTH a CloudTrail event name AND at least one CloudTrail-
+  // distinctive sibling (eventSource ending in amazonaws.com, the
+  // CloudTrail-shaped userIdentity wrapper, an eventVersion, or
+  // requestParameters). Bare {eventName, sourceIPAddress} matches many
+  // generic webhook payloads.
+  if (!obj.eventName) return null;
+  const looksAws = (typeof obj.eventSource === "string" && obj.eventSource.endsWith("amazonaws.com"))
+    || obj.eventVersion
+    || (typeof obj.userIdentity === "object" && (obj.userIdentity?.arn || obj.userIdentity?.type))
+    || obj.requestParameters
+    || obj.recipientAccountId;
+  if (!looksAws) return null;
 
   const isError = !!obj.errorCode;
   const isSecurity = /IAM|STS|Auth|Login|Console|Access|Key|Policy|Security/i.test(
@@ -1229,7 +1323,22 @@ function parseVPCFlowLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAzureLog(obj: any): NormalizedLog | null {
-  if (!obj.operationName && !obj.category) return null;
+  // resourceId / tenantId alone are too generic (every IaaS tool uses
+  // them). Require an Azure-distinctive shape: the '/subscriptions/'
+  // resource-id prefix, callerIpAddress, identity.claims, an Azure
+  // properties wrapper, or operationName + a result token.
+  const isAzureResourceId = typeof obj.resourceId === "string"
+    && /^\/subscriptions\/[\w-]+/i.test(obj.resourceId);
+  if (
+    !isAzureResourceId
+    && !obj.callerIpAddress
+    && !obj.identity?.claims
+    && !(obj.properties && (obj.properties.clientIpAddress || obj.properties.callerIpAddress || obj.properties.requestUri || obj.properties.tenantId))
+    && !(obj.operationName && (obj.resultType || obj.resultDescription))
+    && !(obj.tenantId && obj.correlationId)
+  ) {
+    return null;
+  }
 
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
@@ -1355,7 +1464,12 @@ function parseContainerLog(obj: any): NormalizedLog | null {
   }
 
   // Kubernetes structured: {"ts":"...","level":"info","msg":"...","pod":"..."}
-  if (obj.pod || obj.namespace || obj.container) {
+  // Require a k8s marker (pod/container/node) AND a logging shape
+  // (msg/message/log/ts/timestamp) — bare {node:{id:x}} matches Rancher
+  // / OpenShift / generic infra JSON.
+  const hasK8sMarker = obj.pod || obj.container || obj.node;
+  const hasLogShape = obj.msg || obj.message || obj.log || obj.ts || obj.timestamp || obj.level;
+  if (hasK8sMarker && hasLogShape) {
     return {
       timestamp: obj.ts || obj.timestamp ? new Date(obj.ts || obj.timestamp) : new Date(),
       source: `k8s/${obj.namespace || "default"}`,
@@ -1439,16 +1553,24 @@ function parseDHCPLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseDatabaseLog(line: string): NormalizedLog | null {
-  // PostgreSQL: 2026-03-20 08:15:22.123 UTC [1234] user@db LOG: statement: SELECT ...
-  const pg = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\.\d]*\s+\S+)\s+\[(\d+)\]\s+(\S+)\s+(LOG|ERROR|WARNING|FATAL|PANIC):\s+(.*)/);
+  // PostgreSQL: 2026-03-20 08:15:22.123 UTC [1234] [user@db] LOG: statement: SELECT ...
+  // The "user@db" token is optional — connection-establishment messages
+  // ('connection received: host=…') are logged BEFORE the session
+  // authenticates, so there is no role yet.
+  const pg = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\.\d]*\s+\S+)\s+\[(\d+)\]\s+(?:(\S+)\s+)?(LOG|ERROR|WARNING|FATAL|PANIC):\s+(.*)/);
   if (pg) {
+    const msg = pg[5];
+    // PG logs the client IP in messages like "host=192.168.1.100 port=54321"
+    // — promote it to sourceIp so the gate sees it.
+    const ipFromMsg = msg.match(/\bhost=(\d{1,3}(?:\.\d{1,3}){3})/)?.[1] ?? extractIPs(msg)[0];
     return {
       timestamp: new Date(pg[1]),
       source: "postgresql",
       level: /ERROR|FATAL|PANIC/.test(pg[4]) ? "error" : /WARNING/.test(pg[4]) ? "warn" : "info",
       category: "database",
-      message: pg[5],
-      user: pg[3],
+      message: msg,
+      user: pg[3] && pg[3].includes("@") ? pg[3].split("@")[0] : pg[3],
+      sourceIp: ipFromMsg,
       rawLine: line,
       parserUsed: "postgresql",
     };
@@ -1637,18 +1759,31 @@ function parseF5BigIP(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSnort(line: string): NormalizedLog | null {
-  // [**] [1:1000001:1] ET MALWARE Trojan [**] [Priority: 1] {TCP} 10.0.0.1:12345 -> 192.168.1.1:80
-  const m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/);
-  if (!m) return null;
-  const [srcIp, srcPort] = m[4].split(":");
-  const [dstIp, dstPort] = m[5].split(":");
+  // Two common Snort/Suricata fast.log shapes:
+  //   A. "[**] [SID] msg [**] [...] {PROTO} <src>:<port> -> <dst>:<port>"
+  //   B. "[**] [SID] msg [**] [...] <date> <src>:<port> -> <dst>:<port> PROTO ..."
+  // Newer Snort versions / IDS exporters drop the {PROTO} braces.
+  let m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/);
+  let proto: string;
+  let msg: string;
+  let src: string;
+  let dst: string;
+  if (m) {
+    msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
+  } else {
+    m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?(\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9a-f:]+\]:\d+)\s+->\s+(\S+?)\s+(TCP|UDP|ICMP|GRE|ESP|IP)\b/i);
+    if (!m) return null;
+    msg = m[2]; src = m[3]; dst = m[4]; proto = m[5];
+  }
+  const [srcIp] = src.split(":");
+  const [dstIp, dstPort] = dst.split(":");
   const priority = line.match(/Priority:\s*(\d)/)?.[1];
 
   return {
     timestamp: new Date(), source: "snort",
     level: priority === "1" ? "error" : priority === "2" ? "warn" : "info",
-    category: "ids", message: m[2], sourceIp: srcIp, destinationIp: dstIp,
-    port: parseInt(dstPort) || undefined, protocol: m[3].toLowerCase(),
+    category: "ids", message: msg, sourceIp: srcIp, destinationIp: dstIp,
+    port: safePort(dstPort), protocol: proto.toLowerCase(),
     rawLine: line, parserUsed: "snort",
   };
 }
@@ -1671,7 +1806,13 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
 }
 
 function parseCarbonBlack(obj: any): NormalizedLog | null {
-  if (!obj.watchlist_id && !obj.alert_type && !obj.device_name) return null;
+  // alert_type alone matches any alerting JSON. CB always includes
+  // device_* / process_* / watchlist_* / sensor_* fields.
+  if (!obj.watchlist_id && !obj.device_name && !obj.device_id && !obj.process_guid
+      && !obj.sensor_id && !obj.cb_version
+      && !(obj.alert_type && (obj.severity !== undefined && (obj.reason || obj.device_username)))) {
+    return null;
+  }
   return {
     timestamp: obj.create_time ? new Date(obj.create_time) : new Date(),
     source: "carbonblack", level: normalizeLevel(obj.severity?.toString() || "medium"),
@@ -1687,7 +1828,13 @@ function parseCarbonBlack(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOkta(obj: any): NormalizedLog | null {
-  if (!obj.eventType && !obj.actor?.alternateId) return null;
+  // Bare eventType matches Argo workflows, Stripe events, GitHub webhooks,
+  // etc. Demand the Okta-shaped outcome/published/legacyEventType wrapper
+  // OR the actor.alternateId form (which is itself fairly distinctive).
+  if (!obj.actor?.alternateId
+      && !(obj.eventType && (obj.outcome || obj.published || obj.legacyEventType || obj.authenticationContext))) {
+    return null;
+  }
   const isFailure = obj.outcome?.result === "FAILURE" || obj.outcome?.result === "DENY";
   return {
     timestamp: obj.published ? new Date(obj.published) : new Date(),
@@ -1699,6 +1846,12 @@ function parseOkta(obj: any): NormalizedLog | null {
 }
 
 function parseDuo(obj: any): NormalizedLog | null {
+  // Plain obj.result matches a vast space of webhook JSON. Require Duo
+  // shapes: a factor in the Duo set, an access_device wrapper, or the
+  // integration / username / event_type Duo always carries.
+  const hasDuoFactor = typeof obj.factor === "string"
+    && /^(push|sms|phone|passcode|duo_mobile_passcode|U2F|webauthn|hardware)/i.test(obj.factor);
+  if (!hasDuoFactor && !obj.integration && !obj.access_device && !obj.auth_device && obj.event_type === undefined) return null;
   if (!obj.result && !obj.factor && !obj.integration) return null;
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
@@ -1735,23 +1888,45 @@ function parseZscaler(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseHAProxy(line: string): NormalizedLog | null {
   if (!/\bhaproxy\b/i.test(line)) return null;
-  const m = line.match(/haproxy(?:\[\d+\])?:\s*(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+\S+\s+(\d{3})\s+(\d+|-)/);
-  if (!m) return null;
-  const [, clientIp, clientPort, ts, frontend, backendServer, status] = m;
-  const code = Number(status);
-  const request = line.match(/"([A-Z]+\s+[^"]+)"/)?.[1];
-  return {
-    timestamp: new Date(),
-    source: "haproxy",
-    level: code >= 500 ? "error" : code >= 400 ? "warn" : "info",
-    category: "web",
-    message: request ? `${request} → ${status}` : `HAProxy ${frontend} ${backendServer} ${status}`,
-    sourceIp: clientIp,
-    port: safePort(clientPort),
-    application: backendServer,
-    rawLine: line,
-    parserUsed: "haproxy",
-  };
+  // HTTP (default `httplog`) shape: '<client>:<port> [<date>] <front> <back/server> <Tq>/.../<Tt> <status> <bytes> ...'
+  let m = line.match(/haproxy(?:\[\d+\])?:\s*(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+\S+\s+(\d{3})\s+(\d+|-)/);
+  if (m) {
+    const [, clientIp, clientPort, ts, frontend, backendServer, status] = m;
+    const code = Number(status);
+    const request = line.match(/"([A-Z]+\s+[^"]+)"/)?.[1];
+    return {
+      timestamp: new Date(),
+      source: "haproxy",
+      level: code >= 500 ? "error" : code >= 400 ? "warn" : "info",
+      category: "web",
+      message: request ? `${request} → ${status}` : `HAProxy ${frontend} ${backendServer} ${status}`,
+      sourceIp: clientIp,
+      port: safePort(clientPort),
+      application: backendServer,
+      rawLine: line,
+      parserUsed: "haproxy",
+    };
+  }
+  // TCP (`tcplog`) shape: '<client>:<port> [<date>] <front> <back/server> <Tw>/<Tc>/<Tt> <bytes> -- <conns> <queue>'
+  // No HTTP status code, no request.
+  m = line.match(/haproxy(?:\[\d+\])?:\s*(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+\S+\s+(\d+|-)\s+--/);
+  if (m) {
+    const [, clientIp, clientPort, , frontend, backendServer] = m;
+    return {
+      timestamp: new Date(),
+      source: "haproxy",
+      level: "info",
+      category: "network",
+      message: `HAProxy TCP ${frontend} ${backendServer}`,
+      sourceIp: clientIp,
+      port: safePort(clientPort),
+      application: backendServer,
+      protocol: "tcp",
+      rawLine: line,
+      parserUsed: "haproxy",
+    };
+  }
+  return null;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1772,6 +1947,38 @@ function parseK8sPodLog(line: string): NormalizedLog | null {
     sourceIp: extractIPs(msg)[0],
     rawLine: line,
     parserUsed: "k8s-pod",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 42d. Go klog (kubelet, kube-proxy, controller-manager, etcd, etc.)
+//      Format: `<sev><MMDD> HH:MM:SS.ffffff <tid> <file.go>:<line>] <msg>`
+//      sev letter: I=info, W=warn, E=error, F=fatal.
+//      Common when shipping container logs raw — previously fell to raw.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseKlog(line: string): NormalizedLog | null {
+  const m = line.match(/^([IWEF])(\d{2})(\d{2})\s+(\d{2}:\d{2}:\d{2}\.\d+)\s+(\d+)\s+(\S+\.go):(\d+)\]\s+(.*)/);
+  if (!m) return null;
+  const [, sev, mm, dd, time, , file, , msg] = m;
+  const level: "error" | "warn" | "info" | "debug" =
+    sev === "F" || sev === "E" ? "error" : sev === "W" ? "warn" : "info";
+  // klog omits the year — assume current year. Off-by-one across new-year
+  // boundaries doesn't matter for triage.
+  const year = new Date().getUTCFullYear();
+  let ts: Date;
+  try { ts = new Date(`${year}-${mm}-${dd}T${time}Z`); }
+  catch { ts = new Date(); }
+  if (!Number.isFinite(ts.getTime())) ts = new Date();
+  const ipFromMsg = extractIPs(msg)[0];
+  return {
+    timestamp: ts,
+    source: file.replace(/\.go$/, ""),
+    level,
+    category: "container",
+    message: msg.substring(0, 500),
+    sourceIp: ipFromMsg,
+    rawLine: line,
+    parserUsed: "klog",
   };
 }
 
@@ -1962,7 +2169,10 @@ function parseMSSQLAudit(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMongoDB(obj: any): NormalizedLog | null {
-  if (!obj.atype && !obj.param && !obj.result) return null;
+  // obj.result alone matches generic policy/check JSON. Mongo audit
+  // events always include atype OR a param.ns with the database
+  // namespace; require one of those.
+  if (!obj.atype && !obj.param?.ns) return null;
   return {
     timestamp: obj.ts?.$date ? new Date(obj.ts.$date) : new Date(),
     source: "mongodb", level: obj.result !== 0 ? "warn" : "info",
@@ -1977,20 +2187,36 @@ function parseMongoDB(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseNetFlow(line: string): NormalizedLog | null {
-  // nfdump format: Date flow start Duration Proto Src IP Addr:Port Dst IP Addr:Port Packets Bytes Flows
-  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\.\d]*)\s+(\S+)\s+(TCP|UDP|ICMP|GRE|ESP)\s+(\S+)\s+->\s+(\S+)\s+(\d+)\s+(\d+)/i);
-  if (!m) return null;
-  const [srcIp] = m[4].split(":");
-  const [dstIp, dstPort] = m[5].split(":");
-
-  return {
-    timestamp: new Date(m[1]), source: "netflow",
-    level: "info", category: "flow",
-    message: `${m[3]} ${m[4]} → ${m[5]} ${m[6]} pkts ${m[7]} bytes`,
-    sourceIp: srcIp, destinationIp: dstIp,
-    port: parseInt(dstPort) || undefined, protocol: m[3].toLowerCase(),
-    rawLine: line, parserUsed: "netflow",
-  };
+  // nfdump default: Date flow start Duration Proto Src:Port -> Dst:Port Packets Bytes
+  let m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\.\d]*)\s+(\S+)\s+(TCP|UDP|ICMP|GRE|ESP)\s+(\S+)\s+->\s+(\S+)\s+(\d+)\s+(\d+)/i);
+  if (m) {
+    const [srcIp] = m[4].split(":");
+    const [dstIp, dstPort] = m[5].split(":");
+    return {
+      timestamp: new Date(m[1]), source: "netflow",
+      level: "info", category: "flow",
+      message: `${m[3]} ${m[4]} → ${m[5]} ${m[6]} pkts ${m[7]} bytes`,
+      sourceIp: srcIp, destinationIp: dstIp,
+      port: safePort(dstPort), protocol: m[3].toLowerCase(),
+      rawLine: line, parserUsed: "netflow",
+    };
+  }
+  // Alternate order: Date Src:Port -> Dst:Port Proto Packets Bytes [duration|flags]
+  m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\.\d]*)\s+(\S+)\s+->\s+(\S+)\s+(TCP|UDP|ICMP|GRE|ESP)(?:\s+(\d+)\s+(\d+))?/i);
+  if (m) {
+    const [srcIp, srcPort] = m[2].split(":");
+    const [dstIp, dstPort] = m[3].split(":");
+    return {
+      timestamp: new Date(m[1]), source: "netflow",
+      level: "info", category: "flow",
+      message: `${m[4]} ${m[2]} → ${m[3]}${m[5] ? ` ${m[5]} pkts ${m[6]} bytes` : ""}`,
+      sourceIp: srcIp, destinationIp: dstIp,
+      port: safePort(dstPort) ?? safePort(srcPort),
+      protocol: m[4].toLowerCase(),
+      rawLine: line, parserUsed: "netflow",
+    };
+  }
+  return null;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2129,7 +2355,13 @@ function parseGuardDuty(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseAWSWAF(obj: any): NormalizedLog | null {
-  if (!obj.httpRequest && !obj.webaclId && !obj.action) return null;
+  // AWS-specific discriminators. Without one of these, a GCP Cloud Armor
+  // log (which also has obj.httpRequest) or any other WAF-shaped JSON gets
+  // mis-attributed to AWS.
+  const isAws = obj.webaclId || obj.terminatingRuleId || obj.terminatingRuleType
+    || obj.terminatingRuleMatchDetails || obj.rateBasedRuleList
+    || (typeof obj.httpRequest?.clientIp === "string" && (obj.action === "BLOCK" || obj.action === "ALLOW" || obj.action === "COUNT"));
+  if (!isAws) return null;
 
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -2171,7 +2403,10 @@ function parseS3AccessLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseGoogleWorkspace(obj: any): NormalizedLog | null {
-  if (!obj.actor?.email && !obj.events && !obj.id?.applicationName) return null;
+  // Bare obj.events steals any '{events:[...]}' shape. Require the
+  // Google-shaped id wrapper OR an actor.email — both are highly
+  // distinctive of Google Workspace audit feeds.
+  if (!obj.actor?.email && !obj.id?.applicationName && !obj.id?.uniqueQualifier) return null;
   const event = obj.events?.[0];
   return {
     timestamp: obj.id?.time ? new Date(obj.id.time) : new Date(),
@@ -2224,7 +2459,13 @@ function parseMeraki(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseUniFi(obj: any): NormalizedLog | null {
-  if (!obj.subsystem && !obj.key && !obj.sw && !obj.ap) return null;
+  // Bare obj.key matches a torrent of unrelated JSON shapes. Require a
+  // UniFi-distinctive marker: switch/AP id, controller, site, or a
+  // specific UniFi subsystem.
+  if (!obj.sw && !obj.ap && !obj.controller && !obj.site_id
+      && !(obj.subsystem && (obj.subsystem === "wan" || obj.subsystem === "lan" || obj.subsystem === "wlan" || /ids|ips|threat/i.test(obj.subsystem)))) {
+    return null;
+  }
   return {
     timestamp: obj.datetime || obj.time ? new Date(obj.datetime || obj.time) : new Date(),
     source: "unifi", level: /alert|threat|block|error/i.test(obj.msg || obj.key || "") ? "warn" : "info",
@@ -2378,6 +2619,70 @@ function parseNginxError(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Apache httpd error log
+//   '[<DAY MMM DD HH:MM:SS.fff YYYY>] [<module>:<level>] [pid N:tid M]
+//    [client <ip>:<port>] <code>: <message>'
+// Frequently the first hit on a probe ('AH01617: authentication failure …').
+// ══════════════════════════════════════════════════════════════════════════════
+function parseApacheError(line: string): NormalizedLog | null {
+  const m = line.match(/^\[(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d{4})\]\s+\[(?:[\w.]+:)?(\w+)\]\s+\[pid\s+(\d+)(?::tid\s+\d+)?\](?:\s+\[client\s+(\S+?)\])?\s+(.*)/);
+  if (!m) return null;
+  const ts = m[1];
+  const lvl = m[2];
+  const clientToken = m[4];
+  const body = m[5];
+  let clientIp: string | undefined;
+  if (clientToken) {
+    const stripped = clientToken.replace(/[\[\],]/g, "");
+    clientIp = stripped.split(":")[0];
+  }
+  const userM = body.match(/user\s+(\S+?):/i);
+  return {
+    timestamp: new Date(ts),
+    source: "apache",
+    level: normalizeLevel(lvl),
+    category: "web",
+    message: body.substring(0, 400),
+    sourceIp: clientIp ?? extractIPs(body)[0],
+    user: userM?.[1],
+    rawLine: line,
+    parserUsed: "apache-error",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AWS Elastic Load Balancer (Application LB / Classic LB) access log
+//   '<type> <ts> <elb> <client>:<port> <target>:<port> <req_time> <target_time>
+//    <resp_time> <elb_code> <target_code> <recv_bytes> <sent_bytes>
+//    "<method> <url> <proto>" "<ua>" <cipher> <tls> <target_group_arn> ...'
+// Classic LB omits the leading <type> token; ALB includes 'http'/'https'/'h2'.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAwsELBAccess(line: string): NormalizedLog | null {
+  // Look for the distinctive "<ip>:<port> <ip>:<port>" client/target pair
+  // followed by three latency floats and two status codes.
+  const m = line.match(/(?:^|\s)(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s+(\d{1,3}(?:\.\d{1,3}){3}|-):(\d+|-)\s+([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s+(\d{3}|-)\s+(\d{3}|-)\s+\d+\s+\d+\s+"([A-Z]+)\s+(\S+)\s+\S+"/);
+  if (!m) return null;
+  // Need at least one of: ALB type prefix, ELB ARN, or the ALB-style
+  // signature suite at the tail. Otherwise the regex is too loose.
+  if (!/(?:^|\s)(?:http|https|h2|ws|wss)\s/.test(line) && !/arn:aws:elasticloadbalancing/.test(line)) return null;
+  const elbCode = parseInt(m[8], 10);
+  const target = m[3] === "-" ? undefined : m[3];
+  return {
+    timestamp: new Date(),
+    source: "aws-elb",
+    level: !Number.isFinite(elbCode) ? "info" : elbCode >= 500 ? "error" : elbCode >= 400 ? "warn" : "info",
+    category: "web",
+    message: `${m[10]} ${m[11]} → ${m[8]}`,
+    sourceIp: m[1],
+    port: safePort(m[2]),
+    destinationIp: target,
+    protocol: "http",
+    rawLine: line,
+    parserUsed: "aws-elb",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // macOS Unified Log (os_log / log show output)
 //   2024-01-01 10:00:00.123456+0000  hostname  process[pid]  <level>  message
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2419,7 +2724,17 @@ function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseElasticsearchAudit(obj: any): NormalizedLog | null {
-  if (!obj.event?.type && !obj.audit && !obj.elasticsearch) return null;
+  // Bare 'audit' (a string field) matches generic '{audit:"login"}' JSON.
+  // Elasticsearch's audit envelope is an OBJECT (obj.audit.layer / .type)
+  // or carries node/cluster keys.
+  const audit = obj.audit;
+  const hasEsAuditEnvelope = typeof audit === "object" && audit !== null
+    && (audit.layer || audit.type || audit.transport);
+  if (
+    !hasEsAuditEnvelope && !obj.elasticsearch
+    && !obj["node.name"] && !obj["cluster.name"] && !obj["node.id"]
+    && !(typeof obj.event?.type === "string" && (obj.url?.path || obj.request?.id || obj["@metadata"]?.beat === "filebeat"))
+  ) return null;
   const evtType = obj.event?.type || obj.event?.action || "";
   return {
     timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
@@ -2905,6 +3220,29 @@ function parseTomcat(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Spring Boot / Java app default log layout
+//   "YYYY-MM-DD HH:MM:SS.fff  LEVEL <pid> --- [<thread>] <logger> : <msg>"
+// LEVEL is one of ERROR/WARN/INFO/DEBUG/TRACE. Logger is a dotted Java
+// class — keep only the last segment as the source for readability.
+// Previously fell through to raw.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSpringBoot(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+(\d+)\s+---\s+\[([^\]]+)\]\s+([\w.$]+)\s*:\s+(.*)/);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1]),
+    source: m[5].split(".").pop() || "spring-boot",
+    level: normalizeLevel(m[2]),
+    category: "application",
+    message: m[6].substring(0, 400),
+    sourceIp: extractIPs(m[6])[0],
+    application: m[5],
+    rawLine: line,
+    parserUsed: "spring-boot",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // RSA SecurID / RSA Authentication Manager
 //    RSA_ACE_SERVER SYSTEM_AUTH_ATTEMPT user= node= status= server-node=
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3058,20 +3396,48 @@ function parseExchange(line: string): NormalizedLog | null {
 //    2023-03-15 12:00:00 <msgid> => recipient@example.com ...
 // ══════════════════════════════════════════════════════════════════════════════
 function parseExim(line: string): NormalizedLog | null {
+  // Standard transaction line: "<ISO TS> <msg-id> <direction> <rest>"
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(<=|=>|==|[*]{2}|@@)\s+(.*)/);
-  if (!m) return null;
-  const dir = m[3], rest = m[4];
-  const emailM = rest.match(/[\w.+%-]+@[\w.-]+/);
-  const isError = dir === "**";
+  if (m) {
+    const dir = m[3], rest = m[4];
+    const emailM = rest.match(/[\w.+%-]+@[\w.-]+/);
+    const isError = dir === "**";
+    return {
+      timestamp: new Date(m[1]),
+      source: "exim",
+      level: isError ? "warn" : "info",
+      category: "email",
+      message: `${dir} ${rest}`.substring(0, 400),
+      sourceIp: extractIPs(rest)[0],
+      action: dir === "<=" ? "receive" : dir === "=>" ? "deliver" : isError ? "reject" : "info",
+      user: emailM ? emailM[0] : undefined,
+      rawLine: line,
+      parserUsed: "exim",
+    };
+  }
+  // Rejection / connection event line forwarded via syslog:
+  //   "<ISO TS> exim[<pid>]: <msg-id> H=<host> [<ip>] F=<from> rejected RCPT <to>: <reason>"
+  //   "<ISO TS> exim[<pid>]: SMTP connection from [<ip>] closed by ..."
+  //   "<ISO TS> exim[<pid>]: temporarily refused connection from [<ip>]"
+  if (!/\bexim(?:\[\d+\])?:/i.test(line)) return null;
+  const tsM = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
+  const hostM = line.match(/\bH=(\S+)/);
+  const fromM = line.match(/\bF=<([^>]+)>/);
+  const rcptM = line.match(/\b(?:rejected\s+RCPT|RCPT)\s+<([^>]+)>/i);
+  const ip = extractIPs(line)[0];
+  const isReject = /\b(rejected|refused|denied|blocked|deferred|temporarily refused)\b/i.test(line);
+  const isError = /\b(error|fatal|panic|alert)\b/i.test(line);
+  const payload = line.replace(/^.*?exim(?:\[\d+\])?:\s*/i, "").trim();
   return {
-    timestamp: new Date(m[1]),
+    timestamp: tsM ? new Date(tsM[1]) : new Date(),
     source: "exim",
-    level: isError ? "warn" : "info",
+    level: isError ? "error" : isReject ? "warn" : "info",
     category: "email",
-    message: `${dir} ${rest}`.substring(0, 400),
-    sourceIp: extractIPs(rest)[0],
-    action: dir === "<=" ? "receive" : dir === "=>" ? "deliver" : isError ? "reject" : "info",
-    user: emailM ? emailM[0] : undefined,
+    message: payload.substring(0, 400),
+    sourceIp: ip,
+    hostname: hostM?.[1],
+    action: isReject ? "reject" : "info",
+    user: rcptM?.[1] || fromM?.[1],
     rawLine: line,
     parserUsed: "exim",
   };
@@ -3332,15 +3698,27 @@ function parseArtifactory(line: string): NormalizedLog | null {
 //    [YYYY-MM-DD HH:MM:SS,ms] LEVEL logger (component): message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseKafka(line: string): NormalizedLog | null {
-  const m = line.match(/^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\]\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+([\w.$]+)\s+\(([^)]*)\):\s+(.*)/);
-  if (!m) return null;
+  // Two real-world shapes:
+  //   A.  "[<ts>] LEVEL <logger> (thread-name): message"  (older log4j)
+  //   B.  "[<ts>] LEVEL [thread-name] message (<logger>)"  (Confluent)
+  let m = line.match(/^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\]\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+([\w.$]+)\s+\(([^)]*)\):\s+(.*)/);
+  let msg: string;
+  let levelTok: string;
+  let ts: string;
+  if (m) {
+    ts = m[1]; levelTok = m[2]; msg = m[5];
+  } else {
+    m = line.match(/^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\]\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+\[[^\]]+\]\s+(.*?)\s*\(([\w.$]+)\)\s*$/);
+    if (!m) return null;
+    ts = m[1]; levelTok = m[2]; msg = m[3];
+  }
   return {
-    timestamp: new Date(m[1].replace(",", ".")),
+    timestamp: new Date(ts.replace(",", ".")),
     source: "kafka",
-    level: m[2] === "ERROR" ? "error" : m[2] === "WARN" ? "warn" : "info",
+    level: levelTok === "ERROR" ? "error" : levelTok === "WARN" ? "warn" : "info",
     category: "messaging",
-    message: m[5].substring(0, 400),
-    sourceIp: extractIPs(m[5])[0],
+    message: msg.substring(0, 400),
+    sourceIp: extractIPs(msg)[0],
     rawLine: line,
     parserUsed: "kafka",
   };
@@ -3687,10 +4065,199 @@ function parseMikrotik(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Ceph (OSD / MON / MDS / RGW)
+//   '<ts> <thread> <severity-int> osd.<n> mon.<n> <ip>:<port> <message>'
+//   Severity int: 0 = info-ish in the OSD subsystem, higher = noisier.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCeph(line: string): NormalizedLog | null {
+  // Need both a ts prefix and a ceph subsystem marker.
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[.\d]*)\s+\S+\s+\d+\s+(osd\.\d+|mon\.\d+|mds\.\S+|rgw\.\S+|client\.\S+)\b(.*)/);
+  if (!m) return null;
+  const subsystem = m[2].split(".")[0]; // osd | mon | mds | rgw | client
+  const body = m[3].trim();
+  const isFail = /\b(fail|error|down|stale|stuck|degraded|unclean|inconsistent|slow)\b/i.test(body);
+  return {
+    timestamp: new Date(m[1]),
+    source: `ceph-${subsystem}`,
+    level: isFail ? "warn" : "info",
+    category: "storage",
+    message: `${m[2]} ${body}`.substring(0, 400),
+    sourceIp: extractIPs(body)[0],
+    rawLine: line,
+    parserUsed: "ceph",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// macOS Apple System Log (ASL)
+//   '<ts> +TZ <subsystem>: <message>'
+//   Subsystem is reverse-DNS-ish ('com.apple.security.authd').
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMacosASL(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+[+\-]\d{4}\s+([\w.\-]+):\s+(.*)/);
+  if (!m) return null;
+  const subsystem = m[2];
+  // Require the subsystem to look like a reverse-DNS-ish macOS identifier —
+  // otherwise this gate is too eager and steals generic '<ts> <proc>:' lines.
+  if (!/\./.test(subsystem)) return null;
+  const body = m[3];
+  const isFail = /\b(fail|error|denied|invalid|unauthor|reject)\b/i.test(body);
+  const userM = body.match(/\bfor\s+(\S+)/i) || body.match(/\buser\s+(\S+)/i);
+  const ip = extractIPs(body)[0];
+  return {
+    timestamp: new Date(m[1]),
+    source: subsystem,
+    level: isFail ? "warn" : "info",
+    category: /auth|secur|login/i.test(subsystem) ? "authentication" : "system",
+    message: body.substring(0, 400),
+    sourceIp: ip,
+    user: userM?.[1],
+    rawLine: line,
+    parserUsed: "macos-asl",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// OSSEC / Wazuh alert text dump (the analyst-readable 'alerts.log' format)
+//   '** Alert <epoch>: <opts> - <groups>, <date> <host>-><logfile> '
+//   'Rule: <id> (level <n>) -> <description>'
+//   '[User: <u>] [Src IP: <ip>] ...'
+//   Multi-line alerts come in as a single line over syslog/UDP since the
+//   collector flattens them — our gate fires on the leading '** Alert '.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOSSECAlert(line: string): NormalizedLog | null {
+  if (!/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(line)) return null;
+  const ts   = line.match(/^\*\*\s*Alert\s+(\d+(?:\.\d+)?):/i)?.[1];
+  const ruleId = line.match(/Rule:\s+(\d+)/)?.[1];
+  const level  = line.match(/\(level\s+(\d+)\)/)?.[1];
+  const desc   = line.match(/->\s*([^[]+)/)?.[1]?.trim();
+  const srcIp  = line.match(/\bSrc IP:\s*([\d.]+|[a-f0-9:]+)/i)?.[1] ?? extractIPs(line)[0];
+  const user   = line.match(/\bUser:\s*(\S+)/i)?.[1];
+  const groupsM = line.match(/Alert\s+\d+(?:\.\d+)?:\s*\S+\s+-\s+([^,]+)/i);
+  const sevNum = level ? parseInt(level, 10) : 0;
+  return {
+    timestamp: ts ? new Date(parseFloat(ts) * 1000) : new Date(),
+    source: "ossec",
+    level: sevNum >= 10 ? "error" : sevNum >= 7 ? "warn" : "info",
+    category: groupsM ? groupsM[1].trim().split(",")[0] : "ids",
+    message: `[Rule ${ruleId ?? "?"} L${level ?? "?"}] ${desc ?? line}`.substring(0, 400),
+    sourceIp: srcIp,
+    user,
+    rawLine: line,
+    parserUsed: "ossec-alert",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Traefik text log (zerolog) — '<ts> <LVL> <msg> key=val key=val'
+//   '2026-06-02T22:00:00Z INF Anonymous usage statistics... version=v2.0.0'
+//   The JSON-shaped access log is handled by parseTraefik in the JSON path.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTraefikText(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(TRC|DBG|INF|WRN|ERR|FTL|PNC)\s+(.*)/);
+  if (!m) return null;
+  const lvlTok = m[2];
+  const body = m[3];
+  // Try to identify the emitting product from the body so we tag the source
+  // honestly instead of always claiming "traefik".
+  const product =
+    /\btraefik\b/i.test(body) ? "traefik" :
+    /\bminio\b/i.test(body)   ? "minio"   :
+    /\bargocd\b/i.test(body)  ? "argocd"  :
+    /\bvault\b/i.test(body)   ? "vault"   :
+    "zerolog";
+  return {
+    timestamp: new Date(m[1]),
+    source: product,
+    level: /ERR|FTL|PNC/.test(lvlTok) ? "error" : /WRN/.test(lvlTok) ? "warn" : /DBG|TRC/.test(lvlTok) ? "debug" : "info",
+    category: product === "traefik" ? "webserver" : "application",
+    message: body.substring(0, 400),
+    sourceIp: extractIPs(body)[0],
+    rawLine: line,
+    parserUsed: "zerolog",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Kubernetes event text export (kubectl get events / event-router):
+//   '<ts> <count> <Reason> <Object> <Message>'
+//   '2026-06-02T22:00:00Z 1 Killing pod default/nginx-abc Container nginx failed liveness probe'
+// ══════════════════════════════════════════════════════════════════════════════
+function parseK8sEvent(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(\d+)\s+([A-Z][A-Za-z]+)\s+(\S+)\s+(.*)/);
+  if (!m) return null;
+  const reason = m[3];
+  const isFail = /Fail|Error|Backoff|Unhealthy|Evict|Killing|OOM/i.test(reason);
+  return {
+    timestamp: new Date(m[1]),
+    source: "k8s",
+    level: isFail ? "warn" : "info",
+    category: "container",
+    message: `${reason} ${m[4]}: ${m[5]}`.substring(0, 400),
+    action: reason.toLowerCase(),
+    rawLine: line,
+    parserUsed: "k8s-event",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // HPE Aruba OS / ProCurve switches and wireless controllers
 //   Syslog: hostname Aruba-WC: [module] severity message
 //   Or ProCurve: "W <date> <time> chassis: port x changed state to..."
 // ══════════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════════
+// AWS Lambda function REPORT line
+//   "REPORT RequestId: <id> Duration: <n> ms Billed Duration: <n> ms ..."
+// One per invocation, emitted to CloudWatch alongside START / END lines.
+// Worth pulling out for cost visibility + cold-start detection.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseLambdaReport(line: string): NormalizedLog | null {
+  if (!/^REPORT\s+RequestId:\s+/i.test(line)) return null;
+  const reqId = line.match(/RequestId:\s+(\S+)/i)?.[1];
+  const dur = line.match(/Duration:\s+([\d.]+)\s*ms/i)?.[1];
+  const mem = line.match(/Max Memory Used:\s+(\d+)\s*MB/i)?.[1];
+  const init = line.match(/Init Duration:\s+([\d.]+)\s*ms/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "aws-lambda",
+    level: "info",
+    category: "compute",
+    message: `Lambda invocation ${reqId ?? ""}: duration=${dur ?? "?"}ms memory=${mem ?? "?"}MB${init ? ` cold-start init=${init}ms` : ""}`,
+    action: "invoke",
+    rawLine: line,
+    parserUsed: "aws-lambda",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Kerberos KDC events (MIT krb5 / Heimdal / Microsoft KDC syslog forward)
+//   "<ts> <host> kdc[<pid>]: AS_REQ ... principal=<u>@<R> from <ip>"
+//   "<ts> <host> krb5kdc[<pid>]: TGS_REQ ... KRB5KRB_AP_ERR_TKT_EXPIRED ..."
+// Surfaces auth attempts + the specific error codes the gate uses to score.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseKerberos(line: string): NormalizedLog | null {
+  if (!/\b(krb5kdc|kdc|KRB5|TGS_REQ|AS_REQ)\b/.test(line)) return null;
+  const principal = line.match(/principal=(\S+?)(?:\s|$)/i)?.[1];
+  const fromIp = line.match(/\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])/i)?.[1] ?? extractIPs(line)[0];
+  const errCode = line.match(/\b(KRB5\w+|KDC_ERR_\w+)\b/i)?.[1];
+  const op = line.match(/\b(AS_REQ|TGS_REQ|AS_REP|TGS_REP)\b/)?.[1];
+  const isFail = !!errCode || /fail|error|denied|reject|invalid/i.test(line);
+  const tsM = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+  return {
+    timestamp: tsM ? new Date(tsM[1].includes("-") ? tsM[1] : `${tsM[1]} ${new Date().getFullYear()}`) : new Date(),
+    source: "kerberos",
+    level: isFail ? "warn" : "info",
+    category: "authentication",
+    message: `${op ?? "Kerberos"} ${errCode ?? ""}${principal ? ` principal=${principal}` : ""}`.trim().substring(0, 400),
+    sourceIp: fromIp,
+    user: principal,
+    action: isFail ? "deny" : "allow",
+    protocol: "kerberos",
+    rawLine: line,
+    parserUsed: "kerberos",
+  };
+}
+
 function parseArubaOS(line: string): NormalizedLog | null {
   if (!/aruba|ArubaOS|ProCurve|HP\s*ProCurve|Aruba-WC|AOS-CX/i.test(line)) return null;
   if (/clearpass/i.test(line)) return null; // handled by parseArubaClearPass
@@ -4024,15 +4591,31 @@ function parseCiscoSDWAN(line: string): NormalizedLog | null {
 //   Text log: YYYY/MM/DD HH:MM:SS [LEVEL] agent: message
 // ══════════════════════════════════════════════════════════════════════════════
 function parseConsul(line: string): NormalizedLog | null {
-  if (!/consul|Consul/i.test(line)) return null;
-  const m = line.match(/(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
+  // Accept both the legacy syslog-style "YYYY/MM/DD HH:MM:SS [LEVEL] msg"
+  // and modern hclog-style "YYYY-MM-DDTHH:MM:SS.fffZ [LEVEL]  agent: msg".
+  // hclog is what Consul, Nomad, Vault, and Boundary all ship today.
+  const isoM = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
+  const oldM = line.match(/(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
+  const m = isoM || oldM;
   if (!m) return null;
+  // Bucketed source name. If the line clearly identifies the subsystem
+  // (consul, vault, nomad, boundary) use that; otherwise tag as hclog so
+  // we don't lie about the origin.
+  const lower = line.toLowerCase();
+  const source =
+    lower.includes("consul") ? "consul" :
+    lower.includes("vault") ? "vault" :
+    lower.includes("nomad") ? "nomad" :
+    lower.includes("boundary") ? "boundary" :
+    "hclog";
+  const ts = isoM ? isoM[1] : oldM![1].replace(/\//g, "-");
   return {
-    timestamp: new Date(m[1].replace(/\//g, "-")),
-    source: "consul",
+    timestamp: new Date(ts),
+    source,
     level: normalizeLevel(m[2]),
-    category: "network",
+    category: "infrastructure",
     message: m[3].substring(0, 300),
+    sourceIp: extractIPs(m[3])[0],
     rawLine: line,
     parserUsed: "consul",
   };
@@ -5386,7 +5969,11 @@ function parseBINDNamed(line: string): NormalizedLog | null {
 // Symantec / Blue Coat ProxySG access log (ELFF/W3C format)
 //   date time ip-address cs-username cs-auth-group cs-method cs-uri-stem sc-status cs-bytes sc-bytes s-action
 function parseBlueCoatProxySG(line: string): NormalizedLog | null {
-  if (!/bluecoat|ProxySG|proxy_log|PROXIED|TCP_MISS|TCP_HIT|DENIED|OBSERVED|TUNNELED/i.test(line)) return null;
+  // Word-boundary the tokens so a prose 'denied' / 'observed' inside a
+  // PG / RDS / app-error message (eg 'permission denied for table users')
+  // doesn't get mis-attributed to Blue Coat. PROXIED / TCP_MISS / TCP_HIT
+  // are already unambiguous.
+  if (!/bluecoat|ProxySG|proxy_log|\bPROXIED\b|\bTCP_MISS\b|\bTCP_HIT\b|\bTCP_TUNNEL\b|\bDENIED\b|\bOBSERVED\b|\bTUNNELED\b/.test(line)) return null;
   const parts = line.split(/\s+/);
   const action = line.match(/\b(PROXIED|TCP_MISS|TCP_HIT|TCP_TUNNEL|DENIED|OBSERVED|TUNNELED)\b/i)?.[1];
   const clientIp = parts.find(p => /^\d+\.\d+\.\d+\.\d+$/.test(p));
@@ -21096,7 +21683,11 @@ function parseSnykIacJson(line: string): NormalizedLog | null {
 function parseCheckovB166Json(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.checkov && obj.source !== 'checkov' && !obj.check_id) return null;
+    // 'check_id' is too generic — many tools use it. Checkov ships a
+    // distinctive results envelope alongside.
+    const looksCheckov = obj.checkov || obj.source === 'checkov'
+      || (obj.check_id && (obj.check_type || obj.bc_check_id || obj.guideline || obj.file_path || obj.resource));
+    if (!looksCheckov) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Checkov",
@@ -21115,7 +21706,9 @@ function parseCheckovB166Json(line: string): NormalizedLog | null {
 function parseKicsJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.kics && obj.source !== 'kics' && !obj.query_id) return null;
+    const looksKics = obj.kics || obj.source === 'kics'
+      || (obj.query_id && (obj.query_name || obj.query_url || obj.category || obj.platform));
+    if (!looksKics) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "KICS",
@@ -21134,7 +21727,9 @@ function parseKicsJson(line: string): NormalizedLog | null {
 function parseTerrascanB166Json(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.terrascan && obj.source !== 'terrascan' && !obj.rule_name) return null;
+    const looksTerrascan = obj.terrascan || obj.source === 'terrascan'
+      || (obj.rule_name && (obj.rule_id || obj.resource_type || obj.resource_name || obj.file));
+    if (!looksTerrascan) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Terrascan",
@@ -21153,7 +21748,12 @@ function parseTerrascanB166Json(line: string): NormalizedLog | null {
 function parseTfsecB166Json(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.tfsec && obj.source !== 'tfsec' && !obj.rule_id) return null;
+    // 'rule_id' alone is too generic — every WAF / IDS / DAST format uses
+    // it. tfsec always ships its own short_code + resource + location
+    // fields alongside.
+    const looksTfsec = obj.tfsec || obj.source === 'tfsec'
+      || (obj.rule_id && (obj.short_code || obj.long_id || obj.location || obj.resource));
+    if (!looksTfsec) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "tfsec",
@@ -21174,7 +21774,13 @@ function parseTfsecB166Json(line: string): NormalizedLog | null {
 function parseTraceeB167Json(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.tracee && obj.source !== 'tracee' && !obj.eventName) return null;
+    // `eventName` alone matches CloudTrail and generic webhook JSON.
+    // Tracee always wraps events in its own envelope or namespace fields
+    // (processName, containerName, kubernetes, eventId).
+    const looksTracee = obj.tracee || obj.source === 'tracee'
+      || obj.processName || obj.containerName || obj.eventId
+      || (typeof obj.kubernetes === "object" && obj.processName);
+    if (!looksTracee) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Tracee",
@@ -21250,7 +21856,11 @@ function parseSysdigSecureB167Json(line: string): NormalizedLog | null {
 function parseFalcosidekickJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.falcosidekick && obj.source !== 'falcosidekick' && !obj.output_fields) return null;
+    // output_fields without the Falco-specific shape steals any
+    // {output_fields:{a:1}} envelope. Demand the Falco wrapper.
+    const looksFalco = obj.falcosidekick || obj.source === 'falcosidekick'
+      || (obj.output_fields && (obj.priority || obj.rule || obj.output));
+    if (!looksFalco) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Falcosidekick",
@@ -24122,7 +24732,14 @@ function parseGuardKnoxJson(line: string): NormalizedLog | null {
 function parseUpstreamJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.upstream && obj.source !== 'upstream-security') return null;
+    // 'upstream' is too generic — Kong, NGINX-style gateways, message
+    // brokers, and any reverse-proxy log uses it. Require the Upstream
+    // Security source tag, or a nested upstream.* shape carrying their
+    // automotive-CTI fields (vin, ecu, vehicle_id).
+    const looksUpstream = obj.source === 'upstream-security'
+      || (typeof obj.upstream === "object" && (obj.upstream?.vin || obj.upstream?.ecu || obj.upstream?.vehicle_id))
+      || obj.vehicle_id || obj.vin || obj.ecu_id;
+    if (!looksUpstream) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Upstream",
@@ -26413,7 +27030,11 @@ function parseVeracodeJson(line: string): NormalizedLog | null {
 function parseSemgrepB138Json(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.semgrep && !obj.check_id && obj.vendor !== 'semgrep') return null;
+    // check_id alone matches Checkov / generic IaC scanner shapes.
+    // Semgrep ships extra.metadata, start/end positions, and a path field.
+    const looksSemgrep = obj.semgrep || obj.vendor === 'semgrep'
+      || (obj.check_id && (obj.extra || obj.start || obj.end || obj.path || obj.fingerprint));
+    if (!looksSemgrep) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Semgrep",
@@ -26433,7 +27054,11 @@ function parseSemgrepB138Json(line: string): NormalizedLog | null {
 function parseGitGuardianJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.gitguardian && !obj.incident_id && obj.vendor !== 'gitguardian') return null;
+    // incident_id alone matches generic incident-management JSON.
+    // GitGuardian ships matches + secret_type + occurrence shape.
+    const looksGG = obj.gitguardian || obj.vendor === 'gitguardian'
+      || (obj.incident_id && (obj.secret_type || obj.detector_name || obj.occurrences || obj.matches || obj.commit_sha));
+    if (!looksGG) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "GitGuardian",
@@ -27479,7 +28104,10 @@ function parseHaloITSMJson(obj: any): NormalizedLog | null {
 // ── Batch 124 JSON parsers ────────────────────────────────────────────────────────────────────────
 
 function parseFreshdeskJson(obj: any): NormalizedLog | null {
-  if (!obj?.freshdesk_version && !(obj?.action && obj?.user)) return null;
+  // Required Freshdesk-distinctive markers — without one of these the
+  // `(action && user)` fallback steals any (action, user) JSON event
+  // (Splunk audit, Auth0, app logs).
+  if (!obj?.freshdesk_version && !obj?.ticket_id && !obj?.agent?.email && !obj?.helpdesk) return null;
   if (!(obj?.action || obj?.event) || !(obj?.user || obj?.agent?.email)) return null;
   const action = obj.action ?? obj.event;
   const user = obj.user ?? obj.agent?.email;
@@ -27824,7 +28452,14 @@ function parseAWSKinesisJson(obj: any): NormalizedLog | null {
 // AWS Lambda JSON log event
 //   { "function": "SecurityAuditFn", "request": "req-abc123", "duration_ms": 245, "status": 200, "lambda_version": "2024.1" }
 function parseAWSLambdaJson(obj: any): NormalizedLog | null {
-  if (!obj?.lambda_version && !(obj?.function && (obj?.duration_ms !== undefined || obj?.requestId))) return null;
+  // (function, duration_ms) matches generic Datadog/observability spans.
+  // Demand Lambda-distinctive markers (lambda_version, requestId, functionName,
+  // function_name, or function-ARN).
+  if (!obj?.lambda_version && !obj?.requestId
+      && !obj?.functionName && !obj?.function_name
+      && !(typeof obj?.function === "string" && /^arn:aws:lambda:/i.test(obj.function))) {
+    return null;
+  }
   if (!obj?.function && !obj?.functionName && !obj?.function_name) return null;
   const fn = obj.function ?? obj.functionName ?? obj.function_name;
   const status = obj.status ?? obj.statusCode;
@@ -31463,6 +32098,13 @@ function parseSucuriWAFJson(obj: any): NormalizedLog | null {
 //   { "ip": "203.0.113.5", "site": "myapp.com", "reason": "SQLi",
 //     "action": "block", "status": 403, "request_id": "xyz789", "tags": ["bot", "sqli"] }
 function parseReblazeJson(obj: any): NormalizedLog | null {
+  // {ip, action:"allow"} matches any allow/deny logger. Demand the
+  // Reblaze envelope (reblaze_ip / site / reason / Reblaze-tagged tags).
+  if (!obj?.reblaze_ip && !obj?.reblaze && obj?.source !== 'reblaze'
+      && !obj?.site && !obj?.reason
+      && !(Array.isArray(obj?.tags) && obj.tags.some((t: any) => typeof t === "string" && /reblaze|rbz/i.test(t)))) {
+    return null;
+  }
   if (!obj?.ip && !obj?.reblaze_ip) return null;
   if (!obj?.reason && !obj?.action) return null;
   if (!/block|allow|monitor/i.test(obj.action || "")) return null;
@@ -32914,13 +33556,19 @@ function parseClarotyJson(obj: any): NormalizedLog | null {
 function parseDragosJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   const group = obj.activity_group ?? obj.group ?? "";
-  const indicatorType = obj.indicator_type ?? obj.type ?? "";
+  // Only accept Dragos's own indicator_type — generic obj.type ('f' in
+  // Auth0 logs, 'request' in others) is too common and would steal any
+  // JSON with an 'ip' field. Likewise require obj.activity_group to be
+  // present (Dragos-specific) rather than the broad obj.group.
+  const indicatorType = obj.indicator_type ?? "";
   const asset = obj.asset ?? "";
   const ip = obj.ip ?? obj.source_ip ?? "";
   const confidence = obj.confidence ?? "";
   const severity = obj.severity ?? "";
   const event = obj.event ?? obj.detection ?? "ICSAlert";
-  if (!group && !indicatorType) return null;
+  // Demand at least one Dragos-distinctive field — without this the parser
+  // happily claims any '{ip,type}' log (Auth0, generic Node JSON, …).
+  if (!obj.activity_group && !indicatorType && !obj.detection_quad && !obj.icsAlert) return null;
   if (!asset && !ip) return null;
   const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
   return {
@@ -33724,6 +34372,12 @@ function parseZoomJson(obj: any): NormalizedLog | null {
   // Zoom webhook JSON: event (meeting.started/ended/participant_joined) + payload.object.id + payload.operator
   const event = obj.event ?? obj.event_type ?? "";
   if (!event || !/^(?:meeting|webinar|recording|user)\./i.test(event)) return null;
+  // Without the Zoom-shaped payload wrapper the prefixes 'user.' /
+  // 'meeting.' are too generic — any app emitting `{"event":"user.login"}`
+  // would be mis-attributed to Zoom. Require at least one Zoom-distinctive
+  // payload field.
+  if (!obj.payload?.object && !obj.payload?.operator && !obj.payload?.account_id
+      && !obj.account_id && !obj.event_ts) return null;
   const meetingId = obj.payload?.object?.id ?? obj.meeting_id ?? "";
   const user = obj.payload?.operator ?? obj.payload?.object?.host_email ?? "";
   const topic = obj.payload?.object?.topic ?? obj.topic ?? "";
@@ -42394,12 +43048,14 @@ function parseCrowdStrikeOverWatchJson(obj: any): NormalizedLog | null {
 //   { "#event_simpleName": "ProcessRollup2", "FileName": "cmd.exe", "CommandLine": "...", "SHA256HashData": "...", "UserName": "...", "ComputerName": "...", "ParentBaseFileName": "...", "Timestamp": 1234567890 }
 function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
   const eventName = obj?.["#event_simpleName"] ?? obj?.event_simpleName;
-  const fileName = obj?.FileName ?? obj?.file_name;
+  const fileName = obj?.FileName ?? obj?.file_name ?? obj?.ImageFileName;
   const cmdLine = obj?.CommandLine ?? obj?.command_line;
   const sha256 = obj?.SHA256HashData ?? obj?.sha256;
   const user = obj?.UserName ?? obj?.user_name;
   const computer = obj?.ComputerName ?? obj?.computer_name;
   const parentFile = obj?.ParentBaseFileName ?? obj?.parent_base_file_name;
+  // 'aip' (Agent IP) is the CrowdStrike-canonical client/source IP.
+  const aip = obj?.aip ?? obj?.LocalAddressIP4 ?? obj?.RemoteAddressIP4;
   if (!eventName || !computer) return null;
   const isRisky = /shell|cmd|powershell|wscript|cscript|mshta|regsvr|rundll|schtask|service/i.test(fileName ?? "");
   return {
@@ -42408,6 +43064,7 @@ function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
     level: isRisky ? "warn" : "info",
     category: "endpoint",
     message: `CrowdStrike LogScale: ${eventName} file=${fileName ?? "?"} parent=${parentFile ?? "?"} user=${user ?? "?"} host=${computer}${cmdLine ? " cmd=" + cmdLine.slice(0, 60) : ""}`,
+    sourceIp: aip,
     user: user,
     hostname: computer,
     rawLine: JSON.stringify(obj),
@@ -42596,6 +43253,10 @@ function parseTwingateJson(obj: any): NormalizedLog | null {
   const resource = obj?.resource_name ?? obj?.resource ?? obj?.resource_id;
   const result = obj?.result ?? obj?.action;
   const connectorId = obj?.connector_id ?? obj?.connectorId;
+  // Require a Twingate-distinctive marker (connector_id or twingate flag);
+  // without it the (event_type, user) shape steals GitLab pushes, generic
+  // webhooks, and most app audit logs.
+  if (!connectorId && !obj?.twingate && obj?.source !== "twingate" && !obj?.network_name) return null;
   if (!evtType && !resource) return null;
   if (!user && !connectorId) return null;
   return {
@@ -42958,6 +43619,9 @@ function parseGrafanaOnCallJson(obj: any): NormalizedLog | null {
   const title = obj?.title ?? obj?.name;
   const state = obj?.state ?? obj?.status;
   const message = obj?.message ?? obj?.description;
+  // (title + status) catches generic test/build/job JSON. Require an
+  // alert_uid OR an OnCall-distinctive link/grafana marker.
+  if (!alertUid && !obj?.link_to_upstream_details && !obj?.oncall_webhook && obj?.source !== 'grafana-oncall' && !obj?.grafana) return null;
   if (!alertUid && !title) return null;
   if (!state && !obj?.link_to_upstream_details) return null;
   return {
@@ -43026,7 +43690,11 @@ function parseThalesCipherTrustJson(obj: any): NormalizedLog | null {
 //   { "Vulnerabilities": [{ "Name": "...", "Severity": "High", "Url": "...", "CvssScore": 8.5 }] }
 function parseInvictiJson(obj: any): NormalizedLog | null {
   const vulns = obj?.Vulnerabilities ?? obj?.vulnerabilities;
-  if (!Array.isArray(vulns) || !obj?.ScanProfile && !obj?.scanProfile && !obj?.Target && !obj?.target) return null;
+  // ScanProfile / scan_profile is Invicti's own wrapper — generic Target
+  // alone matches Trivy and many other scanner outputs. Require the
+  // Invicti-specific marker.
+  if (!Array.isArray(vulns)) return null;
+  if (!obj?.ScanProfile && !obj?.scanProfile && !obj?.ScanType && !obj?.scan_type && !obj?.Netsparker && !obj?.netsparker) return null;
   const vuln = vulns[0] ?? {};
   const name = vuln.Name ?? vuln.name;
   const severity = vuln.Severity ?? vuln.severity;
@@ -43196,13 +43864,19 @@ function parseAcronisJson(obj: any): NormalizedLog | null {
 // Datto RMM / BCDR JSON alert
 //   { "alertType": "backup_failure", "deviceName": "...", "siteName": "...", "severity": "critical", "description": "...", "timestamp": "..." }
 function parseDattoJson(obj: any): NormalizedLog | null {
-  const alertType = obj?.alertType ?? obj?.alert_type ?? obj?.type;
-  const device = obj?.deviceName ?? obj?.device_name ?? obj?.hostname;
+  // Datto-specific keys only. Generic obj.type / obj.description matches
+  // Auth0 and most other JSON event shapes, so leaving those in the gate
+  // makes Datto a free-for-all.
+  const alertType = obj?.alertType ?? obj?.alert_type;
+  const device = obj?.deviceName ?? obj?.device_name;
   const site = obj?.siteName ?? obj?.site_name;
   const severity = obj?.severity ?? obj?.priority;
   const desc = obj?.description ?? obj?.message;
-  if (!alertType && !device) return null;
-  if (!site && !desc) return null;
+  // Datto always carries deviceName / siteName (its asset namespace).
+  // alertType alone matches CB, Falco, and most security alerts. Require
+  // device OR site — those are Datto's MSP-specific shape.
+  if (!device && !site) return null;
+  if (!alertType && !device && !site) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", info: "info",
   };
@@ -43695,7 +44369,9 @@ function parseKubescape(obj: any): NormalizedLog | null {
       parserUsed: "kubescape-json",
     };
   }
-  if (!obj?.controlID && !obj?.name) return null;
+  // Bare (name, status) hits every test/build/job JSON. Require a
+  // Kubescape-specific marker — controlID, score, ARMO IDs, or framework.
+  if (!obj?.controlID && !obj?.scoreFactor && !obj?.framework && !obj?.kubescape) return null;
   if (!obj?.severity && !obj?.status) return null;
   const controlId = String(obj.controlID ?? "");
   const name = String(obj.name ?? "");
@@ -44215,6 +44891,18 @@ function parseJiraWebhook(obj: any): NormalizedLog | null {
 //   { "policy": { "name": "..." }, "vulnerability": { "name": "CVE-...", "severity": "high", "cvss3_score": 9.8 },
 //     "product": { "name": "..." }, "library": { "artifactId": "..." } }
 function parseMend(obj: any): NormalizedLog | null {
+  // {library:"x", cve:"y"} matches every generic SCA scanner output.
+  // Mend ships nested objects: vulnerability.{name,severity,cvss3_score},
+  // product.name, project.name, policy.name, library.{artifactId,name}.
+  // Require at least one nested-object shape — bare scalars are too generic.
+  const hasMendShape =
+    (typeof obj?.vulnerability === "object" && obj.vulnerability !== null
+     && (obj.vulnerability.name || obj.vulnerability.severity || obj.vulnerability.cvss3_score || obj.vulnerability.cvssScore))
+    || (typeof obj?.policy === "object" && obj.policy?.name)
+    || (typeof obj?.product === "object" && obj.product?.name)
+    || (typeof obj?.project === "object" && obj.project?.name)
+    || (typeof obj?.library === "object" && (obj.library.artifactId || obj.library.name));
+  if (!hasMendShape) return null;
   if (!obj?.vulnerability?.name && !obj?.cve && !obj?.policy?.name) return null;
   if (!obj?.product?.name && !obj?.project?.name && !obj?.library) return null;
   const vulnName = String(obj.vulnerability?.name ?? obj.cve ?? "");
@@ -44350,7 +45038,14 @@ function parsePingIdentityJson(obj: any): NormalizedLog | null {
 // OneLogin JSON event
 //   { "event_type_id": 5, "user_name": "...", "ipaddr": "...", "app_name": "...", "policy_name": "..." }
 function parseOneLoginJson(obj: any): NormalizedLog | null {
-  if (obj?.event_type_id === undefined && !obj?.event_type) return null;
+  // event_type + user_name matches GitLab pushes and many webhooks.
+  // OneLogin always carries the numeric event_type_id AND/OR actor_user_id
+  // (account/role/app IDs). Without one of those, refuse.
+  if (obj?.event_type_id === undefined && obj?.actor_user_id === undefined
+      && obj?.user_id === undefined && obj?.subject_user_id === undefined
+      && obj?.app_id === undefined && obj?.account_id === undefined) {
+    return null;
+  }
   if (!obj?.user_name && !obj?.actor_user_name) return null;
   const typeId = Number(obj.event_type_id ?? 0);
   const typeName = String(obj.event_type ?? obj.type ?? `event_${typeId}`);
@@ -48967,15 +49662,18 @@ function parseTenable(obj: any): NormalizedLog | null {
   if (!obj?.pluginID && !obj?.pluginId) return null;
   if (!obj?.ip && !obj?.asset?.ipv4) return null;
   const sevId = typeof obj.severity === "object" ? obj.severity?.id : parseInt(obj.severity || "0");
-  const ip = obj.ip || obj.asset?.ipv4;
+  // ipv4 may be a string OR an array of strings depending on the export.
+  // We must store a scalar; pick the first element of an array.
+  const rawIp = obj.ip || obj.asset?.ipv4;
+  const ip = Array.isArray(rawIp) ? rawIp[0] : rawIp;
   return {
     timestamp: obj.lastDetected || obj.firstFound ? new Date(obj.lastDetected || obj.firstFound) : new Date(),
     source: "tenable",
     level: sevId >= 4 ? "error" : sevId >= 3 ? "warn" : "info",
     category: "vulnerability",
     message: `[${obj.severity?.name || `Sev-${sevId}`}] ${obj.pluginName || obj.name} — ${ip}:${obj.port || ""}`,
-    sourceIp: ip,
-    port: obj.port ? parseInt(obj.port) : undefined,
+    sourceIp: typeof ip === "string" ? ip : undefined,
+    port: safePort(obj.port),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tenable",
   };
@@ -54328,19 +55026,54 @@ function parseJSON(line: string): NormalizedLog | null {
     const _ts = typeof _rawTs === "number" && _rawTs > 1e9 && _rawTs < 1e11
       ? new Date(_rawTs * 1000)
       : _rawTs ? new Date(_rawTs) : new Date();
+    // Common nested IP paths used by MongoDB (attr.client = "ip:port"),
+    // Kibana / ECS (client.ip), Okta-style (client.ipAddress, actor.ipAddress),
+    // GCP (requestMetadata.callerIp), Suricata/EVE (data.srcip).
+    const _nestedSrcIp = (() => {
+      const cand =
+        obj?.attr?.client ?? obj?.attr?.remote ?? obj?.attr?.from
+        ?? obj?.client?.ip ?? obj?.client?.ipAddress ?? obj?.client?.address
+        ?? obj?.actor?.ipAddress ?? obj?.actor?.ip
+        ?? obj?.requestMetadata?.callerIp
+        ?? obj?.data?.srcip ?? obj?.data?.src_ip ?? obj?.data?.client_ip
+        ?? obj?.http?.remote_ip ?? obj?.connection?.remote_ip
+        ?? obj?.network?.client?.ip
+        ?? obj?.req?.remoteAddress ?? obj?.req?.ip ?? obj?.req?.connection?.remoteAddress
+        ?? obj?.request?.remote_address ?? obj?.request?.clientIp ?? obj?.request?.remote_ip
+        ?? obj?.httpRequest?.remoteIp ?? obj?.httpRequest?.clientIp
+        ?? (typeof obj?.user === "object" ? (obj.user.ip_address ?? obj.user.ip) : undefined)
+        ?? obj?.Properties?.ClientIP ?? obj?.properties?.clientIP ?? obj?.properties?.clientIp
+        ?? obj?.properties?.callerIpAddress ?? obj?.properties?.sourceIPAddress
+        ?? obj?.request?.headers?.["x-forwarded-for"] ?? obj?.request?.headers?.["X-Forwarded-For"]
+        ?? (Array.isArray(obj?.request?.clientIPs) ? obj.request.clientIPs[0] : undefined)
+        ?? (Array.isArray(obj?.clientIps) ? obj.clientIps[0] : undefined)
+        ?? (Array.isArray(obj?.sourceIPs) ? obj.sourceIPs[0] : undefined);
+      if (typeof cand !== "string") return undefined;
+      // x-forwarded-for can be 'origin, proxy1, proxy2' — take the first.
+      const first = cand.split(",")[0].trim();
+      // strip ":port" suffix MongoDB uses ("192.168.1.100:54321")
+      return first.replace(/:\d+$/, "");
+    })();
+    const _nestedDstIp = (() => {
+      const cand = obj?.server?.ip ?? obj?.destination?.ip ?? obj?.data?.dest_ip ?? obj?.data?.destip;
+      if (typeof cand !== "string") return undefined;
+      return cand.replace(/:\d+$/, "");
+    })();
+    const _nestedUser = obj?.user?.name ?? obj?.actor?.name ?? obj?.actor?.alternateId ?? obj?.attr?.principalName ?? obj?.attr?.user;
+    const _nestedAction = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
     return {
       timestamp: _ts,
-      source: obj.source || obj.hostname || obj.host || obj.service || "json",
-      level: normalizeLevel(obj.level || obj.severity || obj.log_level || "info"),
-      category: obj.category || obj.type || obj.facility || "application",
-      message: obj.message || obj.msg || obj.log || JSON.stringify(obj).substring(0, 500),
-      sourceIp: obj.source_ip || obj.src_ip || obj.client_ip || obj.remote_addr || obj.ClientIP,
-      destinationIp: obj.dest_ip || obj.dst_ip || obj.destination_ip,
-      port: obj.port || obj.dst_port || obj.dest_port,
-      protocol: obj.protocol || obj.proto,
-      action: obj.action || obj.event_action,
-      user: obj.user || obj.username || obj.user_name || obj.UserName,
-      hostname: obj.hostname || obj.host || obj.computer || obj.MachineName,
+      source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
+      level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
+      category: _str(obj.category) || _str(obj.type) || _str(obj.facility) || _str(obj?.event?.category) || _str(obj.c) || "application",
+      message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
+      sourceIp: _str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _nestedSrcIp,
+      destinationIp: _str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp,
+      port: typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port),
+      protocol: _str(obj.protocol) || _str(obj.proto),
+      action: _str(obj.action) || _str(obj.event_action) || _str(_nestedAction),
+      user: _str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser),
+      hostname: _str(obj.hostname) || _str(obj.host) || _str(obj.computer) || _str(obj.MachineName),
       rawLine: line,
       parserUsed: "json",
     };
@@ -87289,6 +88022,42 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     }
   }
 
+  // 4b. RFC 3339-flavoured RFC 5424 — '<PRI>YYYY-MM-DDTHH:MM:SS...'.
+  //     Some shippers omit the version digit (the '1' between PRI and
+  //     timestamp). The pure-5424 dispatch above won't fire, but the
+  //     line is unambiguously syslog: strip the PRI + ISO ts + host and
+  //     re-parse the inner payload. If nothing specific matches, still
+  //     return a syslog-shaped log so the line doesn't end up as 'raw'.
+  if (/^<\d{1,3}>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(trimmed)) {
+    const envM = trimmed.match(/^<(\d{1,3})>(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\s+(\S+)\s+(.*)/);
+    if (envM) {
+      const [, pri, ts, host, inner] = envM;
+      const priNum = parseInt(pri, 10);
+      if (priNum >= 0 && priNum <= 191 && inner.length > 4) {
+        const specific = parseLogLineInternal(inner, tenantId);
+        if (specific && specific.parserUsed !== "raw") {
+          return { ...specific, rawLine: line };
+        }
+        const { level } = parseSeverityFromPRI(priNum);
+        const tsValid = !isNaN(new Date(ts).getTime());
+        // Try to extract an app:msg subform out of the inner payload.
+        const appM = inner.match(/^(\S+?)(?:\[\d+\])?:\s+(.*)/);
+        return {
+          timestamp: tsValid ? new Date(ts) : new Date(),
+          source: appM?.[1] ?? host,
+          level,
+          category: "syslog",
+          message: appM?.[2] ?? inner,
+          hostname: host,
+          application: appM?.[1],
+          sourceIp: extractIPs(inner)[0],
+          rawLine: line,
+          parserUsed: "syslog5424",
+        };
+      }
+    }
+  }
+
   // 5. Syslog RFC 3164 (starts with <PRI>Mon)
   if (/^<\d{1,3}>\w{3}\s/.test(trimmed)) {
     // Even if parseSyslog3164's internal regex fails (it requires the
@@ -87345,8 +88114,12 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (sysmonParsed) return sysmonParsed;
   }
 
-  // 6b. Windows Event Log (text or XML)
-  if (/EventID|<Event |Security-Auditing/i.test(trimmed)) {
+  // 6b. Windows Event Log (text or XML). Match the EVTX XML body, the
+  // KV form (EventID= / EventID:), the Security-Auditing provider, and
+  // ANY Microsoft-Windows-<X>-Auditing or Microsoft-Windows-<X>-Operational
+  // provider tag followed by a numeric event id (PowerShell 4104,
+  // Sysmon 1, etc.).
+  if (/EventID|<Event |Microsoft-Windows-[\w-]+\s+\d/i.test(trimmed)) {
     const parsed = parseWindowsEventLog(trimmed);
     if (parsed) return parsed;
   }
@@ -87357,8 +88130,9 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 8. Cisco syslog
-  if (/%\w+-\d-\d+:/.test(trimmed)) {
+  // 8. Cisco syslog — '%FACILITY-SEV-MNEMONIC: ...' where MNEMONIC is a
+  //    text identifier (BGP, NOTIFICATION, LOGIN, ...) or all-digit code.
+  if (/%\w+-\d-[\w_]+:/.test(trimmed)) {
     const parsed = parseCiscoSyslog(trimmed);
     if (parsed) return parsed;
   }
@@ -87492,6 +88266,47 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 25c. Go klog format — `[IWEF]MMDD HH:MM:SS.ffffff <tid> file.go:N] msg`
+  //      kubelet / kube-proxy / etcd / controller-manager all use this.
+  //      The leading single-letter severity + 4-digit date is distinctive
+  //      enough to dispatch on directly.
+  if (/^[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\S+\.go:\d+\]/.test(trimmed)) {
+    const parsed = parseKlog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 25d. Kubernetes event text dump — '<ISO TS> <count> <Reason> <object> <msg>'.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\d+\s+[A-Z][A-Za-z]+\s+\S+\s/.test(trimmed)) {
+    const parsed = parseK8sEvent(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 25e. zerolog 3-letter level shape — Traefik, ArgoCD, MinIO, etc.
+  //      '<ISO ts> <LVL3> <msg> [key=val ...]'. Tag the source generically
+  //      as "zerolog" so we don't lie when the product hint is absent.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+(TRC|DBG|INF|WRN|ERR|FTL|PNC)\s/.test(trimmed)) {
+    const parsed = parseTraefikText(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 25f. Ceph (OSD / MON / MDS / RGW).
+  if (/\b(osd|mon|mds|rgw)\.\d+\b/i.test(trimmed) && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(trimmed)) {
+    const parsed = parseCeph(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 25g. macOS ASL (reverse-DNS subsystem header).
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+[\w.]+\.[\w.]+:\s/.test(trimmed) && /\bcom\.apple\b/i.test(trimmed)) {
+    const parsed = parseMacosASL(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 25h. OSSEC / Wazuh flattened alert.
+  if (/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(trimmed)) {
+    const parsed = parseOSSECAlert(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 26. Squid proxy
   if (/^\d+\.\d+\s+\d+\s+\S+\s+TCP_/.test(trimmed)) {
     const parsed = parseSquidLog(trimmed);
@@ -87510,8 +88325,11 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 29. NetFlow text export
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+(TCP|UDP|ICMP|GRE)\s+\S+->\S+/.test(trimmed)) {
+  // 29. NetFlow text export — both nfdump default order
+  //     ('<ts> <dur> <proto> <src> -> <dst>') and the alternate
+  //     ('<ts> <src> -> <dst> <proto>'). The proto token can appear on
+  //     either side of the arrow depending on the tool.
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+\S+\s*->\s*\S+.*\b(TCP|UDP|ICMP|GRE|ESP)\b/.test(trimmed)) {
     const parsed = parseNetFlow(trimmed);
     if (parsed) return parsed;
   }
@@ -87578,6 +88396,18 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 39b. Apache httpd error log — '[<day mmm dd HH:MM:SS yyyy>] [module:lvl] [pid N] [client ip] msg'
+  if (/^\[\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}/.test(trimmed) && /\[client\s+/.test(trimmed)) {
+    const parsed = parseApacheError(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 39c. AWS ALB / Classic ELB access log — '<type> <ts> <elb> <client>:<port> <target>:<port> ...'
+  if (/\sarn:aws:elasticloadbalancing/.test(trimmed) || /^(?:http|https|h2|ws|wss)\s+\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+    const parsed = parseAwsELBAccess(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 40. Redis log
   if (/^\d+:\w\s+\d+\s+\w+\s+\d+\s+\d+:\d+:\d+/.test(trimmed)) {
     const parsed = parseRedis(trimmed);
@@ -87602,25 +88432,58 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 44. Linux auth.log (BSD syslog without PRI)
-  if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+\S+/.test(trimmed)) {
-    const parsed = parseAuthLog(trimmed);
+  // 44a. Mail-server-specific gates MUST fire BEFORE the generic BSD-syslog
+  //      authlog gate below — a postfix/dovecot/fail2ban line also matches
+  //      the broad authlog shape ('Jun  2 22:00:00 host app:'), so without
+  //      the early exit the more specific parser never gets a turn.
+  if (/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[/i.test(trimmed)) {
+    const parsed = parsePostfix(trimmed);
+    if (parsed) return parsed;
+  }
+  if (/dovecot:/i.test(trimmed)) {
+    const parsed = parseDovecot(trimmed);
+    if (parsed) return parsed;
+  }
+  if (/fail2ban/i.test(trimmed)) {
+    const parsed = parseFail2ban(trimmed);
+    if (parsed) return parsed;
+  }
+  // Kerberos KDC events — same rationale: they're syslog-shaped and would
+  // otherwise be claimed by the catch-all authlog gate.
+  if (/\b(krb5kdc|kdc\[|KRB5|TGS_REQ|AS_REQ)\b/.test(trimmed)) {
+    const parsed = parseKerberos(trimmed);
+    if (parsed) return parsed;
+  }
+  // AWS Lambda invocation REPORT line.
+  if (/^REPORT\s+RequestId:\s+/i.test(trimmed)) {
+    const parsed = parseLambdaReport(trimmed);
     if (parsed) return parsed;
   }
 
-  // 45. Check Point SmartLog / OPSEC LEA
+  // Check Point SmartLog / OPSEC LEA — must fire BEFORE the broad authlog
+  // gate (its key=value form happens to match the BSD syslog shape).
   if (/product=|cp_mgmt|FW-\d+/i.test(trimmed) && /src=|dst=|orig=/i.test(trimmed)) {
     const parsed = parseCheckPoint(trimmed);
     if (parsed) return parsed;
   }
 
-  // 46. Fail2ban
+  // 44. Linux auth.log (BSD syslog without PRI). Run twice: a tightly
+  // scoped pass first (auth-tag only) so the more specific later parsers
+  // get a turn for non-auth tags (samba, BGP, kernel-net, ...). Then a
+  // last-resort broad pass right before kv-generic catches whatever the
+  // vendor parsers didn't claim.
+  if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+(sshd|sudo|su|login|systemd-logind|polkit|pam|gdm|kdm|sddm|lightdm|runuser|passwd|chage|useradd|userdel|usermod|cron|crontab|sshfs|kerberos|krb5kdc|saslauthd|systemd)(?:\[\d+\])?:/i.test(trimmed)) {
+    const parsed = parseAuthLog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 46. Fail2ban — kept as a fallback for legacy ordering
   if (/fail2ban/i.test(trimmed)) {
     const parsed = parseFail2ban(trimmed);
     if (parsed) return parsed;
   }
 
-  // 47. Postfix mail server
+  // 47. Postfix mail server — kept as a fallback for legacy ordering
   if (/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[/i.test(trimmed)) {
     const parsed = parsePostfix(trimmed);
     if (parsed) return parsed;
@@ -87686,6 +88549,12 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 57b. Spring Boot default layout — `<ts>  LEVEL <pid> --- [<thread>] <logger> :`
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+\d+\s+---\s+\[/i.test(trimmed)) {
+    const parsed = parseSpringBoot(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 58. RSA SecurID / Authentication Manager
   if (/RSA.{0,20}(SecurID|ACE|Authentication\s+Manager)|SECURID/i.test(trimmed)) {
     const parsed = parseRSASecurID(trimmed);
@@ -87722,8 +88591,14 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 64. Exim MTA
-  if (/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+(<=|=>|==|\*\*|@@)\s/i.test(trimmed)) {
+  // 64. Exim MTA — both the standalone transaction log
+  //     (`<ts> <msg-id> <= host ...`) AND the syslog-forwarded events
+  //     (`<ts> exim[<pid>]: ... rejected RCPT ...`). The latter used to
+  //     fall through to kv-generic.
+  if (
+    /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+(<=|=>|==|\*\*|@@)\s/i.test(trimmed)
+    || /\bexim(?:\[\d+\])?:/i.test(trimmed)
+  ) {
     const parsed = parseExim(trimmed);
     if (parsed) return parsed;
   }
@@ -87794,8 +88669,12 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 76. Apache Kafka
-  if (/^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+\]\s+(ERROR|WARN|INFO|DEBUG)\s+[\w.$]+\s+\(kafka\./.test(trimmed)) {
+  // 76. Apache Kafka — both the log4j "<logger> (thread):" shape and the
+  // Confluent "[thread] msg (<logger>)" shape.
+  if (
+    /^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+\]\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+/.test(trimmed)
+    && /\bkafka\./i.test(trimmed)
+  ) {
     const parsed = parseKafka(trimmed);
     if (parsed) return parsed;
   }
@@ -87974,8 +88853,15 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 106. HashiCorp Consul
-  if (/\bconsul\b|Consul/i.test(trimmed)) {
+  // 106. HashiCorp hclog — Consul / Nomad / Vault / Boundary. Match either
+  // when the product is explicit, or when the structure is "<ISO TS>
+  // [LEVEL]  subsystem: msg" (the trailing `subsystem:` token is what
+  // distinguishes hclog from a generic "<ISO> [INFO] free-text" line —
+  // CloudWatch / app logs share the prefix but never use the `word:` tail).
+  if (
+    /\b(consul|nomad|vault|boundary)\b/i.test(trimmed)
+    || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w-]*:\s/i.test(trimmed)
+  ) {
     const parsed = parseConsul(trimmed);
     if (parsed) return parsed;
   }
@@ -93865,6 +94751,15 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
+  // broader shape, which stole lines that belonged to specific vendor
+  // parsers. Run it AFTER every vendor gate above so authlog only fires
+  // when nothing more specific matched.
+  if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+\S+/.test(trimmed)) {
+    const parsed = parseAuthLog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 30. Generic key=value fallback. Many vendor parsers above gate on a
   // vendor-specific marker (devname=, ESM-NSM, hostname=fortinet…). If
   // the line is unambiguously key=value-shaped but matches no vendor
@@ -93894,7 +94789,10 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     const sip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"]
               ?? fields["client"] ?? fields["client_ip"] ?? fields["clientip"]
               ?? fields["rhost"] ?? fields["remote_addr"] ?? fields["remoteaddr"]
-              ?? fields["peer"] ?? fields["peeraddr"] ?? fields["addr"];
+              ?? fields["remote"] ?? fields["remote_ip"] ?? fields["remoteip"]
+              ?? fields["peer"] ?? fields["peeraddr"] ?? fields["addr"]
+              ?? fields["ip"]
+              ?? ((fields["host"] && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(fields["host"])) ? fields["host"] : undefined);
     const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"];
     const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
     const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
