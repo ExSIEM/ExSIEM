@@ -27003,12 +27003,14 @@ function parseTraceableJson(line: string): NormalizedLog | null {
 function parseApigeeJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    // Bare proxyName / apiProduct matches generic API-gateway JSON.
-    // Require Apigee-distinctive marker (apigee envelope, organization,
-    // environment) and at least one Apigee endpoint name field.
-    if (!obj.apigee && obj.vendor !== 'apigee' && obj.source !== 'apigee'
-        && !obj.organization && !obj.environment && !obj.deployedRevisionId
-        && !(obj.proxyName && (obj.organization || obj.environment))) return null;
+    // proxyName / apiProduct / organization / environment alone all
+    // match generic gateway / SaaS JSON. Require the Apigee envelope
+    // (apigee marker) OR proxyName + (organization|environment) +
+    // (apiProduct|deployedRevisionId|developerEmail).
+    const hasOrgEnv = obj.organization && obj.environment;
+    const apigeeShape = obj.proxyName && hasOrgEnv
+      && (obj.apiProduct || obj.deployedRevisionId || obj.developerEmail);
+    if (!obj.apigee && obj.vendor !== 'apigee' && obj.source !== 'apigee' && !apigeeShape) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Apigee",
@@ -28471,8 +28473,14 @@ function parseTrelloJson(obj: any): NormalizedLog | null {
 }
 
 function parseAsanaJson(obj: any): NormalizedLog | null {
+  // Bare project / task matches generic SaaS JSON. Demand Asana-shaped
+  // structure: gid (Asana ID format), workspace.name, resource_type, or
+  // an Asana wrapper.
   if (!obj?.asana_version && obj?.vendor !== 'asana' && obj?.source !== 'asana'
-      && !obj?.task && !obj?.project && !obj?.section && !obj?.asana) return null;
+      && !obj?.gid && !obj?.resource_type && !obj?.asana
+      && !(typeof obj?.task === "object" && obj.task.gid)
+      && !(typeof obj?.project === "object" && obj.project.gid)
+      && !(typeof obj?.workspace === "object" && obj.workspace.gid)) return null;
   if (!(obj?.user || obj?.created_by?.email) || !(obj?.event || obj?.type)) return null;
   const user = obj.user ?? obj.created_by?.email;
   const event = obj.event ?? obj.type;
