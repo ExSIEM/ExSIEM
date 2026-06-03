@@ -1006,7 +1006,7 @@ function parseFortinet(line: string): NormalizedLog | null {
          }${
             fields.attack || fields.virus || fields.threatname ? ` threat=${fields.attack || fields.virus || fields.threatname}` : ""
          }`,
-    sourceIp: fields.srcip || fields.src || fields.remip || fields.client_ip,
+    sourceIp: fields.srcip || fields.src || fields.remip || fields.client_ip || fields.remote_ip,
     destinationIp: fields.dstip || fields.dst,
     port: safePort(fields.dstport),
     protocol: fields.proto || fields.service,
@@ -1426,14 +1426,19 @@ function parseEDRJson(obj: any): NormalizedLog | null {
   }
 
   // Microsoft Defender / M365
-  if (obj.AlertId || obj.Category === "Malware" || obj.Severity) {
+  // Bare obj.Severity matched every alerting JSON. Demand a Defender-
+  // distinctive field (AlertId, AzureTenantId, MachineId/DeviceId,
+  // alertProductName, IncidentId).
+  if (obj.AlertId || obj.AzureTenantId || obj.MachineId || obj.DeviceId
+      || obj.alertProductName || obj.IncidentId
+      || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))) {
     return {
       timestamp: obj.CreatedDateTime || obj.Timestamp ? new Date(obj.CreatedDateTime || obj.Timestamp) : new Date(),
       source: "defender",
       level: normalizeLevel(obj.Severity || "medium"),
       category: "edr",
       message: obj.Title || obj.Description || obj.AlertName || JSON.stringify(obj).substring(0, 300),
-      sourceIp: obj.MachineIp || obj.DeviceIp,
+      sourceIp: obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress,
       user: obj.UserName || obj.UserPrincipalName,
       hostname: obj.MachineName || obj.DeviceName,
       rawLine: JSON.stringify(obj),
@@ -1451,12 +1456,14 @@ function parseEDRJson(obj: any): NormalizedLog | null {
 function parseContainerLog(obj: any): NormalizedLog | null {
   // Docker JSON log driver: {"log":"message\n","stream":"stdout","time":"2026-..."}
   if (obj.log && obj.stream) {
+    const logBody = (obj.log || "").trim();
     return {
       timestamp: obj.time ? new Date(obj.time) : new Date(),
       source: "docker",
       level: obj.stream === "stderr" ? "warn" : "info",
       category: "container",
-      message: (obj.log || "").trim(),
+      message: logBody,
+      sourceIp: extractIPs(logBody)[0],
       hostname: obj.attrs?.tag || obj.container_name,
       rawLine: JSON.stringify(obj),
       parserUsed: "docker",
@@ -1598,14 +1605,22 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
   const mysqlErr = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\](?:\s+\[[^\]]+\])?\s+(.*)/);
   if (mysqlErr) {
     const lvl = mysqlErr[2].toLowerCase();
-    const ip = (mysqlErr[3].match(/'([^']+)'@'(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'/) || [])[2];
-    const usr = (mysqlErr[3].match(/'([^']+)'@'\d/) || [])[1];
+    const body = mysqlErr[3];
+    // Three observed shapes for the client identity in MySQL error logs:
+    //   "for user 'admin'@'1.2.3.4'"
+    //   "user: admin host: 1.2.3.4"
+    //   "from 1.2.3.4"
+    let ip = (body.match(/'([^']+)'@'(\d{1,3}(?:\.\d{1,3}){3})'/) || [])[2];
+    let usr = (body.match(/'([^']+)'@'\d/) || [])[1];
+    if (!ip) ip = body.match(/\bhost:\s*(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+    if (!usr) usr = body.match(/\buser:\s*([^\s,;]+)/i)?.[1];
+    if (!ip) ip = extractIPs(body)[0];
     return {
       timestamp: new Date(mysqlErr[1]),
       source: "mysql",
       level: lvl === "error" ? "error" : lvl === "warning" ? "warn" : "info",
       category: "database",
-      message: mysqlErr[3],
+      message: body,
       sourceIp: ip,
       user: usr,
       rawLine: line,
@@ -1809,16 +1824,19 @@ function parseCarbonBlack(obj: any): NormalizedLog | null {
   // alert_type alone matches any alerting JSON. CB always includes
   // device_* / process_* / watchlist_* / sensor_* fields.
   if (!obj.watchlist_id && !obj.device_name && !obj.device_id && !obj.process_guid
-      && !obj.sensor_id && !obj.cb_version
+      && !obj.sensor_id && !obj.cb_version && !obj.computer_name
       && !(obj.alert_type && (obj.severity !== undefined && (obj.reason || obj.device_username)))) {
     return null;
   }
   return {
-    timestamp: obj.create_time ? new Date(obj.create_time) : new Date(),
+    timestamp: obj.create_time ? new Date(obj.create_time)
+             : obj.timestamp ? new Date(typeof obj.timestamp === "number" && obj.timestamp < 1e12 ? obj.timestamp * 1000 : obj.timestamp)
+             : new Date(),
     source: "carbonblack", level: normalizeLevel(obj.severity?.toString() || "medium"),
     category: "edr", message: obj.reason || obj.alert_type || JSON.stringify(obj).substring(0, 300),
-    sourceIp: obj.device_internal_ip || obj.device_external_ip,
-    user: obj.device_username, hostname: obj.device_name,
+    sourceIp: obj.device_internal_ip || obj.device_external_ip || obj.sensor_ip,
+    user: obj.device_username || obj.username,
+    hostname: obj.device_name || obj.computer_name,
     rawLine: JSON.stringify(obj), parserUsed: "carbonblack",
   };
 }
@@ -4102,7 +4120,14 @@ function parseMacosASL(line: string): NormalizedLog | null {
   if (!/\./.test(subsystem)) return null;
   const body = m[3];
   const isFail = /\b(fail|error|denied|invalid|unauthor|reject)\b/i.test(body);
-  const userM = body.match(/\bfor\s+(\S+)/i) || body.match(/\buser\s+(\S+)/i);
+  // Avoid the over-eager "user logged" capture — match "for user X"
+  // (sshd-style) or a kv form, not bare "user <verb>".
+  const forUser  = body.match(/\bfor\s+(?:user\s+)?([A-Za-z_][\w.@-]*)/i)?.[1];
+  const kvUser   = body.match(/\b(?:user|username|uid)=([^\s,;)]+)/i)?.[1];
+  // Both kvUser and forUser are already the captured string — don't
+  // index into them again (this is what produced user="0" on inputs
+  // like "uid=501").
+  const user = kvUser ?? forUser;
   const ip = extractIPs(body)[0];
   return {
     timestamp: new Date(m[1]),
@@ -4111,7 +4136,7 @@ function parseMacosASL(line: string): NormalizedLog | null {
     category: /auth|secur|login/i.test(subsystem) ? "authentication" : "system",
     message: body.substring(0, 400),
     sourceIp: ip,
-    user: userM?.[1],
+    user,
     rawLine: line,
     parserUsed: "macos-asl",
   };
@@ -42080,8 +42105,11 @@ function parseQualysCSAMJson(obj: any): NormalizedLog | null {
 function parseTenableIOJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Tenable.io / Tenable.sc: plugin_id + asset.hostname + severity
-  const pluginId = obj.plugin_id ?? obj.plugin?.id ?? "";
-  const assetHost = obj.asset?.hostname ?? obj.asset?.fqdn ?? obj.asset?.ipv4 ?? "";
+  const pluginId = obj.plugin_id ?? obj.plugin?.id ?? obj.plugin?.pluginID ?? "";
+  // asset.ipv4 may be a string or array; pick a scalar.
+  const ipv4Raw = obj.asset?.ipv4;
+  const ipv4 = Array.isArray(ipv4Raw) ? ipv4Raw[0] : ipv4Raw;
+  const assetHost = obj.asset?.hostname ?? obj.asset?.fqdn ?? ipv4 ?? "";
   if (!pluginId || !assetHost) return null;
   const severity = obj.severity?.name ?? obj.severity ?? "";
   const cve = Array.isArray(obj.plugin?.cve) ? obj.plugin.cve.join(",") : (obj.plugin?.cve ?? "");
@@ -42090,12 +42118,14 @@ function parseTenableIOJson(obj: any): NormalizedLog | null {
   const state = obj.state ?? obj.status ?? "OPEN";
   const lvl = /Critical/i.test(severity) ? "error" : /High/i.test(severity) ? "warn" : "info";
   return {
-    timestamp: obj.last_found ? new Date(obj.last_found) : new Date(),
+    timestamp: obj.last_found ? new Date(obj.last_found) : obj.first_found ? new Date(obj.first_found) : new Date(),
     source: "tenable-io",
     level: lvl,
     category: "vulnerability",
     message: `Tenable plugin=${pluginId} host=${assetHost} severity=${severity} cvss3=${cvss3} cve=${String(cve).slice(0, 40)} state=${state} name=${String(pluginName).slice(0, 60)}`,
-    hostname: assetHost,
+    sourceIp: typeof ipv4 === "string" ? ipv4 : undefined,
+    hostname: typeof assetHost === "string" ? assetHost : undefined,
+    port: safePort(obj.port),
     action: state,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTenableIOJson",
@@ -44004,6 +44034,14 @@ function parseBigPandaJson(obj: any): NormalizedLog | null {
 //     "ticket_status_name": "Open", "ticket_type": "...", "requester_name": "..." } }
 function parseFreshserviceJson(obj: any): NormalizedLog | null {
   const ticket = obj?.freshservice_webhook ?? obj;
+  // (id, subject) matches Azure Event Grid, GitHub issues, and most
+  // webhook envelopes. Demand a Freshservice-specific token.
+  if (!obj?.freshservice_webhook && !ticket?.ticket_id
+      && !ticket?.ticket_subject && !ticket?.ticket_priority_name
+      && !ticket?.ticket_status_name && !ticket?.ticket_type
+      && !ticket?.requester_name) {
+    return null;
+  }
   if (!ticket?.ticket_id && !ticket?.id) return null;
   if (!ticket?.ticket_subject && !ticket?.subject) return null;
   const ticketId = String(ticket.ticket_id ?? ticket.id ?? "");
@@ -55047,7 +55085,14 @@ function parseJSON(line: string): NormalizedLog | null {
         ?? obj?.request?.headers?.["x-forwarded-for"] ?? obj?.request?.headers?.["X-Forwarded-For"]
         ?? (Array.isArray(obj?.request?.clientIPs) ? obj.request.clientIPs[0] : undefined)
         ?? (Array.isArray(obj?.clientIps) ? obj.clientIps[0] : undefined)
-        ?? (Array.isArray(obj?.sourceIPs) ? obj.sourceIPs[0] : undefined);
+        ?? (Array.isArray(obj?.sourceIPs) ? obj.sourceIPs[0] : undefined)
+        ?? obj?.attributes?.ip ?? obj?.attributes?.clientIp ?? obj?.attributes?.client_ip
+        ?? obj?.details?.ip ?? obj?.details?.ipAddress ?? obj?.details?.clientIp
+        ?? (Array.isArray(obj?.asset?.ipv4) ? obj.asset.ipv4[0] : obj?.asset?.ipv4)
+        ?? obj?.asset?.ip ?? obj?.asset?.ip_address
+        ?? obj?.detail?.sourceIPAddress ?? obj?.detail?.clientIp ?? obj?.detail?.callerIp
+        ?? obj?.data?.clientIp ?? obj?.data?.callerIp ?? obj?.data?.client_ip
+        ?? obj?.context?.ip ?? obj?.context?.clientIp ?? obj?.context?.client_ip;
       if (typeof cand !== "string") return undefined;
       // x-forwarded-for can be 'origin, proxy1, proxy2' — take the first.
       const first = cand.split(",")[0].trim();
@@ -55067,7 +55112,7 @@ function parseJSON(line: string): NormalizedLog | null {
       level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
       category: _str(obj.category) || _str(obj.type) || _str(obj.facility) || _str(obj?.event?.category) || _str(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
-      sourceIp: _str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _nestedSrcIp,
+      sourceIp: _str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _nestedSrcIp,
       destinationIp: _str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp,
       port: typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port),
       protocol: _str(obj.protocol) || _str(obj.proto),
@@ -88155,8 +88200,10 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 11. AWS VPC Flow Logs
-  if (/^\d+\s+\d{12}\s+eni-/.test(trimmed)) {
+  // 11. AWS VPC Flow Logs — '<version> <account> eni-<id> <src> <dst> ...'.
+  //     Test/dev accounts can have shorter than 12-digit IDs; accept any
+  //     all-digit account followed by an eni- token.
+  if (/^\d+\s+\d+\s+eni-/.test(trimmed)) {
     const parsed = parseVPCFlowLog(trimmed);
     if (parsed) return parsed;
   }
@@ -94786,13 +94833,18 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       }
       if (v && fields[bounds[bi].key] === undefined) fields[bounds[bi].key] = v;
     }
-    const sip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"]
+    const rawSip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"]
               ?? fields["client"] ?? fields["client_ip"] ?? fields["clientip"]
               ?? fields["rhost"] ?? fields["remote_addr"] ?? fields["remoteaddr"]
               ?? fields["remote"] ?? fields["remote_ip"] ?? fields["remoteip"]
               ?? fields["peer"] ?? fields["peeraddr"] ?? fields["addr"]
               ?? fields["ip"]
-              ?? ((fields["host"] && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(fields["host"])) ? fields["host"] : undefined);
+              ?? fields["host"];
+    // Only treat as a source IP if the value parses as IPv4 or IPv6 —
+    // bare 'addr=0x100' / 'host=server01' shouldn't poison sourceIp.
+    const _isIp = (v: string | undefined): v is string =>
+      typeof v === "string" && (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v) || /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/.test(v));
+    const sip = _isIp(rawSip) ? rawSip : undefined;
     const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"];
     const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
     const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
