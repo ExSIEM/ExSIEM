@@ -251,12 +251,12 @@ function parseCEF(line: string): NormalizedLog | null {
     message: extensions.msg
       ? `${m[6] || "cef"}: ${extensions.msg}`
       : (m[6] || line),
-    sourceIp: extensions.src || extensions.shost,
-    destinationIp: extensions.dst || extensions.dhost,
-    port: safePort(extensions.dpt),
+    sourceIp: extensions.src || extensions.srcip || extensions.shost || extensions.sourceAddress,
+    destinationIp: extensions.dst || extensions.dstip || extensions.dhost || extensions.destinationAddress,
+    port: safePort(extensions.dpt || extensions.dstport),
     protocol: extensions.proto,
     action: extensions.act,
-    user: extensions.suser || extensions.duser,
+    user: extensions.suser || extensions.duser || extensions.user,
     hostname: extensions.shost || extensions.dhost,
     rawLine: line,
     parserUsed: "cef",
@@ -277,11 +277,29 @@ function parseLEEF(line: string): NormalizedLog | null {
   // extensions parsed, fallback message was 'Vendor EventID' with no
   // signal. Detect the separator: tab if any present in the extension
   // section, else fall back to '|'.
-  const m = line.match(/LEEF:(\d+(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
-  if (!m) return null;
-
-  const extStr = m[6];
-  const sep = extStr.includes("\t") ? "\t" : "|";
+  // LEEF 2.0 adds an explicit delimiter-character field BEFORE extensions:
+  //   "LEEF:2.0|Vendor|Product|Version|EventID|<delim>|key=val<delim>key=val..."
+  // Try the 6-header form first; fall back to the 5-header LEEF 1.0 form.
+  let m = line.match(/LEEF:(2(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
+  let extStr: string;
+  let sep: string;
+  let v = "";
+  let vendor = "";
+  let product = "";
+  let prodVer = "";
+  let eventId = "";
+  if (m) {
+    v = m[1]; vendor = m[2]; product = m[3]; prodVer = m[4]; eventId = m[5];
+    // Explicit delimiter: take first non-empty token (handles 'x0x09' etc.).
+    sep = m[6] && m[6].length > 0 ? m[6] : "\t";
+    extStr = m[7];
+  } else {
+    m = line.match(/LEEF:(\d+(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
+    if (!m) return null;
+    v = m[1]; vendor = m[2]; product = m[3]; prodVer = m[4]; eventId = m[5];
+    extStr = m[6];
+    sep = extStr.includes("\t") ? "\t" : "|";
+  }
   const extensions: Record<string, string> = {};
   // Cap at 1000 extensions — real LEEF logs have <100. A malformed line with
   // 100k tab-separated fragments would otherwise allocate a huge array.
@@ -292,20 +310,20 @@ function parseLEEF(line: string): NormalizedLog | null {
 
   return {
     timestamp: extensions.devTime ? new Date(extensions.devTime) : new Date(),
-    source: `${m[2]}/${m[3]}`,
+    source: `${vendor}/${product}`,
     level: normalizeLevel(extensions.sev || "info"),
-    category: m[5] || "leef",
+    category: eventId || "leef",
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
     message: extensions.msg
-      ? `${m[5] || "leef"}: ${extensions.msg}`
-      : `${m[2]} ${m[5]}`,
-    sourceIp: extensions.src,
-    destinationIp: extensions.dst,
-    port: safePort(extensions.dstPort),
+      ? `${eventId || "leef"}: ${extensions.msg}`
+      : `${vendor} ${eventId}`,
+    sourceIp: extensions.src || extensions.srcip || extensions.sourceAddress,
+    destinationIp: extensions.dst || extensions.dstip || extensions.destinationAddress,
+    port: safePort(extensions.dstPort || extensions.dstport),
     protocol: extensions.proto,
     action: extensions.action,
-    user: extensions.usrName || extensions.identSrc,
+    user: extensions.usrName || extensions.identSrc || extensions.user,
     rawLine: line,
     parserUsed: "leef",
   };
@@ -425,18 +443,28 @@ function parseAuthLog(line: string): NormalizedLog | null {
   // lines end with.
   const sshdInvalidUser = body.match(/\bfor\s+invalid\s+user\s+(\S+?)\s+from\b/i)?.[1];
   const sshdUser        = body.match(/\bfor\s+(\S+?)\s+from\b/i)?.[1];
-  const sudoUser        = body.match(/^(\S+?)\s*:\s*(?:TTY|user)/i)?.[1];
+  // sudo lines start 'username : TTY=pts/0 ; PWD=/...' — require the
+  // 'TTY=' literal (or 'COMMAND=') so PAM-style 'pam_tally2(sshd:auth):
+  // user admin' doesn't mistakenly capture the PAM module name.
+  const sudoUser        = body.match(/^([\w._\-]+)\s*:\s*TTY=/i)?.[1]
+                        ?? body.match(/^([\w._\-]+)\s*:\s*[^:]*\bCOMMAND=/i)?.[1];
   const sessionUser     = body.match(/\bSession\s+\d+\s+of\s+user\s+(\S+)/i)?.[1];
   // PAM "session opened for user root by admin(uid=1000)" — pick root,
   // not the literal word "user" that the looser fallback would grab.
   const pamUser         = body.match(/\bfor\s+user\s+(\S+?)(?:\s+by\b|\s*$)/i)?.[1];
   // openssh PAM auth failure "user=admin" key=value form
   const kvUser          = body.match(/\buser=([^\s,;]+)/i)?.[1];
-  // Generic "X for Y" / "user Y" with a stop on "from"/"by" to avoid
-  // grabbing the next word like "user" from "for user X".
+  // Generic "user Y" / "for Y" with a stop on "from"/"by" to avoid
+  // grabbing the next word like "user" from "for user X". Final fallback
+  // takes the next whitespace-bounded token so 'user admin (1000)' still
+  // captures 'admin'.
   const genericUser     = body.match(/\buser\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$|[,;])/i)?.[1]
-                        ?? body.match(/\bfor\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$)/i)?.[1];
-  const rawUser = sshdInvalidUser || sshdUser || sudoUser || sessionUser || pamUser || kvUser || genericUser;
+                        ?? body.match(/\bfor\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$)/i)?.[1]
+                        ?? body.match(/\buser\s+([A-Za-z_][\w.@-]*)/i)?.[1];
+  // 'su: (to root) alice on pts/0' — the "(to X)" form is su's signature
+  // for a successful invocation. The user is the second token after.
+  const suUser          = body.match(/^\(to\s+\S+\)\s+(\S+)\s+on\b/i)?.[1];
+  const rawUser = sshdInvalidUser || sshdUser || sudoUser || sessionUser || pamUser || kvUser || suUser || genericUser;
   const user = rawUser?.replace(/[.,;:]+$/, "");
 
   // sudo lines also surface COMMAND=... — promote it to action so the
@@ -750,12 +778,22 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   // "Account Name:" appears multiple times in 4625 text (Subject + Account
   // For Which Logon Failed) — prefer the second hit (the failed account)
   // when present. Greedy `match` returns the first, so do an explicit pass.
-  let user = line.match(/\b(?:TargetUserName|SubjectUserName)[=:\s]+([^\s,;]+)/i)?.[1];
+  // EVTX XML form: <Data Name="TargetUserName">admin</Data> needs its own
+  // pattern because '">' isn't in the [=:\s] separator class.
+  // Prefer TargetUserName when both are present — SubjectUserName is the
+  // calling process (often '-'/'SYSTEM'); TargetUserName is the user the
+  // event actually concerns.
+  let user = line.match(/<Data\s+Name=["']TargetUserName["']>([^<]+)<\/Data>/i)?.[1]
+          ?? line.match(/\bTargetUserName[=:\s]+([^\s,;]+)/i)?.[1]
+          ?? line.match(/<Data\s+Name=["']SubjectUserName["']>([^<]+)<\/Data>/i)?.[1]
+          ?? line.match(/\bSubjectUserName[=:\s]+([^\s,;]+)/i)?.[1];
+  if (user === "-") user = undefined;
   if (!user) {
     const allAccountNames = [...line.matchAll(/\bAccount Name[:=\s]+([^\s,;]+)/gi)].map(m => m[1]).filter(v => v && v !== "-");
     user = allAccountNames[allAccountNames.length - 1];
   }
-  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Source\s+Network\s+Address)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
+  const srcIp = line.match(/<Data\s+Name=["'](?:IpAddress|SourceAddress|ClientAddress)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Source\s+Network\s+Address)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
     ?? extractIPs(line)[0];
   const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
 
@@ -1576,7 +1614,9 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
       level: /ERROR|FATAL|PANIC/.test(pg[4]) ? "error" : /WARNING/.test(pg[4]) ? "warn" : "info",
       category: "database",
       message: msg,
-      user: pg[3] && pg[3].includes("@") ? pg[3].split("@")[0] : pg[3],
+      // PG can wrap the user@db tag in '[…]' (audit-only builds). Strip
+      // any leading bracket so 'pgAudit:[admin@prod]' becomes 'admin'.
+      user: (pg[3] && pg[3].includes("@") ? pg[3].split("@")[0] : pg[3])?.replace(/^[\[\(]+/, "") || undefined,
       sourceIp: ipFromMsg,
       rawLine: line,
       parserUsed: "postgresql",
@@ -1821,13 +1861,22 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
 }
 
 function parseCarbonBlack(obj: any): NormalizedLog | null {
-  // alert_type alone matches any alerting JSON. CB always includes
-  // device_* / process_* / watchlist_* / sensor_* fields.
-  if (!obj.watchlist_id && !obj.device_name && !obj.device_id && !obj.process_guid
-      && !obj.sensor_id && !obj.cb_version && !obj.computer_name
-      && !(obj.alert_type && (obj.severity !== undefined && (obj.reason || obj.device_username)))) {
-    return null;
-  }
+  // Demand a CB-specific shape. Every signal here must be either uniquely
+  // CB (cb_version, sensor_id, device_external_ip, conferdeploy alert URL,
+  // a CB type token) or paired with another CB marker so a bare
+  // 'watchlist_id' / 'process_guid' / 'computer_name' alone doesn't claim
+  // unrelated JSON.
+  const isCbType = typeof obj.type === "string"
+    && /^(CB_ANALYTICS|WATCHLIST|HOST_BASED_FIREWALL|CONTAINER_RUNTIME|INTRUSION_DETECTION_SYSTEM)$/i.test(obj.type);
+  const isCbUrl = typeof obj.alert_url === "string"
+    && /conferdeploy|carbonblack|cb_alerts/i.test(obj.alert_url);
+  const cbMarkers = [obj.watchlist_id, obj.sensor_id, obj.process_guid,
+                     obj.device_name, obj.device_username, obj.device_internal_ip,
+                     obj.device_external_ip, obj.device_id, obj.computer_name,
+                     obj.reason, obj.alert_type, obj.create_time]
+                    .filter(v => v !== undefined && v !== null).length;
+  const hasStrong = obj.cb_version || isCbType || isCbUrl || obj.device_external_ip;
+  if (!hasStrong && cbMarkers < 3) return null;
   return {
     timestamp: obj.create_time ? new Date(obj.create_time)
              : obj.timestamp ? new Date(typeof obj.timestamp === "number" && obj.timestamp < 1e12 ? obj.timestamp * 1000 : obj.timestamp)
@@ -26545,7 +26594,13 @@ function parseFluentdJsonB147(line: string): NormalizedLog | null {
 function parseVectorJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.vector && obj.vendor !== 'vector') return null;
+    // 'vector' alone is a generic field name used by ML / vector DB JSON.
+    // Vector (the log shipper) ships its own envelope with source_type /
+    // file / log_source markers. Require one of those.
+    const looksVector = obj.vendor === 'vector'
+      || (typeof obj.vector === "object" && (obj.vector.source_type || obj.vector.component_id))
+      || obj.source_type || obj.component_id;
+    if (!looksVector) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Vector",
@@ -40653,8 +40708,16 @@ function parseSectigoJson(obj: any): NormalizedLog | null {
 function parseDigiCertJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // DigiCert CertCentral API JSON: order_id + common_name + product_name_id + status + date_created
-  const orderId = obj.order_id ?? obj.orderId ?? obj.id ?? "";
+  // (id, status) alone steals Wiz findings + most webhook envelopes.
+  // Demand a DigiCert-distinctive marker (order_id specifically,
+  // common_name, product_name_id, requester.email, or the certificate
+  // wrapper).
+  const orderId = obj.order_id ?? obj.orderId ?? "";
   const cn = obj.common_name ?? obj.commonName ?? obj.certificate?.common_name ?? "";
+  if (!orderId && !cn && !obj.product_name_id && !obj.certificate && !obj.requester?.email
+      && obj.vendor !== 'digicert' && obj.source !== 'digicert' && !obj.digicert) {
+    return null;
+  }
   if (!orderId && !cn) return null;
   if (!obj.status && !obj.product_name_id && !obj.date_created) return null;
   const product = obj.product_name_id ?? obj.product?.name ?? "";
@@ -40813,8 +40876,11 @@ function parseDevoJsonDup39749(obj: any): NormalizedLog | null {
 function parseRapid7InsightIDRJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Rapid7 InsightIDR JSON: event_type + asset_id + user.name + source_ip + ingested_at
+  // Require a Rapid7-distinctive marker (asset_id / assetId / ingested_at /
+  // rapid7 / vendor tag) — bare (event_type, user) matches huge JSON space.
   const eventType = obj.event_type ?? obj.eventType ?? obj.type ?? "";
   const assetId = obj.asset_id ?? obj.assetId ?? "";
+  if (!assetId && !obj.ingested_at && obj.vendor !== 'rapid7' && obj.source !== 'rapid7-insightidr' && !obj.rapid7 && !obj.insightidr) return null;
   if (!eventType && !assetId) return null;
   if (!obj.user && !obj.source_ip && !obj.destination_ip) return null;
   const user = obj.user?.name ?? obj.user ?? obj.username ?? "";
@@ -40998,10 +41064,18 @@ function parseQualysVMDRJsonDup39938(obj: any): NormalizedLog | null {
 function parseEsetEndpointJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // ESET Protect JSON: event_type=Threat_Event + threat + object_uri + computer + username + action
+  // (threat, computer) matches a vast space of generic security JSON.
+  // Demand an ESET-specific envelope (Threat_Event marker, device_uuid,
+  // scanner, ESET vendor tag).
   const eventType = obj.event_type ?? obj.eventType ?? "";
   const threat = obj.threat ?? obj.threat_name ?? obj.malware_name ?? "";
   if (!threat) return null;
   if (!obj.computer && !obj.hostname && !obj.device_uuid) return null;
+  if (!obj.device_uuid && !obj.scanner && !obj.scanner_id
+      && !/^(Threat_Event|FirewallAggregated_Event|HipsAggregated_Event)$/i.test(String(eventType))
+      && obj.vendor !== 'eset' && obj.source !== 'eset-endpoint' && !obj.eset) {
+    return null;
+  }
   const computer = obj.computer ?? obj.hostname ?? obj.device_name ?? "";
   const user = obj.username ?? obj.user ?? "";
   const objectUri = obj.object_uri ?? obj.object ?? obj.file_path ?? "";
@@ -42053,8 +42127,17 @@ function parseTaniumThreatJson(obj: any): NormalizedLog | null {
 function parseSophosInterceptXJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Sophos Central / Intercept X: type=Event_Info/Event_Warn/etc. + name + location
+  // Bare obj.threat='malware' matches generic threat JSON. Demand a
+  // Sophos-distinctive envelope (endpoint_id, deviceId, the
+  // Sophos vendor tag, or a Sophos-shaped type like 'Event_*').
   const type = obj.type ?? "";
   const name = obj.name ?? obj.threat ?? obj.alert?.name ?? "";
+  const looksSophos =
+    obj.endpoint_id || obj.deviceId || obj.endpointId
+    || obj.vendor === 'sophos' || obj.source === 'sophos' || obj.sophos
+    || /^Event_(?:Info|Warn|Critical|Alert|Notification)$/i.test(type)
+    || /sophos|intercept(?:ion)?/i.test(type + (obj.source ?? "") + (obj.vendor ?? ""));
+  if (!looksSophos) return null;
   if (!/ransomware|malware|exploit|pua|web.*threat|sophos|interception/i.test(type + name + (obj.source ?? ""))) return null;
   if (!name && !type) return null;
   const device = obj.location ?? obj.endpoint_id ?? obj.deviceId ?? "";
@@ -43843,10 +43926,20 @@ function parseTruffleHogJson(obj: any): NormalizedLog | null {
 // NetScout / Arbor Sightline DDoS JSON
 //   { "alert": { "id": "...", "type": "dos_host_detection", "importance": 5, "severity": "high", "start": "...", "source_ip": "..." } }
 function parseNetScoutArborJson(obj: any): NormalizedLog | null {
+  // Without the NetScout wrapper, (alert_id, severity) matches Orca /
+  // generic SaaS-alert JSON. Demand a NetScout-distinctive field:
+  // the Arbor 'importance' rating, bandwidth, attacker/target, or an
+  // explicit alert wrapper.
   const alert = obj?.alert ?? obj?.Alert ?? obj;
   const alertId = alert?.id ?? alert?.alertId;
   const alertType = alert?.type ?? alert?.alert_type;
   if (!alertId && !alertType) return null;
+  if (alert?.importance === undefined && alert?.bandwidth === undefined
+      && alert?.attacker === undefined && alert?.target === undefined
+      && !alert?.source_ip && !alert?.target_ip
+      && obj?.vendor !== 'netscout' && obj?.source !== 'netscout-arbor' && !obj?.arbor) {
+    return null;
+  }
   if (!alert?.importance && !alert?.severity && !alert?.bandwidth) return null;
   const srcIp = alert?.source_ip ?? alert?.sourceIp ?? alert?.attacker;
   const dstIp = alert?.target_ip ?? alert?.targetIp ?? alert?.target;
