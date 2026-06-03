@@ -2863,7 +2863,16 @@ function parseElasticsearchAudit(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseTrendMicro(obj: any): NormalizedLog | null {
-  if (!obj.TenantID && !obj.HostAgentVersion && !obj.EventType && !obj.ManagerHostName) return null;
+  // Bare (TenantID, EventType) matches Microsoft / Azure / many other
+  // multi-tenant JSON envelopes. Require Trend Micro-specific
+  // companion (HostAgentVersion, ManagerHostName, ServerProductName,
+  // ScanType, vendor tag).
+  if (!obj.HostAgentVersion && !obj.ManagerHostName && !obj.ServerProductName
+      && !obj.ScanType && !obj.RiskLevel && !obj.ProductName && !obj.AgentVersion
+      && obj.vendor !== 'trendmicro' && obj.source !== 'trendmicro' && !obj.trendmicro
+      && !(obj.TenantID && (obj.EventName || obj.EventID || obj.Description))) {
+    return null;
+  }
   return {
     timestamp: obj.LogDate || obj.EventTime ? new Date(obj.LogDate || obj.EventTime) : new Date(),
     source: "trendmicro", level: normalizeLevel(obj.Severity || obj.RiskLevel || "medium"), category: "edr",
@@ -2968,10 +2977,11 @@ function parseOneLogin(obj: any): NormalizedLog | null {
 
 function parseMimecast(obj: any): NormalizedLog | null {
   // Bare senderAddress / recipientAddress / route matches generic
-  // email JSON. Demand a Mimecast-distinctive marker.
-  if (!obj.aCode && !obj.acCode && !obj.policyName && !obj.heldReason
+  // email JSON. policyName is too generic too (any rules engine has
+  // it). Demand a Mimecast-distinctive marker.
+  if (!obj.aCode && !obj.acCode && !obj.heldReason
       && !obj.senderIP && !obj.sourceIP && !obj.mailbox
-      && obj.vendor !== 'mimecast' && obj.source !== 'mimecast'
+      && obj.vendor !== 'mimecast' && obj.source !== 'mimecast' && !obj.mimecast
       && !(obj.senderAddress && obj.recipientAddress && (obj.subject || obj.attachments || obj.spamScore))) {
     return null;
   }
@@ -26989,7 +26999,12 @@ function parseTraceableJson(line: string): NormalizedLog | null {
 function parseApigeeJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.apigee && !obj.proxyName && !obj.apiProduct) return null;
+    // Bare proxyName / apiProduct matches generic API-gateway JSON.
+    // Require Apigee-distinctive marker (apigee envelope, organization,
+    // environment) and at least one Apigee endpoint name field.
+    if (!obj.apigee && obj.vendor !== 'apigee' && obj.source !== 'apigee'
+        && !obj.organization && !obj.environment && !obj.deployedRevisionId
+        && !(obj.proxyName && (obj.organization || obj.environment))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Apigee",
