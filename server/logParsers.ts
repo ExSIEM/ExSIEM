@@ -1139,8 +1139,13 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
     };
   }
 
-  // Trellix EDR / MVISION JSON
-  if (obj.Threats || obj.MalwareDetected || obj.traceId || obj.sha256) {
+  // Trellix EDR / MVISION JSON. Bare obj.traceId matches every OpenTelemetry
+  // span; bare obj.sha256 matches a long tail of hash-only JSON. Require
+  // a Trellix-distinctive companion (Threats array, MalwareDetected flag,
+  // or threat/malware-shaped fields).
+  if (obj.Threats || obj.MalwareDetected
+      || (obj.traceId && (obj.MalwareDetected || obj.Threats || obj.threatName || obj.firstDetected || obj.hostName))
+      || (obj.sha256 && (obj.threatName || obj.MalwareDetected || obj.Threats || obj.firstDetected))) {
     const threat = obj.Threats?.[0] || obj;
     return {
       timestamp: obj.firstDetected || obj.detectedDate ? new Date(obj.firstDetected || obj.detectedDate) : new Date(),
@@ -1384,8 +1389,8 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     level: normalizeLevel(obj.level || obj.resultType === "Failure" ? "warn" : "info"),
     category: obj.category || "cloud",
     message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || ""}`,
-    sourceIp: obj.callerIpAddress || obj.properties?.clientIpAddress,
-    user: obj.caller || obj.identity?.claims?.name,
+    sourceIp: obj.callerIpAddress || obj.properties?.clientIpAddress || obj.properties?.callerIpAddress,
+    user: obj.caller || obj.identity?.claims?.name || obj.identity?.claim?.email || obj.identity?.claim?.upn || obj.identity?.claim?.name,
     rawLine: JSON.stringify(obj),
     parserUsed: "azure",
   };
@@ -1642,7 +1647,9 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
   // Previously parseDatabaseLog only matched PostgreSQL + MySQL slow query
   // — the actual auth/error path returned null, fell through to generic
   // raw, scored 0, got dropped. Match the standard error format here.
-  const mysqlErr = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\](?:\s+\[[^\]]+\])?\s+(.*)/);
+  // Accept both the modern T+fractional+Z timestamp (MySQL 8) and the
+  // older space-separated 'YYYY-MM-DD HH:MM:SS' form (MariaDB / MySQL 5.x).
+  const mysqlErr = line.match(/^(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\](?:\s+\[[^\]]+\])?\s+(.*)/);
   if (mysqlErr) {
     const lvl = mysqlErr[2].toLowerCase();
     const body = mysqlErr[3];
@@ -2077,7 +2084,8 @@ function parseOffice365(obj: any): NormalizedLog | null {
     category: /Exchange|SecurityCompliance/.test(obj.Workload || "") ? "email" :
               /AzureActiveDirectory|SharePoint/.test(obj.Workload || "") ? "authentication" : "cloud",
     message: `${obj.Operation || ""} by ${obj.UserId || "unknown"}`,
-    sourceIp: obj.ClientIP || obj.ActorIpAddress, user: obj.UserId,
+    sourceIp: obj.ClientIP || obj.ActorIpAddress,
+    user: obj.UserId || obj.UserKey || obj.MailboxOwnerUPN || obj.Actor?.[0]?.ID,
     rawLine: JSON.stringify(obj), parserUsed: "office365",
   };
 }
@@ -2221,7 +2229,14 @@ function parseOracleAudit(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMSSQLAudit(line: string): NormalizedLog | null {
-  if (!line.includes("Login failed") && !line.includes("AUDIT_") && !/\baction_id\b/.test(line)) return null;
+  // 'AUDIT_' alone matches Oracle (AUDIT_TRAIL) and PG (pgaudit AUDIT:),
+  // so require a MSSQL-distinctive cue. 'Login failed' is MSSQL-specific
+  // wording; action_id is the MSSQL audit column; explicit sqlserver /
+  // mssql token is unambiguous.
+  if (!line.includes("Login failed") && !/\baction_id\b/.test(line)
+      && !/\b(?:sqlserver|mssql|MS SQL)\b/i.test(line)) {
+    return null;
+  }
   return {
     timestamp: new Date(), source: "mssql",
     level: /Login failed|error|denied/i.test(line) ? "warn" : "info",
@@ -45179,12 +45194,13 @@ function parsePingIdentityJson(obj: any): NormalizedLog | null {
 // OneLogin JSON event
 //   { "event_type_id": 5, "user_name": "...", "ipaddr": "...", "app_name": "...", "policy_name": "..." }
 function parseOneLoginJson(obj: any): NormalizedLog | null {
-  // event_type + user_name matches GitLab pushes and many webhooks.
-  // OneLogin always carries the numeric event_type_id AND/OR actor_user_id
-  // (account/role/app IDs). Without one of those, refuse.
-  if (obj?.event_type_id === undefined && obj?.actor_user_id === undefined
-      && obj?.user_id === undefined && obj?.subject_user_id === undefined
-      && obj?.app_id === undefined && obj?.account_id === undefined) {
+  // OneLogin's identifier fields are always numeric (event_type_id,
+  // actor_user_id, etc.). Auth0 / many other tools use string IDs
+  // ('auth0|abc'), so require numbers here to avoid stealing them.
+  const isNum = (v: unknown) => typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v));
+  if (!isNum(obj?.event_type_id) && !isNum(obj?.actor_user_id)
+      && !isNum(obj?.user_id) && !isNum(obj?.subject_user_id)
+      && !isNum(obj?.app_id) && !isNum(obj?.account_id)) {
     return null;
   }
   if (!obj?.user_name && !obj?.actor_user_name) return null;
@@ -88357,7 +88373,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (
     /^\d{4}-\d{2}-\d{2}.*\b(LOG|ERROR|WARNING|FATAL|PANIC):/.test(trimmed) ||
     trimmed.startsWith("# Time:") ||
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\]/.test(trimmed)
+    /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\]/.test(trimmed)
   ) {
     const parsed = parseDatabaseLog(trimmed);
     if (parsed) return parsed;
