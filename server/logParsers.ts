@@ -26101,12 +26101,15 @@ function parseAppDynamicsJson(line: string): NormalizedLog | null {
 function parseElasticApmJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    // Bare obj.transaction.id matches every payment / order / DB
-    // transaction JSON. Elastic APM ships a service / agent envelope and
-    // a transaction.type token (request/messaging/etc.) alongside.
+    // Bare obj.transaction.{id,type} matches every payment / order /
+    // DB transaction JSON. Real Elastic APM transactions have type
+    // values like 'request'/'messaging'/'page-load'/'background' AND
+    // a service.name / agent.name / trace / apm-server observer.
+    const isApmType = typeof obj.transaction?.type === "string"
+      && /^(request|messaging|page-load|background|http|db|template|task|websocket)$/i.test(obj.transaction.type);
     const looksApm = obj.elastic_apm || obj.vendor === 'elastic'
-      || (obj.transaction?.id && (obj.service?.name || obj.agent?.name || obj.transaction?.type
-                                  || obj.span || obj.trace?.id || obj.observer?.type === 'apm-server'));
+      || (obj.transaction?.id && (obj.service?.name || obj.agent?.name || obj.span
+                                   || obj.trace?.id || obj.observer?.type === 'apm-server' || isApmType));
     if (!looksApm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -28377,7 +28380,14 @@ function parseFreeSWITCHJson(obj: any): NormalizedLog | null {
 }
 
 function parseKamailioJson(obj: any): NormalizedLog | null {
-  if (!obj?.kamailio_version && !(obj?.method && (obj?.status || obj?.["sip-status"]))) return null;
+  // Bare {method, status, src} matches generic HTTP-shaped JSON.
+  // Demand Kamailio/SIP-specific marker (sip-status, sip-method,
+  // call-id, kamailio_version, or SIP method literal).
+  if (!obj?.kamailio_version && obj?.vendor !== 'kamailio' && obj?.source !== 'kamailio'
+      && !obj?.["sip-status"] && !obj?.["sip-method"] && !obj?.["call-id"]
+      && !(typeof obj?.method === "string" && /^(?:REGISTER|INVITE|ACK|BYE|CANCEL|OPTIONS|SUBSCRIBE|NOTIFY|MESSAGE|PUBLISH|REFER|INFO|PRACK|UPDATE)$/i.test(obj.method))) {
+    return null;
+  }
   if (!(obj?.method || obj?.Method) || !(obj?.src || obj?.["src-ip"])) return null;
   const method = obj.method ?? obj.Method;
   const status = obj.status ?? obj["sip-status"];
