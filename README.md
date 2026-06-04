@@ -14,7 +14,7 @@ ExSIEM is a fully open-source Security Information and Event Management platform
 
 ## Install on Ubuntu
 
-**Ubuntu 22.04 or 24.04 LTS — one command, fully automated:**
+**Ubuntu 24.04 LTS — one command, fully automated:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
@@ -30,7 +30,7 @@ The installer automatically sets up everything: **Node.js 22**, **PostgreSQL 16*
 
 The installer is **safe to re-run** — it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only updates the application code.
 
-> **Ubuntu 24.04 LTS supported.** The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
+> **Ubuntu 24.04 LTS (or newer) required.** 22.04 is no longer supported — it ran into too many TimescaleDB / glibc / Node version mismatches. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
 ---
 
@@ -124,7 +124,7 @@ sudo bash install.sh --mode database \
 
 ### What the Installer Does
 
-1. Checks Ubuntu version (22.04 or 24.04 required) and root access
+1. Checks Ubuntu version (24.04 or newer required) and root access
 2. Installs system packages: `curl`, `git`, `jq`, `ufw`, `certbot`, `nginx`
 3. Installs **Node.js 22** via NodeSource APT, falls back to Snap, then binary download for air-gapped
 4. Installs **PM2** globally for process management

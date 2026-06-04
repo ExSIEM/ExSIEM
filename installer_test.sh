@@ -2,7 +2,7 @@
 # ExSIEM Installer/Uninstaller Correctness Test
 #
 # Tests every bug that has been fixed in install.sh and uninstall.sh.
-# Run as root on Ubuntu 22.04/24.04.
+# Run as root on Ubuntu 24.04 LTS or newer.
 #
 # Usage: sudo bash installer_test.sh
 # Exit:  0 = all pass, non-zero = failures found

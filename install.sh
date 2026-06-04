@@ -1,6 +1,6 @@
 #!/bin/bash
 # ExSIEM Production Installer
-# Ubuntu 22.04 LTS / 24.04 LTS
+# Ubuntu 24.04 LTS or newer
 # Usage: sudo bash install.sh [--dir /custom/path] [--port 5000] [--mode standalone|manager|ingest|database]
 #   Or set env vars before running:
 #     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
@@ -241,11 +241,12 @@ check_root() {
 
 # ── OS check ───────────────────────────────────────────────────────────────────
 check_ubuntu() {
-    command -v lsb_release &>/dev/null || { print_error "Ubuntu 22.04+ required."; exit 1; }
+    command -v lsb_release &>/dev/null || { print_error "Ubuntu 24.04 LTS or newer required."; exit 1; }
     local ver major
     ver=$(lsb_release -rs)
     major=${ver%.*}
-    [[ $major -ge 22 ]] || { print_error "Ubuntu 22.04+ required. Current: $ver"; exit 1; }
+    # 22.04 dropped: TimescaleDB / glibc / Node version mismatches caused too many install failures.
+    [[ $major -ge 24 ]] || { print_error "Ubuntu 24.04 LTS or newer required. Current: $ver"; exit 1; }
     print_success "Ubuntu $ver"
 }
 
@@ -641,7 +642,7 @@ install_postgresql() {
         echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
             > /etc/apt/sources.list.d/timescaledb.list
     else
-        # Legacy fallback for pre-22.04 systems where dearmor isn't available
+        # Legacy fallback (defensive only — Ubuntu 24.04+ always ships dearmor)
         echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
             > /etc/apt/sources.list.d/timescaledb.list
         wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey \
@@ -2691,7 +2692,7 @@ main() {
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
     echo "║     ExSIEM — Production Installer                 ║"
-    echo "║     Ubuntu 22.04 LTS / 24.04 LTS                 ║"
+    echo "║     Ubuntu 24.04 LTS or newer                     ║"
     echo "╚═══════════════════════════════════════════════════╝"
     echo -e "${NC}"
 
