@@ -2,25 +2,29 @@
  * Role-based access helpers for the ExSIEM frontend.
  *
  * Role hierarchy (lowest → highest):
- *   analyst          — read, investigate, triage
+ *   viewer            — read-only, sees pages but can't mutate
+ *   analyst           — read, investigate, triage
  *   content_developer — analyst + create/edit detection content (rules, playbooks, IOCs, MITRE)
  *   admin             — content_developer + system config, users, billing, storage
  *   superadmin        — admin + cross-tenant operations
  */
 import { useAuth } from "@/hooks/useAuth";
 
-export type Role = "analyst" | "content_developer" | "admin" | "superadmin";
+export type Role = "viewer" | "analyst" | "content_developer" | "admin" | "superadmin";
 
-const ROLE_ORDER: Role[] = ["analyst", "content_developer", "admin", "superadmin"];
+const ROLE_ORDER: Role[] = ["viewer", "analyst", "content_developer", "admin", "superadmin"];
 
 function roleIndex(role: string | undefined): number {
-  return ROLE_ORDER.indexOf((role ?? "analyst") as Role);
+  const idx = ROLE_ORDER.indexOf((role ?? "analyst") as Role);
+  // Unknown roles fall back to analyst-level access rather than -1 (which would
+  // lock the user out of every page). Server-side enforcement is authoritative.
+  return idx < 0 ? ROLE_ORDER.indexOf("analyst") : idx;
 }
 
 export function useRole() {
   const { user } = useAuth();
   const rawRole = (user as { role?: string } | undefined)?.role ?? "analyst";
-  const role = rawRole as Role;
+  const role = (ROLE_ORDER.includes(rawRole as Role) ? rawRole : "analyst") as Role;
   const idx = roleIndex(role);
 
   return {
@@ -35,8 +39,14 @@ export function useRole() {
     /** True for content_developer, admin, superadmin */
     isContentDev: idx >= roleIndex("content_developer"),
 
-    /** True for any authenticated user (all roles) */
-    isAnalyst: true,
+    /** True for analyst-or-higher (i.e. write-capable users). False for viewer. */
+    isAnalyst: idx >= roleIndex("analyst"),
+
+    /** True for viewer only — use to hide mutation controls. */
+    isViewer: role === "viewer",
+
+    /** Convenience inverse of isViewer — viewer is the only read-only role. */
+    canWrite: idx >= roleIndex("analyst"),
 
     /**
      * True if the user's role meets or exceeds the given minimum role.
@@ -53,6 +63,7 @@ export function useRole() {
      * Human-readable label for the current role.
      */
     roleLabel: {
+      viewer:            "Viewer (Read-only)",
       analyst:           "Analyst",
       content_developer: "Content Developer",
       admin:             "Administrator",

@@ -220,7 +220,8 @@ async function runWorkers(rawLines: string[], sourceIp: string): Promise<WorkerE
   return ([] as WorkerEntry[]).concat(...results);
 }
 
-async function processBatch(rawLines: string[], sourceIp: string): Promise<void> {
+async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<void> {
+  let rawLines = rawLinesIn;
   _dbgPending++;
   _dbgReceived += rawLines.length;
   try {
@@ -228,6 +229,15 @@ async function processBatch(rawLines: string[], sourceIp: string): Promise<void>
   if (!tenantId) {
     syslogDropStats.tenantLookupFailed += rawLines.length;
     return;
+  }
+
+  // Per-tenant EPS gate — fairness across tenants. A misconfigured log source
+  // for one tenant shouldn't be able to starve the whole pipeline.
+  const _admittedCount = admitTenantBatch(tenantId, rawLines.length);
+  if (_admittedCount < rawLines.length) {
+    syslogDropStats.batchWriterDropped += (rawLines.length - _admittedCount);
+    rawLines = rawLines.slice(0, _admittedCount);
+    if (rawLines.length === 0) return;
   }
 
   // Fast lane: skip all gating, write directly at maximum throughput
@@ -362,13 +372,47 @@ const MAX_MSG_BYTES = 65536;
 const UDP_IP_RATE_LIMIT = parseInt(process.env.SYSLOG_IP_RATE_LIMIT ?? "50000", 10);
 const TCP_IP_MAX_CONNS  = 100;
 
+// Per-tenant EPS cap. Prevents a single tenant (or a misconfigured log source
+// behind their aggregator IPs) from monopolising worker / DB capacity and
+// starving other tenants. Default 100k EPS — well above legitimate enterprise
+// load. Env: SYSLOG_TENANT_EPS_LIMIT (0 disables).
+const TENANT_EPS_LIMIT = parseInt(process.env.SYSLOG_TENANT_EPS_LIMIT ?? "100000", 10);
+
 const _udpIpCounters = new Map<string, { count: number; resetAt: number }>();
 const _tcpIpConns    = new Map<string, number>();
+const _tenantEpsCounters = new Map<string, { count: number; resetAt: number; droppedSinceLastLog: number }>();
 
 setInterval(() => {
   const now = Date.now();
   for (const [ip, e] of _udpIpCounters) { if (now >= e.resetAt) _udpIpCounters.delete(ip); }
+  for (const [tid, e] of _tenantEpsCounters) { if (now >= e.resetAt + 60_000) _tenantEpsCounters.delete(tid); }
 }, 10_000).unref();
+
+// Token-bucket-ish per-tenant gate: at most TENANT_EPS_LIMIT events per
+// rolling 1-second window. Returns the number of events to KEEP (caller
+// drops the tail). 0 disables.
+function admitTenantBatch(tenantId: string, batchSize: number): number {
+  if (TENANT_EPS_LIMIT <= 0 || batchSize <= 0) return batchSize;
+  const now = Date.now();
+  let e = _tenantEpsCounters.get(tenantId);
+  if (!e || now >= e.resetAt) {
+    e = { count: 0, resetAt: now + 1000, droppedSinceLastLog: 0 };
+    _tenantEpsCounters.set(tenantId, e);
+  }
+  const remaining = Math.max(0, TENANT_EPS_LIMIT - e.count);
+  const admit = Math.min(batchSize, remaining);
+  e.count += admit;
+  if (admit < batchSize) {
+    e.droppedSinceLastLog += batchSize - admit;
+    // Log only once per second per tenant to avoid noise spam under heavy
+    // sustained over-rate ingest.
+    if (e.droppedSinceLastLog >= batchSize) {
+      sysLog.warn(`[Syslog] tenant ${tenantId} over EPS cap (${TENANT_EPS_LIMIT}/s); dropped ${e.droppedSinceLastLog} events`);
+      e.droppedSinceLastLog = 0;
+    }
+  }
+  return admit;
+}
 
 // ── Time-window accumulation buffer ──────────────────────────────────────────
 // Coalesces all datagrams arriving within DRAIN_MS into a single processBatch

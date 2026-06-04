@@ -1614,6 +1614,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     };
 
     const sendEvents = async () => {
+      // Bail out if the client is already gone — prevents a zombie interval
+      // from doing DB work and trying to write to a dead socket forever.
+      if (res.writableEnded || res.destroyed) return;
       try {
         // security_logs uses `level` (error/warn/info/debug), not `severity`.
         // Group by level and map to the threat-map's severity enum below.
@@ -1715,20 +1718,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
 
-        res.write(`data: ${JSON.stringify(events)}\n\n`);
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(`data: ${JSON.stringify(events)}\n\n`);
+        }
       } catch (err: any) {
         routeLog.error(`threat-map SSE query error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-        res.write(`data: []\n\n`);
+        // Don't try to write to a dead socket — Node throws EPIPE otherwise.
+        if (!res.writableEnded && !res.destroyed) {
+          try { res.write(`data: []\n\n`); } catch { /* socket already gone */ }
+        }
       }
     };
 
-    // Send immediately, then every 3 seconds
+    // Send immediately, then every 3 seconds. Multiple cleanup paths so an
+    // ungraceful disconnect (TCP RST, browser crash, proxy timeout) still
+    // stops the interval — req.on('close') alone has been observed to miss
+    // some edge cases behind nginx, leaving zombie intervals running.
     await sendEvents();
     const interval = setInterval(sendEvents, 3000);
-
-    req.on("close", () => {
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(interval);
-    });
+    };
+    req.on("close", cleanup);
+    req.on("end", cleanup);
+    res.on("close", cleanup);
+    res.on("error", cleanup);
   });
 
   // Security-enhanced auth routes
@@ -1777,15 +1794,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const tenantId = (req as any).tenantId;
+      // Hard cap to keep tenants with very large directories from OOM-ing the
+      // Node process. Default 1000 covers the vast majority of installs; admins
+      // can page through with ?limit=N&offset=M up to a 5000-row ceiling.
+      const _limit  = Math.max(1, Math.min(parseInt(String(req.query.limit  ?? "1000"), 10) || 1000, 5000));
+      const _offset = Math.max(0, parseInt(String(req.query.offset ?? "0"), 10) || 0);
       const userCache = CacheService.getInstance();
-      const userCacheKey = `users:${tenantId}`;
+      const userCacheKey = `users:${tenantId}:${_limit}:${_offset}`;
       const cachedUsers = userCache.get<any[]>('query', userCacheKey);
       if (cachedUsers) return res.json(cachedUsers);
 
-      const users = await storage.getAllUsers(tenantId);
+      const allUsers = await storage.getAllUsers(tenantId);
+      const totalCount = allUsers.length;
+      const users = allUsers.slice(_offset, _offset + _limit);
       // Strip sensitive fields before returning user list
       const safeUsers = users.map(({ passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...u }: any) => u);
       userCache.set('query', userCacheKey, safeUsers, 5 * 60 * 1000);
+      // Surface total count via header so callers can detect truncation
+      // without bumping limit blindly.
+      res.setHeader("X-Total-Count", String(totalCount));
       res.json(safeUsers);
     } catch (error: any) {
       routeLog.error(`Error fetching users: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -1857,14 +1884,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Whitelist allowed fields — prevents mass assignment of passwordHash, tenantId,
-      // loginAttempts, lockedUntil, or other sensitive internal fields
-      const { firstName, lastName, email, role, isActive } = req.body;
-      const updateData: Record<string, any> = {};
-      if (firstName !== undefined) updateData.firstName = firstName;
-      if (lastName  !== undefined) updateData.lastName  = lastName;
-      if (email     !== undefined) updateData.email     = email;
-      if (role      !== undefined) updateData.role      = role;
-      if (isActive  !== undefined) updateData.isActive  = isActive;
+      // loginAttempts, lockedUntil, or other sensitive internal fields.
+      // Then zod-validate types/shapes so an admin can't push an empty email,
+      // a 5000-char name, or a role outside the enum directly to the DB.
+      const _patchSchema = z.object({
+        firstName: z.string().trim().min(1).max(100).optional(),
+        lastName:  z.string().trim().min(1).max(100).optional(),
+        email:     z.string().trim().email().max(254).optional(),
+        role:      z.enum(["viewer", "analyst", "content_developer", "admin", "superadmin"]).optional(),
+        isActive:  z.boolean().optional(),
+      }).strict();
+      const _patchParsed = _patchSchema.safeParse(req.body ?? {});
+      if (!_patchParsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: _patchParsed.error.errors });
+      }
+      const updateData: Record<string, any> = { ..._patchParsed.data };
 
       // Prevent self-demotion
       const callerId = req.user?.claims?.sub ?? req.user?.id;
@@ -2055,8 +2089,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!emailRe.test(contactEmail)) return res.status(400).json({ message: "contactEmail must be a valid email address" });
         updateData.contactEmail = contactEmail;
       }
-      if (alertThreshold       !== undefined) updateData.alertThreshold       = alertThreshold;
-      if (emailEnabled         !== undefined) updateData.emailEnabled         = emailEnabled;
+      if (alertThreshold !== undefined) {
+        const at = Number(alertThreshold);
+        if (!Number.isFinite(at) || at < 0 || at > 100) return res.status(400).json({ message: "alertThreshold must be a number between 0 and 100" });
+        updateData.alertThreshold = at;
+      }
+      if (emailEnabled !== undefined) {
+        if (typeof emailEnabled !== "boolean") return res.status(400).json({ message: "emailEnabled must be a boolean" });
+        updateData.emailEnabled = emailEnabled;
+      }
       if (autoOffenseThreshold !== undefined) {
         const thresh = parseFloat(autoOffenseThreshold);
         if (isNaN(thresh) || thresh < 0 || thresh > 10) return res.status(400).json({ message: "autoOffenseThreshold must be a number between 0 and 10" });
@@ -2247,11 +2288,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const tenantId = (req as any).tenantId;
       const userId = (req as any).user?.claims?.sub;
-      const { name, type, description, hostname, ipAddress, operatingSystem, agentVersion, logSources, tags } = req.body;
+      // Whitelist + zod validate the body so an empty name, oversized payload,
+      // or unexpected internal field (apiKeyHash, tenantId override) can't
+      // slip into storage.createAgent.
+      const _agentSchema = z.object({
+        name:            z.string().trim().min(1).max(200),
+        type:            z.string().trim().min(1).max(50),
+        description:     z.string().max(2000).optional(),
+        hostname:        z.string().max(253).optional(),
+        ipAddress:       z.string().max(45).optional(), // IPv6 max length
+        operatingSystem: z.string().max(100).optional(),
+        agentVersion:    z.string().max(50).optional(),
+        logSources:      z.array(z.string()).max(100).optional(),
+        tags:            z.array(z.string()).max(50).optional(),
+      }).strict();
+      const _parsed = _agentSchema.safeParse(req.body ?? {});
+      if (!_parsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: _parsed.error.errors });
+      }
       const agentData = {
-        name, type, description, hostname, ipAddress, operatingSystem, agentVersion,
-        logSources: Array.isArray(logSources) ? logSources : undefined,
-        tags: Array.isArray(tags) ? tags : undefined,
+        ..._parsed.data,
         tenantId,
         createdBy: userId,
         apiKey: 'pending',
@@ -3105,6 +3161,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     res.flushHeaders();
 
     const send = () => {
+      if (res.writableEnded || res.destroyed) return;
       try {
         const stats = batchLogWriter.getStats();
         const clusterStats = getClusterStats();
@@ -3119,16 +3176,23 @@ Be specific, actionable, and concise. Use security terminology.`;
           workerCount: clusterStats.workerCount || 1,
           ts: Date.now(),
         };
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        try { res.write(`data: ${JSON.stringify(payload)}\n\n`); } catch { /* socket gone */ }
       } catch {
-        res.write('data: {"eps":0,"ts":' + Date.now() + '}\n\n');
+        if (!res.writableEnded && !res.destroyed) {
+          try { res.write('data: {"eps":0,"ts":' + Date.now() + '}\n\n'); } catch { /* socket gone */ }
+        }
       }
     };
 
     send();
     const interval = setInterval(send, 2000);
-    req.on('close', () => clearInterval(interval));
-    req.on('error', () => clearInterval(interval));
+    let cleaned = false;
+    const cleanup = () => { if (cleaned) return; cleaned = true; clearInterval(interval); };
+    req.on('close', cleanup);
+    req.on('end', cleanup);
+    req.on('error', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
   });
 
   // GET /api/logs/live/stats — how many active SSE subscribers
@@ -3141,51 +3205,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // GET /api/stream/ingest-metrics  — SSE stream for real-time ingest stats
-  // Fires every 2 seconds with current EPS, total events, queue depth, worker stats
-  app.get('/api/stream/ingest-metrics', isAuthenticated, (req, res) => {
-    res.set({
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    res.flushHeaders();
-
-    const send = () => {
-      try {
-        const stats = batchLogWriter.getStats();
-        let clusterStats: ReturnType<typeof getClusterStats> | null = null;
-        try {
-          clusterStats = getClusterStats();
-        } catch {}
-
-        const totalQueueDepth = stats.queueDepths
-          ? Object.values(stats.queueDepths).reduce((sum: number, v: number) => sum + v, 0)
-          : 0;
-
-        const payload = {
-          eps: stats.eventsPerSecond || 0,
-          peakEps: stats.peakEps || 0,
-          totalEnqueued: stats.totalEnqueued || 0,
-          totalWritten: stats.totalWritten || 0,
-          totalDropped: stats.totalDropped || 0,
-          queueDepth: totalQueueDepth,
-          workerCount: clusterStats?.workerCount ?? 1,
-          ts: Date.now(),
-        };
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      } catch {
-        res.write('data: {"eps":0,"ts":' + Date.now() + '}\n\n');
-      }
-    };
-
-    send();
-    const interval = setInterval(send, 2000);
-
-    req.on('close', () => clearInterval(interval));
-    req.on('error', () => clearInterval(interval));
-  });
+  // (Duplicate /api/stream/ingest-metrics removed — the first registration at
+  // line 3115 wins in Express, so this block was dead code.)
 
   // Log Management API Endpoints
 
