@@ -97,10 +97,15 @@ function maybeLogDevMode(): void {
   if (_devModeLogged) return;
   _devModeLogged = true;
   if (process.env.NODE_ENV === "production") {
-    log.warn(
+    const warning =
       "License check bypassed: EXSIEM_LICENSE_DEV_MODE=true in a production build. " +
-      "This grants full features without verification. Unset for real deployments."
-    );
+      "This grants full features without verification. Unset for real deployments.";
+    log.warn(warning);
+    // Also write to stderr so journalctl -u exsiem surfaces this — the
+    // winston console transport is error-only, so warn-level messages
+    // would otherwise only appear in /var/log/exsiem/ExSIEM.log and
+    // operators reviewing systemd journal would miss it.
+    try { process.stderr.write(`[license] WARNING: ${warning}\n`); } catch { /* no tty */ }
   } else {
     log.info("License check bypassed (dev mode). Set EXSIEM_LICENSE_DEV_MODE=false to enforce.");
   }
