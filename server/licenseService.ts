@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual as cryptoTimingSafeEqual } from "crypto";
+import { createPublicKey, verify as ed25519Verify, createHmac, timingSafeEqual as cryptoTimingSafeEqual } from "crypto";
 import { createChildLogger } from "./logger";
 import { db } from "./db";
 import { systemSettings } from "../shared/schema";
@@ -6,69 +6,181 @@ import { eq } from "drizzle-orm";
 
 const log = createChildLogger("license");
 
-// Support key for Arkus support engineers — never expires, built into the binary
-const SUPPORT_KEY = "EXSIEM-SUPPORT-ARKUS626";
+// ── Ed25519 verification public key (PEM SPKI form) ──────────────────────────
+// The matching PRIVATE key lives offline with the operator and is used by
+// tools/mint-license.cjs to issue licenses. Anyone with the source can verify
+// licenses but cannot forge them — replaces the symmetric HMAC scheme where
+// the verifying secret was also the signing secret.
+const LICENSE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA1HEYIUc6XptMocrMcqOarmjbZGPWK3kuti4hRCtUVvE=
+-----END PUBLIC KEY-----`;
 
-// Default HMAC signing secret; override with EXSIEM_LICENSE_SECRET env var on the issuing server
-const DEFAULT_SIGNING_SECRET = "exsiem-lic-v1-4k9xP2mNqR7wL0jB3sV";
+const _licensePublicKey = createPublicKey({ key: LICENSE_PUBLIC_KEY_PEM, format: "pem" });
 
-interface LicensePayload {
-  type: "online" | "airgap";
-  iat: number;
-  exp: number | null;
-  company?: string;
-}
-
-export interface LicenseStatus {
-  valid: boolean;
-  type: "support" | "online" | "airgap" | "none";
-  company?: string;
-  expiresAt: Date | null;
-}
-
-let _cache: { status: LicenseStatus; at: number } | null = null;
-const CACHE_TTL_MS = 5 * 60 * 1000;
-
-function signPayload(payloadB64: string): string {
-  const secret = process.env.EXSIEM_LICENSE_SECRET || DEFAULT_SIGNING_SECRET;
+// ── Legacy HMAC support (EXS1- format) ───────────────────────────────────────
+// Pre-Ed25519 licenses verified with a shared HMAC secret. Kept so installs
+// that activated an older key keep working after upgrade. Only honored when
+// EXSIEM_LICENSE_LEGACY_SECRET is set in the environment — the previous
+// in-source default secret is gone so a repo leak no longer mints valid keys.
+function legacyHmacSign(payloadB64: string): string | null {
+  const secret = process.env.EXSIEM_LICENSE_LEGACY_SECRET;
+  if (!secret) return null;
   return createHmac("sha256", secret).update(payloadB64).digest("base64url");
 }
 
 function safeEqual(a: string, b: string): boolean {
-  // Always run cryptoTimingSafeEqual to prevent timing attacks, even when lengths differ
   const aBuf = Buffer.from(a);
   const bBuf = Buffer.from(b);
   if (aBuf.length !== bBuf.length) {
-    cryptoTimingSafeEqual(aBuf, aBuf); // dummy comparison to normalize timing
+    cryptoTimingSafeEqual(aBuf, aBuf);
     return false;
   }
   return cryptoTimingSafeEqual(aBuf, bBuf);
 }
 
+// ── Payload shape ────────────────────────────────────────────────────────────
+// A license is base64url({payload}).base64url(signature). The Ed25519 form is
+// prefixed EXS2-; the legacy HMAC form is EXS1-.
+//
+// type: "support" is a short-lived (≤7d) license you mint when you need to
+// access a customer's install for support work. There is no compiled-in
+// support key any more — the override is signed, expires, and shows up in
+// the audit log like any other activation.
+interface LicensePayload {
+  type: "support" | "enterprise" | "professional" | "starter" | "airgap";
+  iat: number;        // issued-at, epoch ms
+  exp: number | null; // expiry, epoch ms (null = perpetual)
+  company?: string;
+  features?: string[];
+  maxTenants?: number;
+  maxEps?: number;
+}
+
+export interface LicenseStatus {
+  valid: boolean;
+  type: "support" | "enterprise" | "professional" | "starter" | "airgap" | "dev" | "none";
+  company?: string;
+  expiresAt: Date | null;
+  features?: string[];
+  maxTenants?: number;
+  maxEps?: number;
+  source?: "env" | "db" | "dev-mode";
+}
+
+let _cache: { status: LicenseStatus; at: number } | null = null;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+// ── Dev-mode bypass ──────────────────────────────────────────────────────────
+// Allows local development and CI to run without a license. Off by default in
+// production. Set EXSIEM_LICENSE_DEV_MODE=true to enable.
+// In NODE_ENV!=="production" the default is ON so test workflows aren't blocked.
+function isDevModeEnabled(): boolean {
+  const v = (process.env.EXSIEM_LICENSE_DEV_MODE ?? "").toLowerCase();
+  if (v === "true" || v === "1" || v === "yes") return true;
+  if (v === "false" || v === "0" || v === "no") return false;
+  return process.env.NODE_ENV !== "production";
+}
+
+function devModeStatus(): LicenseStatus {
+  return {
+    valid: true,
+    type: "dev",
+    company: "Development / Test Install",
+    expiresAt: null,
+    features: ["*"],
+    source: "dev-mode",
+  };
+}
+
+let _devModeLogged = false;
+function maybeLogDevMode(): void {
+  if (_devModeLogged) return;
+  _devModeLogged = true;
+  if (process.env.NODE_ENV === "production") {
+    log.warn(
+      "License check bypassed: EXSIEM_LICENSE_DEV_MODE=true in a production build. " +
+      "This grants full features without verification. Unset for real deployments."
+    );
+  } else {
+    log.info("License check bypassed (dev mode). Set EXSIEM_LICENSE_DEV_MODE=false to enforce.");
+  }
+}
+
+// ── Verification ─────────────────────────────────────────────────────────────
 export function validateKey(key: string): LicenseStatus {
   if (!key || typeof key !== "string") {
     return { valid: false, type: "none", expiresAt: null };
   }
   const k = key.trim();
 
-  // Support key — hardcoded, no expiry
-  if (safeEqual(k, SUPPORT_KEY)) {
-    return { valid: true, type: "support", company: "Arkus Support", expiresAt: null };
+  // Ed25519-signed license (current format)
+  if (k.startsWith("EXS2-")) {
+    return verifyEd25519(k.slice(5));
   }
 
-  // HMAC-signed key format: EXS1-{base64url(payload)}.{base64url(hmac)}
-  if (!k.startsWith("EXS1-")) {
-    return { valid: false, type: "none", expiresAt: null };
+  // Legacy HMAC license — only honored if EXSIEM_LICENSE_LEGACY_SECRET is set
+  if (k.startsWith("EXS1-")) {
+    return verifyLegacyHmac(k.slice(5));
   }
 
-  const rest = k.slice(5);
+  return { valid: false, type: "none", expiresAt: null };
+}
+
+function verifyEd25519(rest: string): LicenseStatus {
   const dot = rest.lastIndexOf(".");
   if (dot === -1) return { valid: false, type: "none", expiresAt: null };
 
   const payloadB64 = rest.slice(0, dot);
   const sigB64 = rest.slice(dot + 1);
 
-  if (!safeEqual(sigB64, signPayload(payloadB64))) {
+  let sigBuf: Buffer;
+  try {
+    sigBuf = Buffer.from(sigB64, "base64url");
+  } catch {
+    return { valid: false, type: "none", expiresAt: null };
+  }
+
+  const payloadBuf = Buffer.from(payloadB64, "utf8");
+  let ok = false;
+  try {
+    ok = ed25519Verify(null, payloadBuf, _licensePublicKey, sigBuf);
+  } catch {
+    return { valid: false, type: "none", expiresAt: null };
+  }
+  if (!ok) return { valid: false, type: "none", expiresAt: null };
+
+  let payload: LicensePayload;
+  try {
+    payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as LicensePayload;
+  } catch {
+    return { valid: false, type: "none", expiresAt: null };
+  }
+
+  const expiresAt = payload.exp ? new Date(payload.exp) : null;
+  if (expiresAt && Date.now() > expiresAt.getTime()) {
+    return { valid: false, type: payload.type as any, expiresAt };
+  }
+
+  return {
+    valid: true,
+    type: payload.type as any,
+    company: payload.company,
+    expiresAt,
+    features: payload.features,
+    maxTenants: payload.maxTenants,
+    maxEps: payload.maxEps,
+  };
+}
+
+function verifyLegacyHmac(rest: string): LicenseStatus {
+  const dot = rest.lastIndexOf(".");
+  if (dot === -1) return { valid: false, type: "none", expiresAt: null };
+
+  const payloadB64 = rest.slice(0, dot);
+  const sigB64 = rest.slice(dot + 1);
+
+  const expected = legacyHmacSign(payloadB64);
+  if (!expected || !safeEqual(sigB64, expected)) {
     return { valid: false, type: "none", expiresAt: null };
   }
 
@@ -81,24 +193,36 @@ export function validateKey(key: string): LicenseStatus {
 
   const expiresAt = payload.exp ? new Date(payload.exp) : null;
   if (expiresAt && Date.now() > expiresAt.getTime()) {
-    return { valid: false, type: payload.type, expiresAt };
+    return { valid: false, type: payload.type as any, expiresAt };
   }
 
   return {
     valid: true,
-    type: payload.type,
+    type: payload.type as any,
     company: payload.company,
     expiresAt,
+    features: payload.features,
+    maxTenants: payload.maxTenants,
+    maxEps: payload.maxEps,
   };
 }
 
 export async function getActiveLicense(): Promise<LicenseStatus> {
   if (_cache && Date.now() - _cache.at < CACHE_TTL_MS) return _cache.status;
 
+  // Dev-mode bypass — checked before env/DB so test installs don't need a key.
+  if (isDevModeEnabled()) {
+    maybeLogDevMode();
+    const status = devModeStatus();
+    _cache = { status, at: Date.now() };
+    return status;
+  }
+
   // Priority 1: env var (Docker / air-gapped installs set this at deploy time)
   const envKey = process.env.EXSIEM_LICENSE_KEY?.trim();
   if (envKey) {
     const status = validateKey(envKey);
+    if (status.valid) status.source = "env";
     _cache = { status, at: Date.now() };
     return status;
   }
@@ -112,6 +236,7 @@ export async function getActiveLicense(): Promise<LicenseStatus> {
       .limit(1);
     if (row?.value) {
       const status = validateKey(row.value);
+      if (status.valid) status.source = "db";
       _cache = { status, at: Date.now() };
       return status;
     }
@@ -138,12 +263,10 @@ export async function activateLicense(key: string): Promise<LicenseStatus> {
       set: { value: key.trim(), updatedAt: new Date() },
     });
 
-  _cache = null; // force re-read on next request
-  // v13 QA #7: tell the cluster primary to fan this invalidation out to
-  // every other worker — without it, the other workers keep the stale
-  // "no license" cache and 402 every log until the 5-minute TTL expires.
-  // Wrapped in try/catch because process.send is undefined when running
-  // outside cluster mode (dev / single-process) — fine to no-op there.
+  _cache = null;
+  // Tell the cluster primary to fan this invalidation out to every other
+  // worker — without it they keep the stale "no license" cache and 402
+  // every log until the 5-minute TTL expires.
   try { process.send?.({ type: "LICENSE_CACHE_INVALIDATE" }); } catch { /* not in cluster */ }
   return status;
 }
@@ -153,7 +276,7 @@ export function invalidateLicenseCache(): void {
 }
 
 // Workers wire this up at boot — primary broadcasts LICENSE_CACHE_INVALIDATE
-// after one worker activates a key, every other worker drops its cache and
+// after one worker activates a key; every other worker drops its cache and
 // re-reads from DB on the next license check.
 if (typeof process !== "undefined" && process.on) {
   process.on("message", (msg: any) => {
