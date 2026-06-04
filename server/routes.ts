@@ -1297,7 +1297,25 @@ async function seedAllTenantsDetectionRules(): Promise<void> {
   } catch { /* non-fatal */ }
 }
 
+// Runtime ensure-column guard: alerts.metadata holds analyst feedback
+// (FP labels, notes) read by /api/correlation-rules/:id/stats and
+// written by /api/alerts/:id/feedback. Pre-2026 installs predate the
+// column so we add it on first use to avoid a schema migration on upgrade.
+let _alertsMetadataEnsured = false;
+async function ensureAlertsMetadataColumn(): Promise<void> {
+  if (_alertsMetadataEnsured) return;
+  try {
+    await db.execute(sql`ALTER TABLE alerts ADD COLUMN IF NOT EXISTS metadata JSONB`);
+    _alertsMetadataEnsured = true;
+  } catch (err: any) {
+    routeLog.warn(`failed to ensure alerts.metadata column: ${err?.message ?? String(err)}`);
+  }
+}
+
 export async function registerRoutes(app: Express): Promise<Server> {
+  // Ensure schema columns referenced by handlers below exist on upgraded installs.
+  await ensureAlertsMetadataColumn();
+
   // Health check routes (before any middleware)
   app.get('/api/health', healthCheck);
   app.get('/health', healthCheck);
@@ -10536,10 +10554,9 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
     try {
       const policy = await storage.getDefaultRetentionPolicy();
-      if (!policy) {
-        return res.status(404).json({ message: "No default policy found" });
-      }
-      res.json(policy);
+      // "No default policy yet" is a normal pre-config state, not a fetch
+      // failure — return null so the UI doesn't surface a console error.
+      res.json(policy ?? null);
     } catch (error: any) {
       routeLog.error(`Error fetching default retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch default retention policy" });
@@ -12943,6 +12960,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/correlation-rules/:id/backtest", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
+        return res.status(404).json({ error: "Rule not found" });
+      }
       const days = Math.min(Math.max(parseInt(req.body?.days ?? "7", 10) || 7, 1), 90);
       const since = new Date(Date.now() - days * 86400000);
       const rr = await db.execute(sql`SELECT * FROM correlation_rules WHERE id = ${req.params.id} AND tenant_id = ${tenantId} LIMIT 1`);
@@ -12995,6 +13015,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/alerts/:id/feedback", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
+        return res.status(404).json({ error: "Alert not found" });
+      }
       const { isFalsePositive, reason } = req.body;
       await db.execute(sql`UPDATE alerts SET metadata = jsonb_set(COALESCE(metadata, '{}' ::jsonb), '{feedback}', ${JSON.stringify({ isFalsePositive, reason, submittedAt: new Date(), submittedBy: (req as any).user?.email })}::jsonb) WHERE id = ${req.params.id} AND tenant_id = ${tenantId}`);
       res.json({ success: true });
@@ -13008,6 +13031,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/correlation-rules/:id/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
+        return res.status(404).json({ error: "Rule not found" });
+      }
       const [aS, fS] = await Promise.all([
         db.execute(sql`SELECT COUNT(*) as total, MAX(created_at) as last_fired, COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours') as last_24h, COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days') as last_7d FROM alerts WHERE tenant_id = ${tenantId} AND correlation_rule_id = ${req.params.id}`),
         db.execute(sql`SELECT COUNT(*) FILTER (WHERE (metadata->'feedback'->>'isFalsePositive')::boolean = true) as fp_count, COUNT(*) FILTER (WHERE metadata->'feedback' IS NOT NULL) as feedback_count FROM alerts WHERE tenant_id = ${tenantId} AND correlation_rule_id = ${req.params.id}`),

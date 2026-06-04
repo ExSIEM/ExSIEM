@@ -873,8 +873,11 @@ function parseHAProxyLog(line: string): NormalizedLog | null {
   const m = line.match(/(\S+):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+(\d+)\/(\d+)\/(\d+)\/(\d+)\/(\d+)\s+(\d+)\s+(\d+)/);
   if (!m) return null;
 
+  // m[3] is HAProxy's bracketed timestamp ("03/Jun/2026:15:30:00.123") which
+  // new Date() can't parse directly — fall back to extractTimestamp which
+  // also picks up the leading syslog timestamp on the line.
   return {
-    timestamp: new Date(m[3]),
+    timestamp: new Date(extractTimestamp(line)),
     source: "haproxy",
     level: parseInt(m[11]) >= 500 ? "error" : parseInt(m[11]) >= 400 ? "warn" : "info",
     category: "web",
@@ -1322,7 +1325,11 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     || obj.eventVersion
     || (typeof obj.userIdentity === "object" && (obj.userIdentity?.arn || obj.userIdentity?.type))
     || obj.requestParameters
-    || obj.recipientAccountId;
+    || obj.recipientAccountId
+    // CloudTrail always emits eventTime+sourceIPAddress alongside a userIdentity wrapper.
+    // The combo of all three + an eventName is distinctive enough to claim the record
+    // even when arn/type are absent (e.g. ConsoleLogin events with bare userName).
+    || (obj.eventTime && obj.sourceIPAddress && typeof obj.userIdentity === "object");
   if (!looksAws) return null;
 
   const isError = !!obj.errorCode;
@@ -1979,7 +1986,7 @@ function parseHAProxy(line: string): NormalizedLog | null {
     const code = Number(status);
     const request = line.match(/"([A-Z]+\s+[^"]+)"/)?.[1];
     return {
-      timestamp: new Date(),
+      timestamp: new Date(extractTimestamp(line)),
       source: "haproxy",
       level: code >= 500 ? "error" : code >= 400 ? "warn" : "info",
       category: "web",
@@ -1997,7 +2004,7 @@ function parseHAProxy(line: string): NormalizedLog | null {
   if (m) {
     const [, clientIp, clientPort, , frontend, backendServer] = m;
     return {
-      timestamp: new Date(),
+      timestamp: new Date(extractTimestamp(line)),
       source: "haproxy",
       level: "info",
       category: "network",
@@ -3074,7 +3081,7 @@ function parsePostfix(line: string): NormalizedLog | null {
   const ips = extractIPs(msg);
   const emailM = msg.match(/[\w.+%-]+@[\w.-]+/);
   return {
-    timestamp: new Date(),
+    timestamp: new Date(extractTimestamp(line)),
     source: `postfix/${daemon}`,
     level: isReject ? "warn" : "info",
     category: "email",
@@ -41009,15 +41016,17 @@ function parseCoralogixJson(obj: any): NormalizedLog | null {
 
 function parseGraylogJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // Graylog GELF JSON: version + host + short_message + _facility + level
-  const version = obj.version ?? "";
-  const host = obj.host ?? "";
-  if (!version && !host) return null;
+  // GELF v1.1 spec: version="1.1" + host + (short_message|full_message) are required.
+  // The bare {host, short_message} combo is too permissive — any logger writes those —
+  // so we require an explicit version "1.x" string to claim the record.
+  const version = typeof obj.version === "string" ? obj.version : "";
+  if (!/^1\.[01]$/.test(version)) return null;
+  if (!obj.host) return null;
   if (!obj.short_message && !obj.full_message) return null;
-  const shortMsg = obj.short_message ?? "";
+  const shortMsg = obj.short_message ?? obj.full_message ?? "";
   const facility = obj._facility ?? obj.facility ?? "";
   const level = Number(obj.level ?? 6);
-  const srcIp = obj._source_ip ?? obj._src_ip ?? obj._remote_addr ?? "";
+  const srcIp = obj._source_ip ?? obj._src_ip ?? obj._remote_addr ?? undefined;
   const lvlMap: Record<number, "error" | "warn" | "info"> = {
     0: "error", 1: "error", 2: "error", 3: "error", 4: "warn", 5: "warn", 6: "info", 7: "info",
   };
@@ -41025,10 +41034,10 @@ function parseGraylogJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ? new Date(Number(obj.timestamp) * 1000) : new Date(),
     source: "graylog",
     level: lvlMap[level] ?? "info",
-    category: "siem",
-    message: `Graylog [${facility}] ${shortMsg}`,
-    hostname: host,
-    sourceIp: srcIp,
+    category: "application",
+    message: facility ? `[${facility}] ${shortMsg}` : String(shortMsg),
+    hostname: obj.host,
+    sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseGraylogJson",
   };
@@ -55383,12 +55392,25 @@ function parseJSON(line: string): NormalizedLog | null {
     const traefik = parseTraefik(obj);
     if (traefik) return traefik;
 
-    // Generic JSON fallback
-    const _rawTs = obj.timestamp || obj.time || obj["@timestamp"] || obj.ts || obj.created_at;
-    // Handle Unix epoch seconds (10-digit integers) — convert to ms before passing to Date
-    const _ts = typeof _rawTs === "number" && _rawTs > 1e9 && _rawTs < 1e11
-      ? new Date(_rawTs * 1000)
-      : _rawTs ? new Date(_rawTs) : new Date();
+    // Generic JSON fallback. MongoDB structured logs put the timestamp at
+    // t.$date (canonical extended JSON); honor that nested shape too.
+    const _rawTs = obj.timestamp || obj.time || obj["@timestamp"] || obj.ts || obj.created_at || obj.eventTime || obj.event_time || obj?.t?.$date || obj?.t?.["$date"];
+    // Handle Unix epoch in number AND string form (10-digit = seconds, 13-digit = ms).
+    // A string like "1717459200" is otherwise parsed as NaN by new Date().
+    const _ts = (() => {
+      if (typeof _rawTs === "number") {
+        if (_rawTs > 1e9 && _rawTs < 1e11) return new Date(_rawTs * 1000); // seconds
+        if (_rawTs >= 1e12 && _rawTs < 1e14) return new Date(_rawTs);       // millis
+        return new Date(_rawTs);
+      }
+      if (typeof _rawTs === "string") {
+        const trimmed = _rawTs.trim();
+        if (/^\d{10}$/.test(trimmed)) return new Date(parseInt(trimmed, 10) * 1000);
+        if (/^\d{13}$/.test(trimmed)) return new Date(parseInt(trimmed, 10));
+        return new Date(trimmed);
+      }
+      return new Date();
+    })();
     // Common nested IP paths used by MongoDB (attr.client = "ip:port"),
     // Kibana / ECS (client.ip), Okta-style (client.ipAddress, actor.ipAddress),
     // GCP (requestMetadata.callerIp), Suricata/EVE (data.srcip).
@@ -95199,9 +95221,14 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     };
   }
 
-  // 31. Fallback — raw line with best-effort level detection
+  // 31. Fallback — raw line with best-effort level detection.
+  // Best-effort leading-timestamp extraction: ISO 8601 (with optional millis
+  // and +HH:MM or Z offset) at the start of the line. Without this, dispatched
+  // logs lose their actual event time and get stamped with ingest time.
+  const _leadingTsMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?)/);
+  const _leadingTs = _leadingTsMatch ? new Date(_leadingTsMatch[1]) : null;
   return {
-    timestamp: new Date(),
+    timestamp: _leadingTs && !isNaN(_leadingTs.getTime()) ? _leadingTs : new Date(),
     source: "unknown",
     level: /error|fail|crit|emerg|alert|fatal|panic/i.test(trimmed) ? "error" :
            /warn|denied|blocked|reject|drop|unauthorized/i.test(trimmed) ? "warn" :
@@ -95231,6 +95258,23 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
 export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   const result = parseLogLineInternal(line, tenantId);
   if (result.action != null) result.action = normalizeAction(result.action);
+  // Backfill the event timestamp from the raw line when a vendor parser
+  // stamped with new Date() (369 parsers do this today). Only override if
+  // the parser-supplied timestamp is within 1s of now (i.e. the parser
+  // clearly didn't extract one) AND the line contains an extractable
+  // timestamp distinctly older than that. This keeps real-time events
+  // alone while rescuing replayed / batched syslog lines.
+  try {
+    const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp as any);
+    const driftMs = Math.abs(Date.now() - ts.getTime());
+    if (driftMs < 1000) {
+      const extracted = extractTimestamp(line);
+      const extractedDate = new Date(extracted);
+      if (!isNaN(extractedDate.getTime()) && Math.abs(Date.now() - extractedDate.getTime()) > 5000) {
+        result.timestamp = extractedDate;
+      }
+    }
+  } catch { /* timestamp backfill is best-effort */ }
   return result;
 }
 

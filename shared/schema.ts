@@ -2154,7 +2154,12 @@ export const alerts = pgTable("alerts", {
   
   // Case linkage
   offenseId: varchar("offense_id").references(() => offenses.id),
-  
+
+  // Free-form annotation (analyst feedback, FP labels, custom enrichment).
+  // Runtime ensure-column guard in routes.ts adds this for installs that
+  // upgraded before the column was declared.
+  metadata: jsonb("metadata"),
+
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [

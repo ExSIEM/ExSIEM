@@ -10,7 +10,7 @@ interface BindPlaneStatusProps {
 
 export default function BindPlaneStatus({ tenant }: BindPlaneStatusProps) {
   const { data: files = [] } = useQuery<UploadedFile[]>({
-    queryKey: ["/api/files", "tenant", tenant.id],
+    queryKey: ["/api/files"],
     refetchInterval: 30000, // Refresh every 30 seconds
   });
 
