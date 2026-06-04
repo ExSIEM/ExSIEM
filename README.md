@@ -165,6 +165,74 @@ sudo bash install.sh --mode manager
 sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
 ```
 
+### Licensing
+
+ExSIEM uses Ed25519-signed licenses. Only the verification public key ships
+in the source tree; the matching private key is held offline by the operator
+and is the **only** way to mint valid licenses. Two formats:
+
+- `EXS2-…` — current Ed25519 format. Carries type, expiry, company, feature
+  flags, max tenants, max EPS.
+- `EXS1-…` — legacy HMAC format. Only verified when
+  `EXSIEM_LICENSE_LEGACY_SECRET` is set in the environment; the previous
+  in-source default secret has been removed.
+
+#### Fresh installs start in evaluation mode
+
+For testing and trial deployments, every install written by `install.sh`
+includes this line in `/opt/exsiem/.env`:
+
+```ini
+EXSIEM_LICENSE_DEV_MODE=true
+```
+
+While that's set, every license check returns a fully-featured `dev` tier
+without verification — the system works immediately, no key required. The
+server logs a warning each boot in `NODE_ENV=production` so you can't miss
+it during ops review.
+
+The from-scratch install → use → uninstall test cycle works straight through
+without manual license activation. `uninstall.sh` drops the entire database,
+so license state goes with everything else.
+
+#### Going live
+
+Edit `/opt/exsiem/.env`:
+
+```ini
+EXSIEM_LICENSE_DEV_MODE=false        # or delete the line
+EXSIEM_LICENSE_KEY=EXS2-eyJ0eXBlIj…  # paste your real license
+```
+
+…or leave `EXSIEM_LICENSE_KEY` empty and activate via the **License** page
+in the UI. Activated keys are persisted in `system_settings.license_key` and
+override the env value. Restart with `systemctl restart exsiem`.
+
+The default in production builds (NODE_ENV=production, var unset) is
+**dev-mode OFF**, so a deployment that doesn't write the `.env` still gates
+licensing.
+
+#### Minting licenses (for the operator with the private key)
+
+```bash
+# Customer license — 1 year, with feature flags and caps
+node tools/mint-license.cjs --key ~/.exsiem-license-private.pem \
+  --type enterprise --company "Acme Corp" --days 365 \
+  --features siem,soar,ueba --max-tenants 50 --max-eps 100000
+
+# Short-lived support override — 24 h, auto-expires
+node tools/mint-license.cjs --key ~/.exsiem-license-private.pem \
+  --type support --company "Acme support call #4711" --hours 24
+```
+
+Support licenses replace what used to be a hardcoded bypass key in the
+source — every "support access" event is now a signed, time-limited
+activation recorded in the audit log.
+
+If the private key is lost: generate a new Ed25519 pair, replace the public
+key constant in `server/licenseService.ts`, rebuild, and reissue every
+license. The public key rotates with the binary.
+
 ---
 
 ### Uninstalling ExSIEM
