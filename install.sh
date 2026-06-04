@@ -1203,6 +1203,12 @@ EXSIEM_REGISTRATION_URL=
 # License key — obtain from https://exsiem.com/register or use your support key.
 # Air-gapped installations use an offline key issued by Arkus.
 EXSIEM_LICENSE_KEY=
+# Evaluation mode — set to false (or delete this line) once you've activated a
+# real license. While true, every license check returns a fully-featured "dev"
+# tier without verification, so a fresh install works immediately without
+# pasting a key. The server logs a warning on every boot while this is set in
+# production. Replace with EXSIEM_LICENSE_KEY=EXS2-... when you go live.
+EXSIEM_LICENSE_DEV_MODE=true
 
 # ── Distributed cluster (unused in standalone) ────────────────────────────────
 # AI_ENDPOINTS=http://ai1:11434/v1,http://ai2:11434/v1
@@ -1307,6 +1313,11 @@ EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
 EXSIEM_LICENSE_KEY=
+# Evaluation mode — set to false (or delete) once you've activated a real
+# license. While true, license checks return a fully-featured "dev" tier
+# without verification so fresh installs work immediately. Logs a warning
+# every boot in production. Replace with EXSIEM_LICENSE_KEY=EXS2-... to go live.
+EXSIEM_LICENSE_DEV_MODE=true
 EOF
 
             if [[ -n "$AI_ENDPOINTS" ]]; then
@@ -1367,6 +1378,11 @@ EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
 EXSIEM_LICENSE_KEY=
+# Evaluation mode — set to false (or delete) once you've activated a real
+# license. While true, license checks return a fully-featured "dev" tier
+# without verification so fresh installs work immediately. Logs a warning
+# every boot in production. Replace with EXSIEM_LICENSE_KEY=EXS2-... to go live.
+EXSIEM_LICENSE_DEV_MODE=true
 EOF
             ;;
 
@@ -2494,6 +2510,17 @@ display_summary() {
         echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
         echo ""
     fi
+
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${BOLD}  License${NC}"
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo -e "  Started in ${BOLD}evaluation mode${NC} — fully functional, no key required."
+    echo -e "  When you're ready to go live, in ${INSTALL_DIR}/.env:"
+    echo -e "    • set ${BOLD}EXSIEM_LICENSE_DEV_MODE=false${NC} (or delete the line)"
+    echo -e "    • set ${BOLD}EXSIEM_LICENSE_KEY=EXS2-…${NC} to your real license,"
+    echo -e "      or activate it via the License page in the UI."
+    echo ""
 
     echo -e "${BOLD}Next steps:${NC}"
     echo ""
