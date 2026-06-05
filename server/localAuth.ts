@@ -16,8 +16,14 @@ import { scheduleRegistrationPing } from './registrationPing';
 const SALT_ROUNDS = 12;
 
 // Pre-computed dummy hash used to run bcrypt.compare() even when user not found,
-// preventing timing-based email enumeration attacks.
-const DUMMY_HASH = '$2b$12$invalidhashfortimingXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+// preventing timing-based email enumeration attacks. Derived at module load
+// so the cost factor always matches SALT_ROUNDS — a hardcoded literal at a
+// different cost would re-introduce the timing leak the moment someone bumps
+// SALT_ROUNDS. The plaintext is random so no real account could ever match it.
+const DUMMY_HASH = bcrypt.hashSync(
+  `dummy-` + Math.random().toString(36) + Date.now().toString(36),
+  SALT_ROUNDS
+);
 
 // Is the request originating from a "trusted" network where claiming the first
 // admin account is safe (no internet attacker can race)? Loopback, link-local,

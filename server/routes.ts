@@ -1507,10 +1507,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { line, lines } = req.body;
       const tenantId = (req as any).tenantId;
       if (lines && Array.isArray(lines)) {
+        // Each line runs through the LLM normalizer, ~50-200ms each. Without
+        // a cap, a malicious or accidental 10k-line POST stalls a worker for
+        // minutes and exhausts the AI endpoint quota. Real bulk ingest belongs
+        // on /api/files/upload or syslog — this endpoint is for ad-hoc parses.
+        const MAX_LINES = 200;
+        if (lines.length > MAX_LINES) {
+          return res.status(413).json({
+            error: `Too many lines (${lines.length}); cap is ${MAX_LINES}. ` +
+                   `Use /api/files/upload or syslog for bulk ingest.`,
+          });
+        }
+        if (lines.some((l: unknown) => typeof l !== "string")) {
+          return res.status(400).json({ error: "All items in 'lines' must be strings" });
+        }
         const results = await autoNormalizeMany(lines, tenantId);
         return res.json({ results, total: results.length });
       }
       if (typeof line === "string") {
+        // Single-line cap to keep one giant log line from monopolising a worker.
+        if (line.length > 65536) {
+          return res.status(413).json({ error: "Line too large; cap is 64 KB" });
+        }
         const result = await detectAndNormalize(line, tenantId);
         return res.json(result);
       }
@@ -5797,10 +5815,13 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const offense = await storage.createOffense(result.data);
       
-      // If logIds are provided, link them to the offense in one batch
+      // If logIds are provided, link them to the offense in one batch.
+      // Cap at 10k to keep a malformed client from feeding us a million IDs
+      // and pinning Postgres on an unbounded array parameter.
       if (req.body.logIds && Array.isArray(req.body.logIds) && req.body.logIds.length > 0) {
+        const logIds = req.body.logIds.slice(0, 10_000);
         try {
-          await (storage as any).linkLogsToOffense(req.body.logIds, offense.id);
+          await (storage as any).linkLogsToOffense(logIds, offense.id);
         } catch (linkError) {
           routeLog.warn(`Failed to link logs to offense ${offense.id}:`, linkError);
         }
