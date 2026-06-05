@@ -2302,7 +2302,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/agents", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/agents", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = (req as any).user?.claims?.sub;
@@ -2354,7 +2354,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/agents/:id/revoke", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/agents/:id/revoke", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const userId = (req as any).user?.id;
@@ -8012,7 +8012,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/reference-sets", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
       const refSetData = {
@@ -10113,7 +10113,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // /api/siem/correlation-rules so it writes to the canonical
   // correlation_rules table. This handler only covers /api/detection-rules
   // (the simpler IDS-style ruleset, separate table, separate UI).
-  app.post("/api/detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/detection-rules", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -10148,7 +10148,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch("/api/detection-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/detection-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const rule = await storage.getDetectionRule(req.params.id);
@@ -10166,7 +10166,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.delete("/api/detection-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/detection-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const rule = await storage.getDetectionRule(req.params.id);

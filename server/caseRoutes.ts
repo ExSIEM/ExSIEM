@@ -9,6 +9,7 @@ import { db } from "./db";
 import { tenants, users, offenses } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
+import { requireAnalyst } from "./rbac";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -312,7 +313,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── POST /api/cases ───────────────────────────────────────────────────────
-  app.post("/api/cases", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/cases", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
@@ -394,7 +395,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── PATCH /api/cases/:id ──────────────────────────────────────────────────
-  app.patch("/api/cases/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.patch("/api/cases/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
@@ -460,7 +461,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── DELETE /api/cases/:id ─────────────────────────────────────────────────
-  app.delete("/api/cases/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.delete("/api/cases/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const c = await getCaseWithAccessCheck(req, res, id);
@@ -479,7 +480,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── POST /api/cases/:id/activities ────────────────────────────────────────
-  app.post("/api/cases/:id/activities", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/cases/:id/activities", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
@@ -532,7 +533,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── POST /api/cases/:id/evidence ──────────────────────────────────────────
-  app.post("/api/cases/:id/evidence", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/cases/:id/evidence", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
@@ -602,7 +603,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── DELETE /api/cases/:id/evidence/:evidenceId ────────────────────────────
-  app.delete("/api/cases/:id/evidence/:evidenceId", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.delete("/api/cases/:id/evidence/:evidenceId", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id, evidenceId } = req.params;
@@ -635,7 +636,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── POST /api/cases/:id/assign ────────────────────────────────────────────
-  app.post("/api/cases/:id/assign", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/cases/:id/assign", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
@@ -661,7 +662,7 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── POST /api/cases/:id/link-offense ──────────────────────────────────────
-  app.post("/api/cases/:id/link-offense", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/cases/:id/link-offense", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
