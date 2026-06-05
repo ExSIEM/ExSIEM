@@ -291,7 +291,7 @@ export default function BrandingPage() {
                             style={{ backgroundColor: form.primaryColor ?? "#3b82f6" }}
                           >
                             <span className="text-white text-[8px] font-bold">
-                              {(form.companyName ?? "E")[0].toUpperCase()}
+                              {(form.companyName?.trim() || "E").charAt(0).toUpperCase()}
                             </span>
                           </div>
                           <span

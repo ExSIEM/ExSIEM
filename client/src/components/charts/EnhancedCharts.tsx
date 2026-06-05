@@ -132,16 +132,24 @@ interface SparklineProps {
   trend?: "up" | "down" | "neutral";
 }
 
-export function Sparkline({ 
-  data, 
-  color = "#06b6d4", 
+export function Sparkline({
+  data,
+  color = "#06b6d4",
   height = 30,
   showDots = false,
   trend
 }: SparklineProps) {
-  const chartData = data.map((value, index) => ({ value, index }));
   const trendColor = trend === "up" ? "#22c55e" : trend === "down" ? "#ef4444" : color;
   const gradientId = `sparkGradient-${color.replace('#', '').replace(/[^a-zA-Z0-9]/g, '')}`;
+
+  // Recharts emits <path d="Z" /> for an empty data array, which throws a
+  // browser console error ("Expected moveto path command"). Synthesize a
+  // flat baseline of two zero points so the chart degrades gracefully.
+  const chartData = data.length === 0
+    ? [{ value: 0, index: 0 }, { value: 0, index: 1 }]
+    : data.length === 1
+      ? [{ value: data[0], index: 0 }, { value: data[0], index: 1 }]
+      : data.map((value, index) => ({ value, index }));
 
   return (
     <ResponsiveContainer width="100%" height={height}>
@@ -251,6 +259,12 @@ interface ThreatRadarProps {
 }
 
 export function ThreatRadarChart({ data, title = "Threat Categories" }: ThreatRadarProps) {
+  // Recharts radar emits a broken <path d="Z" /> for empty data — substitute
+  // 3 zero-value categories so the spider web shape renders cleanly.
+  const safeData = data.length >= 3 ? data : [
+    ...data,
+    ...Array.from({ length: Math.max(0, 3 - data.length) }, () => ({ category: "", current: 0, previous: 0 })),
+  ];
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -270,7 +284,7 @@ export function ThreatRadarChart({ data, title = "Threat Categories" }: ThreatRa
       </CardHeader>
       <CardContent>
         <ResponsiveContainer width="100%" height={280}>
-          <RadarChart data={data} margin={{ top: 20, right: 30, bottom: 20, left: 30 }}>
+          <RadarChart data={safeData} margin={{ top: 20, right: 30, bottom: 20, left: 30 }}>
             <PolarGrid stroke="#374151" />
             <PolarAngleAxis 
               dataKey="category" 
@@ -324,6 +338,9 @@ export function SeverityDonut({
   showLegend = true 
 }: SeverityDistributionProps) {
   const total = data.reduce((sum, d) => sum + d.count, 0);
+  // Empty pie slices throw the same <path d="Z" /> SVG error. When totals
+  // are zero, show a placeholder slice so the chart degrades gracefully.
+  const safeData = total > 0 ? data : [{ severity: "none", count: 1 }];
 
   return (
     <Card>
@@ -335,7 +352,7 @@ export function SeverityDonut({
           <ResponsiveContainer width="60%" height={180}>
             <PieChart>
               <Pie
-                data={data}
+                data={safeData}
                 cx="50%"
                 cy="50%"
                 innerRadius={45}
@@ -343,16 +360,16 @@ export function SeverityDonut({
                 paddingAngle={3}
                 dataKey="count"
               >
-                {data.map((entry, index) => (
-                  <Cell 
+                {safeData.map((entry, index) => (
+                  <Cell
                     key={entry.severity}
-                    fill={SEVERITY_COLORS[entry.severity as keyof typeof SEVERITY_COLORS] || CHART_COLORS[index]}
+                    fill={total > 0 ? (SEVERITY_COLORS[entry.severity as keyof typeof SEVERITY_COLORS] || CHART_COLORS[index]) : "#374151"}
                     stroke="transparent"
                   />
                 ))}
               </Pie>
-              <Tooltip 
-                formatter={(value: number) => [`${value} (${((value/total)*100).toFixed(1)}%)`, "Count"]}
+              <Tooltip
+                formatter={(value: number) => [total > 0 ? `${value} (${((value/total)*100).toFixed(1)}%)` : "No data", "Count"]}
                 contentStyle={{ 
                   backgroundColor: "#1f2937", 
                   border: "1px solid #374151",
@@ -390,6 +407,13 @@ interface TrendChartProps {
 }
 
 export function ThreatTrendChart({ data, title = "Threat Trends", height = 300 }: TrendChartProps) {
+  // Recharts ComposedChart with empty data emits <path d="Z" /> which throws
+  // a browser console error. Substitute a flat baseline so the chart degrades
+  // gracefully — the empty state still looks like an empty chart.
+  const safeData = data.length > 0 ? data : [
+    { date: "", threats: 0, resolved: 0, pending: 0 },
+    { date: "", threats: 0, resolved: 0, pending: 0 },
+  ];
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -413,7 +437,7 @@ export function ThreatTrendChart({ data, title = "Threat Trends", height = 300 }
       </CardHeader>
       <CardContent>
         <ResponsiveContainer width="100%" height={height}>
-          <ComposedChart data={data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+          <ComposedChart data={safeData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
             <defs>
               <linearGradient id="threatGradient" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#ef4444" stopOpacity={0.3} />

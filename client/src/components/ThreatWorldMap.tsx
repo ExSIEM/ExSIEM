@@ -42,8 +42,22 @@ interface AggregatedMarker {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const GEO_URL =
-  "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
+// World-countries TopoJSON for the threat map.
+//
+// Resolution order:
+//   1. /world-atlas-countries-110m.json — local copy in client/public/.
+//      Air-gapped installs should bundle this file (download once from
+//      jsdelivr below and drop it next to favicon.png).
+//   2. https://cdn.jsdelivr.net/... — public CDN fallback. Works in
+//      browsers with internet access; fails silently in air-gapped
+//      environments without crashing the page.
+//
+// react-simple-maps Geographies accepts a URL OR a TopoJSON object.
+// We let it use the URL string directly; on fetch failure it just
+// renders nothing instead of the markers crashing the whole component,
+// which is acceptable graceful degradation (the threat dots still
+// render over the ocean background).
+const GEO_URL = "/world-atlas-countries-110m.json";
 
 const SEVERITY_COLORS: Record<string, string> = {
   critical: "#ef4444",
@@ -161,6 +175,35 @@ export function ThreatWorldMap({
   const [sseStatus, setSseStatus] = useState<"connecting" | "connected" | "error" | "idle">(
     externalEvents ? "idle" : "connecting"
   );
+
+  // Geography data — try local copy first (air-gapped friendly), fall back
+  // to CDN. When both fail we render markers over the ocean background with
+  // no country shapes; not pretty but not broken.
+  const [geography, setGeography] = useState<string | object>(GEO_URL);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const localUrl  = "/world-atlas-countries-110m.json";
+      const cdnUrl    = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
+      try {
+        const localRes = await fetch(localUrl, { cache: "force-cache" });
+        if (localRes.ok) {
+          const json = await localRes.json();
+          if (!cancelled) setGeography(json);
+          return;
+        }
+      } catch { /* fall through to CDN */ }
+      try {
+        const cdnRes = await fetch(cdnUrl, { cache: "force-cache" });
+        if (cdnRes.ok) {
+          const json = await cdnRes.json();
+          if (!cancelled) setGeography(json);
+          return;
+        }
+      } catch { /* no map data available — render markers over plain ocean */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const esRef = useRef<EventSource | null>(null);
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -284,7 +327,7 @@ export function ThreatWorldMap({
           fill={MAP_COLORS.ocean}
         />
         <ZoomableGroup zoom={1} minZoom={0.8} maxZoom={4}>
-          <Geographies geography={GEO_URL}>
+          <Geographies geography={geography}>
             {({ geographies }: { geographies: GeoFeature[] }) =>
               geographies.map((geo: GeoFeature) => (
                 <Geography
