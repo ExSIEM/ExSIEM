@@ -18,6 +18,7 @@ import { savedHunts, huntResults } from "@shared/schema";
 import { executeExQL } from "./exqlEngine";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
+import { requireAnalyst } from "./rbac";
 
 const log = createChildLogger("hunt-workbench");
 
@@ -137,7 +138,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── POST /api/hunts — create a new hunt ────────────────────────────────────
-  app.post("/api/hunts", isAuthenticated, async (req: any, res: any) => {
+  app.post("/api/hunts", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
@@ -175,7 +176,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── PUT /api/hunts/:id — update a hunt ────────────────────────────────────
-  app.put("/api/hunts/:id", isAuthenticated, async (req: any, res: any) => {
+  app.put("/api/hunts/:id", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
@@ -214,7 +215,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── DELETE /api/hunts/:id ─────────────────────────────────────────────────
-  app.delete("/api/hunts/:id", isAuthenticated, async (req: any, res: any) => {
+  app.delete("/api/hunts/:id", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
@@ -231,7 +232,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── POST /api/hunts/:id/run — execute now ─────────────────────────────────
-  app.post("/api/hunts/:id/run", isAuthenticated, async (req: any, res: any) => {
+  app.post("/api/hunts/:id/run", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;

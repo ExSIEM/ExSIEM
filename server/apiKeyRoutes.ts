@@ -3,6 +3,7 @@ import { createChildLogger } from "./logger";
 const apiKeyLog = createChildLogger("apiKey");
 import { storage } from "./storage";
 import { createHash, randomBytes } from "crypto";
+import { requireAdmin } from "./rbac";
 
 export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
   // API Key Management
@@ -18,7 +19,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.post("/api/api-keys", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/api-keys", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId = req.user?.claims?.sub;
       const tenantId = req.tenantId;
@@ -50,7 +51,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId = req.user?.claims?.sub;
       const tenantId = req.tenantId;
@@ -79,7 +80,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.post("/api/ip-access-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/ip-access-rules", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -103,7 +104,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.patch("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.patch("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const existing = await storage.getIpAccessRules(tenantId);
@@ -132,7 +133,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.delete("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.delete("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const existing = await storage.getIpAccessRules(tenantId);

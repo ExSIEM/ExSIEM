@@ -4,7 +4,7 @@ import { createServer, type Server } from "http";
 import passport from "passport";
 import { storage } from "./storage";
 import { createChildLogger } from "./logger";
-import { requireAdmin, requireContentDev } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst } from "./rbac";
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -7903,7 +7903,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/saved-searches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/saved-searches", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { name, query, description, schedule, isEnabled, alertOnResults, alertSeverity, alertMinResults, tags } = req.body ?? {};
@@ -7930,7 +7930,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch("/api/saved-searches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/saved-searches/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Verify the search exists and belongs to this tenant before patching
@@ -7956,7 +7956,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.delete("/api/saved-searches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/saved-searches/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const ok = await deleteSavedSearch(String(req.params.id), tenantId);
@@ -8673,7 +8673,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/custom-dashboards", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -8787,10 +8787,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: "Failed to update custom dashboard" });
     }
   };
-  app.put("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, updateCustomDashboard);
-  app.patch("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, updateCustomDashboard);
+  app.put("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, updateCustomDashboard);
+  app.patch("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, updateCustomDashboard);
 
-  app.delete("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const userId = req.user?.claims?.sub;
@@ -9196,7 +9196,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/custom-dashboards/:dashboardId/widgets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/:dashboardId/widgets", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { dashboardId } = req.params;
       const userId = req.user?.claims?.sub;
@@ -10637,7 +10637,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/retention-policies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/retention-policies", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -10677,7 +10677,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch("/api/retention-policies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/retention-policies/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -10710,7 +10710,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.delete("/api/retention-policies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/retention-policies/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -13126,7 +13126,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/scheduled-reports — create a new schedule
-  app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/scheduled-reports", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Accept both camelCase (UI convention) and snake_case (raw SQL convention)
@@ -13165,7 +13165,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // PUT /api/scheduled-reports/:id — update a schedule
-  app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -13205,7 +13205,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // DELETE /api/scheduled-reports/:id — delete a schedule (admin only)
-  app.delete("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
