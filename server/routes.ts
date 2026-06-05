@@ -1312,9 +1312,44 @@ async function ensureAlertsMetadataColumn(): Promise<void> {
   }
 }
 
+// Runtime dedupe + unique constraint on ioc_entries. Pre-this-fix installs
+// could have N rows for the same (tenant, type, value) because no DB-level
+// constraint prevented duplicates and POST /api/iocs never checked. We
+// dedupe in-place (keep oldest row per group, delete the rest) then create
+// the unique index so future inserts hit ON CONFLICT — the POST handler
+// catches that and returns the existing row instead of 500ing on 23505.
+let _iocUniqueEnsured = false;
+async function ensureIocUniqueConstraint(): Promise<void> {
+  if (_iocUniqueEnsured) return;
+  try {
+    // Dedupe in a single statement: keep the row with the lowest created_at
+    // per (tenant_id, lower(type), value), delete the rest. Idempotent —
+    // re-running on an already-deduped table is a no-op.
+    await db.execute(sql`
+      DELETE FROM ioc_entries a
+      USING ioc_entries b
+      WHERE a.created_at > b.created_at
+        AND a.tenant_id IS NOT DISTINCT FROM b.tenant_id
+        AND lower(a.type) = lower(b.type)
+        AND a.value = b.value
+    `);
+    // type values can be mixed-case ("IP" vs "ip") in older data so dedupe
+    // is case-insensitive on type; future writes canonicalize via the
+    // CANONICAL_TYPES map in the POST handler so the index matches exactly.
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS ioc_entries_tenant_type_value_unique
+      ON ioc_entries (tenant_id, type, value)
+    `);
+    _iocUniqueEnsured = true;
+  } catch (err: any) {
+    routeLog.warn(`failed to ensure ioc_entries unique constraint: ${err?.message ?? String(err)}`);
+  }
+}
+
 export async function registerRoutes(app: Express): Promise<Server> {
   // Ensure schema columns referenced by handlers below exist on upgraded installs.
   await ensureAlertsMetadataColumn();
+  await ensureIocUniqueConstraint();
 
   // Health check routes (before any middleware)
   app.get('/api/health', healthCheck);
@@ -7746,10 +7781,42 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Invalid IOC data", errors: result.error });
       }
 
-      const ioc = await storage.createIocEntry(result.data);
-      CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
-      auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
-      res.status(201).json(ioc);
+      try {
+        const ioc = await storage.createIocEntry(result.data);
+        CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
+        auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
+        return res.status(201).json(ioc);
+      } catch (createErr: any) {
+        // Unique-constraint violation on (tenant_id, type, value) — same IOC
+        // already exists. Treat as idempotent: bump lastSeen + return the
+        // existing row with 200. Previously a duplicate POST created a new
+        // row per request (e.g. analyst clicks "Add" twice, threat-intel
+        // feed polls same value, MISP sync re-runs).
+        // Drizzle wraps PG errors, so 23505 lives at err.cause.code (or
+        // sometimes err.cause.cause.code under node-postgres connection
+        // pooling). Check all the obvious shapes plus a string fallback.
+        const pgCode = createErr?.code
+          ?? createErr?.cause?.code
+          ?? createErr?.cause?.cause?.code;
+        const errStr = String(createErr?.message ?? "") + " " + String(createErr?.cause?.message ?? "");
+        if (pgCode === '23505' || /duplicate key|unique constraint|23505/i.test(errStr)) {
+          const existingRows = await db.execute(sql`
+            SELECT * FROM ioc_entries
+            WHERE tenant_id = ${(req as any).tenantId}
+              AND type      = ${iocData.type}
+              AND value     = ${iocData.value}
+            LIMIT 1
+          `);
+          const existing = (existingRows as any).rows?.[0] ?? (Array.isArray(existingRows) ? existingRows[0] : null);
+          if (existing) {
+            try {
+              await db.execute(sql`UPDATE ioc_entries SET last_seen = NOW() WHERE id = ${existing.id}`);
+            } catch { /* lastSeen bump is best-effort */ }
+            return res.status(200).json(existing);
+          }
+        }
+        throw createErr;
+      }
     } catch (error: any) {
       routeLog.error(`Error creating IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create IOC" });

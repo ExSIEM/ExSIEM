@@ -1250,6 +1250,11 @@ export const iocEntries = pgTable("ioc_entries", {
   index("idx_ioc_entries_value").on(table.value),
   index("idx_ioc_entries_last_seen").on(table.lastSeen),
   index("idx_ioc_entries_tenant_type").on(table.tenantId, table.type),
+  // Prevent duplicate IOC entries for the same (tenant, type, value). Without
+  // this, concurrent POST /api/iocs requests for the same indicator race
+  // and create N rows; threat-intel polling re-runs would also duplicate.
+  // The POST handler catches 23505 and returns the existing row.
+  uniqueIndex("ioc_entries_tenant_type_value_unique").on(table.tenantId, table.type, table.value),
 ]);
 
 // Reference sets for organizing IOCs
