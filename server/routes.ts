@@ -1312,6 +1312,30 @@ async function ensureAlertsMetadataColumn(): Promise<void> {
   }
 }
 
+// Runtime dedupe + unique constraint on agents. Same pattern as the IOC
+// dedupe below — installs predating the unique index can have N rows per
+// (tenant, name) from concurrent agent registrations.
+let _agentsUniqueEnsured = false;
+async function ensureAgentsUniqueConstraint(): Promise<void> {
+  if (_agentsUniqueEnsured) return;
+  try {
+    await db.execute(sql`
+      DELETE FROM agents a
+      USING agents b
+      WHERE a.created_at > b.created_at
+        AND a.tenant_id = b.tenant_id
+        AND a.name = b.name
+    `);
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS agents_tenant_name_unique
+      ON agents (tenant_id, name)
+    `);
+    _agentsUniqueEnsured = true;
+  } catch (err: any) {
+    routeLog.warn(`failed to ensure agents unique constraint: ${err?.message ?? String(err)}`);
+  }
+}
+
 // Runtime dedupe + unique constraint on ioc_entries. Pre-this-fix installs
 // could have N rows for the same (tenant, type, value) because no DB-level
 // constraint prevented duplicates and POST /api/iocs never checked. We
@@ -1349,6 +1373,7 @@ async function ensureIocUniqueConstraint(): Promise<void> {
 export async function registerRoutes(app: Express): Promise<Server> {
   // Ensure schema columns referenced by handlers below exist on upgraded installs.
   await ensureAlertsMetadataColumn();
+  await ensureAgentsUniqueConstraint();
   await ensureIocUniqueConstraint();
 
   // Health check routes (before any middleware)
@@ -2365,8 +2390,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdBy: userId,
         apiKey: 'pending',
       };
-      const agent = await storage.createAgent(agentData as any);
-      res.status(201).json(agent);
+      try {
+        const agent = await storage.createAgent(agentData as any);
+        return res.status(201).json(agent);
+      } catch (createErr: any) {
+        // Unique violation on (tenant_id, name): an agent with this name
+        // already exists in the tenant. Return 409 instead of 500/400 so
+        // the client can prompt the user to rename (rather than silently
+        // creating a duplicate as the pre-this-fix behavior did).
+        const pgCode = createErr?.code
+          ?? createErr?.cause?.code
+          ?? createErr?.cause?.cause?.code;
+        const errStr = String(createErr?.message ?? "") + " " + String(createErr?.cause?.message ?? "");
+        if (pgCode === '23505' || /duplicate key|agents_tenant_name_unique/i.test(errStr)) {
+          return res.status(409).json({ message: `An agent named "${_parsed.data.name}" already exists in this tenant.` });
+        }
+        throw createErr;
+      }
     } catch (error: any) {
       routeLog.error(`POST /api/agents failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create agent" });
@@ -10572,7 +10612,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/webhooks", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -10580,6 +10620,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       const { name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret } = req.body;
       if (!name || !url) {
         return res.status(400).json({ message: "name and url are required" });
+      }
+      // SSRF guard — reject loopback / private ranges / link-local / file://
+      // / non-http(s) schemes. Without this, an admin could point a webhook
+      // at 169.254.169.254 (cloud metadata) or http://localhost:5432 and
+      // turn an outbound-only feature into an internal-network scanner.
+      // For on-prem deployments that legitimately webhook an internal SIEM,
+      // set WEBHOOK_ALLOW_PRIVATE=true to skip this check.
+      if (process.env.WEBHOOK_ALLOW_PRIVATE !== 'true' && !isAllowedWebhookUrl(String(url))) {
+        return res.status(400).json({
+          message: "Webhook URL must be http(s) and point at a public host. " +
+                   "Set WEBHOOK_ALLOW_PRIVATE=true on the server to allow private / loopback addresses.",
+        });
       }
       const webhook = await storage.createIntegrationWebhook({
         name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret,
@@ -10620,6 +10672,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (updateData.secret === "***hidden***") delete updateData.secret;
       if (updateData.authentication?.token === "***hidden***") delete updateData.authentication.token;
       if (updateData.authentication?.password === "***hidden***") delete updateData.authentication.password;
+      // Re-validate URL on PATCH so the SSRF guard can't be bypassed by
+      // creating with a public URL and then editing it to a private one.
+      if (updateData.url !== undefined
+          && process.env.WEBHOOK_ALLOW_PRIVATE !== 'true'
+          && !isAllowedWebhookUrl(String(updateData.url))) {
+        return res.status(400).json({
+          message: "Webhook URL must be http(s) and point at a public host. " +
+                   "Set WEBHOOK_ALLOW_PRIVATE=true on the server to allow private / loopback addresses.",
+        });
+      }
       const updated = await storage.updateIntegrationWebhook(req.params.id, updateData);
       res.json(maskWebhook(updated));
     } catch (error: any) {

@@ -1574,6 +1574,12 @@ export const agents = pgTable("agents", {
   revokedBy: varchar("revoked_by").references(() => users.id),
 }, (table) => [
   index("idx_agents_tenant").on(table.tenantId),
+  // Prevent duplicate agent names within a tenant. Without this, concurrent
+  // POST /api/agents with the same name produced N rows (a misconfigured
+  // installer script re-running, an admin double-clicking the form, an
+  // API caller retrying on timeout). Names need to be unique per tenant
+  // so operators can refer to agents by name in routing rules.
+  uniqueIndex("agents_tenant_name_unique").on(table.tenantId, table.name),
 ]);
 
 // Agent activity and health monitoring
