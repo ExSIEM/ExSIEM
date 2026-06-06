@@ -2351,11 +2351,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Modern Agent Management API routes
+  // Mask agent secrets so list / detail endpoints don't leak the apiKey or
+  // its hash. POST returns the un-masked agent so the operator can record
+  // the key once at creation; every subsequent read shows ***hidden*** like
+  // every other secret-bearing resource (misp-configs, ai-models, storage
+  // buckets). Without this, any authenticated user in the tenant could read
+  // every agent's live apiKey and impersonate them on /api/agents/logs.
+  function maskAgent<T extends { apiKey?: string | null; apiKeyHash?: string | null }>(agent: T): T {
+    if (!agent) return agent;
+    return {
+      ...agent,
+      apiKey: agent.apiKey ? "***hidden***" : agent.apiKey,
+      apiKeyHash: agent.apiKeyHash ? "***hidden***" : agent.apiKeyHash,
+    };
+  }
+
   app.get("/api/agents", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const agents = await storage.getAgents(tenantId);
-      res.json(agents);
+      res.json(Array.isArray(agents) ? agents.map(maskAgent) : agents);
     } catch (error: any) {
       routeLog.error(`GET /api/agents failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agents" });
@@ -2422,7 +2437,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       // Verify tenant ownership
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
-      res.json(agent);
+      res.json(maskAgent(agent));
     } catch (error: any) {
       routeLog.error(`GET /api/agents/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agent" });
@@ -2443,7 +2458,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
 
       const revokedAgent = await storage.revokeAgent(id, userId);
-      res.json(revokedAgent);
+      res.json(maskAgent(revokedAgent));
     } catch (error: any) {
       routeLog.error(`POST /api/agents/:id/revoke failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to revoke agent" });

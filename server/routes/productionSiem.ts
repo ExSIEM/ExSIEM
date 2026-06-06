@@ -279,7 +279,13 @@ router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (r
     const [source] = await db.select().from(logIngestionSources)
       .where(and(eq(logIngestionSources.id, id), eq(logIngestionSources.tenantId, tenantId)));
     if (!source) return res.status(404).json({ error: "Log source not found" });
-    res.json(source);
+    // Match the list endpoint's masking — webhookToken authenticates inbound
+    // pushes and pollCredentials holds cloud-API tokens; either lets an
+    // authenticated user impersonate the source or pivot to the cloud
+    // tenant. The list endpoint already strips both; without doing the same
+    // here, anyone with the source id can read them via the detail URL.
+    const { pollCredentials: _pc, webhookToken: _wt, ...safeSource } = source as any;
+    res.json(safeSource);
   } catch (error: any) {
     siemLog.error(`GET /log-sources/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch log source" });
