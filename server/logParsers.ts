@@ -88365,7 +88365,10 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // @ts-ignore TS2563: file intentionally contains 4000+ parsers; module size exceeds TS control-flow limit
   const trimmed = line.trim();
   if (!trimmed) {
-    return { timestamp: new Date(), source: "unknown", level: "info", category: "unknown", message: "", rawLine: line };
+    // Mark with parserUsed so downstream metrics (which group by parser)
+    // don't get a null bucket — empty-after-trim is a real ingest signal
+    // (TCP keepalive padding, blank lines in batches) worth counting.
+    return { timestamp: new Date(), source: "unknown", level: "info", category: "unknown", message: "", rawLine: line, parserUsed: "empty" };
   }
 
   try {
@@ -95275,6 +95278,24 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
       }
     }
   } catch { /* timestamp backfill is best-effort */ }
+  // Clamp adversarial timestamps so a malicious / malformed log line can't
+  // pollute time-series charts and retention bookkeeping. Year-9999 or
+  // negative-epoch values were parsed verbatim before this. Reject anything
+  // more than 1 year in the future or more than 50 years in the past; stamp
+  // those with ingest time so the operator at least sees the event.
+  try {
+    const ts = result.timestamp instanceof Date ? result.timestamp : new Date(result.timestamp as any);
+    if (isNaN(ts.getTime())) {
+      result.timestamp = new Date();
+    } else {
+      const now = Date.now();
+      const oneYear  = 365 * 24 * 3600 * 1000;
+      const fiftyY   = 50 * oneYear;
+      if (ts.getTime() > now + oneYear || ts.getTime() < now - fiftyY) {
+        result.timestamp = new Date();
+      }
+    }
+  } catch { result.timestamp = new Date(); }
   return result;
 }
 
