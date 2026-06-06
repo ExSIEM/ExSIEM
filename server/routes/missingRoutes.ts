@@ -15,6 +15,7 @@ import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { requireAdmin } from "../rbac";
+import { requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
 import { storage } from "../storage";
@@ -466,7 +467,12 @@ router.get("/insights", isAuthenticated, enforceTenantIsolation, async (req: Req
 // AUDIT EVENTS
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/audit-events", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+// Audit events expose other users' login IPs, actions, and timings. Allowing
+// any role to read these turns the audit log into a reconnaissance tool — a
+// compromised viewer account would see which admins are online and what
+// they're doing. Gate to admin+; if you need analyst-level visibility per
+// investigation, scope a future endpoint to the user's own events.
+router.get("/audit-events", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const limit = Math.min(parseInt(String(req.query.limit || "100"), 10), 500);
@@ -831,7 +837,7 @@ router.get("/agents/recent-logs", isAuthenticated, enforceTenantIsolation, async
 // SECURITY AUDIT EVENTS & LOGIN EVENTS
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/security/audit-events", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.get("/security/audit-events", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const limit = Math.min(parseInt(req.query.limit as string) || 500, 2000);

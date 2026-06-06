@@ -3,6 +3,7 @@ import { createChildLogger } from "./logger";
 const secLog = createChildLogger("security-routes");
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation, createRateLimiter } from './security';
+import { requireAdmin } from './rbac';
 
 // Tight rate limiter for security-mutation endpoints (session revoke, account unlock)
 const securityMutationLimiter = createRateLimiter(
@@ -69,7 +70,7 @@ router.get('/login-events/my-history', isAuthenticated, async (req: any, res) =>
   }
 });
 
-router.get('/audit-events', isAuthenticated, async (req: any, res) => {
+router.get('/audit-events', isAuthenticated, requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const { eventType, severity, userId, limit, offset, startDate, endDate } = req.query;
@@ -91,7 +92,7 @@ router.get('/audit-events', isAuthenticated, async (req: any, res) => {
   }
 });
 
-router.get('/audit-events/count', isAuthenticated, async (req: any, res) => {
+router.get('/audit-events/count', isAuthenticated, requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const { eventType, severity, since } = req.query;
@@ -109,7 +110,7 @@ router.get('/audit-events/count', isAuthenticated, async (req: any, res) => {
   }
 });
 
-router.get('/audit-events/summary', isAuthenticated, async (req: any, res) => {
+router.get('/audit-events/summary', isAuthenticated, requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const { since } = req.query;
