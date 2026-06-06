@@ -8,6 +8,7 @@
 
 import type { Express } from "express";
 import { db } from "./db";
+import { requireAnalyst } from "./rbac";
 import { eq, desc, and } from "drizzle-orm";
 import {
   getActiveChains,
@@ -69,7 +70,7 @@ export function registerAttackChainRoutes(
   });
 
   // POST /api/attack-chains/analyze — trigger manual analysis run
-  app.post("/api/attack-chains/analyze", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/attack-chains/analyze", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       log.info("Manual attack chain analysis triggered", { tenantId });
@@ -83,7 +84,7 @@ export function registerAttackChainRoutes(
   });
 
   // PATCH /api/attack-chains/:id/status — resolve or re-open a chain
-  app.patch("/api/attack-chains/:id/status", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/attack-chains/:id/status", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { status } = req.body;
       if (!["active", "resolved", "monitoring"].includes(status)) {

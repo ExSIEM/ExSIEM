@@ -16,6 +16,7 @@ import { randomUUID, createHash } from "crypto";
 import { createChildLogger } from "./logger";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
+import { requireAdmin } from "./rbac";
 import {
   initCommunityNetwork,
   shareIOC,
@@ -77,7 +78,7 @@ export function registerCommunityRoutes(app: Express): void {
   // ── POST /api/community/opt-in ────────────────────────────────────────────
   // Enable community sharing for the tenant.
   // Body: { shareThreshold?: "critical"|"high"|"medium", anonymizationLevel?: "full"|"partial" }
-  app.post("/api/community/opt-in", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/community/opt-in", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
@@ -134,7 +135,7 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── POST /api/community/opt-out ───────────────────────────────────────────
   // Disable community sharing.
-  app.post("/api/community/opt-out", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/community/opt-out", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
@@ -494,7 +495,7 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── POST /api/community/sync ──────────────────────────────────────────────
   // Manually trigger a community feed sync.
-  app.post("/api/community/sync", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/community/sync", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
@@ -522,7 +523,7 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── POST /api/community/share ─────────────────────────────────────────────
   // Manually share a specific IOC to the community.
-  app.post("/api/community/share", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/community/share", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId: string = req.tenantId;
       const { iocValue, iocType, threatLevel, tags, malwareFamily } = req.body ?? {};

@@ -7,6 +7,7 @@
  */
 
 import type { Express } from "express";
+import { requireAnalyst } from "./rbac";
 import {
   investigateAlert,
   investigateOffense,
@@ -27,7 +28,7 @@ export function registerInvestigatorRoutes(
 ): void {
 
   // POST /api/investigate/alert/:alertId
-  app.post("/api/investigate/alert/:alertId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/investigate/alert/:alertId", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { alertId } = req.params;
     const tenantId = (req as any).tenantId;
     if (_running.has(`alert:${alertId}`)) {
@@ -47,7 +48,7 @@ export function registerInvestigatorRoutes(
   });
 
   // POST /api/investigate/offense/:offenseId
-  app.post("/api/investigate/offense/:offenseId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/investigate/offense/:offenseId", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { offenseId } = req.params;
     const tenantId = (req as any).tenantId;
     if (_running.has(`offense:${offenseId}`)) {

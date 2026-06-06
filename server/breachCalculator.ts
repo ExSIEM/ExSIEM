@@ -10,6 +10,7 @@ import { createChildLogger } from "./logger";
 
 const breachLog = createChildLogger("breach-calculator");
 import type { Express } from "express";
+import { requireAnalyst } from "./rbac";
 
 // ─── Table Definitions ────────────────────────────────────────────────────────
 
@@ -934,7 +935,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // POST /api/breach-assessments
-  app.post("/api/breach-assessments", isAuthenticated, async (req: any, res) => {
+  app.post("/api/breach-assessments", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
@@ -1031,7 +1032,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // PATCH /api/breach-assessments/:id
-  app.patch("/api/breach-assessments/:id", isAuthenticated, async (req: any, res) => {
+  app.patch("/api/breach-assessments/:id", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const body = req.body;
@@ -1089,7 +1090,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // POST /api/breach-assessments/:id/recalculate
-  app.post("/api/breach-assessments/:id/recalculate", isAuthenticated, async (req: any, res) => {
+  app.post("/api/breach-assessments/:id/recalculate", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const [row] = await db
@@ -1121,7 +1122,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // POST /api/breach-assessments/auto-detect/:offenseId
-  app.post("/api/breach-assessments/auto-detect/:offenseId", isAuthenticated, async (req: any, res) => {
+  app.post("/api/breach-assessments/auto-detect/:offenseId", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
