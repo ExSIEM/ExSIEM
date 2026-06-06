@@ -6,9 +6,14 @@ import {
   exportTableData, getStorageInfo
 } from './backupService';
 import { storage } from './storage';
+import { requireAdmin } from './rbac';
 
 export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
-  app.get('/api/backups', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  // All backup endpoints are admin-only. Backups contain a tenant's entire
+  // dataset (security logs, alerts, IOCs, user records) and the export
+  // endpoint can dump arbitrary tables as CSV. Before this guard, a viewer
+  // could exfiltrate ~100KB of alerts/offenses/IOCs in three curl calls.
+  app.get('/api/backups', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const history = await getBackupHistory();
@@ -20,13 +25,9 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.post('/api/backups', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post('/api/backups', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId = req.user?.claims?.sub;
-      const userRole = req.user?.role ?? req.user?.claims?.role;
-      if (!["admin", "superadmin"].includes(userRole)) {
-        return res.status(403).json({ error: "Admin access required to create backups" });
-      }
       const tenantId = req.tenantId;
       const backup = await createDatabaseBackup(userId, tenantId);
       res.json(backup);
@@ -36,7 +37,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.get('/api/backups/:id/download', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.get('/api/backups/:id/download', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       // Verify backup belongs to this tenant before serving the file
@@ -59,16 +60,17 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.get('/api/exports/:tableName', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.get('/api/exports/:tableName', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
-      // Global tables (users, tenants) require admin role
+      // Global tables (users, tenants) require superadmin specifically —
+      // tenant admins shouldn't see other tenants' users/tenant rows.
       const globalTables = ['users', 'tenants'];
       if (globalTables.includes(req.params.tableName)) {
         const currentUser = await storage.getUser(userId);
-        if (currentUser?.role !== 'admin') {
-          return res.status(403).json({ error: 'Admin access required' });
+        if (currentUser?.role !== 'superadmin') {
+          return res.status(403).json({ error: 'Superadmin access required for global tables' });
         }
       }
       const format = (req.query.format || 'json') as 'json' | 'csv';
@@ -86,12 +88,8 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.get('/api/storage-info', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.get('/api/storage-info', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const userRole = req.user?.role ?? req.user?.claims?.role;
-      if (!["admin", "superadmin"].includes(userRole)) {
-        return res.status(403).json({ error: "Admin access required" });
-      }
       const info = await getStorageInfo();
       // Strip server filesystem paths from the response
       const safeInfo = {
