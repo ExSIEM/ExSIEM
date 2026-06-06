@@ -4688,7 +4688,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Upload files — all authenticated users (analysts upload evidence/screenshots)
-  app.post("/api/files/upload", uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation,
+  app.post("/api/files/upload", uploadLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation,
     (req: any, res: any, next: any) => {
       upload.single('file')(req, res, (err: any) => {
         if (err && err.code === 'LIMIT_FILE_SIZE') {
@@ -8746,7 +8746,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/onboarding/complete-step", isAuthenticated, apiLimiter, async (req: any, res) => {
+  app.post("/api/onboarding/complete-step", isAuthenticated, requireAdmin, apiLimiter, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -11624,7 +11624,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/attack-paths", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/attack-paths", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { nodes, edges, ...pathData } = req.body;
@@ -11734,7 +11734,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const estimate = await storage.upsertThreatValueEstimate(req.body);
       res.status(201).json(estimate);

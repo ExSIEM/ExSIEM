@@ -7,6 +7,7 @@ import { sql, and, eq, desc } from "drizzle-orm";
 import { db } from "./db";
 import { isAuthenticated } from "./auth";
 import { tenants } from "@shared/schema";
+import { requireAdmin } from "./rbac";
 import {
   scanForSupplyChainRisks,
   getSupplyChainRisks,
@@ -124,7 +125,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * Update the status (or other fields) of a risk.
    * Body: { status, notes }
    */
-  app.patch("/api/supply-chain/risks/:id", isAuthenticated, async (req: Request, res: Response) => {
+  app.patch("/api/supply-chain/risks/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const { id } = req.params;
@@ -165,7 +166,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * POST /api/supply-chain/scan
    * Trigger an immediate manual scan for the tenant.
    */
-  app.post("/api/supply-chain/scan", isAuthenticated, async (req: Request, res: Response) => {
+  app.post("/api/supply-chain/scan", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
@@ -224,7 +225,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * Add a trusted package source to the tenant's allowlist.
    * Body: { hostname, description }
    */
-  app.post("/api/supply-chain/allowlist", isAuthenticated, async (req: Request, res: Response) => {
+  app.post("/api/supply-chain/allowlist", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
@@ -274,7 +275,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * DELETE /api/supply-chain/allowlist/:id
    * Remove an entry from the tenant's allowlist.
    */
-  app.delete("/api/supply-chain/allowlist/:id", isAuthenticated, async (req: Request, res: Response) => {
+  app.delete("/api/supply-chain/allowlist/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
