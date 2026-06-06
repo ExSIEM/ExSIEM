@@ -3154,7 +3154,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // POST /api/alerts/:id/enrich — manually trigger alert enrichment
-  app.post("/api/alerts/:id/enrich", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/alerts/:id/enrich", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId as string;
       const alertId = req.params.id;
@@ -3168,7 +3168,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // ── AI-Powered Alert Investigation ──────────────────────────────────────────
 
-  app.post("/api/alerts/:id/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/alerts/:id/investigate", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -3678,7 +3678,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Test storage connection
-  app.post("/api/storage/test", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/test", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -4181,7 +4181,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Test connection for a specific bucket
-  app.post("/api/storage/buckets/:id/test", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/buckets/:id/test", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -4274,7 +4274,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Test connection with provided credentials (before saving)
-  app.post("/api/storage/buckets/test", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/storage/buckets/test", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const {
         storageBackend,
@@ -5146,7 +5146,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // AI Log Search endpoint (rate limited and tenant isolated)
-  app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
     try {
       const { query, timeRange, startDate, endDate, logLevel, tenantId } = req.body;
 
@@ -6027,7 +6027,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/threat-actors/attribute — attribute technique IDs to threat actors
-  app.post("/api/threat-actors/attribute", apiLimiter, isAuthenticated, async (req, res) => {
+  app.post("/api/threat-actors/attribute", apiLimiter, isAuthenticated, requireAnalyst, async (req, res) => {
     try {
       const { mitreTechniqueIds } = req.body;
       if (!Array.isArray(mitreTechniqueIds)) {
@@ -6204,7 +6204,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/offense-artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offense-artifacts", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { offenseId, artifactType, value, description, confidence, isMalicious } = req.body;
       
@@ -6507,7 +6507,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Upload attachment to a note
-  app.post("/api/offense-notes/:noteId/attachments", uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, noteAttachmentUpload.single('file'), async (req: any, res) => {
+  app.post("/api/offense-notes/:noteId/attachments", uploadLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, noteAttachmentUpload.single('file'), async (req: any, res) => {
     try {
       const { noteId } = req.params;
       const tenantId = (req as any).tenantId;
@@ -6938,7 +6938,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   const aiCacheService = new AiCacheService(storage as any);
 
   // Offense AI Summary API endpoints
-  app.post("/api/offenses/:offenseId/ai-summary", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offenses/:offenseId/ai-summary", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { offenseId } = req.params;
       const { summaryType = "remediation", aiModel = "gpt-5" } = req.body;
@@ -7088,7 +7088,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ── AI-Powered Offense Investigation ────────────────────────────────────────
-  app.post("/api/offenses/:id/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offenses/:id/investigate", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -7442,7 +7442,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/misp-configs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/misp-configs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { isActive, description: _desc, ...bodyRest } = req.body;
       const configData = {
@@ -7521,7 +7521,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Test MISP connection
-  app.post("/api/misp-configs/:id/test", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/misp-configs/:id/test", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       
@@ -7539,7 +7539,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Sync IOCs from MISP
-  app.post("/api/misp-configs/:id/sync", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/misp-configs/:id/sync", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       
@@ -7564,7 +7564,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Browse MISP events
-  app.post("/api/misp-configs/:id/browse-events", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/misp-configs/:id/browse-events", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { limit, page, tags, threatLevel, dateFrom, dateTo, last } = req.body;
@@ -7612,7 +7612,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Search MISP attributes with filters
-  app.post("/api/misp-configs/:id/search-attributes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/misp-configs/:id/search-attributes", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { limit, page, types, tags, threatLevel, dateFrom, dateTo, last, toIds } = req.body;
@@ -7642,7 +7642,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Import selected attributes as IOCs
-  app.post("/api/misp-configs/:id/import-attributes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/misp-configs/:id/import-attributes", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { attributeIds, eventId } = req.body;
@@ -7737,7 +7737,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Enrich IOC with MISP data
-  app.post("/api/iocs/:iocId/enrich-misp", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/iocs/:iocId/enrich-misp", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { iocId } = req.params;
       const { mispConfigId } = req.body;
@@ -8090,7 +8090,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/saved-searches/:id/run", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/saved-searches/:id/run", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const search = await getSavedSearch(String(req.params.id));
@@ -9229,7 +9229,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   }
 
   // AI Dashboard Generation API endpoint
-  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -9490,7 +9490,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // AI Dashboard Generation API routes
-  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -9579,7 +9579,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/custom-dashboards/:id/ai-regenerate", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/:id/ai-regenerate", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -9659,7 +9659,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/custom-dashboards/ai-preview", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/custom-dashboards/ai-preview", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
@@ -10146,7 +10146,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/themes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/themes", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -10306,7 +10306,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/detection-rules/:id/backtest — run rule against historical logs
-  app.post("/api/detection-rules/:id/backtest", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/detection-rules/:id/backtest", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const ruleId = req.params.id;
@@ -10462,7 +10462,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/report-templates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/report-templates", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -11132,7 +11132,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   //
   //   Content devs use this to verify a playbook does what they expect against
   //   real past data before enabling it for live triggers.
-  app.post("/api/soar/playbooks/:id/test", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/test", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
@@ -11221,7 +11221,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -11357,7 +11357,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   }
 
   // Trigger playbook check from security events
-  app.post("/api/soar/check-triggers", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/check-triggers", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { eventType, severity, eventData } = req.body;
@@ -11507,7 +11507,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     res.json(SOAR_PLAYBOOK_CATALOG);
   });
 
-  app.post("/api/soar/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/execute", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId as string;
       const userId = req.user?.claims?.sub || req.user?.id || "system";
@@ -11710,7 +11710,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/cost-metrics", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const _metricDataParsed = insertCostMetricSchema.safeParse({ ...req.body, tenantId });
@@ -11925,7 +11925,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -11989,7 +11989,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/credential-breaches", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const _breachDataParsed = insertCredentialBreachSchema.safeParse({ ...req.body, tenantId });
@@ -12031,7 +12031,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/dark-web-mentions", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const _mentionDataParsed = insertDarkWebMentionSchema.safeParse({ ...req.body, tenantId });
@@ -12147,7 +12147,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const _profileDataParsed = insertUebaUserProfileSchema.safeParse({ ...req.body, tenantId });
@@ -12200,7 +12200,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const _anomalyDataParsed = insertUebaAnomalySchema.safeParse({ ...req.body, tenantId });
@@ -12241,7 +12241,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/ueba/risk-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ueba/risk-rules", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -12616,7 +12616,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/gate-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/gate-rules", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -12736,7 +12736,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // POST body: { url: string, autoRegister?: boolean }
   // Tests whether an arbitrary URL hosts an OpenAI-compatible AI server and
   // optionally registers every discovered model. Works with any open-source AI.
-  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
     try {
       const { url, autoRegister = false } = req.body || {};
       if (!url || typeof url !== 'string') {
@@ -12807,7 +12807,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/ai-analyst/investigate", aiSearchLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ai-analyst/investigate", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
@@ -12844,7 +12844,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   const BULK_ALERT_MAX = 500; // prevent excessively large IN clauses
 
-  app.post("/api/alerts/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/alerts/bulk/acknowledge", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Accept `ids` as an alias for `alertIds` — clients send either.
@@ -12859,7 +12859,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/alerts/bulk/close", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/alerts/bulk/close", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Accept `ids` as an alias for `alertIds` — clients send either.
@@ -12874,7 +12874,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/alerts/bulk/escalate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/alerts/bulk/escalate", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Accept `ids` as an alias for `alertIds` — clients send either.
@@ -12900,7 +12900,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     return (result as any)?.rowCount ?? offenseIds.length;
   }
 
-  app.post("/api/offenses/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offenses/bulk/acknowledge", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const offenseIds = req.body.offenseIds ?? req.body.ids;
@@ -12915,7 +12915,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/offenses/bulk/close", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offenses/bulk/close", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const offenseIds = req.body.offenseIds ?? req.body.ids;
@@ -13060,7 +13060,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/reputation/ips — batch IP reputation
-  app.post("/api/reputation/ips", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/reputation/ips", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId as string;
       const { ips } = req.body;
@@ -13110,7 +13110,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/ioc/enrich/batch — enrich multiple indicators at once
-  app.post("/api/ioc/enrich/batch", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/ioc/enrich/batch", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { indicators } = req.body as { indicators?: unknown };
       if (!Array.isArray(indicators)) {
@@ -13143,7 +13143,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ─── Detection Rule Backtest ───────────────────────────────────────────────
-  app.post("/api/correlation-rules/:id/backtest", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/correlation-rules/:id/backtest", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
@@ -13198,7 +13198,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ─── Alert FP Feedback ────────────────────────────────────────────────────
-  app.post("/api/alerts/:id/feedback", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/alerts/:id/feedback", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
@@ -13371,7 +13371,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // POST /api/scheduled-reports/:id/run-now — trigger immediately
-  app.post("/api/scheduled-reports/:id/run-now", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/scheduled-reports/:id/run-now", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -13554,7 +13554,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     });
 
     // POST /api/edr-collectors/:id/test — test connectivity
-    app.post("/api/edr-collectors/:id/test", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    app.post("/api/edr-collectors/:id/test", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
       try {
         const tenantId: string = (req as any).tenantId;
         const collector = await loadCollectorById(req.params.id);

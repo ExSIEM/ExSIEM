@@ -3,6 +3,7 @@ import { createChildLogger } from "./logger";
 import { db } from "./db";
 import { installationRegistrations, users } from "../shared/schema";
 import { eq, desc } from "drizzle-orm";
+import { requireAdmin } from "./rbac";
 import { isAuthenticated } from "./auth";
 import { scheduleRegistrationPing, isPhoneHomeEnabled } from "./registrationPing";
 import { storage } from "./storage";
@@ -43,7 +44,7 @@ export function registerSupportRoutes(app: Express): void {
 
   // POST /api/support/register — manually trigger registration (for offline installs
   // that later get internet, or users who want to register after skipping onboarding)
-  app.post("/api/support/register", isAuthenticated, async (req: Request, res: Response) => {
+  app.post("/api/support/register", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const userId = (req.session as any).nativeUserId ||
                      (req.user as any)?.id;

@@ -20,6 +20,7 @@ import type { Express, Request, Response } from "express";
 import { db } from "./db";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
+import { requireAdmin } from "./rbac";
 import {
   honeypotsTable as honeypots,
   deceptionEventsTable as deceptionEvents,
@@ -117,7 +118,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // POST /api/deception/honeypots
-  app.post("/api/deception/honeypots", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.post("/api/deception/honeypots", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const userId = (req as any).user?.id || (req as any).user?.claims?.sub;
@@ -153,7 +154,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // PATCH /api/deception/honeypots/:id
-  app.patch("/api/deception/honeypots/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.patch("/api/deception/honeypots/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const { id } = req.params;
@@ -188,7 +189,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // DELETE /api/deception/honeypots/:id
-  app.delete("/api/deception/honeypots/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.delete("/api/deception/honeypots/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const { id } = req.params;
@@ -282,7 +283,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // POST /api/deception/test/:id
-  app.post("/api/deception/test/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.post("/api/deception/test/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const { id } = req.params;
@@ -317,7 +318,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // POST /api/deception/honey-tokens
-  app.post("/api/deception/honey-tokens", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.post("/api/deception/honey-tokens", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const userId = (req as any).user?.id || (req as any).user?.claims?.sub;

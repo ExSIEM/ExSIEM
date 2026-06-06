@@ -173,7 +173,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.post("/api/compliance/frameworks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/compliance/frameworks", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       // Whitelist fields to prevent tenantId/id injection from req.body
@@ -198,7 +198,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.post("/api/compliance/reports/generate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/compliance/reports/generate", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;

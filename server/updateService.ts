@@ -7,6 +7,7 @@ import * as path from "path";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
+import { roleAtLeast } from "./rbac";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("update-service");
@@ -460,13 +461,21 @@ export function registerUpdateRoutes(app: Express): void {
       timingSafeEqual(Buffer.from(providedKey), Buffer.from(clusterKey));
 
     if (!hasValidClusterKey) {
-      // Fall through to session auth
+      // Fall through to session auth. A valid session is necessary but not
+      // sufficient — system update spawns a privileged update script that
+      // can rebuild the dist bundle, restart workers, and exec out-of-band
+      // commands. Pre-this-fix any authenticated user (including a viewer)
+      // could trigger it with a single POST. Restrict to admin+.
       const isAuth = await new Promise<boolean>((resolve) => {
         isAuthenticated(req, res, () => resolve(true));
       });
       if (!isAuth) {
         // isAuthenticated already sent the response
         return;
+      }
+      const role = (req as any).user?.role ?? (req as any).user?.claims?.role;
+      if (!roleAtLeast(role, "admin")) {
+        return res.status(403).json({ error: "Admin access required to trigger system updates" });
       }
     }
 
@@ -522,7 +531,14 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── POST /api/system/cluster-update ───────────────────────────────────────
-  app.post("/api/system/cluster-update", isAuthenticated, (_req: any, res) => {
+  // Admin-only: cluster update kicks off out-of-band commands on every node.
+  // A viewer should never reach this; the inline role check matches the
+  // sibling /api/system/update path above (which can also be cluster-key auth).
+  app.post("/api/system/cluster-update", isAuthenticated, (req: any, res) => {
+    const role = req.user?.role ?? req.user?.claims?.role;
+    if (!roleAtLeast(role, "admin")) {
+      return res.status(403).json({ error: "Admin access required to trigger cluster updates" });
+    }
     res.status(202).json({ started: true });
 
     const broadcastLine = (msg: string) => {

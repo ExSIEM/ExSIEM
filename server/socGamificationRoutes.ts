@@ -7,6 +7,7 @@ import { db } from "./db";
 import { tenants, users } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { workerId } from "./cluster";
+import { requireAnalyst } from "./rbac";
 import { createChildLogger } from "./logger";
 import type { Express } from "express";
 
@@ -677,7 +678,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // POST /api/soc-metrics/record — record an analyst action
-  app.post("/api/soc-metrics/record", isAuthenticated, async (req: any, res) => {
+  app.post("/api/soc-metrics/record", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
