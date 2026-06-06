@@ -42325,22 +42325,30 @@ function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
 
 function parseTaniumThreatJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // Tanium Threat Response: intelId/intelType + computerName + severity
-  const intelId = obj.intelId ?? obj.intel?.id ?? obj.intel_id ?? "";
-  const threatName = obj.threatName ?? obj.intel?.name ?? obj.name ?? "";
-  if (!intelId && !threatName) return null;
+  // Tanium Threat Response: intelId/intelType + computerName + severity.
+  // The gate must require at least one Tanium-distinctive marker (intelId,
+  // intel.id/name, threatName, or a nested threat object). The previous
+  // check accepted `obj.name` + `obj.hostname` alone, which any Bunyan /
+  // Pino app log carries — misclassifying generic Node.js application
+  // logs as Tanium Threat Response events.
+  const intelId    = obj.intelId    ?? obj.intel?.id   ?? obj.intel_id ?? "";
+  const intelName  = obj.intel?.name ?? "";
+  const threatName = obj.threatName ?? "";
+  const threatObj  = (typeof obj.threat === "object" && obj.threat) || null;
+  if (!intelId && !intelName && !threatName && !threatObj) return null;
   const computer = obj.computerName ?? obj.hostname ?? "";
   if (!computer && !intelId) return null;
   const severity = obj.severity ?? obj.threat?.severity ?? "medium";
   const process = obj.processName ?? obj.threat?.processName ?? "";
   const action = obj.action ?? obj.resolution ?? "detected";
   const lvl = /critical|high/i.test(severity) ? "error" : "warn";
+  const displayName = threatName || intelName || `intel ${intelId}`;
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "tanium-threat-response",
     level: lvl,
     category: "threat",
-    message: `Tanium threat ${threatName} on ${computer} severity=${severity} process=${process}`,
+    message: `Tanium threat ${displayName} on ${computer} severity=${severity} process=${process}`,
     hostname: computer,
     action,
     rawLine: JSON.stringify(obj),
