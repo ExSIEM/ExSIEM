@@ -4932,7 +4932,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // route did. The dispatch is intentionally generous: anything that smells
   // like "incident" or "summary" → offenses; "alert*" → alerts;
   // "log*" → security_logs; otherwise → metadata (safe fallback).
-  app.get("/api/reports/:id/download:ext(.csv|.json)?", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/reports/:id/download:ext(.csv|.json)?", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -5033,7 +5033,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Report download — generates CSV from stored report data
-  app.get("/api/reports/download/:filename", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/reports/download/:filename", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Sanitize filename to prevent header injection (allow only safe chars)
       const rawFilename = req.params.filename;

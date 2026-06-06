@@ -12,6 +12,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
+import { requireAdmin } from "./rbac";
 
 const log = createChildLogger("data-export");
 
@@ -158,7 +159,12 @@ export function registerDataExportRoutes(
   enforceTenantIsolation: (...a: any[]) => any,
   apiLimiter: (...a: any[]) => any,
 ): void {
-  const mw = [apiLimiter, isAuthenticated, enforceTenantIsolation];
+  // Data-export endpoints configure outbound channels (Splunk HEC tokens,
+  // arbitrary webhook URLs) that carry the tenant's SIEM events. Every
+  // endpoint here is admin-only — a viewer who could read the HEC config
+  // would see the Splunk auth token, and a viewer who could POST a webhook
+  // would have an exfil channel they own.
+  const mw = [apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation];
 
   // Ensure tables exist at startup (non-blocking — only runs on worker 1 to avoid DDL races)
   if (workerId() <= 1) {
