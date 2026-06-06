@@ -88369,8 +88369,25 @@ export function setCustomParserHook(
   _builtInOverrideCheck = overrideCheck;
 }
 
+// Bound the per-line CPU cost — parser regexes scan the full input so each
+// parse is roughly linear in line length. Benchmark numbers from
+// tools/bench-parsers.mjs:
+//   1 KB raw → 1.5 ms / call  (655 eps/core)
+//   10 KB raw → 13 ms / call  (75 eps/core)
+//   100 KB raw → 123 ms / call (8 eps/core)
+// A misconfigured device or malicious source emitting a single megabyte-long
+// log line would burn >1 s of CPU per event. Cap at 64 KB which matches
+// (a) the practical syslog UDP MTU, (b) the ad-hoc /api/logs/normalize-auto
+// cap added previously, and (c) the largest legitimate Windows EventLog
+// payload we see in the wild. Truncated lines keep the suffix marker so
+// operators can spot them in stored payloads.
+const _MAX_PARSE_BYTES = 65536;
+
 function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // @ts-ignore TS2563: file intentionally contains 4000+ parsers; module size exceeds TS control-flow limit
+  if (line.length > _MAX_PARSE_BYTES) {
+    line = line.slice(0, _MAX_PARSE_BYTES) + "…[truncated]";
+  }
   const trimmed = line.trim();
   if (!trimmed) {
     // Mark with parserUsed so downstream metrics (which group by parser)
