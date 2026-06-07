@@ -265,6 +265,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       protocol:        e.parsedFields.protocol ?? "syslog",
       user:            e.parsedFields.user,
       action:          e.parsedFields.action,
+      iocs:            e.parsedFields.iocs,
       sourceAgentType: "syslog",
       rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName, parserUsed: e.parserUsed },
     } as any));
@@ -348,6 +349,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       protocol:        gate.parsedFields.protocol ?? "syslog",
       user:            gate.parsedFields.user,
       action:          gate.parsedFields.action,
+      iocs:            gate.parsedFields.iocs,
       sourceAgentType: "syslog",
       rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
                     hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },

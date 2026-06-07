@@ -45,6 +45,7 @@ export interface GateResult {
     hostname?: string;
     protocol?: string;
     port?: number;
+    iocs?: string[];
   };
   parserUsed?: string;
   isDuplicate: boolean;

@@ -196,6 +196,7 @@ export interface WorkerEntry {
     hostname?: string;
     protocol?: string;
     port?: number;
+    iocs?: string[];
   };
   parserUsed?: string;
   effectiveLevel: string;
@@ -273,6 +274,7 @@ export default function({ lines, sourceIp, fastLane }: { lines: string[]; source
           hostname:      p.hostname,
           protocol:      p.protocol,
           port:          p.port,
+          iocs:          p.iocs,
         };
         parserUsed = p.parserUsed;
         effectiveCategory = GENERIC_CATS.has(p.category) ? (category || p.category) : p.category;

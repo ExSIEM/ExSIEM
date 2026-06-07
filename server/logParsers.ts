@@ -71,6 +71,13 @@ export interface NormalizedLog {
   application?: string;
   rawLine: string;
   parserUsed?: string;
+  // IOCs extracted from the message — file hashes (md5/sha1/sha256), URLs,
+  // CVE ids, email addresses. Populated post-parse by parseLogLine() so
+  // every parser auto-benefits; IPs are intentionally NOT duplicated here
+  // since they already land in sourceIp / destinationIp. Stored in
+  // security_logs.iocs (text[]) so detection rules and threat-intel
+  // enrichment can pivot on them without a LIKE scan of message.
+  iocs?: string[];
 }
 
 const IP_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b/g;
@@ -189,6 +196,49 @@ function extractHostname(line: string): string | undefined {
 function mapSeverity(s: string | undefined | null): "error" | "warn" | "info" | "debug" {
   if (s == null) return "info";
   return normalizeLevel(String(s));
+}
+
+// ── Fast IOC extractor (post-parse) ─────────────────────────────────────────
+// Runs once per parsed event from parseLogLine() so every parser surfaces
+// hashes / URLs / CVEs / emails without per-parser changes. Costs ~3-5us per
+// call; gate with a length floor + single regex test so trivial messages
+// (auth events, heartbeat, etc.) skip the full scan.
+const _IOC_TRIGGER  = /[A-Fa-f0-9]{32}|https?:\/\/|CVE-\d|@/;
+const _IOC_MD5      = /\b[a-fA-F0-9]{32}\b/g;
+const _IOC_SHA1     = /\b[a-fA-F0-9]{40}\b/g;
+const _IOC_SHA256   = /\b[a-fA-F0-9]{64}\b/g;
+const _IOC_URL      = /https?:\/\/[^\s"'<>{}|\\^`]+/g;
+const _IOC_CVE      = /\bCVE-\d{4}-\d{4,7}\b/gi;
+const _IOC_EMAIL    = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+function _extractIOCsFromMessage(text: string): string[] | undefined {
+  if (!text || text.length < 32) return undefined;
+  if (!_IOC_TRIGGER.test(text)) return undefined;
+  const found = new Set<string>();
+  // Hash order matters: longest first so a sha256 substring doesn't get re-
+  // matched as md5/sha1. Tag with prefix so detection rules can disambiguate.
+  const sha256 = text.match(_IOC_SHA256);
+  if (sha256) for (const h of sha256) found.add(`sha256:${h.toLowerCase()}`);
+  const sha1 = text.match(_IOC_SHA1);
+  if (sha1) for (const h of sha1) {
+    const lc = h.toLowerCase();
+    // Skip if already matched as a sha256 prefix (a sha256 ends with sha1-length hex)
+    if (![...found].some(f => f.endsWith(lc))) found.add(`sha1:${lc}`);
+  }
+  const md5 = text.match(_IOC_MD5);
+  if (md5) for (const h of md5) {
+    const lc = h.toLowerCase();
+    if (![...found].some(f => f.endsWith(lc))) found.add(`md5:${lc}`);
+  }
+  const urls = text.match(_IOC_URL);
+  if (urls) for (const u of urls) found.add(`url:${u}`);
+  const cves = text.match(_IOC_CVE);
+  if (cves) for (const c of cves) found.add(`cve:${c.toUpperCase()}`);
+  const emails = text.match(_IOC_EMAIL);
+  if (emails) for (const e of emails) found.add(`email:${e.toLowerCase()}`);
+  if (found.size === 0) return undefined;
+  // Cap at 32 IOCs/event to bound the worst case (a log full of hex bytes).
+  const arr = [...found];
+  return arr.length > 32 ? arr.slice(0, 32) : arr;
 }
 
 // ── Single-call JSON parse memo ──────────────────────────────────────────────
@@ -503,6 +553,29 @@ function parseAuthLog(line: string): NormalizedLog | null {
   // analyst sees the privileged command, not just "authentication".
   const sudoCmd = body.match(/\bCOMMAND=(.+?)(?:$|\s+;)/)?.[1];
 
+  // Classify the action so ExQL queries like `action=login_failed user=root`
+  // hit a structured field instead of relying on full-text scan of message.
+  // Order matters: sudo command takes priority (already a security event of
+  // its own); then session boundaries; then login outcome.
+  let action: string | undefined;
+  if (sudoCmd) {
+    action = `sudo: ${sudoCmd.substring(0, 200)}`;
+  } else if (/\bAccepted\s+(?:password|publickey|keyboard-interactive|certificate|none)\b/i.test(body)) {
+    action = "login_success";
+  } else if (/\bFailed\s+(?:password|publickey|keyboard-interactive|none)\b/i.test(body)
+          || /\bauthentication\s+failure\b/i.test(body)
+          || /\binvalid\s+user\b/i.test(body)
+          || /\baccount\s+locked\b/i.test(body)
+          || /\baccess\s+denied\b/i.test(body)) {
+    action = "login_failed";
+  } else if (/\bsession\s+opened\b/i.test(body)) {
+    action = "session_opened";
+  } else if (/\bsession\s+closed\b/i.test(body)) {
+    action = "session_closed";
+  } else if (/\bdisconnected|\bconnection\s+closed\b/i.test(body)) {
+    action = "disconnect";
+  }
+
   return {
     timestamp: new Date(`${m[1]} ${new Date().getFullYear()}`),
     source: m[2],
@@ -513,7 +586,7 @@ function parseAuthLog(line: string): NormalizedLog | null {
     user,
     hostname: m[2],
     application: m[3],
-    action: sudoCmd ? `sudo: ${sudoCmd.substring(0, 200)}` : undefined,
+    action,
     rawLine: line,
     parserUsed: "authlog",
   };
@@ -1877,29 +1950,46 @@ function parseSnort(line: string): NormalizedLog | null {
   let msg: string;
   let src: string;
   let dst: string;
+  let sid: string;
   if (m) {
-    msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
+    sid = m[1]; msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
   } else {
     m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?(\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9a-f:]+\]:\d+)\s+->\s+(\S+?)\s+(TCP|UDP|ICMP|GRE|ESP|IP)\b/i);
     if (m) {
-      msg = m[2]; src = m[3]; dst = m[4]; proto = m[5];
+      sid = m[1]; msg = m[2]; src = m[3]; dst = m[4]; proto = m[5];
     } else {
       // Shape C: bare "snort[pid]: [SID] msg {PROTO} src -> dst"
       m = line.match(/\bsnort(?:[-\w]*)?\[\d+\]:\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/i);
       if (!m) return null;
-      msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
+      sid = m[1]; msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
     }
   }
-  const [srcIp] = src.split(":");
+  const [srcIp, srcPort] = src.split(":");
   const [dstIp, dstPort] = dst.split(":");
   const priority = line.match(/Priority:\s*(\d)/)?.[1];
+  // Classification often follows in "[Classification: ...]" — surface it
+  // so analysts don't have to grep the message field for the alert taxonomy.
+  const classification = line.match(/\[Classification:\s*([^\]]+?)\s*\]/)?.[1];
 
   return {
-    timestamp: new Date(), source: "snort",
+    timestamp: extractTimestamp(line),
+    source: "snort",
     level: priority === "1" ? "error" : priority === "2" ? "warn" : "info",
-    category: "ids", message: msg, sourceIp: srcIp, destinationIp: dstIp,
-    port: safePort(dstPort), protocol: proto.toLowerCase(),
-    rawLine: line, parserUsed: "snort",
+    category: "ids",
+    message: classification ? `${msg} [${classification}]` : msg,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: safePort(dstPort),
+    protocol: proto.toLowerCase(),
+    // Snort SID `gid:sid:rev` is the signature identifier — promote it into
+    // `application` so detection rules can pivot on it directly (ExQL
+    // `application="1:1000001:1"`). srcPort is informative for flow
+    // correlation; promote it via action when destination port already
+    // owns `port`.
+    action: srcPort ? `alert src_port=${srcPort}` : "alert",
+    application: `sid-${sid}`,
+    rawLine: line,
+    parserUsed: "snort",
   };
 }
 
@@ -95402,6 +95492,13 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
       }
     }
   } catch { result.timestamp = new Date(); }
+  // Post-parse IOC sweep so every parser auto-surfaces hashes / URLs / CVEs /
+  // emails into a structured field instead of leaving them in `message`.
+  // Trigger-gated to stay free for trivial events (auth lines, heartbeats).
+  if (result.iocs == null) {
+    const extracted = _extractIOCsFromMessage(result.message);
+    if (extracted) result.iocs = extracted;
+  }
   return result;
 }
 
