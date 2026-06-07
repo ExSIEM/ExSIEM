@@ -1866,10 +1866,12 @@ function parseF5BigIP(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSnort(line: string): NormalizedLog | null {
-  // Two common Snort/Suricata fast.log shapes:
+  // Three common Snort/Suricata fast.log shapes:
   //   A. "[**] [SID] msg [**] [...] {PROTO} <src>:<port> -> <dst>:<port>"
   //   B. "[**] [SID] msg [**] [...] <date> <src>:<port> -> <dst>:<port> PROTO ..."
-  // Newer Snort versions / IDS exporters drop the {PROTO} braces.
+  //   C. syslog wrap "snort[pid]: [SID] msg {PROTO} <src> -> <dst>"
+  //      Newer Snort/IDS exporters drop the [**] markers entirely; this
+  //      shape is what most production deployments emit via syslog now.
   let m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/);
   let proto: string;
   let msg: string;
@@ -1879,8 +1881,14 @@ function parseSnort(line: string): NormalizedLog | null {
     msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
   } else {
     m = line.match(/\[\*\*\]\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\[\*\*\].*?(\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9a-f:]+\]:\d+)\s+->\s+(\S+?)\s+(TCP|UDP|ICMP|GRE|ESP|IP)\b/i);
-    if (!m) return null;
-    msg = m[2]; src = m[3]; dst = m[4]; proto = m[5];
+    if (m) {
+      msg = m[2]; src = m[3]; dst = m[4]; proto = m[5];
+    } else {
+      // Shape C: bare "snort[pid]: [SID] msg {PROTO} src -> dst"
+      m = line.match(/\bsnort(?:[-\w]*)?\[\d+\]:\s+\[(\d+:\d+:\d+)\]\s+(.*?)\s+\{(\w+)\}\s+(\S+)\s+->\s+(\S+)/i);
+      if (!m) return null;
+      msg = m[2]; proto = m[3]; src = m[4]; dst = m[5];
+    }
   }
   const [srcIp] = src.split(":");
   const [dstIp, dstPort] = dst.split(":");
@@ -2296,10 +2304,28 @@ function parseMSSQLAudit(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMongoDB(obj: any): NormalizedLog | null {
-  // obj.result alone matches generic policy/check JSON. Mongo audit
-  // events always include atype OR a param.ns with the database
-  // namespace; require one of those.
-  if (!obj.atype && !obj.param?.ns) return null;
+  // Accept TWO Mongo log shapes:
+  //  1. Audit: obj.atype + obj.param.ns
+  //  2. 4.4+ structured server log: obj.t.$date + obj.s + obj.c + obj.msg
+  //     (the canonical JSON server log format shipped since 4.4)
+  const isAudit = !!(obj.atype || obj.param?.ns);
+  const isStructured = !!(obj.t?.$date && typeof obj.s === "string" && typeof obj.c === "string" && typeof obj.msg === "string");
+  if (!isAudit && !isStructured) return null;
+  if (isStructured) {
+    const sev = obj.s; // F=fatal, E=error, W=warning, I=info, D=debug
+    const level = sev === "F" || sev === "E" ? "error" : sev === "W" ? "warn" : sev === "D" ? "debug" : "info";
+    const clientIp = (typeof obj.attr?.client === "string" ? obj.attr.client.split(":")[0] : undefined)
+      || obj.attr?.remote?.host || obj.attr?.remoteHost;
+    return {
+      timestamp: new Date(obj.t.$date),
+      source: "mongodb", level,
+      category: obj.c === "ACCESS" || obj.c === "AUDIT" ? "authentication" : "database",
+      message: obj.msg,
+      sourceIp: clientIp,
+      user: obj.attr?.user || obj.attr?.principalName,
+      rawLine: JSON.stringify(obj), parserUsed: "mongodb",
+    };
+  }
   return {
     timestamp: obj.ts?.$date ? new Date(obj.ts.$date) : new Date(),
     source: "mongodb", level: obj.result !== 0 ? "warn" : "info",
@@ -88706,8 +88732,10 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 25. Snort alert
-  if (/\[\*\*\]\s+\[\d+:\d+:\d+\]/.test(trimmed)) {
+  // 25. Snort alert — accept the classic [**] [SID:SID:SID] shape and the
+  // newer bare syslog "snort[pid]: [SID]" form (no [**] markers).
+  if (/\[\*\*\]\s+\[\d+:\d+:\d+\]/.test(trimmed) ||
+      /\bsnort(?:[-\w]*)?\[\d+\]:\s+\[\d+:\d+:\d+\]/i.test(trimmed)) {
     const parsed = parseSnort(trimmed);
     if (parsed) return parsed;
   }
