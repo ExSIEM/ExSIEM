@@ -233,66 +233,49 @@ export function registerExecutiveRiskRoutes(app: Express): void {
       let meanTimeToRespond = 18.0;  // fallback hours
 
       try {
-        const alertRows = await db
-          .select({
-            severity: alerts.severity,
-            createdAt: alerts.createdAt,
-            acknowledgedAt: alerts.acknowledgedAt,
-            resolvedAt: alerts.resolvedAt,
-            firstSeenAt: alerts.firstSeenAt,
-          })
-          .from(alerts)
-          .where(
-            and(
-              eq(alerts.tenantId, tenantId),
-              gte(alerts.createdAt, thirtyDaysAgo)
-            )
-          )
-          .limit(10000);
+        // Aggregate counts + MTTD/MTTR in a single SQL query — pulling rows
+        // and counting in JS used to truncate at 10k alerts/30d for any
+        // tenant with non-trivial volume, silently low-balling the exec
+        // dashboard. Postgres FILTER + AVG handles it accurately at any
+        // scale and in one round-trip.
+        const aggRes = await db.execute(sql`
+          SELECT
+            COUNT(*)::int                                                            AS total,
+            COUNT(*) FILTER (WHERE severity = 'critical')::int                       AS critical,
+            COUNT(*) FILTER (WHERE severity = 'high')::int                           AS high,
+            COUNT(*) FILTER (WHERE severity = 'medium')::int                         AS medium,
+            AVG(EXTRACT(EPOCH FROM (created_at - first_seen_at)))
+              FILTER (WHERE first_seen_at IS NOT NULL AND created_at >= first_seen_at) AS detect_seconds,
+            AVG(EXTRACT(EPOCH FROM (resolved_at - created_at)))
+              FILTER (WHERE resolved_at IS NOT NULL AND resolved_at >= created_at)     AS respond_seconds
+          FROM alerts
+          WHERE tenant_id = ${tenantId} AND created_at >= ${thirtyDaysAgo}
+        `);
+        const agg = (aggRes.rows as any[])[0];
 
-        let totalDetectMs = 0;
-        let detectCount = 0;
-        let totalRespondMs = 0;
-        let respondCount = 0;
-
-        for (const a of alertRows) {
-          totalAlerts++;
-          if (a.severity === "critical")     { criticalAlerts++; }
-          else if (a.severity === "high")    { highAlerts++; }
-          else if (a.severity === "medium")  { mediumAlerts++; }
-
-          // MTTD: createdAt - firstSeenAt (proxy for when log arrived vs alert created)
-          if (a.firstSeenAt && a.createdAt) {
-            const diff = a.createdAt.getTime() - a.firstSeenAt.getTime();
-            if (diff >= 0) { totalDetectMs += diff; detectCount++; }
-          }
-
-          // MTTR: resolvedAt - createdAt
-          if (a.resolvedAt && a.createdAt) {
-            const diff = a.resolvedAt.getTime() - a.createdAt.getTime();
-            if (diff >= 0) { totalRespondMs += diff; respondCount++; }
-          }
+        if (agg) {
+          totalAlerts    = Number(agg.total    ?? 0);
+          criticalAlerts = Number(agg.critical ?? 0);
+          highAlerts     = Number(agg.high     ?? 0);
+          mediumAlerts   = Number(agg.medium   ?? 0);
+          if (agg.detect_seconds  != null) meanTimeToDetect  = +(Number(agg.detect_seconds)  / 3600).toFixed(1);
+          if (agg.respond_seconds != null) meanTimeToRespond = +(Number(agg.respond_seconds) / 3600).toFixed(1);
         }
 
-        if (detectCount > 0) meanTimeToDetect = +(totalDetectMs / detectCount / 3_600_000).toFixed(1);
-        if (respondCount > 0) meanTimeToRespond = +(totalRespondMs / respondCount / 3_600_000).toFixed(1);
-
-        // Previous period for trend
-        const prevAlerts = await db
-          .select({ severity: alerts.severity })
-          .from(alerts)
-          .where(
-            and(
-              eq(alerts.tenantId, tenantId),
-              gte(alerts.createdAt, prevWeekStart),
-            )
-          )
-          .limit(5000);
-
-        for (const a of prevAlerts) {
-          if (a.severity === "critical") prevCritical++;
-          else if (a.severity === "high") prevHigh++;
-          else if (a.severity === "medium") prevMedium++;
+        // Previous period for trend — same aggregate shape
+        const prevRes = await db.execute(sql`
+          SELECT
+            COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical,
+            COUNT(*) FILTER (WHERE severity = 'high')::int     AS high,
+            COUNT(*) FILTER (WHERE severity = 'medium')::int   AS medium
+          FROM alerts
+          WHERE tenant_id = ${tenantId} AND created_at >= ${prevWeekStart}
+        `);
+        const prev = (prevRes.rows as any[])[0];
+        if (prev) {
+          prevCritical = Number(prev.critical ?? 0);
+          prevHigh     = Number(prev.high     ?? 0);
+          prevMedium   = Number(prev.medium   ?? 0);
         }
       } catch (_e) { /* gracefully skip if no data */ }
 

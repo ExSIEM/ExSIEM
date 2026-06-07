@@ -79,7 +79,12 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
   
   try {
     const tableExports: Record<string, any[]> = {};
-    
+    // Per-table row cap. Sized to fit alerts/IOCs of a busy tenant without
+    // OOMing the backup JSON. When a table actually hits the cap, we mark
+    // the table name as truncated in metadata.tables so the operator can
+    // see the backup is incomplete instead of trusting a green "completed".
+    const BACKUP_ROW_CAP = 100_000;
+    const truncatedTables: string[] = [];
     const tablesToExport = [
       { name: 'users', table: users },
       { name: 'offenses', table: offenses },
@@ -100,8 +105,12 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
       try {
         const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
         const records = isTenanted
-          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(10000)
-          : await db.select().from(table).limit(10000);
+          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP)
+          : await db.select().from(table).limit(BACKUP_ROW_CAP);
+        if (records.length >= BACKUP_ROW_CAP) {
+          backupLog.warn(`Backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
+          truncatedTables.push(name);
+        }
 
         // SECURITY: Redact sensitive authentication fields from the legacy
         // unencrypted backup. For full fidelity (including hashes for restore),
@@ -142,6 +151,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         platform: 'ExSIEM',
         tables: metadata.tables,
         totalRecords: metadata.totalRecords,
+        truncatedTables,
       },
       data: tableExports,
     };

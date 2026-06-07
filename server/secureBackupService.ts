@@ -201,6 +201,11 @@ export async function createSecureBackup(
 
   try {
     const tableExports: Record<string, any[]> = {};
+    // Per-table row cap. See notes in backupService.ts — when a table
+    // actually hits the cap we record it in metadata so the operator sees
+    // the backup is partial instead of trusting a green "completed".
+    const BACKUP_ROW_CAP = 100_000;
+    const truncatedTables: string[] = [];
 
     // Tables whose rows are NOT scoped to a tenant
     const globalTables = new Set(["users", "tenants", "roles", "apiKeys"]);
@@ -228,8 +233,12 @@ export async function createSecureBackup(
       try {
         const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
         const records = isTenanted
-          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(10000)
-          : await db.select().from(table).limit(10000);
+          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP)
+          : await db.select().from(table).limit(BACKUP_ROW_CAP);
+        if (records.length >= BACKUP_ROW_CAP) {
+          secureLog.warn(`Secure-backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
+          truncatedTables.push(name);
+        }
         const processed: any[] = [];
 
         for (const record of records) {
@@ -260,6 +269,7 @@ export async function createSecureBackup(
         tables: metadata.tables,
         totalRecords: metadata.totalRecords,
         sensitiveRecords: metadata.sensitiveRecords,
+        truncatedTables,
         encryption: {
           algorithm: ALGORITHM,
           keyDerivation: "PBKDF2-SHA256",
