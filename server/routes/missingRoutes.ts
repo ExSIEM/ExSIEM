@@ -15,7 +15,6 @@ import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { requireAdmin } from "../rbac";
-import { requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
 import { storage } from "../storage";

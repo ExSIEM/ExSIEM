@@ -4,7 +4,7 @@
 
 ## Hardware Requirements
 
-Choose the tier that matches your expected ingestion volume. All tiers require a 64-bit x86_64 (AMD64) or ARM64 CPU running Ubuntu 22.04 LTS or 24.04 LTS.
+Choose the tier that matches your expected ingestion volume. All tiers require a 64-bit x86_64 (AMD64) or ARM64 CPU running Ubuntu 24.04 LTS or newer.
 
 ### Quick Reference
 
@@ -30,7 +30,7 @@ Suitable for evaluation, local testing, and single-analyst use. Not recommended 
 | RAM | 4 GB |
 | Storage | 20 GB (any disk type) |
 | Network | Any — localhost or LAN only |
-| OS | Ubuntu 22.04 LTS / 24.04 LTS |
+| OS | Ubuntu 24.04 LTS (or newer) |
 | AI | Cloud models only (OpenAI / Anthropic) |
 
 ---
@@ -45,7 +45,7 @@ Suitable for MSSPs with up to 5 clients and moderate log volumes. Covers typical
 | RAM | 8 GB | 16 GB |
 | Storage | 250 GB NVMe SSD | 500 GB NVMe SSD |
 | Network | 1 Gbps | 1 Gbps |
-| OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
+| OS | Ubuntu 24.04 LTS | Ubuntu 24.04 LTS (or newer) |
 | AI | Cloud models (no GPU needed) | Ollama CPU (llama3.2:3b) |
 
 **Storage estimate:** ~3–4 GB per day of raw logs at 10K EPS, approximately 120 GB/month before compression. PostgreSQL compresses well — expect 30–40% reduction.
@@ -62,7 +62,7 @@ Suitable for MSSPs with up to 25 clients. Covers enterprise networks with severa
 | RAM | 32 GB | 64 GB |
 | Storage | 1 TB NVMe SSD | 2 TB NVMe SSD |
 | Network | 1 Gbps | 10 Gbps |
-| OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
+| OS | Ubuntu 24.04 LTS | Ubuntu 24.04 LTS (or newer) |
 | AI | Cloud models | Ollama with NVIDIA GPU (8 GB+ VRAM) |
 
 **Storage estimate:** ~30–40 GB per day at 100K EPS, approximately 1–1.2 TB/month. Plan for 3–6 months of hot storage.
@@ -82,7 +82,7 @@ Suitable for MSSPs with up to 100 clients or enterprises with high-density log s
 | Storage (OS + app) | 200 GB NVMe | 500 GB NVMe (mirrored) |
 | Storage (PostgreSQL data) | 4 TB NVMe | 8 TB NVMe RAID 0 (2×4 TB) |
 | Network | 10 Gbps | 25 Gbps (dual NIC bonded) |
-| OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
+| OS | Ubuntu 24.04 LTS | Ubuntu 24.04 LTS (or newer) |
 | AI GPU | NVIDIA RTX 3090 (24 GB VRAM) | NVIDIA A100 40 GB or 2× RTX 4090 |
 
 **Storage estimate:** ~150–200 GB per day at 500K EPS. Plan for dedicated fast NVMe RAID for PostgreSQL data directory. OS and application can share a separate smaller drive.
@@ -140,7 +140,7 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 
 ---
 
-## Ubuntu 22.04 / 24.04 — Automated Install
+## Ubuntu 24.04 — Automated Install
 
 ```bash
 # Download and run the install script as root
@@ -512,6 +512,62 @@ autovacuum_analyze_scale_factor = 0.005
 ```bash
 sudo systemctl restart postgresql
 ```
+
+---
+
+## Syslog Ingestion Tuning
+
+The two settings that move per-server EPS the most are kernel UDP buffers and
+the in-process gate. Measured on a 4-core all-in-one (4 worker cluster,
+PostgreSQL + ExSIEM + ingestion all colocated):
+
+| Mode | Sustained EPS | When to use |
+|---|---|---|
+| Default (full gate: scoring + dedup + tenant rules) | ~3,200 EPS | Most installs. Drops obvious noise (`healthz ok`, NTP sync, kernel boot spam) before persistence. |
+| `SYSLOG_FAST_LANE=true` (gate bypassed) | ~30,000 EPS | High-volume ingest from already-curated feeds (a network tap, Suricata, Zeek) where every line is worth storing. |
+
+Scale roughly linearly with cores once the kernel buffer and Postgres write
+path are sized. The installer applies the kernel side automatically; the
+gate is on by default.
+
+### Kernel UDP buffers (mandatory above ~5K EPS)
+
+Linux's default `net.core.rmem_max = 4 MB` is too small — at burst rates
+above a few thousand packets per second, the kernel drops UDP datagrams
+before ExSIEM ever sees them (`netstat -us | grep "packet receive errors"`
+will tell you). The installer drops a sysctl file with:
+
+```
+net.core.rmem_max           = 67108864
+net.core.rmem_default       = 16777216
+net.core.wmem_max           = 67108864
+net.core.netdev_max_backlog = 5000
+```
+
+Reload with `sysctl --system`. If you skipped the installer, copy
+`/etc/sysctl.d/99-exsiem.conf` from the repo or apply the four lines
+above by hand.
+
+### Gate behaviour (`LOG_GATE_*`)
+
+Set in `/etc/exsiem/.env` (or the systemd `Environment=` overrides):
+
+| Env | Default | Meaning |
+|---|---|---|
+| `LOG_GATE_ENABLED` | `true` | Master switch — `false` bypasses the gate and persists every parsed event. |
+| `LOG_GATE_MIN_SCORE` | `1` | Drop events whose security-relevance score is below this. Auth events, error-level events, and known security categories all score ≥ 2. |
+| `SYSLOG_FAST_LANE` | `false` | Merges all source-IP buffers into one parse call per drain and bypasses scoring + dedup. Gets ~10× the EPS at the cost of losing the noise filter and per-tenant gate rules. |
+
+### Per-tenant cap (`TENANT_EPS_LIMIT`)
+
+For MSSP deployments where one noisy tenant must not starve the others:
+
+```
+TENANT_EPS_LIMIT=2000   # per tenant, per second; 0 disables
+```
+
+Over-rate events are dropped at admission with one warn log per tenant per
+second, so the noise never reaches the writer.
 
 ---
 

@@ -163,7 +163,11 @@ function scoreMsg(text: string, level: string, category: string): number {
   let score = 0;
   if (level === 'error') score += 2;
   else if (level === 'warn') score += 1;
-  if (/\b(?:auth|security|firewall|ids|ips|edr|threat|intrusion)\b/i.test(category)) score += 2;
+  // `\bauth\b` alone fails on "authentication"/"authorization" — the
+  // canonical categories emitted by parseAuthLog — silently dropping every
+  // SSH login event below LOG_GATE_MIN_SCORE=1. (Bench before fix: 1k EPS
+  // in, 1 event persisted; root cause wasn't the writer, it was this regex.)
+  if (/\b(?:auth\w*|security|firewall|ids|ips|edr|threat|intrusion)\b/i.test(category)) score += 2;
   for (const [re, w] of SCORE_POSITIVE) if (re.test(t)) score += w;
   for (const [re, w] of SCORE_NEGATIVE) if (re.test(t)) score += w;
   return score;

@@ -34,6 +34,7 @@ function AccessDeniedPage({ required, actual }: { required: Role; actual: Role }
   const [, navigate] = useLocation();
 
   const labels: Record<Role, string> = {
+    viewer:            "Viewer",
     analyst:           "Analyst",
     content_developer: "Content Developer",
     admin:             "Administrator",

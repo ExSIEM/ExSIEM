@@ -156,7 +156,9 @@ function scoreSecurityRelevance(text: string, level: string, category: string): 
   let score = 0;
   if (level === 'error') score += 2;
   else if (level === 'warn') score += 1;
-  if (/\b(?:auth|security|firewall|ids|ips|edr|threat|intrusion)\b/i.test(category)) score += 2;
+  // `\bauth\b` alone fails on "authentication"/"authorization"; match any
+  // auth* category since they're all security-relevant.
+  if (/\b(?:auth\w*|security|firewall|ids|ips|edr|threat|intrusion)\b/i.test(category)) score += 2;
   for (const [re, w] of SCORE_POSITIVE) if (re.test(t)) score += w;
   for (const [re, w] of SCORE_NEGATIVE) if (re.test(t)) score += w;
   return score;

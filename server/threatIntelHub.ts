@@ -246,7 +246,7 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
 
 // Default abuse.ch feeds seeded into every new tenant on first access. They're
 // public, well-known, and a sensible starting point for any SIEM install.
-const DEFAULT_FEEDS: Array<Omit<ThreatFeed, "id" | "iocCount" | "status" | "lastPollAt" | "lastError">> = [
+export const DEFAULT_FEEDS: Array<Omit<ThreatFeed, "id" | "iocCount" | "status" | "lastPollAt" | "lastError">> = [
   {
     name: "abuse.ch URLhaus",
     type: "abusech",

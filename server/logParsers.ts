@@ -1674,8 +1674,8 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
     //   "for user 'admin'@'1.2.3.4'"
     //   "user: admin host: 1.2.3.4"
     //   "from 1.2.3.4"
-    let ip = (body.match(/'([^']+)'@'(\d{1,3}(?:\.\d{1,3}){3})'/) || [])[2];
-    let usr = (body.match(/'([^']+)'@'\d/) || [])[1];
+    let ip: string | undefined = (body.match(/'([^']+)'@'(\d{1,3}(?:\.\d{1,3}){3})'/) || [])[2];
+    let usr: string | undefined = (body.match(/'([^']+)'@'\d/) || [])[1];
     if (!ip) ip = body.match(/\bhost:\s*(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
     if (!usr) usr = body.match(/\buser:\s*([^\s,;]+)/i)?.[1];
     if (!ip) ip = extractIPs(body)[0];
@@ -2990,8 +2990,15 @@ function parseMimecast(obj: any): NormalizedLog | null {
   // Bare senderAddress / recipientAddress / route matches generic
   // email JSON. policyName is too generic too (any rules engine has
   // it). Demand a Mimecast-distinctive marker.
+  //
+  // `senderIP`/`sourceIP` alone overlap with Proofpoint — Proofpoint also
+  // emits senderIP. Only count those when paired with Mimecast's
+  // *Address-suffixed* fields (senderAddress / recipientAddress) instead of
+  // Proofpoint's bare `sender` / `recipient`.
+  const mimecastAddressShape = !!(obj.senderAddress || obj.recipientAddress);
+  const hasIPMarker = (obj.senderIP || obj.sourceIP) && mimecastAddressShape;
   if (!obj.aCode && !obj.acCode && !obj.heldReason
-      && !obj.senderIP && !obj.sourceIP && !obj.mailbox
+      && !hasIPMarker && !obj.mailbox
       && obj.vendor !== 'mimecast' && obj.source !== 'mimecast' && !obj.mimecast
       && !(obj.senderAddress && obj.recipientAddress && (obj.subject || obj.attachments || obj.spamScore))) {
     return null;
