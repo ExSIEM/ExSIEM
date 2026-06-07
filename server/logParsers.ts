@@ -315,6 +315,29 @@ function parseCEF(line: string): NormalizedLog | null {
     extensions[keyPositions[ki].key] = extStr.slice(keyPositions[ki].start, end).trim();
   }
 
+  // Collect any file hashes that the device emits as named CEF extensions.
+  // Different vendors use different keys: fileHash (Palo Alto), oldFileHash,
+  // and the common "custom string" cs1Label="SHA256" + cs1=<hash> pattern.
+  const cefIocs: string[] = [];
+  const pushHashIfHex = (raw: string | undefined, hint?: string) => {
+    if (!raw) return;
+    const v = raw.trim().toLowerCase();
+    if (!/^[a-f0-9]+$/.test(v)) return;
+    const tag = hint
+      ? hint.toLowerCase()
+      : v.length === 64 ? "sha256" : v.length === 40 ? "sha1" : v.length === 32 ? "md5" : undefined;
+    if (tag) cefIocs.push(`${tag}:${v}`);
+  };
+  pushHashIfHex(extensions.fileHash);
+  pushHashIfHex(extensions.oldFileHash);
+  // cs1Label / cs2Label / ... carry the type for cs1 / cs2 — common for hashes
+  for (let i = 1; i <= 6; i++) {
+    const label = extensions[`cs${i}Label`];
+    const value = extensions[`cs${i}`];
+    if (label && value && /hash|md5|sha1|sha256|sha-?256/i.test(label)) pushHashIfHex(value, label);
+  }
+  if (extensions.request && /^https?:/i.test(extensions.request)) cefIocs.push(`url:${extensions.request}`);
+
   return {
     timestamp: extensions.rt ? new Date(parseInt(extensions.rt) || extensions.rt) :
                extensions.end ? new Date(extensions.end) : new Date(),
@@ -333,9 +356,18 @@ function parseCEF(line: string): NormalizedLog | null {
     destinationIp: extensions.dst || extensions.dstip || extensions.dhost || extensions.destinationAddress,
     port: safePort(extensions.dpt || extensions.dstport),
     protocol: extensions.proto,
-    action: extensions.act,
+    // act is the canonical CEF action field ("blocked", "allowed", "alerted").
+    // Fall back to the Name field (m[6]) when act is absent — many CEF
+    // producers omit act for non-network events and rely on Name to convey
+    // the operation. Length-bound so a giant Name doesn't pollute the
+    // structured field.
+    action: extensions.act ?? (m[6] && m[6].length <= 64 ? m[6] : undefined),
     user: extensions.suser || extensions.duser || extensions.user,
     hostname: extensions.shost || extensions.dhost,
+    // app: the producing application (browser/process). Some CEF emitters
+    // use requestClientApplication for the same concept (User-Agent).
+    application: extensions.app || extensions.requestClientApplication,
+    iocs: cefIocs.length ? cefIocs : undefined,
     rawLine: line,
     parserUsed: "cef",
   };
@@ -386,6 +418,23 @@ function parseLEEF(line: string): NormalizedLog | null {
     if (eqIdx > 0) extensions[pair.substring(0, eqIdx)] = pair.substring(eqIdx + 1);
   }
 
+  // Hash IOCs: LEEF emitters commonly use fileHash, md5, sha1, sha256.
+  const leefIocs: string[] = [];
+  const addHash = (raw: string | undefined, hint?: string) => {
+    if (!raw) return;
+    const v = raw.trim().toLowerCase();
+    if (!/^[a-f0-9]+$/.test(v)) return;
+    const tag = hint?.toLowerCase()
+      ?? (v.length === 64 ? "sha256" : v.length === 40 ? "sha1" : v.length === 32 ? "md5" : undefined);
+    if (tag) leefIocs.push(`${tag}:${v}`);
+  };
+  addHash(extensions.fileHash);
+  addHash(extensions.sha256, "sha256");
+  addHash(extensions.sha1, "sha1");
+  addHash(extensions.md5, "md5");
+  if (extensions.url && /^https?:/i.test(extensions.url)) leefIocs.push(`url:${extensions.url}`);
+  if (extensions.cve && /^CVE-/i.test(extensions.cve)) leefIocs.push(`cve:${extensions.cve.toUpperCase()}`);
+
   return {
     timestamp: extensions.devTime ? new Date(extensions.devTime) : new Date(),
     source: `${vendor}/${product}`,
@@ -400,8 +449,13 @@ function parseLEEF(line: string): NormalizedLog | null {
     destinationIp: extensions.dst || extensions.dstip || extensions.destinationAddress,
     port: safePort(extensions.dstPort || extensions.dstport),
     protocol: extensions.proto,
-    action: extensions.action,
+    // LEEF EventID is often the canonical action descriptor; promote to
+    // action when extensions don't carry a more specific one.
+    action: extensions.action ?? (eventId && eventId.length <= 64 ? eventId : undefined),
     user: extensions.usrName || extensions.identSrc || extensions.user,
+    hostname: extensions.devName,
+    application: extensions.proc || extensions.application,
+    iocs: leefIocs.length ? leefIocs : undefined,
     rawLine: line,
     parserUsed: "leef",
   };
