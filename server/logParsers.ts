@@ -191,6 +191,34 @@ function mapSeverity(s: string | undefined | null): "error" | "warn" | "info" | 
   return normalizeLevel(String(s));
 }
 
+// ── Single-call JSON parse memo ──────────────────────────────────────────────
+// The JSON dispatch chain runs ~300 batch parsers per non-matching line. Each
+// one historically did its own `JSON.parse(line)` → for an unmatched ECS
+// event the same JSON was being parsed ~300 times in a row (bench: 1083us
+// per call). Memoize on the line identity so the parse cost is paid once.
+//
+// parseLogLine is single-threaded per worker, so a module-level slot is safe.
+// Cache the thrown error too so the catch branches still fire identically.
+let _jsonMemoLine: string | null = null;
+let _jsonMemoObj: any = null;
+let _jsonMemoErr: unknown = null;
+function _parseJsonMemo(line: string): any {
+  if (_jsonMemoLine === line) {
+    if (_jsonMemoErr !== null) throw _jsonMemoErr;
+    return _jsonMemoObj;
+  }
+  _jsonMemoLine = line;
+  _jsonMemoErr = null;
+  _jsonMemoObj = null;
+  try {
+    _jsonMemoObj = JSON.parse(line);
+    return _jsonMemoObj;
+  } catch (e) {
+    _jsonMemoErr = e;
+    throw e;
+  }
+}
+
 function parseCsvLine(line: string): string[] {
   const fields: string[] = [];
   let current = '';
@@ -21008,7 +21036,7 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
 
 function parseDataDomeJsonB141(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.datadome && obj.vendor !== 'datadome') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21028,7 +21056,7 @@ function parseDataDomeJsonB141(line: string): NormalizedLog | null {
 
 function parseHumanSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj['human-security'] && obj.vendor !== 'human-security' && obj.vendor !== 'perimeterx') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21048,7 +21076,7 @@ function parseHumanSecurityJson(line: string): NormalizedLog | null {
 
 function parsePerimeterXJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.perimeterx && obj.vendor !== 'perimeterx') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21068,7 +21096,7 @@ function parsePerimeterXJson(line: string): NormalizedLog | null {
 
 function parseKountJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kount && obj.vendor !== 'kount') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21088,7 +21116,7 @@ function parseKountJson(line: string): NormalizedLog | null {
 
 function parseRiskifiedJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.riskified && obj.vendor !== 'riskified') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21110,7 +21138,7 @@ function parseRiskifiedJson(line: string): NormalizedLog | null {
 
 function parseForcepointDlpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.forcepoint && obj.vendor !== 'forcepoint-dlp' && obj.vendor !== 'forcepoint') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21130,7 +21158,7 @@ function parseForcepointDlpJson(line: string): NormalizedLog | null {
 
 function parseDigitalGuardianJsonB142(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj['digital-guardian'] && obj.vendor !== 'digital-guardian') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21150,7 +21178,7 @@ function parseDigitalGuardianJsonB142(line: string): NormalizedLog | null {
 
 function parseNightfallJsonB142(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nightfall && obj.vendor !== 'nightfall') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21170,7 +21198,7 @@ function parseNightfallJsonB142(line: string): NormalizedLog | null {
 
 function parseCybehavenJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyberhaven && obj.vendor !== 'cyberhaven') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21190,7 +21218,7 @@ function parseCybehavenJson(line: string): NormalizedLog | null {
 
 function parseBigIdJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bigid && obj.vendor !== 'bigid') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21212,7 +21240,7 @@ function parseBigIdJson(line: string): NormalizedLog | null {
 
 function parseViptelaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.viptela && obj.vendor !== 'viptela' && obj.vendor !== 'cisco-sdwan') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21232,7 +21260,7 @@ function parseViptelaJson(line: string): NormalizedLog | null {
 
 function parseVeloCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.velocloud && obj.vendor !== 'velocloud') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21252,7 +21280,7 @@ function parseVeloCloudJson(line: string): NormalizedLog | null {
 
 function parsePrismaSdwanJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj['prisma-sdwan'] && obj.vendor !== 'prisma-sdwan' && obj.vendor !== 'cloudgenix') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21272,7 +21300,7 @@ function parsePrismaSdwanJson(line: string): NormalizedLog | null {
 
 function parseFortisdwanJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fortisdwan && obj.vendor !== 'fortinet-sdwan' && obj.vendor !== 'fortiswan') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21292,7 +21320,7 @@ function parseFortisdwanJson(line: string): NormalizedLog | null {
 
 function parseCatoJsonB143(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cato && obj.vendor !== 'cato' && obj.vendor !== 'cato-networks') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21314,7 +21342,7 @@ function parseCatoJsonB143(line: string): NormalizedLog | null {
 
 function parseVenafiJsonB144(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.venafi && obj.vendor !== 'venafi') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21334,7 +21362,7 @@ function parseVenafiJsonB144(line: string): NormalizedLog | null {
 
 function parseDigiCertJsonB144(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.digicert && obj.vendor !== 'digicert') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21354,7 +21382,7 @@ function parseDigiCertJsonB144(line: string): NormalizedLog | null {
 
 function parseSectigoJsonB144(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sectigo && obj.vendor !== 'sectigo') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21374,7 +21402,7 @@ function parseSectigoJsonB144(line: string): NormalizedLog | null {
 
 function parseAppViewXJsonB144(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.appviewx && obj.vendor !== 'appviewx') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21394,7 +21422,7 @@ function parseAppViewXJsonB144(line: string): NormalizedLog | null {
 
 function parseCertManagerJsonB144(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj['cert-manager'] && obj.vendor !== 'cert-manager') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21415,7 +21443,7 @@ function parseCertManagerJsonB144(line: string): NormalizedLog | null {
 // ── Batch 161 JSON parsers — Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN ──────────────────────────
 function parseAkamaiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.akamai && obj.vendor !== 'akamai' && obj.source !== 'akamai') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21435,7 +21463,7 @@ function parseAkamaiJson(line: string): NormalizedLog | null {
 
 function parseFastlyWafJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fastly && obj.vendor !== 'fastly-waf' && obj.source !== 'fastly-waf') return null;
     if (!obj.waf && !obj.signal && !obj.attack && !obj.request_type) return null;
     return {
@@ -21456,7 +21484,7 @@ function parseFastlyWafJson(line: string): NormalizedLog | null {
 
 function parseCloudFrontJsonB161(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloudfront && obj.vendor !== 'cloudfront' && obj.source !== 'cloudfront') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21476,7 +21504,7 @@ function parseCloudFrontJsonB161(line: string): NormalizedLog | null {
 
 function parseAzureCdnJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_cdn && obj.vendor !== 'azure-cdn' && obj.source !== 'azure-cdn') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21496,7 +21524,7 @@ function parseAzureCdnJson(line: string): NormalizedLog | null {
 
 function parseImpervaCdnJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.imperva && obj.vendor !== 'imperva' && obj.source !== 'imperva-cdn') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21517,7 +21545,7 @@ function parseImpervaCdnJson(line: string): NormalizedLog | null {
 // ── Batch 162 JSON parsers — Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler ──────────────────────────
 function parseSqreenJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sqreen && obj.vendor !== 'sqreen' && obj.source !== 'sqreen') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21537,7 +21565,7 @@ function parseSqreenJson(line: string): NormalizedLog | null {
 
 function parseContrastSecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.contrast && obj.vendor !== 'contrast' && obj.source !== 'contrast-security') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21557,7 +21585,7 @@ function parseContrastSecJson(line: string): NormalizedLog | null {
 
 function parseDatadogAsmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.datadog && obj.vendor !== 'datadog' && obj.source !== 'datadog-asm') return null;
     if (!obj.asm && !obj.appsec && !obj.waf && !obj.attack_type) return null;
     return {
@@ -21578,7 +21606,7 @@ function parseDatadogAsmJson(line: string): NormalizedLog | null {
 
 function parseSignalSciJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sigsci && obj.vendor !== 'signal-sciences' && obj.source !== 'sigsci') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21598,7 +21626,7 @@ function parseSignalSciJson(line: string): NormalizedLog | null {
 
 function parseJscramblerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.jscrambler && obj.vendor !== 'jscrambler' && obj.source !== 'jscrambler') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21619,7 +21647,7 @@ function parseJscramblerJson(line: string): NormalizedLog | null {
 // ── Batch 163 JSON parsers — Menlo Security, Authentic8, Garrison, Ericom Shield, Symantec RBI ──────────────────────────
 function parseMenloJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.menlo && obj.vendor !== 'menlo' && obj.source !== 'menlo-security') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21639,7 +21667,7 @@ function parseMenloJson(line: string): NormalizedLog | null {
 
 function parseAuthentic8Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.authentic8 && obj.vendor !== 'authentic8' && obj.source !== 'authentic8') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21659,7 +21687,7 @@ function parseAuthentic8Json(line: string): NormalizedLog | null {
 
 function parseGarrisonJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.garrison && obj.vendor !== 'garrison' && obj.source !== 'garrison') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21679,7 +21707,7 @@ function parseGarrisonJson(line: string): NormalizedLog | null {
 
 function parseEricomJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ericom && obj.vendor !== 'ericom' && obj.source !== 'ericom-shield') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21699,7 +21727,7 @@ function parseEricomJson(line: string): NormalizedLog | null {
 
 function parseSymantecRbiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.symantec && obj.vendor !== 'symantec' && obj.source !== 'symantec-rbi') return null;
     if (!obj.rbi && !obj.isolation && !obj.browser_isolation) return null;
     return {
@@ -21721,7 +21749,7 @@ function parseSymantecRbiJson(line: string): NormalizedLog | null {
 // ── Batch 164 JSON parsers — Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan ──────────────────────────
 function parseProtectAiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.protect_ai && obj.vendor !== 'protect-ai' && obj.source !== 'protect-ai') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21741,7 +21769,7 @@ function parseProtectAiJson(line: string): NormalizedLog | null {
 
 function parseHiddenLayerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hiddenlayer && obj.vendor !== 'hiddenlayer' && obj.source !== 'hiddenlayer') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21761,7 +21789,7 @@ function parseHiddenLayerJson(line: string): NormalizedLog | null {
 
 function parseRobustIntelJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.robust_intelligence && obj.vendor !== 'robust-intelligence' && obj.source !== 'robust-intel') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21781,7 +21809,7 @@ function parseRobustIntelJson(line: string): NormalizedLog | null {
 
 function parseCalypsoAiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.calypsoai && obj.vendor !== 'calypsoai' && obj.source !== 'calypsoai') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21801,7 +21829,7 @@ function parseCalypsoAiJson(line: string): NormalizedLog | null {
 
 function parseModelScanJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.modelscan && obj.vendor !== 'modelscan' && obj.source !== 'modelscan') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21822,7 +21850,7 @@ function parseModelScanJson(line: string): NormalizedLog | null {
 // ── Batch 166 JSON parsers — Snyk IaC, Checkov, KICS, Terrascan, tfsec ──────────────────────────
 function parseSnykIacJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snyk_iac && !(obj.source === 'snyk-iac' || (obj.vendor === 'snyk' && (obj.type === 'iac' || obj.template)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21841,7 +21869,7 @@ function parseSnykIacJson(line: string): NormalizedLog | null {
 }
 function parseCheckovB166Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // 'check_id' is too generic — many tools use it. Checkov ships a
     // distinctive results envelope alongside.
     const looksCheckov = obj.checkov || obj.source === 'checkov'
@@ -21864,7 +21892,7 @@ function parseCheckovB166Json(line: string): NormalizedLog | null {
 }
 function parseKicsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     const looksKics = obj.kics || obj.source === 'kics'
       || (obj.query_id && (obj.query_name || obj.query_url || obj.category || obj.platform));
     if (!looksKics) return null;
@@ -21885,7 +21913,7 @@ function parseKicsJson(line: string): NormalizedLog | null {
 }
 function parseTerrascanB166Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     const looksTerrascan = obj.terrascan || obj.source === 'terrascan'
       || (obj.rule_name && (obj.rule_id || obj.resource_type || obj.resource_name || obj.file));
     if (!looksTerrascan) return null;
@@ -21906,7 +21934,7 @@ function parseTerrascanB166Json(line: string): NormalizedLog | null {
 }
 function parseTfsecB166Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // 'rule_id' alone is too generic — every WAF / IDS / DAST format uses
     // it. tfsec always ships its own short_code + resource + location
     // fields alongside.
@@ -21932,7 +21960,7 @@ function parseTfsecB166Json(line: string): NormalizedLog | null {
 // ── Batch 167 JSON parsers — Tracee, Tetragon, KubeArmor extended, Sysdig Secure, Falcosidekick ──────────────────────────
 function parseTraceeB167Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // `eventName` alone matches CloudTrail and generic webhook JSON.
     // Tracee always wraps events in its own envelope or namespace fields
     // (processName, containerName, kubernetes, eventId).
@@ -21957,7 +21985,7 @@ function parseTraceeB167Json(line: string): NormalizedLog | null {
 }
 function parseTetragonB167Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tetragon && obj.source !== 'tetragon' && !obj.process_exec) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21976,7 +22004,7 @@ function parseTetragonB167Json(line: string): NormalizedLog | null {
 }
 function parseKubeArmorExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kubearmor_ext && obj.source !== 'kubearmor-ext' && !(obj.vendor === 'kubearmor' && obj.action)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -21995,7 +22023,7 @@ function parseKubeArmorExtJson(line: string): NormalizedLog | null {
 }
 function parseSysdigSecureB167Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sysdig_secure && obj.source !== 'sysdig-secure' && !(obj.vendor === 'sysdig' && obj.policy)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22014,7 +22042,7 @@ function parseSysdigSecureB167Json(line: string): NormalizedLog | null {
 }
 function parseFalcosidekickJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // output_fields without the Falco-specific shape steals any
     // {output_fields:{a:1}} envelope. Demand the Falco wrapper.
     const looksFalco = obj.falcosidekick || obj.source === 'falcosidekick'
@@ -22039,7 +22067,7 @@ function parseFalcosidekickJson(line: string): NormalizedLog | null {
 // ── Batch 168 JSON parsers — CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion ──────────────────────────
 function parseCyberArkPsmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyberark_psm && !(obj.vendor === 'cyberark' && obj.session_id)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22058,7 +22086,7 @@ function parseCyberArkPsmJson(line: string): NormalizedLog | null {
 }
 function parseBeyondTrustPsmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.beyondtrust_psm && !(obj.vendor === 'beyondtrust' && obj.session_id)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22077,7 +22105,7 @@ function parseBeyondTrustPsmJson(line: string): NormalizedLog | null {
 }
 function parseWallixSessionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wallix_session && !(obj.vendor === 'wallix' && obj.session_id)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22096,7 +22124,7 @@ function parseWallixSessionJson(line: string): NormalizedLog | null {
 }
 function parseCentrifyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.centrify && obj.source !== 'centrify') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22115,7 +22143,7 @@ function parseCentrifyJson(line: string): NormalizedLog | null {
 }
 function parseSshBastionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ssh_bastion && obj.source !== 'ssh-bastion' && !(obj.vendor === 'bastion' && obj.session_id)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22136,7 +22164,7 @@ function parseSshBastionJson(line: string): NormalizedLog | null {
 // ── Batch 169 JSON parsers — Corelight extended, ExtraHop extended, Gigamon, Plixer Scrutinizer, NetFlow ──────────────────────────
 function parseCorelight2Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.corelight_ext && obj.source !== 'corelight-ext' && !(obj.vendor === 'corelight' && obj.sensor)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22155,7 +22183,7 @@ function parseCorelight2Json(line: string): NormalizedLog | null {
 }
 function parseExtraHopExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.extrahop_ext && obj.source !== 'extrahop-ext' && !(obj.vendor === 'extrahop' && obj.detection)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22174,7 +22202,7 @@ function parseExtraHopExtJson(line: string): NormalizedLog | null {
 }
 function parseGigamonJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gigamon && obj.source !== 'gigamon') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22193,7 +22221,7 @@ function parseGigamonJson(line: string): NormalizedLog | null {
 }
 function parseScrutinizerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.scrutinizer && obj.source !== 'scrutinizer') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22212,7 +22240,7 @@ function parseScrutinizerJson(line: string): NormalizedLog | null {
 }
 function parseNetflowB169Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.netflow && obj.source !== 'netflow' && !obj.flow_records) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22233,7 +22261,7 @@ function parseNetflowB169Json(line: string): NormalizedLog | null {
 // ── Batch 171 JSON parsers — Tines extended, Torq extended, Swimlane extended, Shuffle extended, D3 Security ──────────────────────────
 function parseTinesExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tines && obj.source !== 'tines') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22252,7 +22280,7 @@ function parseTinesExtJson(line: string): NormalizedLog | null {
 }
 function parseTorqExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.torq && obj.source !== 'torq') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22271,7 +22299,7 @@ function parseTorqExtJson(line: string): NormalizedLog | null {
 }
 function parseSwimlaneSyslogJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.swimlane && obj.source !== 'swimlane') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22290,7 +22318,7 @@ function parseSwimlaneSyslogJson(line: string): NormalizedLog | null {
 }
 function parseShuffleJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.shuffle && obj.source !== 'shuffle') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22309,7 +22337,7 @@ function parseShuffleJson(line: string): NormalizedLog | null {
 }
 function parseD3SecurityB171Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.d3security && obj.source !== 'd3security' && obj.source !== 'D3-SECURITY') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22330,7 +22358,7 @@ function parseD3SecurityB171Json(line: string): NormalizedLog | null {
 // ── Batch 172 JSON parsers — Symantec DLP ext, McAfee DLP ext, Zscaler DLP, Netskope DLP, Broadcom DLP ──────────────────────────
 function parseSymantecDlpExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.symantec_dlp && obj.source !== 'symantec-dlp') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22349,7 +22377,7 @@ function parseSymantecDlpExtJson(line: string): NormalizedLog | null {
 }
 function parseMcAfeeDlpExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mcafee_dlp && obj.source !== 'mcafee-dlp') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22368,7 +22396,7 @@ function parseMcAfeeDlpExtJson(line: string): NormalizedLog | null {
 }
 function parseZscalerDlpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zscaler_dlp && obj.source !== 'zscaler-dlp') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22387,7 +22415,7 @@ function parseZscalerDlpJson(line: string): NormalizedLog | null {
 }
 function parseNetskopesDlpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.netskope_dlp && obj.source !== 'netskope-dlp') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22406,7 +22434,7 @@ function parseNetskopesDlpJson(line: string): NormalizedLog | null {
 }
 function parseBroadcomDlpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.broadcom_dlp && obj.source !== 'broadcom-dlp') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22427,7 +22455,7 @@ function parseBroadcomDlpJson(line: string): NormalizedLog | null {
 // ── Batch 173 JSON parsers — Recorded Future ext, Mandiant Advantage, ThreatQ ext, Anomali ext, Cyware ──────────────────────────
 function parseRecordedFutureExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.recorded_future && obj.source !== 'recorded-future') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22446,7 +22474,7 @@ function parseRecordedFutureExtJson(line: string): NormalizedLog | null {
 }
 function parseMandiantAdvJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mandiant && obj.source !== 'mandiant-advantage') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22465,7 +22493,7 @@ function parseMandiantAdvJson(line: string): NormalizedLog | null {
 }
 function parseThreatQExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threatq && obj.source !== 'threatq') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22484,7 +22512,7 @@ function parseThreatQExtJson(line: string): NormalizedLog | null {
 }
 function parseAnomaliExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.anomali && obj.source !== 'anomali') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22503,7 +22531,7 @@ function parseAnomaliExtJson(line: string): NormalizedLog | null {
 }
 function parseCywareB173Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyware && obj.source !== 'cyware') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22524,7 +22552,7 @@ function parseCywareB173Json(line: string): NormalizedLog | null {
 // ── Batch 174 JSON parsers — Verifone, Ingenico, NCR, Toast POS, Square ──────────────────────────
 function parseVerifoneJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.verifone && obj.source !== 'verifone') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22543,7 +22571,7 @@ function parseVerifoneJson(line: string): NormalizedLog | null {
 }
 function parseIngenicoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ingenico && obj.source !== 'ingenico') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22562,7 +22590,7 @@ function parseIngenicoJson(line: string): NormalizedLog | null {
 }
 function parseNcrJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ncr && obj.source !== 'ncr') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22581,7 +22609,7 @@ function parseNcrJson(line: string): NormalizedLog | null {
 }
 function parseToastPosJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.toast_pos && obj.source !== 'toast-pos') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22600,7 +22628,7 @@ function parseToastPosJson(line: string): NormalizedLog | null {
 }
 function parseSquareJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.square && obj.source !== 'square') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22621,7 +22649,7 @@ function parseSquareJson(line: string): NormalizedLog | null {
 // ── Batch 186 JSON parsers — Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems ──────────────────────────
 function parseVeriatoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.veriato && obj.source !== 'veriato') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22640,7 +22668,7 @@ function parseVeriatoJson(line: string): NormalizedLog | null {
 }
 function parseTeramindJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.teramind && obj.source !== 'teramind') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22659,7 +22687,7 @@ function parseTeramindJson(line: string): NormalizedLog | null {
 }
 function parseAwarenessTechJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.awareness_tech && obj.source !== 'awareness-tech' && !obj.ispy) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22678,7 +22706,7 @@ function parseAwarenessTechJson(line: string): NormalizedLog | null {
 }
 function parseObserveItJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.observeit && obj.source !== 'observeit' && obj.source !== 'observe-it') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22697,7 +22725,7 @@ function parseObserveItJson(line: string): NormalizedLog | null {
 }
 function parseDtexJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dtex && obj.source !== 'dtex') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22718,7 +22746,7 @@ function parseDtexJson(line: string): NormalizedLog | null {
 // ── Batch 187 JSON parsers — Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse Policy Secure ──────────────────────────
 function parseCiscoIseExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ise && obj.source !== 'ise') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22737,7 +22765,7 @@ function parseCiscoIseExtJson(line: string): NormalizedLog | null {
 }
 function parseArubaClearPassExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.clearpass && obj.source !== 'clearpass') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22756,7 +22784,7 @@ function parseArubaClearPassExtJson(line: string): NormalizedLog | null {
 }
 function parseForescoutExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.forescout && obj.source !== 'forescout') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22775,7 +22803,7 @@ function parseForescoutExtJson(line: string): NormalizedLog | null {
 }
 function parseBradfordNacJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bradford && obj.source !== 'bradford') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22794,7 +22822,7 @@ function parseBradfordNacJson(line: string): NormalizedLog | null {
 }
 function parsePulsePolicyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pulse && obj.source !== 'pulse-policy-secure') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22815,7 +22843,7 @@ function parsePulsePolicyJson(line: string): NormalizedLog | null {
 // ── Batch 188 JSON parsers — Tanium extended, Carbon Black extended, Cybereason ext, ReaQta, Morphisec ext ──────────────────────────
 function parseTaniumExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tanium && obj.source !== 'tanium') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22834,7 +22862,7 @@ function parseTaniumExtJson(line: string): NormalizedLog | null {
 }
 function parseCarbonBlackExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.carbonblack && obj.source !== 'carbonblack') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22853,7 +22881,7 @@ function parseCarbonBlackExtJson(line: string): NormalizedLog | null {
 }
 function parseCybereasonExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cybereason && obj.source !== 'cybereason') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22872,7 +22900,7 @@ function parseCybereasonExtJson(line: string): NormalizedLog | null {
 }
 function parseReaQtaExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.reaqta && obj.source !== 'reaqta') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22891,7 +22919,7 @@ function parseReaQtaExtJson(line: string): NormalizedLog | null {
 }
 function parseMorphisecExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.morphisec && obj.source !== 'morphisec') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22912,7 +22940,7 @@ function parseMorphisecExtJson(line: string): NormalizedLog | null {
 // ── Batch 189 JSON parsers — Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext ──────────────────────────
 function parseTerraformCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.terraform_cloud && obj.source !== 'terraform-cloud') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22931,7 +22959,7 @@ function parseTerraformCloudJson(line: string): NormalizedLog | null {
 }
 function parsePulumiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pulumi && obj.source !== 'pulumi') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22950,7 +22978,7 @@ function parsePulumiJson(line: string): NormalizedLog | null {
 }
 function parseAwsCdkJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_cdk && obj.source !== 'aws-cdk') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22969,7 +22997,7 @@ function parseAwsCdkJson(line: string): NormalizedLog | null {
 }
 function parseCrossplaneB189Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.crossplane && obj.source !== 'crossplane') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -22988,7 +23016,7 @@ function parseCrossplaneB189Json(line: string): NormalizedLog | null {
 }
 function parseAnsibleTowerExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.awx && obj.source !== 'awx' && obj.source !== 'ansible-tower') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23009,7 +23037,7 @@ function parseAnsibleTowerExtJson(line: string): NormalizedLog | null {
 // ── Batch 191 JSON parsers — Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE Navigator ──────────────────────────
 function parseCyborgSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj["cyborg-security"] && obj.source !== "cyborg-security" && !/cyborg-security|CYBORG-SECURITY/i.test(obj.source || "")) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23028,7 +23056,7 @@ function parseCyborgSecurityJson(line: string): NormalizedLog | null {
 }
 function parseEclecticIqJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/eclecticiq/i.test(obj.source || "") || obj.eclecticiq)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23047,7 +23075,7 @@ function parseEclecticIqJson(line: string): NormalizedLog | null {
 }
 function parseRfHuntJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/recorded-future/i.test(obj.source || "") || obj["recorded-future"])) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23066,7 +23094,7 @@ function parseRfHuntJson(line: string): NormalizedLog | null {
 }
 function parseTqHuntJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/threatq/i.test(obj.source || "") || obj.threatq)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23085,7 +23113,7 @@ function parseTqHuntJson(line: string): NormalizedLog | null {
 }
 function parseMitreNavJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/attack-navigator|MITRE-NAV/i.test(obj.source || "") || obj["attack-navigator"])) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23106,7 +23134,7 @@ function parseMitreNavJson(line: string): NormalizedLog | null {
 // ── Batch 192 JSON parsers — BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard ──────────────────────────
 function parseBitSightJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/bitsight/i.test(obj.source || "") || obj.bitsight)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23125,7 +23153,7 @@ function parseBitSightJson(line: string): NormalizedLog | null {
 }
 function parseSecurityScorecardB192Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/securityscorecard/i.test(obj.source || "") || obj.securityscorecard)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23144,7 +23172,7 @@ function parseSecurityScorecardB192Json(line: string): NormalizedLog | null {
 }
 function parseRiskReconB192Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/riskrecon/i.test(obj.source || "") || obj.riskrecon)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23163,7 +23191,7 @@ function parseRiskReconB192Json(line: string): NormalizedLog | null {
 }
 function parsePanoraysJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/panorays/i.test(obj.source || "") || obj.panorays)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23182,7 +23210,7 @@ function parsePanoraysJson(line: string): NormalizedLog | null {
 }
 function parseUpGuardJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/upguard/i.test(obj.source || "") || obj.upguard)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23203,7 +23231,7 @@ function parseUpGuardJson(line: string): NormalizedLog | null {
 // ── Batch 193 JSON parsers — Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext ──────────────────────────
 function parseProofpointTapExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/proofpoint/i.test(obj.source || "") || obj.proofpoint)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23222,7 +23250,7 @@ function parseProofpointTapExtJson(line: string): NormalizedLog | null {
 }
 function parseMimecastExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/mimecast/i.test(obj.source || "") || obj.mimecast)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23241,7 +23269,7 @@ function parseMimecastExtJson(line: string): NormalizedLog | null {
 }
 function parseBarracudaEmailExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/barracuda/i.test(obj.source || "") || obj.barracuda)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23260,7 +23288,7 @@ function parseBarracudaEmailExtJson(line: string): NormalizedLog | null {
 }
 function parseCiscoEmailExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/ironport/i.test(obj.source || "") || (/cisco/i.test(obj.source || "") && /email|asyncos|spam|quarantine/i.test(obj.type || obj.category || "")))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23279,7 +23307,7 @@ function parseCiscoEmailExtJson(line: string): NormalizedLog | null {
 }
 function parseAgariExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/agari/i.test(obj.source || "") || obj.agari)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23300,7 +23328,7 @@ function parseAgariExtJson(line: string): NormalizedLog | null {
 // ── Batch 194 JSON parsers — kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno ──────────────────────────
 function parseKubeBenchB194Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/kube-bench/i.test(obj.source || "") || obj["kube-bench"] || obj.kubebench)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23319,7 +23347,7 @@ function parseKubeBenchB194Json(line: string): NormalizedLog | null {
 }
 function parseKubeHunterB194Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/kube-hunter/i.test(obj.source || "") || obj["kube-hunter"] || obj.kubehunter)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23338,7 +23366,7 @@ function parseKubeHunterB194Json(line: string): NormalizedLog | null {
 }
 function parsePolarisJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/polaris/i.test(obj.source || "") || obj.polaris)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23357,7 +23385,7 @@ function parsePolarisJson(line: string): NormalizedLog | null {
 }
 function parseOpaGatekeeperJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/gatekeeper/i.test(obj.source || "") || obj.gatekeeper)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23376,7 +23404,7 @@ function parseOpaGatekeeperJson(line: string): NormalizedLog | null {
 }
 function parseKyvernoB194Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/kyverno/i.test(obj.source || "") || obj.kyverno)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23397,7 +23425,7 @@ function parseKyvernoB194Json(line: string): NormalizedLog | null {
 // ── Batch 196 JSON parsers — Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended ──────────────────────────
 function parseSysdigB196Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/sysdig/i.test(obj.source || obj.vendor || "") || obj.sysdig) || !(/falco|runtime|workload|cwpp/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23416,7 +23444,7 @@ function parseSysdigB196Json(line: string): NormalizedLog | null {
 }
 function parseLaceworkB196Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/lacework/i.test(obj.source || obj.vendor || "") || obj.lacework) || !(/workload|cwpp|agent|runtime/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23435,7 +23463,7 @@ function parseLaceworkB196Json(line: string): NormalizedLog | null {
 }
 function parsePrismaComputeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/prisma/i.test(obj.source || obj.vendor || "") || obj.prisma) || !(/compute|twistlock|container|defender/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23454,7 +23482,7 @@ function parsePrismaComputeJson(line: string): NormalizedLog | null {
 }
 function parseAquaWaveB196Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/aqua/i.test(obj.source || obj.vendor || "") || obj.aqua) || !(/wave|trivy|sbom|image/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23473,7 +23501,7 @@ function parseAquaWaveB196Json(line: string): NormalizedLog | null {
 }
 function parseOrcaB196Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/orca/i.test(obj.source || obj.vendor || "") || obj.orca) || !(/cwpp|workload|runtime|scan/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23494,7 +23522,7 @@ function parseOrcaB196Json(line: string): NormalizedLog | null {
 // ── Batch 197 JSON parsers — Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis ──────────────────────────
 function parseVeeamExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/veeam/i.test(obj.source || obj.vendor || "") || obj.veeam) || !(/restore|replica|job|agent/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23513,7 +23541,7 @@ function parseVeeamExtJson(line: string): NormalizedLog | null {
 }
 function parseCohesityExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/cohesity/i.test(obj.source || obj.vendor || "") || obj.cohesity) || !(/protection|snapshot|restore|cluster/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23532,7 +23560,7 @@ function parseCohesityExtJson(line: string): NormalizedLog | null {
 }
 function parseRubrikExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/rubrik/i.test(obj.source || obj.vendor || "") || obj.rubrik) || !(/cluster|slm|protect|recover/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23551,7 +23579,7 @@ function parseRubrikExtJson(line: string): NormalizedLog | null {
 }
 function parseDruvaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/druva/i.test(obj.source || obj.vendor || "") || obj.druva) || !(/backup|cloud|endpoint|inSync/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23570,7 +23598,7 @@ function parseDruvaJson(line: string): NormalizedLog | null {
 }
 function parseAcronisB197Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/acronis/i.test(obj.source || obj.vendor || "") || obj.acronis) || !(/backup|protection|cyber|agent/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23591,7 +23619,7 @@ function parseAcronisB197Json(line: string): NormalizedLog | null {
 // ── Batch 198 JSON parsers — Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext ──────────────────────────
 function parseInfobloxExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/infoblox/i.test(obj.source || obj.vendor || "") || obj.infoblox) || !(/dns|dhcp|ipam|threat|dossier/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23610,7 +23638,7 @@ function parseInfobloxExtJson(line: string): NormalizedLog | null {
 }
 function parseBlueCatJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/bluecat/i.test(obj.source || obj.vendor || "") || obj.bluecat) || !(/dns|dhcp|ipam|gateway/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23629,7 +23657,7 @@ function parseBlueCatJson(line: string): NormalizedLog | null {
 }
 function parseMenAndMiceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/menandmice|men-and-mice/i.test(obj.source || obj.vendor || "") || obj.menandmice)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23648,7 +23676,7 @@ function parseMenAndMiceJson(line: string): NormalizedLog | null {
 }
 function parseEfficientIpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/efficientip/i.test(obj.source || obj.vendor || "") || obj.efficientip) || !(/dns|dhcp|ipam|smart/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23667,7 +23695,7 @@ function parseEfficientIpJson(line: string): NormalizedLog | null {
 }
 function parseUmbrellaExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/umbrella/i.test(obj.source || obj.vendor || "") || obj.umbrella) || !(/dns|proxy|block|category/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23688,7 +23716,7 @@ function parseUmbrellaExtJson(line: string): NormalizedLog | null {
 // ── Batch 199 JSON parsers — Vulners, VulnDB, NVD feeds, EPSS, AttackerKB ──────────────────────────
 function parseVulnersJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/vulners/i.test(obj.source || obj.vendor || "") || obj.vulners) || !(/cve|exploit|score|bulletin/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23707,7 +23735,7 @@ function parseVulnersJson(line: string): NormalizedLog | null {
 }
 function parseVulnDbJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/vulndb/i.test(obj.source || obj.vendor || "") || obj.vulndb) || !(/vulnerability|cve|cvss|patch/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23726,7 +23754,7 @@ function parseVulnDbJson(line: string): NormalizedLog | null {
 }
 function parseNvdFeedJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/\bnvd\b/i.test(obj.source || obj.vendor || "") || obj.nvd) || !(/cve|cvss|cpe|vulnerability/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23745,7 +23773,7 @@ function parseNvdFeedJson(line: string): NormalizedLog | null {
 }
 function parseEpssJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/\bepss\b/i.test(obj.source || obj.vendor || "") || obj.epss) || !(/score|probability|exploit|cve/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23764,7 +23792,7 @@ function parseEpssJson(line: string): NormalizedLog | null {
 }
 function parseAttackerKbJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/attackerkb/i.test(obj.source || obj.vendor || "") || obj.attackerkb) || !(/topic|weakness|exploit|score/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23785,7 +23813,7 @@ function parseAttackerKbJson(line: string): NormalizedLog | null {
 // ── Batch 200 JSON parsers — AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext ──────────────────────────
 function parseAwsSecLakeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/security-lake/i.test(obj.source || obj.vendor || "") || (/amazon/i.test(obj.source || obj.vendor || "") && /security-lake|ocsf|parquet/i.test(JSON.stringify(obj))))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23804,7 +23832,7 @@ function parseAwsSecLakeJson(line: string): NormalizedLog | null {
 }
 function parseAzureSentinelExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/sentinel/i.test(obj.source || obj.vendor || "") || obj.sentinel) || !(/analytics|workbook|hunting|playbook/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23823,7 +23851,7 @@ function parseAzureSentinelExtJson(line: string): NormalizedLog | null {
 }
 function parseGcpChronicleJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/chronicle/i.test(obj.source || obj.vendor || "") || obj.chronicle) || !(/udm|rule|alert|detection|retrohunt/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23842,7 +23870,7 @@ function parseGcpChronicleJson(line: string): NormalizedLog | null {
 }
 function parseGoogleSecOpsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/google-secops|GOOGLE-SECOPS/.test(obj.source || obj.vendor || "") || obj["google-secops"] || obj.google_secops)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23861,7 +23889,7 @@ function parseGoogleSecOpsJson(line: string): NormalizedLog | null {
 }
 function parseElasticSecExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/elastic/i.test(obj.source || obj.vendor || "") || obj.elastic) || !(/rule|alert|signal|endpoint|hunt/i.test(JSON.stringify(obj)))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23882,7 +23910,7 @@ function parseElasticSecExtJson(line: string): NormalizedLog | null {
 // ── Batch 195 JSON parsers — Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft ──────────────────────────
 function parseMinervaLabsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/minerva/i.test(obj.source || "") || obj.minerva)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23901,7 +23929,7 @@ function parseMinervaLabsJson(line: string): NormalizedLog | null {
 }
 function parseDeepInstinctExtB195Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/deepinstinct/i.test(obj.source || "") || obj.deepinstinct)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23920,7 +23948,7 @@ function parseDeepInstinctExtB195Json(line: string): NormalizedLog | null {
 }
 function parseMalwarebytesExtB195Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/malwarebytes/i.test(obj.source || "") || obj.malwarebytes)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23939,7 +23967,7 @@ function parseMalwarebytesExtB195Json(line: string): NormalizedLog | null {
 }
 function parseBitdefenderExtB195Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/bitdefender/i.test(obj.source || "") || obj.bitdefender)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23958,7 +23986,7 @@ function parseBitdefenderExtB195Json(line: string): NormalizedLog | null {
 }
 function parseGridinSoftJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!(/gridinsoft/i.test(obj.source || "") || obj.gridinsoft)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23979,7 +24007,7 @@ function parseGridinSoftJson(line: string): NormalizedLog | null {
 // ── Batch 190 JSON parsers — OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext ──────────────────────────
 function parseOneTrustExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.onetrust && obj.source !== 'onetrust') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -23998,7 +24026,7 @@ function parseOneTrustExtJson(line: string): NormalizedLog | null {
 }
 function parseTrustArcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trustarc && obj.source !== 'trustarc') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24017,7 +24045,7 @@ function parseTrustArcJson(line: string): NormalizedLog | null {
 }
 function parsePrivitarJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.privitar && obj.source !== 'privitar') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24036,7 +24064,7 @@ function parsePrivitarJson(line: string): NormalizedLog | null {
 }
 function parseBigIdExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bigid && obj.source !== 'bigid') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24055,7 +24083,7 @@ function parseBigIdExtJson(line: string): NormalizedLog | null {
 }
 function parseSecuritiAiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.securiti && obj.source !== 'securiti') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24076,7 +24104,7 @@ function parseSecuritiAiJson(line: string): NormalizedLog | null {
 // ── Batch 185 JSON parsers — Lenel, Software House, Genetec, Milestone XProtect, Bosch Video ──────────────────────────
 function parseLenelJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lenel && obj.source !== 'lenel') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24095,7 +24123,7 @@ function parseLenelJson(line: string): NormalizedLog | null {
 }
 function parseSoftwareHouseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.software_house && obj.source !== 'software-house' && obj.source !== 'ccure') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24114,7 +24142,7 @@ function parseSoftwareHouseJson(line: string): NormalizedLog | null {
 }
 function parseGenetecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.genetec && obj.source !== 'genetec') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24133,7 +24161,7 @@ function parseGenetecJson(line: string): NormalizedLog | null {
 }
 function parseMilestoneXprotectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.milestone && obj.source !== 'milestone-xprotect') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24152,7 +24180,7 @@ function parseMilestoneXprotectJson(line: string): NormalizedLog | null {
 }
 function parseBoschVideoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bosch_video && obj.source !== 'bosch-video') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24173,7 +24201,7 @@ function parseBoschVideoJson(line: string): NormalizedLog | null {
 // ── Batch 184 JSON parsers — NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum ──────────────────────────
 function parseNetAppOntapExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ontap_ext && obj.source !== 'ontap-ext' && obj.source !== 'netapp-ontap-ext') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24192,7 +24220,7 @@ function parseNetAppOntapExtJson(line: string): NormalizedLog | null {
 }
 function parsePureStorageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pure_storage && obj.source !== 'pure-storage' && obj.source !== 'purestorage') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24211,7 +24239,7 @@ function parsePureStorageJson(line: string): NormalizedLog | null {
 }
 function parseDellPowerStoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.powerstore && obj.source !== 'dell-powerstore') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24230,7 +24258,7 @@ function parseDellPowerStoreJson(line: string): NormalizedLog | null {
 }
 function parseHpeNimbleJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nimble && obj.source !== 'hpe-nimble') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24249,7 +24277,7 @@ function parseHpeNimbleJson(line: string): NormalizedLog | null {
 }
 function parseIbmSpectrumJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ibm_spectrum && obj.source !== 'ibm-spectrum') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24270,7 +24298,7 @@ function parseIbmSpectrumJson(line: string): NormalizedLog | null {
 // ── Batch 183 JSON parsers — Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks ──────────────────────────
 function parseCitrixAdcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.citrix_adc && obj.source !== 'citrix-adc' && obj.source !== 'netscaler') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24289,7 +24317,7 @@ function parseCitrixAdcJson(line: string): NormalizedLog | null {
 }
 function parseF5BigIpExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bigip_ext && obj.source !== 'f5-bigip-ext') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24308,7 +24336,7 @@ function parseF5BigIpExtJson(line: string): NormalizedLog | null {
 }
 function parseRadwareJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.radware && obj.source !== 'radware') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24327,7 +24355,7 @@ function parseRadwareJson(line: string): NormalizedLog | null {
 }
 function parseA10NetworksJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.a10_networks && obj.source !== 'a10-networks') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24346,7 +24374,7 @@ function parseA10NetworksJson(line: string): NormalizedLog | null {
 }
 function parseAviNetworksJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.avi_networks && obj.source !== 'avi-networks') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24367,7 +24395,7 @@ function parseAviNetworksJson(line: string): NormalizedLog | null {
 // ── Batch 182 JSON parsers — IBM z/OS, IBM RACF ext, CA ACF2, Top Secret, Broadcom zSecure ──────────────────────────
 function parseZosJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zos && obj.source !== 'ibm-zos' && obj.source !== 'z/os') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24386,7 +24414,7 @@ function parseZosJson(line: string): NormalizedLog | null {
 }
 function parseRacfExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.racf_ext && obj.source !== 'racf-ext') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24405,7 +24433,7 @@ function parseRacfExtJson(line: string): NormalizedLog | null {
 }
 function parseCaAcf2Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ca_acf2 && obj.source !== 'ca-acf2') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24424,7 +24452,7 @@ function parseCaAcf2Json(line: string): NormalizedLog | null {
 }
 function parseTopSecretJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.top_secret && obj.source !== 'top-secret' && obj.source !== 'topsecret') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24443,7 +24471,7 @@ function parseTopSecretJson(line: string): NormalizedLog | null {
 }
 function parseZSecureJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zsecure && obj.source !== 'zsecure' && obj.source !== 'z-secure') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24464,7 +24492,7 @@ function parseZSecureJson(line: string): NormalizedLog | null {
 // ── Batch 181 JSON parsers — Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect ──────────────────────────
 function parseImpervaDamJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.imperva_dam && obj.source !== 'imperva-dam') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24483,7 +24511,7 @@ function parseImpervaDamJson(line: string): NormalizedLog | null {
 }
 function parseGuardiumExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardium_ext && obj.source !== 'guardium-ext') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24502,7 +24530,7 @@ function parseGuardiumExtJson(line: string): NormalizedLog | null {
 }
 function parseOracleAuditVaultJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oracle_audit_vault && obj.source !== 'oracle-audit-vault' && obj.source !== 'avdf') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24521,7 +24549,7 @@ function parseOracleAuditVaultJson(line: string): NormalizedLog | null {
 }
 function parseMcAfeeDamB181Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mcafee_dam && obj.source !== 'mcafee-dam') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24540,7 +24568,7 @@ function parseMcAfeeDamB181Json(line: string): NormalizedLog | null {
 }
 function parseTrustwaveDbJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trustwave_db && obj.source !== 'trustwave-dbprotect') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24561,7 +24589,7 @@ function parseTrustwaveDbJson(line: string): NormalizedLog | null {
 // ── Batch 180 JSON parsers — Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended ──────────────────────────
 function parseEricssonOssJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ericsson_oss && obj.source !== 'ericsson-oss' && obj.source !== 'ericsson') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24580,7 +24608,7 @@ function parseEricssonOssJson(line: string): NormalizedLog | null {
 }
 function parseNokiaNetActJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nokia_netact && obj.source !== 'nokia-netact' && obj.source !== 'nokia') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24599,7 +24627,7 @@ function parseNokiaNetActJson(line: string): NormalizedLog | null {
 }
 function parseHuaweiU2000Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.huawei_u2000 && obj.source !== 'huawei-u2000' && obj.source !== 'u2000') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24618,7 +24646,7 @@ function parseHuaweiU2000Json(line: string): NormalizedLog | null {
 }
 function parseCiscoIosXrJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cisco_iosxr && obj.source !== 'iosxr' && obj.source !== 'ios-xr') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24637,7 +24665,7 @@ function parseCiscoIosXrJson(line: string): NormalizedLog | null {
 }
 function parseJunosExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.junos_ext && obj.source !== 'junos-ext' && obj.source !== 'junos') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24658,7 +24686,7 @@ function parseJunosExtJson(line: string): NormalizedLog | null {
 // ── Batch 179 JSON parsers — Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Games Vanguard, Steam Guard ──────────────────────────
 function parseGameShieldJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.game_shield && obj.source !== 'game-shield' && obj.source !== 'akamai-game') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24677,7 +24705,7 @@ function parseGameShieldJson(line: string): NormalizedLog | null {
 }
 function parseGameLiftJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gamelift && obj.source !== 'gamelift' && obj.source !== 'aws-gamelift') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24696,7 +24724,7 @@ function parseGameLiftJson(line: string): NormalizedLog | null {
 }
 function parseCfGamingJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cf_gaming && obj.source !== 'cloudflare-gaming') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24715,7 +24743,7 @@ function parseCfGamingJson(line: string): NormalizedLog | null {
 }
 function parseVanguardJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vanguard && obj.source !== 'vanguard' && obj.source !== 'riot-vanguard') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24734,7 +24762,7 @@ function parseVanguardJson(line: string): NormalizedLog | null {
 }
 function parseSteamGuardJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.steam_guard && obj.source !== 'steam-guard' && obj.source !== 'steam') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24755,7 +24783,7 @@ function parseSteamGuardJson(line: string): NormalizedLog | null {
 // ── Batch 178 JSON parsers — Johnson Controls, Siemens Desigo, Honeywell BMS, Schneider BMS, Delta Controls ──────────────────────────
 function parseJohnsonCtrlJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.johnson_controls && obj.source !== 'johnson-controls' && obj.source !== 'johnsoncontrols') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24774,7 +24802,7 @@ function parseJohnsonCtrlJson(line: string): NormalizedLog | null {
 }
 function parseSiemensDesigoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.desigo && obj.source !== 'desigo' && obj.source !== 'siemens-desigo') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24793,7 +24821,7 @@ function parseSiemensDesigoJson(line: string): NormalizedLog | null {
 }
 function parseHoneywellBmsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.honeywell_bms && obj.source !== 'honeywell-bms') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24812,7 +24840,7 @@ function parseHoneywellBmsJson(line: string): NormalizedLog | null {
 }
 function parseSchneiderBmsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.schneider_bms && obj.source !== 'schneider-bms') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24831,7 +24859,7 @@ function parseSchneiderBmsJson(line: string): NormalizedLog | null {
 }
 function parseDeltaControlsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.delta_controls && obj.source !== 'delta-controls' && obj.source !== 'deltacontrols') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24852,7 +24880,7 @@ function parseDeltaControlsJson(line: string): NormalizedLog | null {
 // ── Batch 177 JSON parsers — Argus Cyber, GuardKnox, Upstream, C2A Security, AUTOCRYPT ──────────────────────────
 function parseArgusCyberJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.argus_cyber && obj.source !== 'argus-cyber') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24871,7 +24899,7 @@ function parseArgusCyberJson(line: string): NormalizedLog | null {
 }
 function parseGuardKnoxJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardknox && obj.source !== 'guardknox') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24890,7 +24918,7 @@ function parseGuardKnoxJson(line: string): NormalizedLog | null {
 }
 function parseUpstreamJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // 'upstream' is too generic — Kong, NGINX-style gateways, message
     // brokers, and any reverse-proxy log uses it. Require the Upstream
     // Security source tag, or a nested upstream.* shape carrying their
@@ -24916,7 +24944,7 @@ function parseUpstreamJson(line: string): NormalizedLog | null {
 }
 function parseC2ASecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.c2a_security && obj.source !== 'c2a-security') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24935,7 +24963,7 @@ function parseC2ASecurityJson(line: string): NormalizedLog | null {
 }
 function parseAutocryptJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.autocrypt && obj.source !== 'autocrypt') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24956,7 +24984,7 @@ function parseAutocryptJson(line: string): NormalizedLog | null {
 // ── Batch 176 JSON parsers — GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge Energy ──────────────────────────
 function parseGeGridJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ge_grid && obj.source !== 'ge-grid') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24975,7 +25003,7 @@ function parseGeGridJson(line: string): NormalizedLog | null {
 }
 function parseSiemensEnergyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.siemens_energy && obj.source !== 'siemens-energy') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -24994,7 +25022,7 @@ function parseSiemensEnergyJson(line: string): NormalizedLog | null {
 }
 function parseSchneiderElecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.schneider_elec && obj.source !== 'schneider-electric') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25013,7 +25041,7 @@ function parseSchneiderElecJson(line: string): NormalizedLog | null {
 }
 function parseAbbJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.abb && obj.source !== 'abb') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25032,7 +25060,7 @@ function parseAbbJson(line: string): NormalizedLog | null {
 }
 function parseHoneywellEnergyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.honeywell_energy && obj.source !== 'honeywell-forge' && obj.source !== 'honeywell-energy') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25053,7 +25081,7 @@ function parseHoneywellEnergyJson(line: string): NormalizedLog | null {
 // ── Batch 175 JSON parsers — Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery ──────────────────────────
 function parseRelativityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.relativity && obj.source !== 'relativity') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25072,7 +25100,7 @@ function parseRelativityJson(line: string): NormalizedLog | null {
 }
 function parseNuixJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nuix && obj.source !== 'nuix') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25091,7 +25119,7 @@ function parseNuixJson(line: string): NormalizedLog | null {
 }
 function parseExterroJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.exterro && obj.source !== 'exterro') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25110,7 +25138,7 @@ function parseExterroJson(line: string): NormalizedLog | null {
 }
 function parseZlTechJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zl_tech && obj.source !== 'zl-tech' && obj.source !== 'zltech') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25129,7 +25157,7 @@ function parseZlTechJson(line: string): NormalizedLog | null {
 }
 function parseVeritasEdiscJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.veritas_edisc && obj.source !== 'veritas-ediscovery') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25150,7 +25178,7 @@ function parseVeritasEdiscJson(line: string): NormalizedLog | null {
 // ── Batch 170 JSON parsers — Iridium, Inmarsat, Starlink, AWS IoT Core, Azure IoT Hub ──────────────────────────
 function parseIridiumJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.iridium && obj.source !== 'iridium') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25169,7 +25197,7 @@ function parseIridiumJson(line: string): NormalizedLog | null {
 }
 function parseInmarsatJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.inmarsat && obj.source !== 'inmarsat') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25188,7 +25216,7 @@ function parseInmarsatJson(line: string): NormalizedLog | null {
 }
 function parseStarlinkJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.starlink && obj.source !== 'starlink') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25207,7 +25235,7 @@ function parseStarlinkJson(line: string): NormalizedLog | null {
 }
 function parseAwsIotJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.iot_core && obj.source !== 'iot-core' && !(obj.vendor === 'aws' && obj.thing_name)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25226,7 +25254,7 @@ function parseAwsIotJson(line: string): NormalizedLog | null {
 }
 function parseAzureIotJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.iothub && obj.source !== 'iothub' && !(obj.vendor === 'azure' && obj.device_id)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25247,7 +25275,7 @@ function parseAzureIotJson(line: string): NormalizedLog | null {
 // ── Batch 165 JSON parsers — IBM Quantum-Safe, Thales PQC, Entrust PQC, Palo Alto PQC, AWS KMS PQC ──────────────────────────
 function parseIbmQuantumSafeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.quantum_safe && obj.vendor !== 'quantum-safe' && obj.source !== 'ibm-pqc') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25267,7 +25295,7 @@ function parseIbmQuantumSafeJson(line: string): NormalizedLog | null {
 
 function parseThalesPqcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.thales && obj.vendor !== 'thales' && obj.source !== 'thales-pqc') return null;
     if (!obj.pqc && !obj.kyber && !obj.dilithium && !obj.quantum) return null;
     return {
@@ -25288,7 +25316,7 @@ function parseThalesPqcJson(line: string): NormalizedLog | null {
 
 function parseEntrustPqcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.entrust && obj.vendor !== 'entrust' && obj.source !== 'entrust-pqc') return null;
     if (!obj.pqc && !obj.quantum && !obj.hybrid && !obj.cert_type) return null;
     return {
@@ -25309,7 +25337,7 @@ function parseEntrustPqcJson(line: string): NormalizedLog | null {
 
 function parsePaloPqcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.palo_pqc && obj.vendor !== 'palo-pqc' && obj.source !== 'paloalto-pqc') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25329,7 +25357,7 @@ function parsePaloPqcJson(line: string): NormalizedLog | null {
 
 function parseKmsPqcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kms && obj.vendor !== 'aws-kms' && obj.source !== 'kms-pqc') return null;
     if (!obj.pqc && !obj.quantum && !obj.ml_kem && !obj.hybrid_key) return null;
     return {
@@ -25352,7 +25380,7 @@ function parseKmsPqcJson(line: string): NormalizedLog | null {
 
 function parseLambdaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lambda && obj.vendor !== 'aws-lambda' && obj.source !== 'lambda') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25371,7 +25399,7 @@ function parseLambdaJson(line: string): NormalizedLog | null {
 }
 function parseAzureFuncJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_functions && obj.vendor !== 'azure-functions' && obj.source !== 'azure-functions') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25390,7 +25418,7 @@ function parseAzureFuncJson(line: string): NormalizedLog | null {
 }
 function parseGcpFuncJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloud_functions && obj.vendor !== 'gcp-functions' && obj.source !== 'cloudfunctions') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25409,7 +25437,7 @@ function parseGcpFuncJson(line: string): NormalizedLog | null {
 }
 function parseCfWorkersJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloudflare_workers && obj.vendor !== 'cloudflare-workers' && obj.source !== 'cloudflare') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25428,7 +25456,7 @@ function parseCfWorkersJson(line: string): NormalizedLog | null {
 }
 function parseFastlyComputeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fastly_compute && obj.vendor !== 'fastly' && obj.source !== 'fastly') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25450,7 +25478,7 @@ function parseFastlyComputeJson(line: string): NormalizedLog | null {
 
 function parseIstioJsonB159(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.istio && obj.vendor !== 'istio' && obj.source !== 'istio') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25469,7 +25497,7 @@ function parseIstioJsonB159(line: string): NormalizedLog | null {
 }
 function parseEnvoyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.envoy && obj.vendor !== 'envoy' && obj.source !== 'envoy') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25488,7 +25516,7 @@ function parseEnvoyJson(line: string): NormalizedLog | null {
 }
 function parseLinkerdJsonB159(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.linkerd && obj.vendor !== 'linkerd' && obj.source !== 'linkerd') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25507,7 +25535,7 @@ function parseLinkerdJsonB159(line: string): NormalizedLog | null {
 }
 function parseConsulConnectJsonB159(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.consul_connect && obj.vendor !== 'consul' && obj.source !== 'consul') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25526,7 +25554,7 @@ function parseConsulConnectJsonB159(line: string): NormalizedLog | null {
 }
 function parseAppMeshJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.appmesh && obj.vendor !== 'app-mesh' && obj.source !== 'appmesh') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25548,7 +25576,7 @@ function parseAppMeshJson(line: string): NormalizedLog | null {
 
 function parseKafkaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kafka && obj.vendor !== 'kafka' && obj.source !== 'kafka') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25567,7 +25595,7 @@ function parseKafkaJson(line: string): NormalizedLog | null {
 }
 function parseRabbitMqJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rabbitmq && obj.vendor !== 'rabbitmq' && obj.source !== 'rabbitmq') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25586,7 +25614,7 @@ function parseRabbitMqJson(line: string): NormalizedLog | null {
 }
 function parseActiveMqJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.activemq && obj.vendor !== 'activemq' && obj.source !== 'activemq') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25605,7 +25633,7 @@ function parseActiveMqJson(line: string): NormalizedLog | null {
 }
 function parseNatsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nats && obj.vendor !== 'nats' && obj.source !== 'nats') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25624,7 +25652,7 @@ function parseNatsJson(line: string): NormalizedLog | null {
 }
 function parsePulsarJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pulsar && obj.vendor !== 'pulsar' && obj.source !== 'pulsar') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25646,7 +25674,7 @@ function parsePulsarJson(line: string): NormalizedLog | null {
 
 function parseGithubAdvSecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.github_advanced_security && obj.vendor !== 'github' && obj.source !== 'github-advanced-security') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25665,7 +25693,7 @@ function parseGithubAdvSecJson(line: string): NormalizedLog | null {
 }
 function parseGitlabSastJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gitlab_sast && obj.vendor !== 'gitlab' && obj.source !== 'gitlab-sast') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25684,7 +25712,7 @@ function parseGitlabSastJson(line: string): NormalizedLog | null {
 }
 function parseBitbucketJsonB157(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bitbucket && obj.vendor !== 'bitbucket' && obj.source !== 'bitbucket') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25703,7 +25731,7 @@ function parseBitbucketJsonB157(line: string): NormalizedLog | null {
 }
 function parseAzureDevOpsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_devops && obj.vendor !== 'azure-devops' && obj.source !== 'azure-devops') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25722,7 +25750,7 @@ function parseAzureDevOpsJson(line: string): NormalizedLog | null {
 }
 function parseGerritJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gerrit && obj.vendor !== 'gerrit' && obj.source !== 'gerrit') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25744,7 +25772,7 @@ function parseGerritJson(line: string): NormalizedLog | null {
 
 function parseSlsaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.slsa && obj.vendor !== 'slsa' && obj.source !== 'slsa') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25763,7 +25791,7 @@ function parseSlsaJson(line: string): NormalizedLog | null {
 }
 function parseSigstoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sigstore && obj.vendor !== 'sigstore' && obj.source !== 'sigstore') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25782,7 +25810,7 @@ function parseSigstoreJson(line: string): NormalizedLog | null {
 }
 function parseInTotoJsonB156(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.in_toto && obj.vendor !== 'in-toto' && obj.source !== 'in-toto') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25801,7 +25829,7 @@ function parseInTotoJsonB156(line: string): NormalizedLog | null {
 }
 function parseFossaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fossa && obj.vendor !== 'fossa' && obj.source !== 'fossa') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25820,7 +25848,7 @@ function parseFossaJson(line: string): NormalizedLog | null {
 }
 function parseDepTrackJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dependency_track && obj.vendor !== 'dependency-track' && obj.source !== 'deptrack') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25842,7 +25870,7 @@ function parseDepTrackJson(line: string): NormalizedLog | null {
 
 function parseKnowBe4JsonB155(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.knowbe4 && obj.vendor !== 'knowbe4' && obj.source !== 'knowbe4') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25861,7 +25889,7 @@ function parseKnowBe4JsonB155(line: string): NormalizedLog | null {
 }
 function parseProofpointSaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.proofpoint_sa && obj.vendor !== 'proofpoint' && obj.product !== 'security_awareness') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25880,7 +25908,7 @@ function parseProofpointSaJson(line: string): NormalizedLog | null {
 }
 function parseCofenseB155Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cofense && obj.vendor !== 'cofense' && obj.source !== 'cofense') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25899,7 +25927,7 @@ function parseCofenseB155Json(line: string): NormalizedLog | null {
 }
 function parseInfosecIqJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.infoseciq && obj.vendor !== 'infoseciq') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25918,7 +25946,7 @@ function parseInfosecIqJson(line: string): NormalizedLog | null {
 }
 function parseMimecastAwareJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mimecast_awareness && obj.vendor !== 'mimecast' && obj.product !== 'awareness_training') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25940,7 +25968,7 @@ function parseMimecastAwareJson(line: string): NormalizedLog | null {
 
 function parseSnowflakeExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snowflake && obj.vendor !== 'snowflake') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25959,7 +25987,7 @@ function parseSnowflakeExtJson(line: string): NormalizedLog | null {
 }
 function parseDatabricksExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.databricks && obj.vendor !== 'databricks') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25978,7 +26006,7 @@ function parseDatabricksExtJson(line: string): NormalizedLog | null {
 }
 function parseBigQueryExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bigquery && obj.vendor !== 'bigquery') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -25997,7 +26025,7 @@ function parseBigQueryExtJson(line: string): NormalizedLog | null {
 }
 function parseRedshiftExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.redshift && obj.vendor !== 'redshift') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26016,7 +26044,7 @@ function parseRedshiftExtJson(line: string): NormalizedLog | null {
 }
 function parsePalantirJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.palantir && obj.vendor !== 'palantir') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26038,7 +26066,7 @@ function parsePalantirJson(line: string): NormalizedLog | null {
 
 function parseDatadogApmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.datadog_apm && obj.vendor !== 'datadog' && !obj.dd_trace_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26057,7 +26085,7 @@ function parseDatadogApmJson(line: string): NormalizedLog | null {
 }
 function parseNewRelicExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.newrelic && obj.vendor !== 'newrelic' && obj.instrumentation?.provider !== 'newrelic') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26076,7 +26104,7 @@ function parseNewRelicExtJson(line: string): NormalizedLog | null {
 }
 function parseDynatraceExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dynatrace && obj.vendor !== 'dynatrace' && !obj.entityId) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26095,7 +26123,7 @@ function parseDynatraceExtJson(line: string): NormalizedLog | null {
 }
 function parseAppDynamicsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.appdynamics && obj.vendor !== 'appdynamics' && !obj.applicationName) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26114,7 +26142,7 @@ function parseAppDynamicsJson(line: string): NormalizedLog | null {
 }
 function parseElasticApmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // Bare obj.transaction.{id,type} matches every payment / order /
     // DB transaction JSON. Real Elastic APM transactions have type
     // values like 'request'/'messaging'/'page-load'/'background' AND
@@ -26145,7 +26173,7 @@ function parseElasticApmJson(line: string): NormalizedLog | null {
 
 function parseWizExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wiz && obj.vendor !== 'wiz' && !obj.issueId) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26164,7 +26192,7 @@ function parseWizExtJson(line: string): NormalizedLog | null {
 }
 function parseOrcaExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.orca && obj.vendor !== 'orca' && !obj.orca_score) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26183,7 +26211,7 @@ function parseOrcaExtJson(line: string): NormalizedLog | null {
 }
 function parseLaceworkExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lacework && obj.vendor !== 'lacework') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26202,7 +26230,7 @@ function parseLaceworkExtJson(line: string): NormalizedLog | null {
 }
 function parsePrismaExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.prisma && obj.vendor !== 'prisma' && !obj.policyId) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26221,7 +26249,7 @@ function parsePrismaExtJson(line: string): NormalizedLog | null {
 }
 function parseAquaWaveJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aqua_wave && obj.vendor !== 'aqua' && obj.product !== 'wave') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26243,7 +26271,7 @@ function parseAquaWaveJson(line: string): NormalizedLog | null {
 
 function parseOsiSoftPiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.osisoft && obj.vendor !== 'osisoft' && !obj.pi_server) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26262,7 +26290,7 @@ function parseOsiSoftPiJson(line: string): NormalizedLog | null {
 }
 function parseGeProficyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.proficy && obj.vendor !== 'ge' && !obj.ge_proficy) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26281,7 +26309,7 @@ function parseGeProficyJson(line: string): NormalizedLog | null {
 }
 function parseHoneywellExperionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.experion && obj.vendor !== 'honeywell' && !obj.honeywell_experion) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26300,7 +26328,7 @@ function parseHoneywellExperionJson(line: string): NormalizedLog | null {
 }
 function parseEmersonDeltaVJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.deltav && obj.vendor !== 'emerson' && !obj.emerson_deltav) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26319,7 +26347,7 @@ function parseEmersonDeltaVJson(line: string): NormalizedLog | null {
 }
 function parseYokogawaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.yokogawa && obj.vendor !== 'yokogawa') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26341,7 +26369,7 @@ function parseYokogawaJson(line: string): NormalizedLog | null {
 
 function parseEpicEhrJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.epic_ehr && obj.vendor !== 'epic' && obj.application !== 'epic') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26361,7 +26389,7 @@ function parseEpicEhrJson(line: string): NormalizedLog | null {
 
 function parseCernerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cerner && obj.vendor !== 'cerner') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26381,7 +26409,7 @@ function parseCernerJson(line: string): NormalizedLog | null {
 
 function parseMeditechJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.meditech && obj.vendor !== 'meditech') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26401,7 +26429,7 @@ function parseMeditechJson(line: string): NormalizedLog | null {
 
 function parseImprivataJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.imprivata && obj.vendor !== 'imprivata') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26421,7 +26449,7 @@ function parseImprivataJson(line: string): NormalizedLog | null {
 
 function parseNuanceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nuance && obj.vendor !== 'nuance') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26443,7 +26471,7 @@ function parseNuanceJson(line: string): NormalizedLog | null {
 
 function parseActimizeJsonB149(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.actimize && obj.vendor !== 'actimize') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26463,7 +26491,7 @@ function parseActimizeJsonB149(line: string): NormalizedLog | null {
 
 function parseNiceActimizeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nice_actimize && obj.vendor !== 'nice-actimize') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26483,7 +26511,7 @@ function parseNiceActimizeJson(line: string): NormalizedLog | null {
 
 function parseBottomlineJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bottomline && obj.vendor !== 'bottomline') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26503,7 +26531,7 @@ function parseBottomlineJson(line: string): NormalizedLog | null {
 
 function parseFeaturespaceJsonB149(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.featurespace && obj.vendor !== 'featurespace') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26523,7 +26551,7 @@ function parseFeaturespaceJsonB149(line: string): NormalizedLog | null {
 
 function parseBioCatchJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.biocatch && obj.vendor !== 'biocatch') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26545,7 +26573,7 @@ function parseBioCatchJson(line: string): NormalizedLog | null {
 
 function parseBeyondCorpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.beyondcorp && obj.vendor !== 'beyondcorp') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26565,7 +26593,7 @@ function parseBeyondCorpJson(line: string): NormalizedLog | null {
 
 function parseCfAccessJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloudflare_access && obj.vendor !== 'cloudflare-access') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26585,7 +26613,7 @@ function parseCfAccessJson(line: string): NormalizedLog | null {
 
 function parseZscalerZpaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zscaler_zpa && obj.vendor !== 'zscaler-zpa') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26605,7 +26633,7 @@ function parseZscalerZpaJson(line: string): NormalizedLog | null {
 
 function parseNetskopeB148Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.netskope_ztna && obj.vendor !== 'netskope-ztna') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26625,7 +26653,7 @@ function parseNetskopeB148Json(line: string): NormalizedLog | null {
 
 function parseIllumioJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.illumio && obj.vendor !== 'illumio') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26647,7 +26675,7 @@ function parseIllumioJson(line: string): NormalizedLog | null {
 
 function parseLogstashJsonB147(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.logstash && obj.vendor !== 'logstash') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26667,7 +26695,7 @@ function parseLogstashJsonB147(line: string): NormalizedLog | null {
 
 function parseFluentdJsonB147(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fluentd && obj.vendor !== 'fluentd') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26687,7 +26715,7 @@ function parseFluentdJsonB147(line: string): NormalizedLog | null {
 
 function parseVectorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // 'vector' alone is a generic field name used by ML / vector DB JSON.
     // Vector (the log shipper) ships its own envelope with source_type /
     // file / log_source markers. Require one of those.
@@ -26713,7 +26741,7 @@ function parseVectorJson(line: string): NormalizedLog | null {
 
 function parseCriblJsonB147(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cribl && obj.vendor !== 'cribl') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26733,7 +26761,7 @@ function parseCriblJsonB147(line: string): NormalizedLog | null {
 
 function parseGraylogExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.graylog && obj.vendor !== 'graylog') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26755,7 +26783,7 @@ function parseGraylogExtJson(line: string): NormalizedLog | null {
 
 function parseFalcoExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falco && obj.vendor !== 'falco') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26775,7 +26803,7 @@ function parseFalcoExtJson(line: string): NormalizedLog | null {
 
 function parseSysdigB146Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sysdig && obj.vendor !== 'sysdig') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26795,7 +26823,7 @@ function parseSysdigB146Json(line: string): NormalizedLog | null {
 
 function parseAquaSecurityJsonB146(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aqua_security && obj.vendor !== 'aqua') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26815,7 +26843,7 @@ function parseAquaSecurityJsonB146(line: string): NormalizedLog | null {
 
 function parseAnchoreJsonB146(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.anchore && obj.vendor !== 'anchore') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26835,7 +26863,7 @@ function parseAnchoreJsonB146(line: string): NormalizedLog | null {
 
 function parseSnykContainerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snyk_container && obj.vendor !== 'snyk-container') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26857,7 +26885,7 @@ function parseSnykContainerJson(line: string): NormalizedLog | null {
 
 function parseCiscoWlcExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wlc && obj.vendor !== 'cisco-wlc') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26877,7 +26905,7 @@ function parseCiscoWlcExtJson(line: string): NormalizedLog | null {
 
 function parseArubaClpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.clearpass && obj.vendor !== 'clearpass' && obj.vendor !== 'aruba-clearpass') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26897,7 +26925,7 @@ function parseArubaClpJson(line: string): NormalizedLog | null {
 
 function parseRuckusExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ruckus && obj.vendor !== 'ruckus') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26917,7 +26945,7 @@ function parseRuckusExtJson(line: string): NormalizedLog | null {
 
 function parseJuniperMistExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mist && obj.vendor !== 'juniper-mist') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26937,7 +26965,7 @@ function parseJuniperMistExtJson(line: string): NormalizedLog | null {
 
 function parseFortiApJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fortiap && obj.vendor !== 'fortiap' && obj.vendor !== 'fortinet-ap') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26959,7 +26987,7 @@ function parseFortiApJson(line: string): NormalizedLog | null {
 
 function parseSaltSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj['salt-security'] && !obj.salt_security && obj.vendor !== 'salt-security') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26979,7 +27007,7 @@ function parseSaltSecurityJson(line: string): NormalizedLog | null {
 
 function parseNonameJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.noname && obj.vendor !== 'noname') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -26999,7 +27027,7 @@ function parseNonameJson(line: string): NormalizedLog | null {
 
 function parseTraceableJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.traceable && obj.vendor !== 'traceable') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27019,7 +27047,7 @@ function parseTraceableJson(line: string): NormalizedLog | null {
 
 function parseApigeeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // proxyName / apiProduct / organization / environment alone all
     // match generic gateway / SaaS JSON. Require the Apigee envelope
     // (apigee marker) OR proxyName + (organization|environment) +
@@ -27046,7 +27074,7 @@ function parseApigeeJson(line: string): NormalizedLog | null {
 
 function parseCequenceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cequence && obj.vendor !== 'cequence') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27068,7 +27096,7 @@ function parseCequenceJson(line: string): NormalizedLog | null {
 
 function parseVeeamJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.veeam && obj.vendor !== 'veeam') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27088,7 +27116,7 @@ function parseVeeamJson(line: string): NormalizedLog | null {
 
 function parseCohesityB139Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cohesity && obj.vendor !== 'cohesity') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27108,7 +27136,7 @@ function parseCohesityB139Json(line: string): NormalizedLog | null {
 
 function parseRubrikJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rubrik && obj.vendor !== 'rubrik') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27128,7 +27156,7 @@ function parseRubrikJson(line: string): NormalizedLog | null {
 
 function parseCommvaultExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.commvault && !obj.subclientName && !obj.mediaAgent) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27148,7 +27176,7 @@ function parseCommvaultExtJson(line: string): NormalizedLog | null {
 
 function parseZertoB139Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zerto && obj.vendor !== 'zerto') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27170,7 +27198,7 @@ function parseZertoB139Json(line: string): NormalizedLog | null {
 
 function parseCheckmarxSastJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.checkmarx && !obj.sastScanId && !obj.queryId) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27190,7 +27218,7 @@ function parseCheckmarxSastJson(line: string): NormalizedLog | null {
 
 function parseVeracodeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // 'app_id' alone is too generic (any SaaS app uses it). Veracode
     // findings always come with build_id / flaw_id / category_name /
     // analysis_type / scan-shape fields.
@@ -27215,7 +27243,7 @@ function parseVeracodeJson(line: string): NormalizedLog | null {
 
 function parseSemgrepB138Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // check_id alone matches Checkov / generic IaC scanner shapes.
     // Semgrep ships extra.metadata, start/end positions, and a path field.
     const looksSemgrep = obj.semgrep || obj.vendor === 'semgrep'
@@ -27239,7 +27267,7 @@ function parseSemgrepB138Json(line: string): NormalizedLog | null {
 
 function parseGitGuardianJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     // incident_id alone matches generic incident-management JSON.
     // GitGuardian ships matches + secret_type + occurrence shape.
     const looksGG = obj.gitguardian || obj.vendor === 'gitguardian'
@@ -27263,7 +27291,7 @@ function parseGitGuardianJson(line: string): NormalizedLog | null {
 
 function parseSnykSastJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snyk && !obj.issueId && obj.vendor !== 'snyk') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27285,7 +27313,7 @@ function parseSnykSastJson(line: string): NormalizedLog | null {
 
 function parseAttivoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.attivo && obj.vendor !== 'attivo') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27305,7 +27333,7 @@ function parseAttivoJson(line: string): NormalizedLog | null {
 
 function parseTrapXJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trapx && obj.vendor !== 'trapx') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27325,7 +27353,7 @@ function parseTrapXJson(line: string): NormalizedLog | null {
 
 function parseIllusiveJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.illusive && obj.vendor !== 'illusive') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27345,7 +27373,7 @@ function parseIllusiveJson(line: string): NormalizedLog | null {
 
 function parseCymmetriaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cymmetria && !obj.mazeHunter && obj.vendor !== 'cymmetria') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27365,7 +27393,7 @@ function parseCymmetriaJson(line: string): NormalizedLog | null {
 
 function parseCounterCraftJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.countercraft && obj.vendor !== 'countercraft') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27387,7 +27415,7 @@ function parseCounterCraftJson(line: string): NormalizedLog | null {
 
 function parseVaultExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vault && !obj.lease_id && !obj.auth_token && obj.vendor !== 'vault') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27407,7 +27435,7 @@ function parseVaultExtJson(line: string): NormalizedLog | null {
 
 function parseSenhaseguaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.senhasegura && obj.vendor !== 'senhasegura') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27427,7 +27455,7 @@ function parseSenhaseguaJson(line: string): NormalizedLog | null {
 
 function parseWallixJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wallix && obj.vendor !== 'wallix') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27447,7 +27475,7 @@ function parseWallixJson(line: string): NormalizedLog | null {
 
 function parseArconJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.arcon && obj.vendor !== 'arcon') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -27467,7 +27495,7 @@ function parseArconJson(line: string): NormalizedLog | null {
 
 function parseCyberarkPtaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyberark && !obj.pta_risk_score && obj.vendor !== 'cyberark-pta') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -55520,7 +55548,7 @@ function parseOktaB201Syslog(line: string): NormalizedLog | null {
 
 function parseOktaB201Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.eventType || !obj.actor || !obj.risk_score) return null;
     return {
       timestamp: obj.published ?? new Date().toISOString(),
@@ -55561,7 +55589,7 @@ function parseAzureADB201Syslog(line: string): NormalizedLog | null {
 
 function parseAzureADB201Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.conditionalAccessStatus && !obj.mfaDetail) return null;
     if (!obj.userPrincipalName && !obj.userId) return null;
     return {
@@ -55602,7 +55630,7 @@ function parsePingIdentityB201Syslog(line: string): NormalizedLog | null {
 
 function parsePingIdentityB201Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.flow_id && !obj.policy_name) return null;
     if (!obj.ping_product && !obj.pingone_environment_id) return null;
     return {
@@ -55643,7 +55671,7 @@ function parseForgeRockB201Syslog(line: string): NormalizedLog | null {
 
 function parseForgeRockB201Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.transactionId && !obj.realm) return null;
     if (!obj._id && !obj.component) return null;
     return {
@@ -55684,7 +55712,7 @@ function parseOneLoginB201Syslog(line: string): NormalizedLog | null {
 
 function parseOneLoginB201Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.event_type_id && !obj.type_display_name) return null;
     if (!obj.account_id && !obj.risk_score) return null;
     return {
@@ -55730,7 +55758,7 @@ function parseIBMQRadarB202Syslog(line: string): NormalizedLog | null {
 
 function parseIBMQRadarB202Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.offense_id && !obj.flow_source) return null;
     if (!obj.qradar_managed_host && !obj.categories) return null;
     return {
@@ -55772,7 +55800,7 @@ function parseSplunkB202Syslog(line: string): NormalizedLog | null {
 
 function parseSplunkB202Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.search_id && !obj.savedsearch_name) return null;
     if (!obj.splunk_server && !obj.index) return null;
     return {
@@ -55814,7 +55842,7 @@ function parseArcSightB202Syslog(line: string): NormalizedLog | null {
 
 function parseArcSightB202Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.deviceEventClassId && !obj.correlationId) return null;
     if (!obj.deviceVendor?.toLowerCase().includes("arcsight") && !obj.agentType) return null;
     return {
@@ -55856,7 +55884,7 @@ function parseLogRhythmB202Syslog(line: string): NormalizedLog | null {
 
 function parseLogRhythmB202Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.alarm_id && !obj.ruleId) return null;
     if (!obj.logRhythmHost && !obj.case_management) return null;
     return {
@@ -55898,7 +55926,7 @@ function parseSecuronixB202Syslog(line: string): NormalizedLog | null {
 
 function parseSecuronixB202Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.violationname && !obj.threatname) return null;
     if (!obj.tenantid && !obj.tenantname) return null;
     return {
@@ -55945,7 +55973,7 @@ function parseZimperiumB203Syslog(line: string): NormalizedLog | null {
 
 function parseZimperiumB203Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.device_id || !obj.threat_vector) return null;
     if (!obj.platform && !obj.os_version) return null;
     return {
@@ -55986,7 +56014,7 @@ function parseLookoutMobileSyslog(line: string): NormalizedLog | null {
 
 function parseLookoutMobileJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.device_guid && !obj.protection_enabled) return null;
     if (!obj.lookout_customer_id && !obj.enterprise_id) return null;
     return {
@@ -56027,7 +56055,7 @@ function parseMobileIronB203Syslog(line: string): NormalizedLog | null {
 
 function parseMobileIronB203Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.device_space && !obj.policy_violation) return null;
     if (!obj.mdm_managed && !obj.compliance_state) return null;
     return {
@@ -56068,7 +56096,7 @@ function parseWanderaJamfSyslog(line: string): NormalizedLog | null {
 
 function parseWanderaJamfJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threat_category && !obj.content_category) return null;
     if (!obj.wandera_version && !obj.jamf_integration) return null;
     return {
@@ -56110,7 +56138,7 @@ function parseIvantiNeuronsMDMSyslog(line: string): NormalizedLog | null {
 
 function parseIvantiNeuronsMDMJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.enrollment_id && !obj.mdm_action) return null;
     if (!obj.ivanti_tenant && !obj.neurons_platform) return null;
     return {
@@ -56156,7 +56184,7 @@ function parseServiceNowGRCB204Syslog(line: string): NormalizedLog | null {
 
 function parseServiceNowGRCB204Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.control_id && !obj.audit_id) return null;
     if (!obj.grc_module && !obj.risk_framework) return null;
     return {
@@ -56197,7 +56225,7 @@ function parseMetricStreamB204Syslog(line: string): NormalizedLog | null {
 
 function parseMetricStreamB204Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.risk_id && !obj.compliance_id) return null;
     if (!obj.metricstream_instance && !obj.grc_platform) return null;
     return {
@@ -56238,7 +56266,7 @@ function parseRSAArcherB204Syslog(line: string): NormalizedLog | null {
 
 function parseRSAArcherB204Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.record_id || !obj.application_id) return null;
     if (!obj.archer_module && !obj.risk_module) return null;
     return {
@@ -56279,7 +56307,7 @@ function parseLogicGateB204Syslog(line: string): NormalizedLog | null {
 
 function parseLogicGateB204Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.workflow_id && !obj.form_id) return null;
     if (!obj.logicgate_app && !obj.risk_cloud) return null;
     return {
@@ -56320,7 +56348,7 @@ function parseRiskonnectSyslog(line: string): NormalizedLog | null {
 
 function parseRiskonnectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.claim_id && !obj.risk_event) return null;
     if (!obj.riskonnect_org && !obj.program_id) return null;
     return {
@@ -56366,7 +56394,7 @@ function parseArborDDoSB205Syslog(line: string): NormalizedLog | null {
 
 function parseArborDDoSB205Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.alert_id && !obj.mitigation_id) return null;
     if (!obj.arbor_leader && !obj.netscout_sensor) return null;
     return {
@@ -56407,7 +56435,7 @@ function parseRadwareDefenseProB205Syslog(line: string): NormalizedLog | null {
 
 function parseRadwareDefenseProB205Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.attack_id && !obj.protection_name) return null;
     if (!obj.defensepro_device && !obj.radware_alteon) return null;
     return {
@@ -56449,7 +56477,7 @@ function parseA10NetworksB205Syslog(line: string): NormalizedLog | null {
 
 function parseA10NetworksB205Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ddos_event && !obj.slb_event) return null;
     if (!obj.a10_device && !obj.acos_version) return null;
     return {
@@ -56491,7 +56519,7 @@ function parseF5AFMB205Syslog(line: string): NormalizedLog | null {
 
 function parseF5AFMB205Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.acl_policy_id && !obj.acl_policy_name) return null;
     if (!obj.bigip_afm && !obj.f5_device_name) return null;
     return {
@@ -56534,7 +56562,7 @@ function parseImpervaWAFB205Syslog(line: string): NormalizedLog | null {
 
 function parseImpervaWAFB205Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.attack_type && !obj.violation_type) return null;
     if (!obj.imperva_waf && !obj.securesphere_gateway) return null;
     return {
@@ -56578,7 +56606,7 @@ function parseNetskopeB206Syslog(line: string): NormalizedLog | null {
 
 function parseNetskopeB206Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.app_session_id && !obj.cci && !obj.dlp_profile) return null;
     if (!obj._id && !obj.netskope_pop) return null;
     return {
@@ -56619,7 +56647,7 @@ function parseSkyhighSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseSkyhighSecurityB206Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.skyhigh_policy && !obj.cloud_service && !obj.skyhigh_tenant) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -56660,7 +56688,7 @@ function parseMcAfeeMvisionCasbSyslog(line: string): NormalizedLog | null {
 
 function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.casb_policy && !obj.cloud_app && !obj.mvision_casb) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -56701,7 +56729,7 @@ function parseSymantecCloudSOCB206Syslog(line: string): NormalizedLog | null {
 
 function parseSymantecCloudSOCB206Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloudsoc_alert && !obj.cloud_app_risk && !obj.elastica_event) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -56742,7 +56770,7 @@ function parseMicrosoftDefenderCloudAppsSyslog(line: string): NormalizedLog | nu
 
 function parseMicrosoftDefenderCloudAppsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.policy_name && !obj.app_id) return null;
     if (!obj.mcas_severity && !obj.defender_cloud_apps && !obj.alert_id) return null;
     return {
@@ -56786,7 +56814,7 @@ function parseGurucuB207Syslog(line: string): NormalizedLog | null {
 
 function parseGurucuB207Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.risk_score && !obj.behavior_id) return null;
     if (!obj.gurucul_tenant && !obj.ml_model && !obj.anomaly_type) return null;
     return {
@@ -56828,7 +56856,7 @@ function parseSecuronixUbaB207Syslog(line: string): NormalizedLog | null {
 
 function parseSecuronixUbaB207Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threatmodel && !obj.violator && !obj.securonix_tenant) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -56869,7 +56897,7 @@ function parseExabeamB207Syslog(line: string): NormalizedLog | null {
 
 function parseExabeamB207Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.session_id && !obj.risk_reason) return null;
     if (!obj.exabeam_tenant && !obj.smart_timeline && !obj.rule_id) return null;
     return {
@@ -56910,7 +56938,7 @@ function parseSplunkUbaSyslog(line: string): NormalizedLog | null {
 
 function parseSplunkUbaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.splunk_uba && !obj.threat_name) return null;
     if (!obj.anomaly_type && !obj.risk_score && !obj.uba_version) return null;
     return {
@@ -56952,7 +56980,7 @@ function parseMicrosoftEntraIdGovSyslog(line: string): NormalizedLog | null {
 
 function parseMicrosoftEntraIdGovJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.access_review && !obj.entitlement_mgmt && !obj.identity_governance) return null;
     return {
       timestamp: obj.timestamp ?? obj.createdDateTime ?? new Date().toISOString(),
@@ -56994,7 +57022,7 @@ function parseTransUnionTruValidateSyslog(line: string): NormalizedLog | null {
 
 function parseTransUnionTruValidateJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.truvalidate && !obj.fraud_score && !obj.device_risk) return null;
     if (!obj.transaction_id && !obj.session_token) return null;
     return {
@@ -57036,7 +57064,7 @@ function parseNiceActimizeB208Syslog(line: string): NormalizedLog | null {
 
 function parseNiceActimizeB208Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.case_id && !obj.alert_score && !obj.actimize_model) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57076,7 +57104,7 @@ function parseSasFraudMgmtSyslog(line: string): NormalizedLog | null {
 
 function parseSasFraudMgmtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sas_fraud && !obj.fraud_network && !obj.sas_model_score) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57117,7 +57145,7 @@ function parseFeaturespaceAricSyslog(line: string): NormalizedLog | null {
 
 function parseFeaturespaceAricJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aric_score && !obj.adaptive_behavioral && !obj.featurespace_model) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57158,7 +57186,7 @@ function parseBioCatchB208Syslog(line: string): NormalizedLog | null {
 
 function parseBioCatchB208Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.behavioral_biometrics && !obj.bc_risk_score && !obj.biocatch_session) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57201,7 +57229,7 @@ function parseHoneywellForgeB209Syslog(line: string): NormalizedLog | null {
 
 function parseHoneywellForgeB209Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hf_alert && !obj.honeywell_forge && !obj.ot_asset) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57242,7 +57270,7 @@ function parseYokogawaOpreXSyslog(line: string): NormalizedLog | null {
 
 function parseYokogawaOpreXJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oprex_event && !obj.yokogawa_oprex && !obj.dcs_tag) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57282,7 +57310,7 @@ function parseAbbAbilitySyslog(line: string): NormalizedLog | null {
 
 function parseAbbAbilityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.abb_ability && !obj.edge_device && !obj.abb_asset_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57324,7 +57352,7 @@ function parseEmersonDeltaVB209Syslog(line: string): NormalizedLog | null {
 
 function parseEmersonDeltaVB209Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.controller_id && !obj.module_tag && !obj.process_alarm) return null;
     if (!obj.emerson_deltav && !obj.dcs_system) return null;
     return {
@@ -57367,7 +57395,7 @@ function parseSchneiderEcoStruxureB209Syslog(line: string): NormalizedLog | null
 
 function parseSchneiderEcoStruxureB209Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.power_event && !obj.building_mgmt && !obj.se_alert_id) return null;
     if (!obj.ecostruxure && !obj.schneider_electric) return null;
     return {
@@ -57411,7 +57439,7 @@ function parseFalcoB210Syslog(line: string): NormalizedLog | null {
 
 function parseFalcoB210Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rule && !obj.priority) return null;
     if (!obj.k8s_namespace && !obj.container_runtime && !obj.falco_version_b210) return null;
     return {
@@ -57452,7 +57480,7 @@ function parseAquaRuntimeSyslog(line: string): NormalizedLog | null {
 
 function parseAquaRuntimeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aqua_server && !obj.container_name && !obj.image_name) return null;
     if (!obj.runtime_policy && !obj.aqua_score) return null;
     return {
@@ -57494,7 +57522,7 @@ function parseSysdigFalcoSyslog(line: string): NormalizedLog | null {
 
 function parseSysdigFalcoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sysdig_falco && !obj.sysdig_team && !obj.sysdig_agent) return null;
     if (!obj.rule && !obj.labels) return null;
     return {
@@ -57536,7 +57564,7 @@ function parseNeuVectorB210Syslog(line: string): NormalizedLog | null {
 
 function parseNeuVectorB210Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.network_policy && !obj.dlp_sensor && !obj.neuvector_enforcer) return null;
     return {
       timestamp: obj.reported_at ?? obj.timestamp ?? new Date().toISOString(),
@@ -57577,7 +57605,7 @@ function parseStackRoxB210Syslog(line: string): NormalizedLog | null {
 
 function parseStackRoxB210Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.deployment_id && !obj.policy_id && !obj.stackrox_cluster) return null;
     return {
       timestamp: obj.time ?? obj.timestamp ?? new Date().toISOString(),
@@ -57619,7 +57647,7 @@ function parseBeyondTrustEPMB211Syslog(line: string): NormalizedLog | null {
 
 function parseBeyondTrustEPMB211Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.epm_agent_id && !obj.policy_name && !obj.beyondtrust_epm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57659,7 +57687,7 @@ function parseCyberArkEPMB211Syslog(line: string): NormalizedLog | null {
 
 function parseCyberArkEPMB211Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.epm_policy_id && !obj.cyberark_epm && !obj.policyName) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57699,7 +57727,7 @@ function parseIvantiAppControlSyslog(line: string): NormalizedLog | null {
 
 function parseIvantiAppControlJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.app_control_rule && !obj.ivanti_ac && !obj.rule_action) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57739,7 +57767,7 @@ function parseThycoticSecretServerSyslog(line: string): NormalizedLog | null {
 
 function parseThycoticSecretServerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.secret_server && !obj.thycotic && !obj.secret_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57779,7 +57807,7 @@ function parseCentrifyPrivilegeSyslog(line: string): NormalizedLog | null {
 
 function parseCentrifyPrivilegeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.privilege_service && !obj.centrify && !obj.session_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57821,7 +57849,7 @@ function parseDigitalShadowsSyslog(line: string): NormalizedLog | null {
 
 function parseDigitalShadowsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.alert_id && !obj.digital_shadows && !obj.searchlight_risk_type) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57861,7 +57889,7 @@ function parseRecordedFutureDigitalSyslog(line: string): NormalizedLog | null {
 
 function parseRecordedFutureDigitalJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rf_digital_risk && !obj.risk_score && !obj.recorded_future_drp) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57901,7 +57929,7 @@ function parseZeroFoxB212Syslog(line: string): NormalizedLog | null {
 
 function parseZeroFoxB212Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zf_alert_id && !obj.zerofox_network && !obj.protected_entity) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57941,7 +57969,7 @@ function parseIntSightsSyslog(line: string): NormalizedLog | null {
 
 function parseIntSightsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.intsights_alert_id && !obj.rapid7_drp && !obj.threat_type) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -57981,7 +58009,7 @@ function parseTerbiumLabsSyslog(line: string): NormalizedLog | null {
 
 function parseTerbiumLabsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.matchlight_id && !obj.terbium && !obj.data_exposure_type) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58023,7 +58051,7 @@ function parseServiceNowCMDBSyslog(line: string): NormalizedLog | null {
 
 function parseServiceNowCMDBJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cmdb_ci && !obj.servicenow_cmdb && !obj.sys_class_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58063,7 +58091,7 @@ function parseAxoniusB213Syslog(line: string): NormalizedLog | null {
 
 function parseAxoniusB213Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.axonius_asset_id && !obj.adapter_list && !obj.axonius_enforcement) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58103,7 +58131,7 @@ function parseArmisB213Syslog(line: string): NormalizedLog | null {
 
 function parseArmisB213Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.armis_device_id && !obj.device_category && !obj.armis_alert_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58143,7 +58171,7 @@ function parseClarotyB213Syslog(line: string): NormalizedLog | null {
 
 function parseClarotyB213Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.claroty_asset_id && !obj.ot_protocol && !obj.claroty_zone) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58183,7 +58211,7 @@ function parseForescoutEyeControlB213Syslog(line: string): NormalizedLog | null 
 
 function parseForescoutEyeControlB213Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.eyecontrol_policy && !obj.forescout_action && !obj.compliance_status) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58225,7 +58253,7 @@ function parseGremlinSyslog(line: string): NormalizedLog | null {
 
 function parseGremlinJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.attack_id && !obj.gremlin && !obj.attack_type) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58265,7 +58293,7 @@ function parseChaosMonkeySyslog(line: string): NormalizedLog | null {
 
 function parseChaosMonkeyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.chaos_monkey && !obj.simian_army && !obj.terminated_instance_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58305,7 +58333,7 @@ function parseNetflixChaosSyslog(line: string): NormalizedLog | null {
 
 function parseNetflixChaosJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.chaos_experiment && !obj.netflix_chaos && !obj.fault_type) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58345,7 +58373,7 @@ function parseLitmusChaosSyslog(line: string): NormalizedLog | null {
 
 function parseLitmusChaosJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.chaosresult && !obj.litmuschaos && !obj.experiment_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58385,7 +58413,7 @@ function parseSteadybitSyslog(line: string): NormalizedLog | null {
 
 function parseSteadybitJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.experiment_key && !obj.steadybit && !obj.attack_status) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58427,7 +58455,7 @@ function parseTaniumB215Syslog(line: string): NormalizedLog | null {
 
 function parseTaniumB215Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tanium_client_id && !obj.tanium_module && !obj.tanium_question_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58467,7 +58495,7 @@ function parseBigFixB215Syslog(line: string): NormalizedLog | null {
 
 function parseBigFixB215Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bes_client_id && !obj.bigfix_site && !obj.hcl_bigfix) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58507,7 +58535,7 @@ function parseWorkspaceONEB215Syslog(line: string): NormalizedLog | null {
 
 function parseWorkspaceONEB215Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ws1_device_uuid && !obj.vmware_ws1 && !obj.enrollment_status) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58547,7 +58575,7 @@ function parseMicrosoftIntuneB215Syslog(line: string): NormalizedLog | null {
 
 function parseMicrosoftIntuneB215Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ms_intune_device_id && !obj.compliance_policy_name && !obj.intune_tenant_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58587,7 +58615,7 @@ function parseJamfProB215Syslog(line: string): NormalizedLog | null {
 
 function parseJamfProB215Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.jamfpro_device_id && !obj.policy_id && !obj.jamf_management_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58629,7 +58657,7 @@ function parseWizB216Syslog(line: string): NormalizedLog | null {
 
 function parseWizB216Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wiz_issue_id && !obj.wiz_alert_id && !obj.wiz_finding_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58669,7 +58697,7 @@ function parseOrcaB216Syslog(line: string): NormalizedLog | null {
 
 function parseOrcaB216Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.orca_alert_id && !obj.orca_score && !obj.orca_finding_type) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58709,7 +58737,7 @@ function parseLaceworkB216Syslog(line: string): NormalizedLog | null {
 
 function parseLaceworkB216Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lacework_event_id && !obj.lacework_alert_id && !obj.lacework_policy_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58749,7 +58777,7 @@ function parsePrismaCloudB216Syslog(line: string): NormalizedLog | null {
 
 function parsePrismaCloudB216Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.prisma_alert_id && !obj.prismacloud_policy_id && !obj.prisma_finding_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58789,7 +58817,7 @@ function parseSysdigB216Syslog(line: string): NormalizedLog | null {
 
 function parseSysdigB216Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sysdig_event_id && !obj.sysdig_alert_id && !obj.sysdig_policy_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58831,7 +58859,7 @@ function parseVirusTotalEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseVirusTotalEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vt_hunt_id && !obj.vt_indicator && !obj.virustotal_match_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58871,7 +58899,7 @@ function parseShodanMonitorSyslog(line: string): NormalizedLog | null {
 
 function parseShodanMonitorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.shodan_monitor_id && !obj.shodan_alert_id && !obj.shodan_query) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58911,7 +58939,7 @@ function parseCensysSyslog(line: string): NormalizedLog | null {
 
 function parseCensysJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.censys_ip && !obj.censys_host_id && !obj.censys_certificate_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58951,7 +58979,7 @@ function parseBinaryEdgeSyslog(line: string): NormalizedLog | null {
 
 function parseBinaryEdgeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.binaryedge_scan_id && !obj.binaryedge_event_id && !obj.binaryedge_target) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -58991,7 +59019,7 @@ function parseGreyNoiseIntelligenceSyslog(line: string): NormalizedLog | null {
 
 function parseGreyNoiseIntelligenceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.greynoise_riot && !obj.greynoise_noise && !obj.greynoise_ip_context) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59033,7 +59061,7 @@ function parseCloudflareWafB218Syslog(line: string): NormalizedLog | null {
 
 function parseCloudflareWafB218Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cf_waf_rule_id && !obj.cf_ray_id && !obj.cloudflare_waf_action) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59073,7 +59101,7 @@ function parseAwsWafB218Syslog(line: string): NormalizedLog | null {
 
 function parseAwsWafB218Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.webaclId && !obj.aws_waf_rule_id && !obj.terminatingRuleId) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59113,7 +59141,7 @@ function parseAkamaiKonaB218Syslog(line: string): NormalizedLog | null {
 
 function parseAkamaiKonaB218Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.akamai_rule_id && !obj.kona_waf_event && !obj.akamai_config_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59153,7 +59181,7 @@ function parseFastlyWafB218Syslog(line: string): NormalizedLog | null {
 
 function parseFastlyWafB218Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fastly_waf_rule_id && !obj.fastly_service_id && !obj.fastly_waf_action) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59193,7 +59221,7 @@ function parseSignalSciencesB218Syslog(line: string): NormalizedLog | null {
 
 function parseSignalSciencesB218Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sigsci_request_id && !obj.signal_sciences_site && !obj.sigsci_tags) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59235,7 +59263,7 @@ function parseSplunkItsiSyslog(line: string): NormalizedLog | null {
 
 function parseSplunkItsiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.itsi_event_id && !obj.itsi_service_id && !obj.itsi_kpi_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59275,7 +59303,7 @@ function parseServiceNowSecOpsSyslog(line: string): NormalizedLog | null {
 
 function parseServiceNowSecOpsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snow_sn_id && !obj.servicenow_incident_id && !obj.snow_secops_event_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59315,7 +59343,7 @@ function parseDevoB219Syslog(line: string): NormalizedLog | null {
 
 function parseDevoB219Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.devo_relay_id && !obj.devo_table && !obj.devo_alert_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59355,7 +59383,7 @@ function parseSwimlaneB219Syslog(line: string): NormalizedLog | null {
 
 function parseSwimlaneB219Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.swimlane_record_id && !obj.swimlane_app_id && !obj.swimlane_workflow_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59395,7 +59423,7 @@ function parseRapid7InsightOpsSyslog(line: string): NormalizedLog | null {
 
 function parseRapid7InsightOpsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.insightops_log_id && !obj.rapid7_log_set && !obj.insightops_token) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59437,7 +59465,7 @@ function parseDuoSecurityB220Syslog(line: string): NormalizedLog | null {
 
 function parseDuoSecurityB220Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.duo_txid && !obj.duo_factor && !obj.duo_integration_key) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59477,7 +59505,7 @@ function parseRsaSecurIdSyslog(line: string): NormalizedLog | null {
 
 function parseRsaSecurIdJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rsa_securid_token && !obj.securid_session_id && !obj.rsa_auth_method) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59517,7 +59545,7 @@ function parseHyprSyslog(line: string): NormalizedLog | null {
 
 function parseHyprJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hypr_session_id && !obj.hypr_rp_app_id && !obj.hypr_auth_event) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59557,7 +59585,7 @@ function parseSecretDoubleOctopusSyslog(line: string): NormalizedLog | null {
 
 function parseSecretDoubleOctopusJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.octopus_session_id && !obj.octopus_device_id && !obj.double_octopus_event) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59597,7 +59625,7 @@ function parseBeyondIdentitySyslog(line: string): NormalizedLog | null {
 
 function parseBeyondIdentityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bi_tenant_id && !obj.beyond_identity_event_id && !obj.bi_authenticator_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59639,7 +59667,7 @@ function parseKongB221Syslog(line: string): NormalizedLog | null {
 
 function parseKongB221Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kong_request_id && !obj.service_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59679,7 +59707,7 @@ function parseApigeeB221Syslog(line: string): NormalizedLog | null {
 
 function parseApigeeB221Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.apigee_proxy && !obj.proxy_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59719,7 +59747,7 @@ function parseAwsApiGatewayExtSyslog(line: string): NormalizedLog | null {
 
 function parseAwsApiGatewayExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.apiId && !obj.requestId && !obj.resourcePath) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59759,7 +59787,7 @@ function parseAzureApimSyslog(line: string): NormalizedLog | null {
 
 function parseAzureApimJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.apiName && !obj.subscriptionId && !obj.operationName?.includes("APIM")) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59799,7 +59827,7 @@ function parseMuleSoftB221Syslog(line: string): NormalizedLog | null {
 
 function parseMuleSoftB221Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.anypoint_org_id && !obj.mule_app_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59841,7 +59869,7 @@ function parseIbmGuardiumExtSyslog(line: string): NormalizedLog | null {
 
 function parseIbmGuardiumExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardium_datasource && !obj.db_user && !obj.db_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59881,7 +59909,7 @@ function parseMcAfeeDatabaseSyslog(line: string): NormalizedLog | null {
 
 function parseMcAfeeDatabaseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mcafee_db_event && !obj.db_sensor_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59921,7 +59949,7 @@ function parseImpervaSonarSyslog(line: string): NormalizedLog | null {
 
 function parseImpervaSonarJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sonar_policy && !obj.sonar_db_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -59961,7 +59989,7 @@ function parseTrustwaveDbProtectSyslog(line: string): NormalizedLog | null {
 
 function parseTrustwaveDbProtectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dbprotect_rule && !obj.db_instance) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60001,7 +60029,7 @@ function parseDataSunriseB222Syslog(line: string): NormalizedLog | null {
 
 function parseDataSunriseB222Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.datasunrise_rule && !obj.ds_db_type) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60043,7 +60071,7 @@ function parsePaloAltoAnalyticsSyslog(line: string): NormalizedLog | null {
 
 function parsePaloAltoAnalyticsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.panw_event_id && !obj.threat_category && !obj.analytics_event) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60083,7 +60111,7 @@ function parseFortiGateExtSyslog(line: string): NormalizedLog | null {
 
 function parseFortiGateExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fortigate_serial && !obj.fgt_analytics_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60123,7 +60151,7 @@ function parseCheckPointExtSyslog(line: string): NormalizedLog | null {
 
 function parseCheckPointExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cp_analytics_uuid && !obj.smartevent_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60163,7 +60191,7 @@ function parseCiscoFirepowerExtSyslog(line: string): NormalizedLog | null {
 
 function parseCiscoFirepowerExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fmc_event_id && !obj.firepower_policy) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60203,7 +60231,7 @@ function parseJuniperSrxExtSyslog(line: string): NormalizedLog | null {
 
 function parseJuniperSrxExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.srx_session_id && !obj.juniper_policy_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60245,7 +60273,7 @@ function parseCortexXsoarExtSyslog(line: string): NormalizedLog | null {
 
 function parseCortexXsoarExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.xsoar_incident_id && !obj.playbook_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60285,7 +60313,7 @@ function parseSplunkSoarExtSyslog(line: string): NormalizedLog | null {
 
 function parseSplunkSoarExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.phantom_container_id && !obj.soar_playbook_run_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60325,7 +60353,7 @@ function parseMicrosoftSentinelSoarSyslog(line: string): NormalizedLog | null {
 
 function parseMicrosoftSentinelSoarJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sentinel_playbook_run_id && !obj.logic_app_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60365,7 +60393,7 @@ function parseIbmSoarExtSyslog(line: string): NormalizedLog | null {
 
 function parseIbmSoarExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.resilient_incident_id && !obj.ibm_soar_org_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60405,7 +60433,7 @@ function parseServiceNowItsmSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseServiceNowItsmSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snow_incident_id && !obj.servicenow_table) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -60447,7 +60475,7 @@ function parseElasticBeatsExtSyslog(line: string): NormalizedLog | null {
 
 function parseElasticBeatsExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj["@metadata"]?.beat && !obj.beat?.type) return null;
     return {
       timestamp: obj["@timestamp"] || obj.timestamp || new Date().toISOString(),
@@ -60487,7 +60515,7 @@ function parseFluentdExtSyslog(line: string): NormalizedLog | null {
 
 function parseFluentdExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fluentd_tag && !obj.fluent_plugin) return null;
     return {
       timestamp: obj.time || obj.timestamp || new Date().toISOString(),
@@ -60527,7 +60555,7 @@ function parseLogstashExtSyslog(line: string): NormalizedLog | null {
 
 function parseLogstashExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj["@version"] || !obj.pipeline_id) return null;
     return {
       timestamp: obj["@timestamp"] || obj.timestamp || new Date().toISOString(),
@@ -60567,7 +60595,7 @@ function parseVectorDatadogSyslog(line: string): NormalizedLog | null {
 
 function parseVectorDatadogJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vector_component_id && !obj.dd_source) return null;
     return {
       timestamp: obj.timestamp || obj["@timestamp"] || new Date().toISOString(),
@@ -60607,7 +60635,7 @@ function parseOpenTelemetryCollectorSyslog(line: string): NormalizedLog | null {
 
 function parseOpenTelemetryCollectorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.otel_exporter && !obj.telemetry_sdk_name && !obj.resource?.["service.name"]) return null;
     return {
       timestamp: obj.timestamp || obj.timeUnixNano || new Date().toISOString(),
@@ -60649,7 +60677,7 @@ function parseCorelightB226Syslog(line: string): NormalizedLog | null {
 
 function parseCorelightB226Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj._path && !obj.corelight_sensor && !obj.uid) return null;
     return {
       timestamp: obj.ts || obj.timestamp || new Date().toISOString(),
@@ -60689,7 +60717,7 @@ function parseExtraHopB226Syslog(line: string): NormalizedLog | null {
 
 function parseExtraHopB226Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.extrahop_id && !obj.detection_id && !obj.appliance_id) return null;
     return {
       timestamp: obj.start_time || obj.timestamp || new Date().toISOString(),
@@ -60729,7 +60757,7 @@ function parseDarktraceB226Syslog(line: string): NormalizedLog | null {
 
 function parseDarktraceB226Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.darktrace_model && !obj.model_breach_id && !obj.pbid) return null;
     return {
       timestamp: obj.time || obj.timestamp || new Date().toISOString(),
@@ -60769,7 +60797,7 @@ function parseVectraB226Syslog(line: string): NormalizedLog | null {
 
 function parseVectraB226Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vectra_id && !obj.detection_id && !obj.threat_score) return null;
     return {
       timestamp: obj.timestamp || obj.last_timestamp || new Date().toISOString(),
@@ -60809,7 +60837,7 @@ function parseIronNetB226Syslog(line: string): NormalizedLog | null {
 
 function parseIronNetB226Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ironnet_alert_id && !obj.community_id && !obj.behavior_id) return null;
     return {
       timestamp: obj.timestamp || obj.created_at || new Date().toISOString(),
@@ -60851,7 +60879,7 @@ function parseVaronisB227Syslog(line: string): NormalizedLog | null {
 
 function parseVaronisB227Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.varonis_alert_id && !obj.alert_category && !obj.data_transport) return null;
     return {
       timestamp: obj.timestamp || obj.created_time || new Date().toISOString(),
@@ -60891,7 +60919,7 @@ function parseDigitalGuardianB227Syslog(line: string): NormalizedLog | null {
 
 function parseDigitalGuardianB227Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dg_policy && !obj.dg_alert_id && !obj.digital_guardian_id) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -60931,7 +60959,7 @@ function parseNightfallB227Syslog(line: string): NormalizedLog | null {
 
 function parseNightfallB227Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nightfall_finding_id && !obj.detector_name && !obj.nightfall_event) return null;
     return {
       timestamp: obj.timestamp || obj.created_at || new Date().toISOString(),
@@ -60971,7 +60999,7 @@ function parsePolymerDlpSyslog(line: string): NormalizedLog | null {
 
 function parsePolymerDlpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.polymer_policy && !obj.polymer_event_id && !obj.dlp_detector) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -61011,7 +61039,7 @@ function parseElasticaBroadcomSyslog(line: string): NormalizedLog | null {
 
 function parseElasticaBroadcomJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.elastica_event && !obj.casb_vendor_elastica && !obj.cloud_app_id) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -61053,7 +61081,7 @@ function parseCiscoAnyConnectB228Syslog(line: string): NormalizedLog | null {
 
 function parseCiscoAnyConnectB228Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.anyconnect_session && !obj.vpn_session_id && !obj.tunnel_group) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -61093,7 +61121,7 @@ function parseGlobalProtectB228Syslog(line: string): NormalizedLog | null {
 
 function parseGlobalProtectB228Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gp_gateway && !obj.globalprotect_event && !obj.gateway_name) return null;
     return {
       timestamp: obj.timestamp || obj.receive_time || new Date().toISOString(),
@@ -61133,7 +61161,7 @@ function parsePulseSecureB228Syslog(line: string): NormalizedLog | null {
 
 function parsePulseSecureB228Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pulsesecure_session && !obj.ivanti_vpn_session && !obj.realm_name) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -61174,7 +61202,7 @@ function parseFortinetSslVpnSyslog(line: string): NormalizedLog | null {
 
 function parseFortinetSslVpnJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.type !== "vpn" && obj.subtype !== "sslvpn" && !obj.ssl_vpn_tunnel) return null;
     if (!obj.devname && !obj.fortigate_sn) return null;
     return {
@@ -61216,7 +61244,7 @@ function parseCitrixGatewayB228Syslog(line: string): NormalizedLog | null {
 
 function parseCitrixGatewayB228Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.citrix_gateway && !obj.netscaler_gateway && !obj.vpn_session_guid) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -61258,7 +61286,7 @@ function parseWorkdaySecuritySyslog(line: string): NormalizedLog | null {
 
 function parseWorkdaySecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.workday_tenant && !obj.wd_task_name && !obj.system_account) return null;
     return {
       timestamp: obj.timestamp || obj.entry_time || new Date().toISOString(),
@@ -61298,7 +61326,7 @@ function parseSapSuccessFactorsSyslog(line: string): NormalizedLog | null {
 
 function parseSapSuccessFactorsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sf_company_id && !obj.successfactors_event && !obj.operationType) return null;
     return {
       timestamp: obj.timestamp || obj.createdDate || new Date().toISOString(),
@@ -61338,7 +61366,7 @@ function parseOracleHcmSyslog(line: string): NormalizedLog | null {
 
 function parseOracleHcmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oracle_hcm_event && !obj.hcm_pod_name && !obj.fusion_app) return null;
     return {
       timestamp: obj.timestamp || obj.event_date || new Date().toISOString(),
@@ -61378,7 +61406,7 @@ function parseAdpWorkforceNowSyslog(line: string): NormalizedLog | null {
 
 function parseAdpWorkforceNowJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.adp_company_code && !obj.workforce_now_event && !obj.adp_event_id) return null;
     return {
       timestamp: obj.timestamp || obj.event_datetime || new Date().toISOString(),
@@ -61418,7 +61446,7 @@ function parseUkgProSyslog(line: string): NormalizedLog | null {
 
 function parseUkgProJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ukg_tenant_id && !obj.ukg_pro_event && !obj.kronos_event_id) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -61461,7 +61489,7 @@ function parseQualysPolicyComplianceSyslog(line: string): NormalizedLog | null {
 
 function parseQualysPolicyComplianceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.qualys_control_id && !obj.policy_id && !obj.compliance_status) return null;
     return {
       timestamp: obj.timestamp || obj.scan_datetime || new Date().toISOString(),
@@ -61502,7 +61530,7 @@ function parseTenableSCB230Syslog(line: string): NormalizedLog | null {
 
 function parseTenableSCB230Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tenable_sc_id && !obj.sc_scan_id && !obj.pluginID) return null;
     return {
       timestamp: obj.timestamp || obj.firstSeen || new Date().toISOString(),
@@ -61544,7 +61572,7 @@ function parseRapid7NexposeSyslog(line: string): NormalizedLog | null {
 
 function parseRapid7NexposeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nexpose_id && !obj.vulnerability_id && !obj.rapid7_scan_id) return null;
     return {
       timestamp: obj.timestamp || obj.last_modified || new Date().toISOString(),
@@ -61586,7 +61614,7 @@ function parseTripwireIp360Syslog(line: string): NormalizedLog | null {
 
 function parseTripwireIp360Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tripwire_ip360 && !obj.ncircle_id && !obj.vne_id) return null;
     return {
       timestamp: obj.timestamp || obj.scan_date || new Date().toISOString(),
@@ -61627,7 +61655,7 @@ function parseNessusNetworkMonitorSyslog(line: string): NormalizedLog | null {
 
 function parseNessusNetworkMonitorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nnm_plugin_id && !obj.nessus_network_monitor && !obj.passive_scan_id) return null;
     return {
       timestamp: obj.timestamp || obj.first_seen || new Date().toISOString(),
@@ -61671,7 +61699,7 @@ function parseWizB231Syslog(line: string): NormalizedLog | null {
 
 function parseWizB231Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wiz_issue_id && !obj.wiz_finding_id && !obj.wizCloudProvider) return null;
     return {
       timestamp: obj.timestamp || obj.created_at || new Date().toISOString(),
@@ -61711,7 +61739,7 @@ function parseOrcaB231Syslog(line: string): NormalizedLog | null {
 
 function parseOrcaB231Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.orca_alert_id && !obj.orca_finding && !obj.orca_score) return null;
     return {
       timestamp: obj.timestamp || obj.alert_time || new Date().toISOString(),
@@ -61751,7 +61779,7 @@ function parseTenableCloudSecSyslog(line: string): NormalizedLog | null {
 
 function parseTenableCloudSecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tenable_cs_finding_id && !obj.cloud_security_finding && !obj.tenable_cloud_finding) return null;
     return {
       timestamp: obj.timestamp || obj.created_at || new Date().toISOString(),
@@ -61791,7 +61819,7 @@ function parseLaceworkB231Syslog(line: string): NormalizedLog | null {
 
 function parseLaceworkB231Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lacework_policy_id && !obj.lacework_cspm_alert && !obj.lw_policy_eval_guid) return null;
     return {
       timestamp: obj.timestamp || obj.start_time || new Date().toISOString(),
@@ -61831,7 +61859,7 @@ function parsePrismaCloudB231Syslog(line: string): NormalizedLog | null {
 
 function parsePrismaCloudB231Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.prisma_cspm_alert_id && !obj.prisma_policy_id && !obj.cspm_alert_id) return null;
     return {
       timestamp: obj.timestamp || obj.alertTime || new Date().toISOString(),
@@ -61873,7 +61901,7 @@ function parseIllumioB232Syslog(line: string): NormalizedLog | null {
 
 function parseIllumioB232Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.illumio_event_id && !obj.illumio_asp_event && !obj.pce_fqdn) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -61913,7 +61941,7 @@ function parseGuardicoreSyslog(line: string): NormalizedLog | null {
 
 function parseGuardicoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardicore_incident_id && !obj.guardicore_event && !obj.gc_agent_id) return null;
     return {
       timestamp: obj.timestamp || obj.start_time || new Date().toISOString(),
@@ -61953,7 +61981,7 @@ function parseCiscoTetrationSyslog(line: string): NormalizedLog | null {
 
 function parseCiscoTetrationJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tetration_alert_id && !obj.tetration_scope && !obj.cisco_tetration) return null;
     return {
       timestamp: obj.timestamp || obj.alert_time || new Date().toISOString(),
@@ -61993,7 +62021,7 @@ function parseColorTokensSyslog(line: string): NormalizedLog | null {
 
 function parseColorTokensJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.colortokens_alert_id && !obj.xshield_event && !obj.colortokens_policy) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -62033,7 +62061,7 @@ function parseEdgewiseSyslog(line: string): NormalizedLog | null {
 
 function parseEdgewiseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.edgewise_flow_id && !obj.edgewise_policy_violation && !obj.edgewise_connection) return null;
     return {
       timestamp: obj.timestamp || obj.flow_time || new Date().toISOString(),
@@ -62075,7 +62103,7 @@ function parseMimecastB233Syslog(line: string): NormalizedLog | null {
 
 function parseMimecastB233Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mimecast_message_id && !obj.mimecast_threat_feed && !obj.mimecast_seg_id) return null;
     return {
       timestamp: obj.timestamp || obj.datetime || new Date().toISOString(),
@@ -62115,7 +62143,7 @@ function parseProofpointB233Syslog(line: string): NormalizedLog | null {
 
 function parseProofpointB233Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.proofpoint_esseg_id && !obj.proofpoint_threat_score && !obj.pfpt_message_id) return null;
     return {
       timestamp: obj.timestamp || obj.messageTime || new Date().toISOString(),
@@ -62155,7 +62183,7 @@ function parseAbnormalB233Syslog(line: string): NormalizedLog | null {
 
 function parseAbnormalB233Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.abnormal_threat_id && !obj.abnormal_analysis && !obj.abnormal_case_id) return null;
     return {
       timestamp: obj.timestamp || obj.first_observed || new Date().toISOString(),
@@ -62195,7 +62223,7 @@ function parseBarracudaB233Syslog(line: string): NormalizedLog | null {
 
 function parseBarracudaB233Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.barracuda_ess_id && !obj.barracuda_email_threat && !obj.bess_message_id) return null;
     return {
       timestamp: obj.timestamp || obj.received_time || new Date().toISOString(),
@@ -62235,7 +62263,7 @@ function parseIronscalesB233Syslog(line: string): NormalizedLog | null {
 
 function parseIronscalesB233Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ironscales_ext_incident_id && !obj.ironscales_campaign_id && !obj.irs_threat_analysis) return null;
     return {
       timestamp: obj.timestamp || obj.incident_time || new Date().toISOString(),
@@ -62277,7 +62305,7 @@ function parseGoogleCloudIdentitySyslog(line: string): NormalizedLog | null {
 
 function parseGoogleCloudIdentityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloud_identity_event && !obj.google_workspace_event && !obj.gci_actor) return null;
     return {
       timestamp: obj.timestamp || obj.id?.time || new Date().toISOString(),
@@ -62317,7 +62345,7 @@ function parseAwsIamB234Syslog(line: string): NormalizedLog | null {
 
 function parseAwsIamB234Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.iam_policy_change_id && !obj.iam_role_assumption && !obj.aws_iam_ext_event) return null;
     return {
       timestamp: obj.timestamp || obj.eventTime || new Date().toISOString(),
@@ -62357,7 +62385,7 @@ function parseAzureEntraB234Syslog(line: string): NormalizedLog | null {
 
 function parseAzureEntraB234Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.entra_sign_in_id && !obj.azure_entra_ext_event && !obj.entra_risk_detection) return null;
     return {
       timestamp: obj.timestamp || obj.createdDateTime || new Date().toISOString(),
@@ -62397,7 +62425,7 @@ function parseOktaWorkflowsSyslog(line: string): NormalizedLog | null {
 
 function parseOktaWorkflowsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.okta_workflow_id && !obj.workflow_instance_id && !obj.okta_flows_event) return null;
     return {
       timestamp: obj.timestamp || obj.created || new Date().toISOString(),
@@ -62437,7 +62465,7 @@ function parseJumpCloudB234Syslog(line: string): NormalizedLog | null {
 
 function parseJumpCloudB234Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.jumpcloud_event_id && !obj.jc_directory_event && !obj.jumpcloud_ext_id) return null;
     return {
       timestamp: obj.timestamp || obj.initiated_by?.time || new Date().toISOString(),
@@ -62479,7 +62507,7 @@ function parseSiemensSinecSyslog(line: string): NormalizedLog | null {
 
 function parseSiemensSinecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sinec_event_id && !obj.sinec_nms_alert && !obj.siemens_nms_event) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -62519,7 +62547,7 @@ function parseGeDigitalApmSyslog(line: string): NormalizedLog | null {
 
 function parseGeDigitalApmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ge_apm_event_id && !obj.meridium_alert && !obj.ge_digital_apm_event) return null;
     return {
       timestamp: obj.timestamp || obj.created_date || new Date().toISOString(),
@@ -62559,7 +62587,7 @@ function parseHoneywellOneWirelessSyslog(line: string): NormalizedLog | null {
 
 function parseHoneywellOneWirelessJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.onewireless_event_id && !obj.honeywell_ow_alert && !obj.ow_node_id) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -62599,7 +62627,7 @@ function parseEmersonPlantwebSyslog(line: string): NormalizedLog | null {
 
 function parseEmersonPlantwebJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.plantweb_event_id && !obj.emerson_plantweb_alert && !obj.pw_asset_id) return null;
     return {
       timestamp: obj.timestamp || obj.event_datetime || new Date().toISOString(),
@@ -62639,7 +62667,7 @@ function parseYokogawaCentumSyslog(line: string): NormalizedLog | null {
 
 function parseYokogawaCentumJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.centum_event_id && !obj.yokogawa_centum_alert && !obj.centum_station_id) return null;
     return {
       timestamp: obj.timestamp || obj.event_time || new Date().toISOString(),
@@ -62681,7 +62709,7 @@ function parseCyborgSecurityB236Syslog(line: string): NormalizedLog | null {
 
 function parseCyborgSecurityB236Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyborg_security && !obj.huntpack && obj.product !== "cyborg-security") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -62721,7 +62749,7 @@ function parseEclecticIqB236Syslog(line: string): NormalizedLog | null {
 
 function parseEclecticIqB236Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.eclecticiq && obj.product !== "eclecticiq" && !obj.eiq_platform) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -62761,7 +62789,7 @@ function parseThreatConnectB236Syslog(line: string): NormalizedLog | null {
 
 function parseThreatConnectB236Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threatconnect && obj.product !== "threatconnect" && !obj.tc_platform) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -62801,7 +62829,7 @@ function parseMispB236Syslog(line: string): NormalizedLog | null {
 
 function parseMispB236Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.misp_event && !obj.misp_extended && obj.product !== "misp-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -62841,7 +62869,7 @@ function parseOpenCtiB236Syslog(line: string): NormalizedLog | null {
 
 function parseOpenCtiB236Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.opencti_extended && obj.product !== "opencti-ext" && !obj.opencti_platform) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -62883,7 +62911,7 @@ function parseZscalerB237Syslog(line: string): NormalizedLog | null {
 
 function parseZscalerB237Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zscaler_extended && obj.product !== "zscaler-ext" && !obj.zia_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -62923,7 +62951,7 @@ function parseNetskopeB237Syslog(line: string): NormalizedLog | null {
 
 function parseNetskopeB237Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.netskope_extended && obj.product !== "netskope-sse-ext" && !obj.netskope_sse_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -62963,7 +62991,7 @@ function parsePrismaSaseB237Syslog(line: string): NormalizedLog | null {
 
 function parsePrismaSaseB237Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.prisma_sase_extended && obj.product !== "prisma-sase-ext" && !obj.prisma_access_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63003,7 +63031,7 @@ function parseCatoNetworksB237Syslog(line: string): NormalizedLog | null {
 
 function parseCatoNetworksB237Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cato_extended && obj.product !== "cato-networks-ext" && !obj.cato_networks_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63043,7 +63071,7 @@ function parseVersaNetworksB237Syslog(line: string): NormalizedLog | null {
 
 function parseVersaNetworksB237Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.versa_extended && obj.product !== "versa-networks-ext" && !obj.versa_networks_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63085,7 +63113,7 @@ function parseVulcanCyberB238Syslog(line: string): NormalizedLog | null {
 
 function parseVulcanCyberB238Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vulcan_cyber && obj.product !== "vulcan-cyber" && !obj.vulcan_platform) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63125,7 +63153,7 @@ function parseNopSecB238Syslog(line: string): NormalizedLog | null {
 
 function parseNopSecB238Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nopsec && obj.product !== "nopsec" && !obj.nopsec_unified_vrm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63165,7 +63193,7 @@ function parseKennaSecurityB238Syslog(line: string): NormalizedLog | null {
 
 function parseKennaSecurityB238Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kenna_security && obj.product !== "kenna-security" && !obj.cisco_vulnerability_management) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63205,7 +63233,7 @@ function parseRiskSenseB238Syslog(line: string): NormalizedLog | null {
 
 function parseRiskSenseB238Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.risksense && obj.product !== "risksense" && !obj.ivanti_neurons_rba) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63245,7 +63273,7 @@ function parseBrinqaB238Syslog(line: string): NormalizedLog | null {
 
 function parseBrinqaB238Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.brinqa && obj.product !== "brinqa" && !obj.brinqa_platform) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63287,7 +63315,7 @@ function parseSnortB239Syslog(line: string): NormalizedLog | null {
 
 function parseSnortB239Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snort_extended && obj.product !== "snort-ext" && !obj.snort3_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63327,7 +63355,7 @@ function parseSuricataB239Syslog(line: string): NormalizedLog | null {
 
 function parseSuricataB239Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.suricata_extended && obj.product !== "suricata-ext" && !obj.suricata_eve_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63367,7 +63395,7 @@ function parseCiscoIdsB239Syslog(line: string): NormalizedLog | null {
 
 function parseCiscoIdsB239Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cisco_ids_extended && obj.product !== "cisco-ids-ext" && !obj.cisco_ips_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63407,7 +63435,7 @@ function parseTippingPointB239Syslog(line: string): NormalizedLog | null {
 
 function parseTippingPointB239Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tippingpoint_extended && obj.product !== "tippingpoint-ext" && !obj.trend_micro_tippingpoint_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63447,7 +63475,7 @@ function parsePaloAltoNgfwIpsB239Syslog(line: string): NormalizedLog | null {
 
 function parsePaloAltoNgfwIpsB239Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.paloalto_ngfw_ips_extended && obj.product !== "paloalto-ngfw-ips-ext" && !obj.panw_threat_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63489,7 +63517,7 @@ function parseCyCognitoB240Syslog(line: string): NormalizedLog | null {
 
 function parseCyCognitoB240Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cycognito && obj.product !== "cycognito" && !obj.cycognito_platform) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63529,7 +63557,7 @@ function parseRiskIqB240Syslog(line: string): NormalizedLog | null {
 
 function parseRiskIqB240Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.riskiq && obj.product !== "riskiq" && !obj.microsoft_defender_easm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63569,7 +63597,7 @@ function parseCensysAsmB240Syslog(line: string): NormalizedLog | null {
 
 function parseCensysAsmB240Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.censys_asm && obj.product !== "censys-asm" && !obj.censys_attack_surface) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63609,7 +63637,7 @@ function parseMandiantAttackSurfaceB240Syslog(line: string): NormalizedLog | nul
 
 function parseMandiantAttackSurfaceB240Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mandiant_attack_surface && obj.product !== "mandiant-attack-surface" && !obj.mandiant_asm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63649,7 +63677,7 @@ function parseBitDiscoveryB240Syslog(line: string): NormalizedLog | null {
 
 function parseBitDiscoveryB240Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bitdiscovery && obj.product !== "bitdiscovery" && !obj.bit_discovery) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63693,7 +63721,7 @@ function parseCrowdStrikeFalconCloudSyslog(line: string): NormalizedLog | null {
 
 function parseCrowdStrikeFalconCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falcon_cloud && obj.product !== "crowdstrike-falcon-cloud" && !obj.crowdstrike_cloud) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63733,7 +63761,7 @@ function parseSentinelOneSingularityCloudSyslog(line: string): NormalizedLog | n
 
 function parseSentinelOneSingularityCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.singularity_cloud && obj.product !== "sentinelone-singularity-cloud" && !obj.sentinelone_cloud) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63773,7 +63801,7 @@ function parseMicrosoftDefenderXdrCloudSyslog(line: string): NormalizedLog | nul
 
 function parseMicrosoftDefenderXdrCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.defender_xdr_cloud && obj.product !== "microsoft-defender-xdr-cloud" && !obj.mdxdr_cloud) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63813,7 +63841,7 @@ function parsePaloAltoCortexXdrCloudSyslog(line: string): NormalizedLog | null {
 
 function parsePaloAltoCortexXdrCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cortex_xdr_cloud && obj.product !== "palo-alto-cortex-xdr-cloud" && !obj.paloalto_cortex_cloud) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63853,7 +63881,7 @@ function parseTrendMicroCloudOneWorkloadSyslog(line: string): NormalizedLog | nu
 
 function parseTrendMicroCloudOneWorkloadJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloud_one_workload && obj.product !== "trend-micro-cloud-one-workload" && !obj.trendmicro_cloudone) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63897,7 +63925,7 @@ function parseDevoPlatformExtSyslog(line: string): NormalizedLog | null {
 
 function parseDevoPlatformExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.devo_platform_ext && obj.product !== "devo-platform-extended" && !obj.devo_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63937,7 +63965,7 @@ function parseSumoLogicCloudSiemExtSyslog(line: string): NormalizedLog | null {
 
 function parseSumoLogicCloudSiemExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sumo_cloud_siem_ext && obj.product !== "sumologic-cloud-siem-extended" && !obj.sumologic_siem_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -63977,7 +64005,7 @@ function parseSecuronixSnyprExtSyslog(line: string): NormalizedLog | null {
 
 function parseSecuronixSnyprExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.securonix_snypr_ext && obj.product !== "securonix-snypr-extended" && !obj.snypr_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64017,7 +64045,7 @@ function parseHuntersXdrSyslog(line: string): NormalizedLog | null {
 
 function parseHuntersXdrJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hunters_xdr && obj.product !== "hunters-xdr" && !obj.hunters_ai) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64057,7 +64085,7 @@ function parsePantherLabsSyslog(line: string): NormalizedLog | null {
 
 function parsePantherLabsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.panther_labs && obj.product !== "panther-labs" && !obj.panther_siem) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64101,7 +64129,7 @@ function parseAppOmniSyslog(line: string): NormalizedLog | null {
 
 function parseAppOmniJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.app_omni && obj.product !== "appomni" && !obj.appomni_sspm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64141,7 +64169,7 @@ function parseAdaptiveShieldSyslog(line: string): NormalizedLog | null {
 
 function parseAdaptiveShieldJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.adaptive_shield && obj.product !== "adaptive-shield" && !obj.adaptiveshield_sspm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64181,7 +64209,7 @@ function parseObsidianSecurityExtSyslog(line: string): NormalizedLog | null {
 
 function parseObsidianSecurityExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.obsidian_security_ext && obj.product !== "obsidian-security-extended" && !obj.obsidian_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64221,7 +64249,7 @@ function parseValenceSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseValenceSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.valence_security && obj.product !== "valence-security" && !obj.valence_sspm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64261,7 +64289,7 @@ function parseGripSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseGripSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.grip_security && obj.product !== "grip-security" && !obj.grip_sspm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64305,7 +64333,7 @@ function parseCadoSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseCadoSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cado_security && obj.product !== "cado-security" && !obj.cado_response) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64345,7 +64373,7 @@ function parseMagnetAxiomCyberSyslog(line: string): NormalizedLog | null {
 
 function parseMagnetAxiomCyberJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.magnet_axiom_cyber && obj.product !== "magnet-axiom-cyber" && !obj.axiom_cyber) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64385,7 +64413,7 @@ function parseEnCaseEDiscoverySyslog(line: string): NormalizedLog | null {
 
 function parseEnCaseEDiscoveryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.encase_ediscovery && obj.product !== "encase-ediscovery" && !obj.encase_discovery) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64425,7 +64453,7 @@ function parseAwsGuardDutyForensicsSyslog(line: string): NormalizedLog | null {
 
 function parseAwsGuardDutyForensicsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardduty_forensics && obj.product !== "aws-guardduty-forensics" && !obj.aws_guardduty_forensics) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64465,7 +64493,7 @@ function parseSumoLogicCloudSiemForensicsSyslog(line: string): NormalizedLog | n
 
 function parseSumoLogicCloudSiemForensicsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sumo_cloud_siem_forensics && obj.product !== "sumologic-cloud-siem-forensics" && !obj.sumologic_siem_forensics) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64509,7 +64537,7 @@ function parseSnykContainerExtSyslog(line: string): NormalizedLog | null {
 
 function parseSnykContainerExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snyk_container_ext && obj.product !== "snyk-container-extended" && !obj.snyk_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64549,7 +64577,7 @@ function parseAquaTrivyExtSyslog(line: string): NormalizedLog | null {
 
 function parseAquaTrivyExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aqua_trivy_ext && obj.product !== "aqua-trivy-extended" && !obj.trivy_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64589,7 +64617,7 @@ function parseAnchoreEnterpriseExtSyslog(line: string): NormalizedLog | null {
 
 function parseAnchoreEnterpriseExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.anchore_enterprise_ext && obj.product !== "anchore-enterprise-extended" && !obj.anchore_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64629,7 +64657,7 @@ function parseTwistlockPrismaExtSyslog(line: string): NormalizedLog | null {
 
 function parseTwistlockPrismaExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.twistlock_prisma_ext && obj.product !== "twistlock-prisma-extended" && !obj.prisma_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64669,7 +64697,7 @@ function parseSysdigSecureExtSyslog(line: string): NormalizedLog | null {
 
 function parseSysdigSecureExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sysdig_secure_ext && obj.product !== "sysdig-secure-extended" && !obj.sysdig_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64713,7 +64741,7 @@ function parseLakeraSyslog(line: string): NormalizedLog | null {
 
 function parseLakeraJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lakera && obj.product !== "lakera-ai" && !obj.lakera_guard) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64753,7 +64781,7 @@ function parseRobustIntelligenceSyslog(line: string): NormalizedLog | null {
 
 function parseRobustIntelligenceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.robust_intelligence && obj.product !== "robust-intelligence" && !obj.ri_firewall) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64793,7 +64821,7 @@ function parseHiddenLayerB246Syslog(line: string): NormalizedLog | null {
 
 function parseHiddenLayerB246Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hiddenlayer_b246 && obj.product !== "hiddenlayer-mlsec" && !obj.hl_mldr) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64833,7 +64861,7 @@ function parseLassoSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseLassoSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lasso_security && obj.product !== "lasso-security" && !obj.lasso_llm) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64873,7 +64901,7 @@ function parsePromptSecuritySyslog(line: string): NormalizedLog | null {
 
 function parsePromptSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.prompt_security && obj.product !== "prompt-security" && !obj.prompt_guard) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64917,7 +64945,7 @@ function parseIBMQuantumSafeSyslog(line: string): NormalizedLog | null {
 
 function parseIBMQuantumSafeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ibm_quantum_safe && obj.product !== "ibm-quantum-safe" && !obj.qsafe_explorer) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64957,7 +64985,7 @@ function parseIDQExtSyslog(line: string): NormalizedLog | null {
 
 function parseIDQExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.idq_ext && obj.product !== "idquantique-extended" && !obj.idq_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -64997,7 +65025,7 @@ function parseToshibaQKDExtSyslog(line: string): NormalizedLog | null {
 
 function parseToshibaQKDExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.toshiba_qkd_ext && obj.product !== "toshiba-qkd-extended" && !obj.tosh_qkd_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65037,7 +65065,7 @@ function parseQuintessenceLabsExtSyslog(line: string): NormalizedLog | null {
 
 function parseQuintessenceLabsExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.qlabs_ext && obj.product !== "quintessencelabs-extended" && !obj.qlabs_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65077,7 +65105,7 @@ function parseCryptaLabsSyslog(line: string): NormalizedLog | null {
 
 function parseCryptaLabsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.crypta_labs && obj.product !== "crypta-labs" && !obj.crypta_qrng) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65121,7 +65149,7 @@ function parseChainalysisReactorExtSyslog(line: string): NormalizedLog | null {
 
 function parseChainalysisReactorExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.chainalysis_reactor_ext && obj.product !== "chainalysis-reactor-extended" && !obj.reactor_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65161,7 +65189,7 @@ function parseTRMLabsExtSyslog(line: string): NormalizedLog | null {
 
 function parseTRMLabsExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trm_labs_ext && obj.product !== "trm-labs-extended" && !obj.trm_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65201,7 +65229,7 @@ function parseEllipticExtSyslog(line: string): NormalizedLog | null {
 
 function parseEllipticExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.elliptic_ext && obj.product !== "elliptic-extended" && !obj.elliptic_navigator_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65241,7 +65269,7 @@ function parseCipherTraceExtSyslog(line: string): NormalizedLog | null {
 
 function parseCipherTraceExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ciphertrace_ext && obj.product !== "ciphertrace-extended" && !obj.ct_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65281,7 +65309,7 @@ function parseCoinfirmSyslog(line: string): NormalizedLog | null {
 
 function parseCoinfirmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.coinfirm && obj.product !== "coinfirm" && !obj.coinfirm_aml) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65325,7 +65353,7 @@ function parseIvantiPatchSyslog(line: string): NormalizedLog | null {
 
 function parseIvantiPatchJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ivanti_patch && obj.product !== "ivanti-patch-management" && !obj.ivanti_patch_mgmt) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65365,7 +65393,7 @@ function parseManageEnginePatchSyslog(line: string): NormalizedLog | null {
 
 function parseManageEnginePatchJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.manageengine_patch && obj.product !== "patch-manager-plus" && !obj.patch_manager_plus) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65405,7 +65433,7 @@ function parseTaniumPatchExtSyslog(line: string): NormalizedLog | null {
 
 function parseTaniumPatchExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tanium_patch_ext && obj.product !== "tanium-patch-extended" && !obj.tanium_patch_extended) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65445,7 +65473,7 @@ function parseWSUSSyslog(line: string): NormalizedLog | null {
 
 function parseWSUSJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wsus && obj.product !== "microsoft-wsus" && !obj.windows_update_services) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65485,7 +65513,7 @@ function parseRedHatSatelliteSyslog(line: string): NormalizedLog | null {
 
 function parseRedHatSatelliteJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.redhat_satellite && obj.product !== "redhat-satellite" && !obj.rh_satellite) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65529,7 +65557,7 @@ function parseCommvaultHyperScaleExtSyslog(line: string): NormalizedLog | null {
 
 function parseCommvaultHyperScaleExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.commvault_hyperscale_ext && obj.product !== "commvault-hyperscale-extended" && !obj.cv_hs_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65569,7 +65597,7 @@ function parseVeritasNetBackupExtSyslog(line: string): NormalizedLog | null {
 
 function parseVeritasNetBackupExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.veritas_netbackup_ext && obj.product !== "veritas-netbackup-extended" && !obj.nbu_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65609,7 +65637,7 @@ function parseDellPowerProtectExtSyslog(line: string): NormalizedLog | null {
 
 function parseDellPowerProtectExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dell_powerprotect_ext && obj.product !== "dell-powerprotect-extended" && !obj.powerprotect_ext) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65649,7 +65677,7 @@ function parseHYCUCloudNativeSyslog(line: string): NormalizedLog | null {
 
 function parseHYCUCloudNativeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hycu_cloud_native && obj.product !== "hycu-cloud-native" && !obj.hycu_r_cloud) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65689,7 +65717,7 @@ function parseNAKIVOBackupSyslog(line: string): NormalizedLog | null {
 
 function parseNAKIVOBackupJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nakivo_backup && obj.product !== "nakivo-backup" && !obj.nakivo_br) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65733,7 +65761,7 @@ function parseStreamSyslog(line: string): NormalizedLog | null {
 
 function parseStreamJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.stream_security && obj.product !== "stream-security" && !obj.streamsec_event) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65773,7 +65801,7 @@ function parseMitigaSyslog(line: string): NormalizedLog | null {
 
 function parseMitigaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mitiga_event && obj.product !== "mitiga-cdr" && !obj.mitiga_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65813,7 +65841,7 @@ function parseSweetSyslog(line: string): NormalizedLog | null {
 
 function parseSweetJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sweet_security && obj.product !== "sweet-security" && !obj.sweetsec_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65853,7 +65881,7 @@ function parsePermisoSyslog(line: string): NormalizedLog | null {
 
 function parsePermisoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.permiso_event && obj.product !== "permiso-security" && !obj.permiso_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65893,7 +65921,7 @@ function parseGemSyslog(line: string): NormalizedLog | null {
 
 function parseGemJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gem_security && obj.product !== "gem-security" && !obj.gem_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65937,7 +65965,7 @@ function parseTenableOTB252Syslog(line: string): NormalizedLog | null {
 
 function parseTenableOTB252Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tenable_ot_event && obj.product !== "tenable-ot" && !obj.tenable_ot_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -65977,7 +66005,7 @@ function parseDefenderIoTSyslog(line: string): NormalizedLog | null {
 
 function parseDefenderIoTJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.defender_iot_event && obj.product !== "defender-iot" && !obj.mdiot_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66017,7 +66045,7 @@ function parseForescoutEyeInspectSyslog(line: string): NormalizedLog | null {
 
 function parseForescoutEyeInspectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.eyeinspect_event && obj.product !== "forescout-eyeinspect" && !obj.eyeinspect_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66057,7 +66085,7 @@ function parseDragosB252Syslog(line: string): NormalizedLog | null {
 
 function parseDragosB252Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dragos_platform_event && obj.product !== "dragos-platform" && !obj.dragos_platform_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66097,7 +66125,7 @@ function parseClarotyXDomeSyslog(line: string): NormalizedLog | null {
 
 function parseClarotyXDomeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.claroty_xdome_event && obj.product !== "claroty-xdome" && !obj.xdome_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66141,7 +66169,7 @@ function parseProtectAISyslog(line: string): NormalizedLog | null {
 
 function parseProtectAIJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.protect_ai_event && obj.product !== "protect-ai" && !obj.protectai_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66181,7 +66209,7 @@ function parseCalypsoAISyslog(line: string): NormalizedLog | null {
 
 function parseCalypsoAIJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.calypso_ai_event && obj.product !== "calypso-ai" && !obj.calypsoai_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66221,7 +66249,7 @@ function parseMLSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseMLSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mlsecurity_event && obj.product !== "ml-security-inc" && !obj.mlsec_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66261,7 +66289,7 @@ function parseBlobAISyslog(line: string): NormalizedLog | null {
 
 function parseBlobAIJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.blob_ai_event && obj.product !== "blob-ai" && !obj.blobai_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66301,7 +66329,7 @@ function parseAdversaAISyslog(line: string): NormalizedLog | null {
 
 function parseAdversaAIJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.adversa_ai_event && obj.product !== "adversa-ai" && !obj.adversa_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66345,7 +66373,7 @@ function parseVectraCognitoSyslog(line: string): NormalizedLog | null {
 
 function parseVectraCognitoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vectra_cognito_event && obj.product !== "vectra-cognito" && !obj.cognito_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66385,7 +66413,7 @@ function parseDarktraceDetectSyslog(line: string): NormalizedLog | null {
 
 function parseDarktraceDetectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.darktrace_detect_event && obj.product !== "darktrace-detect" && !obj.darktrace_detect_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66425,7 +66453,7 @@ function parseExtraHopRevealxNDRSyslog(line: string): NormalizedLog | null {
 
 function parseExtraHopRevealxNDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.revealx_ndr_event && obj.product !== "extrahop-revealx-ndr" && !obj.revealx_ndr_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66465,7 +66493,7 @@ function parseCorelightNDRSyslog(line: string): NormalizedLog | null {
 
 function parseCorelightNDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.corelight_ndr_event && obj.product !== "corelight-ndr" && !obj.corelight_ndr_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66505,7 +66533,7 @@ function parseStamusSyslog(line: string): NormalizedLog | null {
 
 function parseStamusJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.stamus_event && obj.product !== "stamus-networks" && !obj.stamus_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66549,7 +66577,7 @@ function parseCoalitionSyslog(line: string): NormalizedLog | null {
 
 function parseCoalitionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.coalition_event && obj.product !== "coalition-insurance" && !obj.coalition_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66589,7 +66617,7 @@ function parseAtBaySyslog(line: string): NormalizedLog | null {
 
 function parseAtBayJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.atbay_event && obj.product !== "at-bay" && !obj.atbay_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66629,7 +66657,7 @@ function parseResilienceSyslog(line: string): NormalizedLog | null {
 
 function parseResilienceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.resilience_event && obj.product !== "resilience-insurance" && !obj.resilience_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66669,7 +66697,7 @@ function parseCorvusSyslog(line: string): NormalizedLog | null {
 
 function parseCorvusJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.corvus_event && obj.product !== "corvus-insurance" && !obj.corvus_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66709,7 +66737,7 @@ function parseCowbellSyslog(line: string): NormalizedLog | null {
 
 function parseCowbellJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cowbell_event && obj.product !== "cowbell-cyber" && !obj.cowbell_alert) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66755,7 +66783,7 @@ function parseSalesforceShieldSyslog(line: string): NormalizedLog | null {
 
 function parseSalesforceShieldJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "salesforce_shield" && obj.eventType !== "ShieldEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66797,7 +66825,7 @@ function parseServiceNowSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseServiceNowSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "servicenow_security" && obj.eventType !== "SnowSecEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66839,7 +66867,7 @@ function parseWorkdayAuditSyslog(line: string): NormalizedLog | null {
 
 function parseWorkdayAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "workday_audit" && obj.eventType !== "WorkdayAuditEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66881,7 +66909,7 @@ function parseMicrosoftGraphAuditSyslog(line: string): NormalizedLog | null {
 
 function parseMicrosoftGraphAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "microsoft_graph_audit" && obj.eventType !== "GraphAuditEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66923,7 +66951,7 @@ function parseSlackEnterpriseAuditSyslog(line: string): NormalizedLog | null {
 
 function parseSlackEnterpriseAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "slack_enterprise_audit" && obj.eventType !== "SlackEntAuditEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -66969,7 +66997,7 @@ function parseSnowflakeSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseSnowflakeSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "snowflake_security" && obj.eventType !== "SnowflakeSecEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67011,7 +67039,7 @@ function parseDatabricksLakehouseSyslog(line: string): NormalizedLog | null {
 
 function parseDatabricksLakehouseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "databricks_lakehouse" && obj.eventType !== "DatabricksLakehouseEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67053,7 +67081,7 @@ function parseAwsRedshiftAuditSyslog(line: string): NormalizedLog | null {
 
 function parseAwsRedshiftAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "aws_redshift_audit" && obj.eventType !== "RedshiftAuditEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67095,7 +67123,7 @@ function parseAzureSynapseAuditSyslog(line: string): NormalizedLog | null {
 
 function parseAzureSynapseAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "azure_synapse_audit" && obj.eventType !== "SynapseAuditEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67137,7 +67165,7 @@ function parseGoogleBigQueryAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGoogleBigQueryAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "google_bigquery_audit" && obj.eventType !== "BigQueryAuditEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67183,7 +67211,7 @@ function parseTalonCyberSyslog(line: string): NormalizedLog | null {
 
 function parseTalonCyberJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "talon_cyber" && obj.eventType !== "TalonCyberEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67225,7 +67253,7 @@ function parseIslandBrowserSyslog(line: string): NormalizedLog | null {
 
 function parseIslandBrowserJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "island_browser" && obj.eventType !== "IslandBrowserEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67267,7 +67295,7 @@ function parseSurfSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseSurfSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "surf_security" && obj.eventType !== "SurfSecurityEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67309,7 +67337,7 @@ function parseMenloSecurityB258Syslog(line: string): NormalizedLog | null {
 
 function parseMenloSecurityB258Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "menlo_security_ext" && obj.eventType !== "MenloSecurityExtEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67351,7 +67379,7 @@ function parseLayerXSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseLayerXSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "layerx_security" && obj.eventType !== "LayerXSecurityEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67397,7 +67425,7 @@ function parseTrustwaveVistaSyslog(line: string): NormalizedLog | null {
 
 function parseTrustwaveVistaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "trustwave_vista" && obj.eventType !== "TrustwaveVistaEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67439,7 +67467,7 @@ function parseTrendMicroIoTSyslog(line: string): NormalizedLog | null {
 
 function parseTrendMicroIoTJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "trend_micro_iot" && obj.eventType !== "TrendIoTEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67481,7 +67509,7 @@ function parseFortinetFortiNACIoTSyslog(line: string): NormalizedLog | null {
 
 function parseFortinetFortiNACIoTJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "fortinac_iot" && obj.eventType !== "FortiNACIoTEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67523,7 +67551,7 @@ function parseArmisCentrixSyslog(line: string): NormalizedLog | null {
 
 function parseArmisCentrixJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "armis_centrix" && obj.eventType !== "ArmisCentrixEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67565,7 +67593,7 @@ function parseForescoutEyeSegmentIoTSyslog(line: string): NormalizedLog | null {
 
 function parseForescoutEyeSegmentIoTJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "forescout_eyesegment_iot" && obj.eventType !== "ForescoutEyeSegmentIoTEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67611,7 +67639,7 @@ function parseAwsCloudTrailSyslog(line: string): NormalizedLog | null {
 
 function parseAwsCloudTrailJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "aws_cloudtrail_ext" && obj.eventType !== "CloudTrailExtEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67653,7 +67681,7 @@ function parseAzureActivityLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAzureActivityLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "azure_activity_ext" && obj.eventType !== "AzureActivityExtEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67695,7 +67723,7 @@ function parseGcpCloudAuditLogsSyslog(line: string): NormalizedLog | null {
 
 function parseGcpCloudAuditLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "gcp_audit_ext" && obj.eventType !== "GcpAuditExtEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67737,7 +67765,7 @@ function parseOracleCloudAuditSyslog(line: string): NormalizedLog | null {
 
 function parseOracleCloudAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "oracle_cloud_audit" && obj.eventType !== "OracleCloudAuditEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67779,7 +67807,7 @@ function parseIbmCloudActivityTrackerSyslog(line: string): NormalizedLog | null 
 
 function parseIbmCloudActivityTrackerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "ibm_activity_tracker" && obj.eventType !== "IbmActivityTrackerEvent") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67822,7 +67850,7 @@ function parseJoeSandboxSyslog(line: string): NormalizedLog | null {
 
 function parseJoeSandboxJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.joesandbox && obj.product !== "JoeSandbox" && obj.vendor !== "JoeSandbox") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67862,7 +67890,7 @@ function parseHybridAnalysisB261Syslog(line: string): NormalizedLog | null {
 
 function parseHybridAnalysisB261Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hybrid_analysis && obj.product !== "HybridAnalysis" && obj.vendor !== "CrowdStrike") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67902,7 +67930,7 @@ function parseAnyRunB261Syslog(line: string): NormalizedLog | null {
 
 function parseAnyRunB261Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.anyrun && obj.product !== "AnyRun" && obj.vendor !== "Any.Run") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67942,7 +67970,7 @@ function parseFireEyeAXSyslog(line: string): NormalizedLog | null {
 
 function parseFireEyeAXJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fireeye_ax && obj.product !== "FireEyeAX" && obj.appliance !== "AX") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -67982,7 +68010,7 @@ function parseLastlineB261Syslog(line: string): NormalizedLog | null {
 
 function parseLastlineB261Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lastline && obj.product !== "Lastline" && obj.vendor !== "VMware") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68025,7 +68053,7 @@ function parseIEC62443AuditorSyslog(line: string): NormalizedLog | null {
 
 function parseIEC62443AuditorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.iec62443 && obj.standard !== "IEC62443" && obj.framework !== "IEC-62443") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68065,7 +68093,7 @@ function parseNERCCIPAuditorSyslog(line: string): NormalizedLog | null {
 
 function parseNERCCIPAuditorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nerc_cip && obj.standard !== "NERC-CIP" && obj.framework !== "NERCCIP") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68105,7 +68133,7 @@ function parseNIS2AuditorSyslog(line: string): NormalizedLog | null {
 
 function parseNIS2AuditorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nis2 && obj.standard !== "NIS2" && obj.framework !== "NIS-2") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68145,7 +68173,7 @@ function parseISAIECConformanceSyslog(line: string): NormalizedLog | null {
 
 function parseISAIECConformanceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.isa_iec && obj.standard !== "ISA-IEC" && obj.framework !== "ISAIEC") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68185,7 +68213,7 @@ function parseICSCERTComplianceSyslog(line: string): NormalizedLog | null {
 
 function parseICSCERTComplianceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ics_cert && obj.standard !== "ICS-CERT" && obj.framework !== "ICSCERT") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68228,7 +68256,7 @@ function parseCyberArkPTASyslog(line: string): NormalizedLog | null {
 
 function parseCyberArkPTAJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyberark_pta && obj.product !== "CyberArkPTA" && obj.vendor !== "CyberArk") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68268,7 +68296,7 @@ function parseBeyondTrustPRASyslog(line: string): NormalizedLog | null {
 
 function parseBeyondTrustPRAJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.beyondtrust_pra && obj.product !== "BeyondTrustPRA" && obj.vendor !== "BeyondTrust") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68308,7 +68336,7 @@ function parseCentrifyTASyslog(line: string): NormalizedLog | null {
 
 function parseCentrifyTAJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.centrify_ta && obj.product !== "CentrifyTA" && obj.vendor !== "Centrify") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68348,7 +68376,7 @@ function parseQuestTPAMSyslog(line: string): NormalizedLog | null {
 
 function parseQuestTPAMJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.quest_tpam && obj.product !== "QuestTPAM" && obj.vendor !== "Quest") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68388,7 +68416,7 @@ function parseWallixBastionSyslog(line: string): NormalizedLog | null {
 
 function parseWallixBastionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wallix_bastion && obj.product !== "WallixBastion" && obj.vendor !== "Wallix") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68431,7 +68459,7 @@ function parseTinesB264Syslog(line: string): NormalizedLog | null {
 
 function parseTinesB264Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tines && obj.product !== "Tines" && obj.vendor !== "Tines") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68471,7 +68499,7 @@ function parseTorqB264Syslog(line: string): NormalizedLog | null {
 
 function parseTorqB264Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.torq && obj.product !== "Torq" && obj.vendor !== "Torq") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68511,7 +68539,7 @@ function parseMindflowSyslog(line: string): NormalizedLog | null {
 
 function parseMindflowJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mindflow && obj.product !== "Mindflow" && obj.vendor !== "Mindflow") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68551,7 +68579,7 @@ function parseD3SmartSOARSyslog(line: string): NormalizedLog | null {
 
 function parseD3SmartSOARJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.d3_smartsoar && obj.product !== "D3SmartSOAR" && obj.vendor !== "D3Security") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68591,7 +68619,7 @@ function parseRapid7KomandSyslog(line: string): NormalizedLog | null {
 
 function parseRapid7KomandJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rapid7_komand && obj.product !== "Komand" && obj.vendor !== "Rapid7") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68634,7 +68662,7 @@ function parseGreenboneOpenVASSyslog(line: string): NormalizedLog | null {
 
 function parseGreenboneOpenVASJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.greenbone && obj.product !== "OpenVAS" && obj.vendor !== "Greenbone") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68674,7 +68702,7 @@ function parseTrivyVulnSyslog(line: string): NormalizedLog | null {
 
 function parseTrivyVulnJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trivy_vuln && obj.product !== "TrivyVuln" && obj.vendor !== "AquaTrivy") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68714,7 +68742,7 @@ function parseGrypeAnchoreSyslog(line: string): NormalizedLog | null {
 
 function parseGrypeAnchoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.grype && obj.product !== "Grype" && obj.vendor !== "Anchore") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68754,7 +68782,7 @@ function parseAcunetixSyslog(line: string): NormalizedLog | null {
 
 function parseAcunetixJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.acunetix && obj.product !== "Acunetix" && obj.vendor !== "Invicti") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68794,7 +68822,7 @@ function parseBurpSuiteEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseBurpSuiteEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.burp_enterprise && obj.product !== "BurpSuiteEnterprise" && obj.vendor !== "PortSwigger") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -68840,7 +68868,7 @@ function parseAwsIamAccessAnalyzerSyslog(line: string): NormalizedLog | null {
 
 function parseAwsIamAccessAnalyzerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.analyzerArn && !obj.findingId && obj.service !== "access-analyzer") return null;
     return {
       timestamp: obj.timestamp ?? obj.createdAt ?? new Date().toISOString(),
@@ -68880,7 +68908,7 @@ function parseAzurePimSyslog(line: string): NormalizedLog | null {
 
 function parseAzurePimJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.roleAssignmentRequest && !obj.pimEvent && obj.category !== "PIM") return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -68920,7 +68948,7 @@ function parseGcpIamRecommenderSyslog(line: string): NormalizedLog | null {
 
 function parseGcpIamRecommenderJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.recommenderSubtype && obj.recommender !== "google.iam.policy.Recommender") return null;
     return {
       timestamp: obj.timestamp ?? obj.lastRefreshTime ?? new Date().toISOString(),
@@ -68962,7 +68990,7 @@ function parseOracleCloudIamSyslog(line: string): NormalizedLog | null {
 
 function parseOracleCloudIamJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.source !== "OracleCloudIAM" && !obj.compartmentId && !obj.eventTypeName) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69004,7 +69032,7 @@ function parseAkeylessVaultSyslog(line: string): NormalizedLog | null {
 
 function parseAkeylessVaultJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Akeyless" && !obj.akeyless_event && !obj.itemName) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69048,7 +69076,7 @@ function parseGigamonB267Syslog(line: string): NormalizedLog | null {
 
 function parseGigamonB267Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Gigamon" && !obj.gigaSmartOp && !obj.gigaVue) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -69088,7 +69116,7 @@ function parseKeysightIxiaVisionSyslog(line: string): NormalizedLog | null {
 
 function parseKeysightIxiaVisionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "IxiaVision" && !obj.visionEdge && !obj.networkPacketBroker) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -69128,7 +69156,7 @@ function parseCubroSyslog(line: string): NormalizedLog | null {
 
 function parseCubroJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.vendor !== "Cubro" && !obj.cubroEvent && !obj.packetMaster) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -69168,7 +69196,7 @@ function parseNiagaraNetworksSyslog(line: string): NormalizedLog | null {
 
 function parseNiagaraNetworksJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.vendor !== "Niagara" && !obj.niagaraEvent && !obj.networkVisibility) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -69208,7 +69236,7 @@ function parseNetscoutInfiniStreamNGSyslog(line: string): NormalizedLog | null {
 
 function parseNetscoutInfiniStreamNGJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "InfiniStreamNG" && !obj.isngProbe && !obj.netscoutFlow) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -69252,7 +69280,7 @@ function parseCloudabilitySyslog(line: string): NormalizedLog | null {
 
 function parseCloudabilityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Cloudability" && !obj.cloudabilityEvent && !obj.apptioRecord) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69292,7 +69320,7 @@ function parseSpotIoSyslog(line: string): NormalizedLog | null {
 
 function parseSpotIoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Spot.io" && !obj.spotEvent && !obj.elastigroupId) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69332,7 +69360,7 @@ function parseDensifySyslog(line: string): NormalizedLog | null {
 
 function parseDensifyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Densify" && !obj.densifyEvent && !obj.optimizationRecommendation) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69372,7 +69400,7 @@ function parseProsperOpsSyslog(line: string): NormalizedLog | null {
 
 function parseProsperOpsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "ProsperOps" && !obj.prosperOpsEvent && !obj.savingsPlan) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69412,7 +69440,7 @@ function parseVantageSyslog(line: string): NormalizedLog | null {
 
 function parseVantageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Vantage" && !obj.vantageEvent && !obj.costReport) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69456,7 +69484,7 @@ function parseKapeSyslog(line: string): NormalizedLog | null {
 
 function parseKapeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.tool !== "KAPE" && !obj.kapeTarget && !obj.kapeModule) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69496,7 +69524,7 @@ function parseVelociraptorSyslog(line: string): NormalizedLog | null {
 
 function parseVelociraptorB269Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.tool !== "Velociraptor" && !obj.velociraptorHunt && !obj.vqlQuery) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69536,7 +69564,7 @@ function parseVolatilitySyslog(line: string): NormalizedLog | null {
 
 function parseVolatilityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.tool !== "Volatility" && !obj.volatilityPlugin && !obj.memoryImage) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69576,7 +69604,7 @@ function parsePlasoSyslog(line: string): NormalizedLog | null {
 
 function parsePlasoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.tool !== "Plaso" && !obj.plasoStorage && !obj.log2timeline) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69616,7 +69644,7 @@ function parseAutopsySyslog(line: string): NormalizedLog | null {
 
 function parseAutopsyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.tool !== "Autopsy" && !obj.sleuthKit && !obj.autopsyArtifact) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69660,7 +69688,7 @@ function parseIstioB270Syslog(line: string): NormalizedLog | null {
 
 function parseIstioB270Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.mesh !== "istio" && !obj.istioPolicy && !obj.envoyAccessLog) return null;
     return {
       timestamp: obj.timestamp ?? obj.start_time ?? new Date().toISOString(),
@@ -69700,7 +69728,7 @@ function parseLinkerdB270Syslog(line: string): NormalizedLog | null {
 
 function parseLinkerdB270Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.mesh !== "linkerd" && !obj.linkerdProxy && !obj.linkerdPolicy) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -69740,7 +69768,7 @@ function parseConsulConnectB270Syslog(line: string): NormalizedLog | null {
 
 function parseConsulConnectB270Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.mesh !== "consul-connect" && !obj.consulIntention && !obj.connectProxy) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -69780,7 +69808,7 @@ function parseAwsAppMeshSyslog(line: string): NormalizedLog | null {
 
 function parseAwsAppMeshJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "appmesh" && !obj.virtualNode && !obj.virtualService) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69820,7 +69848,7 @@ function parseOpenServiceMeshSyslog(line: string): NormalizedLog | null {
 
 function parseOpenServiceMeshJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.mesh !== "osm" && !obj.osmController && !obj.osmPolicy) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69861,7 +69889,7 @@ function parseTenableNessusOtSyslog(line: string): NormalizedLog | null {
 
 function parseTenableNessusOtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "nessus_ot" && !obj.tenableOt && !obj.otAsset) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69901,7 +69929,7 @@ function parseClarotyCtdSyslog(line: string): NormalizedLog | null {
 
 function parseClarotyCtdJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "claroty_ctd" && !obj.clarotyCtd && !obj.ctdEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69941,7 +69969,7 @@ function parseNozomiVantageSyslog(line: string): NormalizedLog | null {
 
 function parseNozomiVantageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "nozomi_vantage" && !obj.nozomiVantage && !obj.vantageAlert) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -69981,7 +70009,7 @@ function parseDragosOtWatchSyslog(line: string): NormalizedLog | null {
 
 function parseDragosOtWatchJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "dragos_otwatch" && !obj.dragosOtWatch && !obj.otWatchEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70021,7 +70049,7 @@ function parseScadaFenceSyslog(line: string): NormalizedLog | null {
 
 function parseScadaFenceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "scadafence" && !obj.scadaFence && !obj.scadafenceAlert) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70062,7 +70090,7 @@ function parseVolatility3Syslog(line: string): NormalizedLog | null {
 
 function parseVolatility3Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "volatility3" && !obj.volatility3 && !obj.vol3Plugin) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70102,7 +70130,7 @@ function parseMemoryzeSyslog(line: string): NormalizedLog | null {
 
 function parseMemoryzeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "memoryze" && !obj.memoryze && !obj.fireEyeMemoryze) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70142,7 +70170,7 @@ function parseRekallSyslog(line: string): NormalizedLog | null {
 
 function parseRekallJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "rekall" && !obj.rekall && !obj.rekallSession) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70182,7 +70210,7 @@ function parseMemProComaeSyslog(line: string): NormalizedLog | null {
 
 function parseMemProComaeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "comae" && !obj.comae && !obj.memProComae) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70222,7 +70250,7 @@ function parseVolDiffSyslog(line: string): NormalizedLog | null {
 
 function parseVolDiffJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "voldiff" && !obj.volDiff && !obj.voldiffReport) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70263,7 +70291,7 @@ function parseJaegerTracingSyslog(line: string): NormalizedLog | null {
 
 function parseJaegerTracingJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "jaeger" && !obj.jaegerTrace && !obj.traceID) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70303,7 +70331,7 @@ function parseZipkinSyslog(line: string): NormalizedLog | null {
 
 function parseZipkinJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "zipkin" && !obj.zipkinSpan && !obj.zipkinTrace) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70343,7 +70371,7 @@ function parseAwsXRaySyslog(line: string): NormalizedLog | null {
 
 function parseAwsXRayJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "xray" && !obj.xrayTrace && !obj.xraySegment) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70383,7 +70411,7 @@ function parseAzureAppInsightsTracingSyslog(line: string): NormalizedLog | null 
 
 function parseAzureAppInsightsTracingJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "appinsights_tracing" && !obj.appInsightsTracing && !obj.appInsightsTraceId) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70423,7 +70451,7 @@ function parseLightstepSyslog(line: string): NormalizedLog | null {
 
 function parseLightstepJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "lightstep" && !obj.lightstep && !obj.lightstepSpan) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70464,7 +70492,7 @@ function parseAzureIotHubSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseAzureIotHubSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "azure_iot_hub_security" && !obj.azureIotHubSecurity && !obj.iotHubSecurityAlert) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70504,7 +70532,7 @@ function parseAwsIotDeviceDefenderSyslog(line: string): NormalizedLog | null {
 
 function parseAwsIotDeviceDefenderJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "iot_device_defender" && !obj.iotDeviceDefender && !obj.iotDefenderAlert) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70544,7 +70572,7 @@ function parseGcpIotCoreSyslog(line: string): NormalizedLog | null {
 
 function parseGcpIotCoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "cloudiot.googleapis.com" && !obj.gcpIotCore && !obj.iotCoreRegistry) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70584,7 +70612,7 @@ function parseCiscoKineticIotSyslog(line: string): NormalizedLog | null {
 
 function parseCiscoKineticIotJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "cisco_kinetic" && !obj.ciscoKinetic && !obj.kineticIotEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70624,7 +70652,7 @@ function parseIbmWatsonIotSyslog(line: string): NormalizedLog | null {
 
 function parseIbmWatsonIotJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "watson_iot" && !obj.watsonIot && !obj.watsonIotEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70665,7 +70693,7 @@ function parseAwsBackupSyslog(line: string): NormalizedLog | null {
 
 function parseAwsBackupJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "backup" && !obj.awsBackup && !obj.backupVaultArn) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70705,7 +70733,7 @@ function parseAzureBackupSyslog(line: string): NormalizedLog | null {
 
 function parseAzureBackupJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "azure_backup" && !obj.azureBackup && !obj.recoveryServicesVault) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70745,7 +70773,7 @@ function parseGcpBackupDrSyslog(line: string): NormalizedLog | null {
 
 function parseGcpBackupDrJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "backupdr.googleapis.com" && !obj.gcpBackupDr && !obj.backupDrPlan) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70785,7 +70813,7 @@ function parseVeeamForAwsSyslog(line: string): NormalizedLog | null {
 
 function parseVeeamForAwsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "veeam_aws" && !obj.veeamForAws && !obj.veeamAwsJob) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70825,7 +70853,7 @@ function parseDruvaCloudRangerSyslog(line: string): NormalizedLog | null {
 
 function parseDruvaCloudRangerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "druva_cloudranger" && !obj.druvaCloudRanger && !obj.cloudRangerPolicy) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -70869,7 +70897,7 @@ function parseGuardicoreB276Syslog(line: string): NormalizedLog | null {
 
 function parseGuardicoreB276Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardicore_event && !obj.flow_id && obj.product !== "guardicore") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -70911,7 +70939,7 @@ function parseIllumioCoreSyslog(line: string): NormalizedLog | null {
 
 function parseIllumioCoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.illumio_event && !obj.pce_event && obj.product !== "illumio-core") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -70953,7 +70981,7 @@ function parseSecureWorkloadSyslog(line: string): NormalizedLog | null {
 
 function parseSecureWorkloadJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tetration_event && obj.product !== "secure-workload" && obj.vendor !== "cisco-tetration") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -70995,7 +71023,7 @@ function parseNSXATPSyslog(line: string): NormalizedLog | null {
 
 function parseNSXATPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nsx_atp_event && obj.product !== "nsx-atp" && obj.vendor !== "vmware-nsx-atp") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71037,7 +71065,7 @@ function parseZscalerCloudConnectorSyslog(line: string): NormalizedLog | null {
 
 function parseZscalerCloudConnectorJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zcc_event && obj.product !== "zscaler-cloud-connector") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71079,7 +71107,7 @@ function parseSCADAfenceSyslog(line: string): NormalizedLog | null {
 
 function parseSCADAfenceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.scadafence_event && obj.product !== "scadafence") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71119,7 +71147,7 @@ function parseVerveIndustrialSyslog(line: string): NormalizedLog | null {
 
 function parseVerveIndustrialJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.verve_event && obj.product !== "verve-industrial") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71159,7 +71187,7 @@ function parseMetaDefenderICSSyslog(line: string): NormalizedLog | null {
 
 function parseMetaDefenderICSJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.metadefender_ics_event && obj.product !== "metadefender-ics") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71199,7 +71227,7 @@ function parseIndegyB277Syslog(line: string): NormalizedLog | null {
 
 function parseIndegyB277Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.indegy_event && obj.product !== "tenable-ot" && obj.vendor !== "tenable.ot") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71239,7 +71267,7 @@ function parseBayshoreSyslog(line: string): NormalizedLog | null {
 
 function parseBayshoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bayshore_event && obj.product !== "bayshore-networks") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71281,7 +71309,7 @@ function parseDrataSyslog(line: string): NormalizedLog | null {
 
 function parseDrataJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.drata_event && obj.product !== "drata") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71321,7 +71349,7 @@ function parseVantaSyslog(line: string): NormalizedLog | null {
 
 function parseVantaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vanta_event && obj.product !== "vanta") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71361,7 +71389,7 @@ function parseSecureframeSyslog(line: string): NormalizedLog | null {
 
 function parseSecureframeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.secureframe_event && obj.product !== "secureframe") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71401,7 +71429,7 @@ function parseTugboatLogicSyslog(line: string): NormalizedLog | null {
 
 function parseTugboatLogicJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tugboat_event && obj.product !== "tugboat-logic" && obj.vendor !== "onetrust-tugboat") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71441,7 +71469,7 @@ function parseStrikeGraphSyslog(line: string): NormalizedLog | null {
 
 function parseStrikeGraphJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.strikegraph_event && obj.product !== "strike-graph") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71483,7 +71511,7 @@ function parseRecordedFutureSyslog(line: string): NormalizedLog | null {
 
 function parseRecordedFutureJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.recorded_future_event && obj.product !== "recorded-future") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71523,7 +71551,7 @@ function parseAnomaliThreatStreamSyslog(line: string): NormalizedLog | null {
 
 function parseAnomaliThreatStreamJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threatstream_event && obj.product !== "anomali-threatstream") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71563,7 +71591,7 @@ function parseThreatQuotientSyslog(line: string): NormalizedLog | null {
 
 function parseThreatQuotientJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threatq_event && obj.product !== "threatquotient") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71603,7 +71631,7 @@ function parseFalconXSyslog(line: string): NormalizedLog | null {
 
 function parseFalconXJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falconx_event && obj.product !== "falcon-x" && obj.vendor !== "crowdstrike-falcon-x") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71643,7 +71671,7 @@ function parseMandiantAdvantageSyslog(line: string): NormalizedLog | null {
 
 function parseMandiantAdvantageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mandiant_advantage_event && obj.product !== "mandiant-advantage") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71685,7 +71713,7 @@ function parseCycloneDXSyslog(line: string): NormalizedLog | null {
 
 function parseCycloneDXJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.bomFormat !== "CycloneDX" && !obj.cyclonedx_event && obj.product !== "cyclonedx") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71725,7 +71753,7 @@ function parseSPDXSyslog(line: string): NormalizedLog | null {
 
 function parseSPDXJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.spdxVersion && !obj.spdx_event && obj.product !== "spdx") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71765,7 +71793,7 @@ function parseFOSSASyslog(line: string): NormalizedLog | null {
 
 function parseFOSSAJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fossa_event && obj.product !== "fossa") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71805,7 +71833,7 @@ function parseSyftB280Syslog(line: string): NormalizedLog | null {
 
 function parseSyftB280Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.syft_event && obj.product !== "syft" && obj.vendor !== "anchore-syft") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71845,7 +71873,7 @@ function parseTernSyslog(line: string): NormalizedLog | null {
 
 function parseTernJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tern_event && obj.product !== "tern") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71887,7 +71915,7 @@ function parseTripwireB281Syslog(line: string): NormalizedLog | null {
 
 function parseTripwireJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tripwire_event && obj.product !== "tripwire" && !obj.tw_change_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71927,7 +71955,7 @@ function parseOSSECSyslog(line: string): NormalizedLog | null {
 
 function parseOSSECJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ossec_event && obj.product !== "ossec" && !obj.rule?.id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -71967,7 +71995,7 @@ function parseWazuhFimSyslog(line: string): NormalizedLog | null {
 
 function parseWazuhFimJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.syscheck && obj.product !== "wazuh" && obj.decoder?.name !== "syscheck") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72007,7 +72035,7 @@ function parseQualysFimSyslog(line: string): NormalizedLog | null {
 
 function parseQualysFimJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.qualys_fim_event && obj.product !== "qualys-fim" && !obj.fim_event_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72047,7 +72075,7 @@ function parseBeyondTrustFimSyslog(line: string): NormalizedLog | null {
 
 function parseBeyondTrustFimJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bt_fim_event && obj.product !== "beyondtrust-fim" && !obj.fim_change_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72089,7 +72117,7 @@ function parseSpiffeSpireSyslog(line: string): NormalizedLog | null {
 
 function parseSpiffeSpireJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.spiffe_id && obj.product !== "spire" && !obj.svid_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72129,7 +72157,7 @@ function parseHashicorpBoundarySyslog(line: string): NormalizedLog | null {
 
 function parseHashicorpBoundaryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.boundary_event && obj.product !== "boundary" && !obj.session_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72169,7 +72197,7 @@ function parseAzureWorkloadIdentitySyslog(line: string): NormalizedLog | null {
 
 function parseAzureWorkloadIdentityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azwi_event && obj.product !== "azure-workload-identity" && !obj.federated_token_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72209,7 +72237,7 @@ function parseAwsIamRolesAnywhereSyslog(line: string): NormalizedLog | null {
 
 function parseAwsIamRolesAnywhereJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.eventSource !== "rolesanywhere.amazonaws.com" && !obj.rolesanywhere_event && obj.product !== "iam-roles-anywhere") return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -72249,7 +72277,7 @@ function parseGcpWorkloadIdentityFederationSyslog(line: string): NormalizedLog |
 
 function parseGcpWorkloadIdentityFederationJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wif_event && obj.product !== "gcp-wif" && !obj.workloadIdentityPool && !obj.workload_identity_pool) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72291,7 +72319,7 @@ function parseVormetricSyslog(line: string): NormalizedLog | null {
 
 function parseVormetricJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ciphertrust_event && obj.product !== "ciphertrust" && obj.product !== "vormetric" && !obj.policy_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72331,7 +72359,7 @@ function parseVoltageSyslog(line: string): NormalizedLog | null {
 
 function parseVoltageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.voltage_event && obj.product !== "voltage-securedata" && !obj.fpe_operation) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72371,7 +72399,7 @@ function parseGuardiumDpeSyslog(line: string): NormalizedLog | null {
 
 function parseGuardiumDpeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardium_dpe_event && obj.product !== "guardium-dpe" && !obj.dpe_policy_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72411,7 +72439,7 @@ function parseProtegritySyslog(line: string): NormalizedLog | null {
 
 function parseProtegrityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.protegrity_event && obj.product !== "protegrity" && !obj.protect_method) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72451,7 +72479,7 @@ function parseComforteSyslog(line: string): NormalizedLog | null {
 
 function parseComforteJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.comforte_event && obj.product !== "comforte" && obj.product !== "securdps") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72493,7 +72521,7 @@ function parseForcepointWebSyslog(line: string): NormalizedLog | null {
 
 function parseForcepointWebJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.forcepoint_event && obj.product !== "forcepoint-web" && obj.product !== "websense") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72533,7 +72561,7 @@ function parseSymantecWebSyslog(line: string): NormalizedLog | null {
 
 function parseSymantecWebJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wss_event && obj.product !== "symantec-wss" && !obj.policy_action) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72573,7 +72601,7 @@ function parseUmbrellaDnsSyslog(line: string): NormalizedLog | null {
 
 function parseUmbrellaDnsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.umbrella_event && obj.product !== "umbrella" && !obj.dns_query && !obj.queryType) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72613,7 +72641,7 @@ function parseSophosWebSyslog(line: string): NormalizedLog | null {
 
 function parseSophosWebJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sophos_swg_event && obj.product !== "sophos-swg" && obj.product !== "sophos-web") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72653,7 +72681,7 @@ function parseInterScanSyslog(line: string): NormalizedLog | null {
 
 function parseInterScanJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.interscan_event && obj.product !== "interscan" && obj.product !== "iwsva") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72695,7 +72723,7 @@ function parseFalcoAuditSyslog(line: string): NormalizedLog | null {
 
 function parseFalcoAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falco_audit_event && obj.product !== "falco" && !obj.rule && !obj.priority) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -72735,7 +72763,7 @@ function parseKubeAuditB285Syslog(line: string): NormalizedLog | null {
 
 function parseKubeAuditB285Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kubeaudit_event && obj.product !== "kubeaudit" && !obj.AuditResult) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72775,7 +72803,7 @@ function parseAudit2RbacSyslog(line: string): NormalizedLog | null {
 
 function parseAudit2RbacJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.audit2rbac_event && obj.product !== "audit2rbac" && !obj.generatedRoles) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72815,7 +72843,7 @@ function parseStackroxSyslog(line: string): NormalizedLog | null {
 
 function parseStackroxJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.stackrox_event && obj.product !== "stackrox" && obj.product !== "rhacs" && !obj.policyId) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72855,7 +72883,7 @@ function parseTraceeB285Syslog(line: string): NormalizedLog | null {
 
 function parseTraceeB285Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tracee_event && obj.product !== "tracee" && !obj.eventName && !obj.eventId) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72901,7 +72929,7 @@ function parseCofenseTriageSyslog(line: string): NormalizedLog | null {
 
 function parseCofenseTriageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "CofenseTriage" && obj.vendor !== "Cofense" && !obj.cofense_triage) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -72943,7 +72971,7 @@ function parseKnowBe4PhishERSyslog(line: string): NormalizedLog | null {
 
 function parseKnowBe4PhishERJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "PhishER" && obj.vendor !== "KnowBe4" && !obj.phisher_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -72985,7 +73013,7 @@ function parseIRONSCALESSyslog(line: string): NormalizedLog | null {
 
 function parseIRONSCALESJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "IRONSCALES" && obj.vendor !== "IRONSCALES" && !obj.ironscales_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.detection_time ?? new Date().toISOString(),
@@ -73027,7 +73055,7 @@ function parseAvananEmailSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseAvananEmailSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Avanan" && obj.vendor !== "Avanan" && !obj.avanan_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73069,7 +73097,7 @@ function parseVadeSecureB286Syslog(line: string): NormalizedLog | null {
 
 function parseVadeSecureB286Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "VadeSecure" && obj.vendor !== "Vade" && !obj.vade_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73115,7 +73143,7 @@ function parseSaltSecurityB287Syslog(line: string): NormalizedLog | null {
 
 function parseSaltSecurityB287Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "SaltSecurity" && obj.vendor !== "Salt" && !obj.salt_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73157,7 +73185,7 @@ function parseNonameSecuritySyslog(line: string): NormalizedLog | null {
 
 function parseNonameSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Noname" && obj.vendor !== "Noname" && obj.vendor !== "Akamai" && !obj.noname_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73199,7 +73227,7 @@ function parseWallarmSyslog(line: string): NormalizedLog | null {
 
 function parseWallarmB287Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Wallarm" && obj.vendor !== "Wallarm" && !obj.wallarm_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73241,7 +73269,7 @@ function parseTraceableAISyslog(line: string): NormalizedLog | null {
 
 function parseTraceableAIJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "TraceableAI" && obj.vendor !== "Traceable" && !obj.traceable_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73283,7 +73311,7 @@ function parseApiiroSyslog(line: string): NormalizedLog | null {
 
 function parseApiiroJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Apiiro" && obj.vendor !== "Apiiro" && !obj.apiiro_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.detected_at ?? new Date().toISOString(),
@@ -73329,7 +73357,7 @@ function parseSigstoreCosignSyslog(line: string): NormalizedLog | null {
 
 function parseSigstoreCosignJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Cosign" && obj.tool !== "cosign" && !obj.sigstore_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73371,7 +73399,7 @@ function parseNotaryV2Syslog(line: string): NormalizedLog | null {
 
 function parseNotaryV2Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "NotaryV2" && obj.tool !== "notation" && !obj.notary_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73413,7 +73441,7 @@ function parseDockerContentTrustSyslog(line: string): NormalizedLog | null {
 
 function parseDockerContentTrustJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "DockerContentTrust" && obj.feature !== "DCT" && !obj.dct_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73455,7 +73483,7 @@ function parseOPAConftestSyslog(line: string): NormalizedLog | null {
 
 function parseOPAConftestJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Conftest" && obj.tool !== "conftest" && !obj.conftest_result) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -73497,7 +73525,7 @@ function parseOpenPolicyAgentContainerSyslog(line: string): NormalizedLog | null
 
 function parseOpenPolicyAgentContainerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "OPA" && obj.component !== "OpenPolicyAgent" && !obj.opa_container_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73543,7 +73571,7 @@ function parseCyberArkPSMSyslog(line: string): NormalizedLog | null {
 
 function parseCyberArkPSMJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "CyberArkPSM" && obj.component !== "PSM" && !obj.psm_session) return null;
     return {
       timestamp: obj.timestamp ?? obj.session_start ?? new Date().toISOString(),
@@ -73585,7 +73613,7 @@ function parseBeyondTrustPRAB289Syslog(line: string): NormalizedLog | null {
 
 function parseBeyondTrustPRAB289Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "BeyondTrustPRA" && obj.vendor !== "BeyondTrust" && !obj.pra_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73627,7 +73655,7 @@ function parseCentrifyCloudSuiteSyslog(line: string): NormalizedLog | null {
 
 function parseCentrifyCloudSuiteJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "CentrifyCloudSuite" && obj.vendor !== "Centrify" && !obj.centrify_cloud_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73669,7 +73697,7 @@ function parseSenhaseguraCryptoApplianceSyslog(line: string): NormalizedLog | nu
 
 function parseSenhaseguraCryptoApplianceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "SenhaseguraCrypto" && obj.vendor !== "Senhasegura" && !obj.senhasegura_crypto_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73711,7 +73739,7 @@ function parseSaviyntPAMSyslog(line: string): NormalizedLog | null {
 
 function parseSaviyntPAMJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "SaviyntPAM" && obj.vendor !== "Saviynt" && !obj.saviynt_pam_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -73757,7 +73785,7 @@ function parsePushSecuritySyslog(line: string): NormalizedLog | null {
 
 function parsePushSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "PushSecurity" && obj.vendor !== "Push" && !obj.push_security_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.detected_at ?? new Date().toISOString(),
@@ -73799,7 +73827,7 @@ function parsePermisoIdentitySyslog(line: string): NormalizedLog | null {
 
 function parsePermisoIdentityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Permiso" && obj.vendor !== "Permiso" && !obj.permiso_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.detected_at ?? new Date().toISOString(),
@@ -73841,7 +73869,7 @@ function parseAuthomizeSyslog(line: string): NormalizedLog | null {
 
 function parseAuthomizeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Authomize" && obj.vendor !== "Authomize" && !obj.authomize_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.detected_at ?? new Date().toISOString(),
@@ -73883,7 +73911,7 @@ function parseSweetITDRSyslog(line: string): NormalizedLog | null {
 
 function parseSweetITDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "SweetITDR" && obj.vendor !== "Sweet" && !obj.sweet_itdr_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.detected_at ?? new Date().toISOString(),
@@ -73925,7 +73953,7 @@ function parseSperaIdentitySyslog(line: string): NormalizedLog | null {
 
 function parseSperaIdentityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Spera" && obj.vendor !== "Spera" && !obj.spera_event) return null;
     return {
       timestamp: obj.timestamp ?? obj.detected_at ?? new Date().toISOString(),
@@ -73971,7 +73999,7 @@ function parseSailPointIdentityNowSyslog(line: string): NormalizedLog | null {
 
 function parseSailPointIdentityNowJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "IdentityNow" && obj.source !== "IdentityNow" && !obj.identityNowEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.created ?? new Date().toISOString(),
@@ -74013,7 +74041,7 @@ function parseSailPointIdentityIQSyslog(line: string): NormalizedLog | null {
 
 function parseSailPointIdentityIQJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "IdentityIQ" && obj.source !== "IdentityIQ" && !obj.iiqEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.created ?? new Date().toISOString(),
@@ -74055,7 +74083,7 @@ function parseSaviyntEICSyslog(line: string): NormalizedLog | null {
 
 function parseSaviyntEICJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Saviynt" && obj.source !== "Saviynt EIC" && !obj.saviyntEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -74097,7 +74125,7 @@ function parseOmadaIdentitySuiteSyslog(line: string): NormalizedLog | null {
 
 function parseOmadaIdentitySuiteJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Omada" && obj.source !== "Omada" && !obj.omadaEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -74139,7 +74167,7 @@ function parseIBMSecurityVerifyGovernanceSyslog(line: string): NormalizedLog | n
 
 function parseIBMSecurityVerifyGovernanceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "ISVG" && obj.source !== "IBM Verify Governance" && !obj.isvgEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -74185,7 +74213,7 @@ function parseAWSS3AccessLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAWSS3AccessLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.eventSource !== "s3.amazonaws.com" && obj.source !== "S3AccessLog" && !obj.s3AccessEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -74227,7 +74255,7 @@ function parseAzureBlobStorageAuditSyslog(line: string): NormalizedLog | null {
 
 function parseAzureBlobStorageAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.category !== "StorageBlobLogs" && obj.resourceType !== "BLOB" && !obj.blobAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -74269,7 +74297,7 @@ function parseGCPCloudStorageAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGCPCloudStorageAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.serviceName !== "storage.googleapis.com" && obj.source !== "GCSAudit" && !obj.gcsAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.receiveTimestamp ?? new Date().toISOString(),
@@ -74311,7 +74339,7 @@ function parseMinIOAuditSyslog(line: string): NormalizedLog | null {
 
 function parseMinIOAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.deploymentid === undefined && obj.api?.name === undefined && obj.source !== "MinIO" && !obj.minioAudit) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -74353,7 +74381,7 @@ function parseWasabiObjectStorageAuditSyslog(line: string): NormalizedLog | null
 
 function parseWasabiObjectStorageAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Wasabi" && obj.source !== "Wasabi" && !obj.wasabiEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -74399,7 +74427,7 @@ function parseAtlassianCloudAuditSyslog(line: string): NormalizedLog | null {
 
 function parseAtlassianCloudAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "AtlassianCloud" && obj.source !== "AtlassianCloud" && !obj.atlassianAudit) return null;
     return {
       timestamp: obj.timestamp ?? obj.created ?? new Date().toISOString(),
@@ -74441,7 +74469,7 @@ function parseGitHubEnterpriseAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGitHubEnterpriseAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "GitHubEnterprise" && obj.source !== "GitHubEnterprise" && !obj.gheAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
@@ -74483,7 +74511,7 @@ function parseGitLabEnterpriseAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGitLabEnterpriseAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "GitLabEnterprise" && obj.source !== "GitLabEnterprise" && !obj.gitlabAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
@@ -74525,7 +74553,7 @@ function parseBitbucketCloudAuditSyslog(line: string): NormalizedLog | null {
 
 function parseBitbucketCloudAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "BitbucketCloud" && obj.source !== "BitbucketCloud" && !obj.bitbucketAudit) return null;
     return {
       timestamp: obj.timestamp ?? obj.created_on ?? new Date().toISOString(),
@@ -74567,7 +74595,7 @@ function parseLinearAuditSyslog(line: string): NormalizedLog | null {
 
 function parseLinearAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Linear" && obj.source !== "Linear" && !obj.linearAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.createdAt ?? new Date().toISOString(),
@@ -74613,7 +74641,7 @@ function parseHarborSyslog(line: string): NormalizedLog | null {
 
 function parseHarborJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Harbor" && obj.source !== "Harbor" && !obj.harborAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.op_time ?? new Date().toISOString(),
@@ -74655,7 +74683,7 @@ function parseJFrogArtifactoryB294Syslog(line: string): NormalizedLog | null {
 
 function parseJFrogArtifactoryB294Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Artifactory" && obj.source !== "JFrog" && !obj.artifactoryAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -74697,7 +74725,7 @@ function parseSonatypeNexusSyslog(line: string): NormalizedLog | null {
 
 function parseSonatypeNexusB294Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Nexus" && obj.source !== "SonatypeNexus" && !obj.nexusAuditEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -74739,7 +74767,7 @@ function parseGitHubContainerRegistrySyslog(line: string): NormalizedLog | null 
 
 function parseGitHubContainerRegistryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "GHCR" && obj.source !== "GitHubContainerRegistry" && !obj.ghcrEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
@@ -74781,7 +74809,7 @@ function parseDockerHubAuditSyslog(line: string): NormalizedLog | null {
 
 function parseDockerHubAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "DockerHub" && obj.source !== "DockerHub" && !obj.dockerHubEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.action_date ?? new Date().toISOString(),
@@ -74827,7 +74855,7 @@ function parseAWSVPCFlowLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAWSVPCFlowLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.logFormat !== "VPCFlow" && obj.source !== "VPCFlowLog" && !obj.vpcFlowEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.start ?? new Date().toISOString(),
@@ -74871,7 +74899,7 @@ function parseAzureNSGFlowLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAzureNSGFlowLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.category !== "NetworkSecurityGroupFlowEvent" && obj.source !== "NSGFlow" && !obj.nsgFlowEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -74915,7 +74943,7 @@ function parseGCPVPCFlowLogsSyslog(line: string): NormalizedLog | null {
 
 function parseGCPVPCFlowLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.logName?.includes?.("vpc_flows") !== true && obj.source !== "GCPVPCFlow" && !obj.gcpFlowEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.receiveTimestamp ?? new Date().toISOString(),
@@ -74959,7 +74987,7 @@ function parseAWSNetworkFirewallB295Syslog(line: string): NormalizedLog | null {
 
 function parseAWSNetworkFirewallB295Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.firewall_name === undefined && obj.source !== "AWSNetworkFirewall" && !obj.networkFirewallEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_timestamp ?? new Date().toISOString(),
@@ -75003,7 +75031,7 @@ function parseAzureFirewallB295Syslog(line: string): NormalizedLog | null {
 
 function parseAzureFirewallB295Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.category !== "AzureFirewallNetworkRule" && obj.category !== "AzureFirewallApplicationRule" && obj.source !== "AzureFirewall" && !obj.azureFirewallEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -75051,7 +75079,7 @@ function parseAWSAuditManagerSyslog(line: string): NormalizedLog | null {
 
 function parseAWSAuditManagerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.eventSource !== "auditmanager.amazonaws.com" && !obj.assessmentId && !obj.auditManagerEvent && obj.service !== "AuditManager") return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -75093,7 +75121,7 @@ function parseAzureComplianceManagerSyslog(line: string): NormalizedLog | null {
 
 function parseAzureComplianceManagerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "ComplianceManager" && obj.category !== "ComplianceAssessment" && !obj.complianceManagerEvent && !obj.assessmentName) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -75133,7 +75161,7 @@ function parseGCPSCCComplianceSyslog(line: string): NormalizedLog | null {
 
 function parseGCPSCCComplianceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "securitycenter.googleapis.com" && !obj.complianceFinding && obj.findingClass !== "COMPLIANCE" && !obj.sccComplianceEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -75173,7 +75201,7 @@ function parseOracleCloudComplianceSyslog(line: string): NormalizedLog | null {
 
 function parseOracleCloudComplianceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.source !== "OCICompliance" && !obj.ociComplianceEvent && obj.eventType !== "com.oraclecloud.compliance" && !obj.complianceCheckId) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -75213,7 +75241,7 @@ function parseIBMCloudSCCSyslog(line: string): NormalizedLog | null {
 
 function parseIBMCloudSCCJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.service !== "ibm-scc" && obj.source !== "IBMCloudSCC" && !obj.ibmSccEvent && !obj.profileId && !obj.attachmentId) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -75259,7 +75287,7 @@ function parseCyberArkAuditSyslog(line: string): NormalizedLog | null {
 
 function parseCyberArkAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "CyberArk" && obj.source !== "CyberArkAudit" && !obj.cyberArkAuditEvent && !obj.SafeName && !obj.PolicyID) return null;
     return {
       timestamp: obj.timestamp ?? obj.Time ?? new Date().toISOString(),
@@ -75301,7 +75329,7 @@ function parseBeyondTrustSmartRulesSyslog(line: string): NormalizedLog | null {
 
 function parseBeyondTrustSmartRulesJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "BeyondTrust" && !obj.smartRuleId && !obj.SmartRuleName && !obj.beyondTrustSmartRuleEvent) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -75343,7 +75371,7 @@ function parseCentrifyAuditTrailSyslog(line: string): NormalizedLog | null {
 
 function parseCentrifyAuditTrailJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Centrify" && obj.source !== "CentrifyAudit" && !obj.centrifyAuditEvent && obj.EventType !== "Centrify.Audit" && !obj.AuditTrailId) return null;
     return {
       timestamp: obj.timestamp ?? obj.WhenOccurred ?? new Date().toISOString(),
@@ -75385,7 +75413,7 @@ function parseSenhaseguraAuditSyslog(line: string): NormalizedLog | null {
 
 function parseSenhaseguraAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Senhasegura" && obj.source !== "SenhaseguraAudit" && !obj.senhaseguraEvent && !obj.pam_session_id) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -75427,7 +75455,7 @@ function parseWallixAuditSyslog(line: string): NormalizedLog | null {
 
 function parseWallixAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "Wallix" && obj.source !== "WallixBastion" && !obj.wallixAuditEvent && !obj.session_id_wab) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -75471,7 +75499,7 @@ function parseTenableLuminSyslog(line: string): NormalizedLog | null {
 
 function parseTenableLuminJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "TenableLumin" && obj.source !== "Lumin" && !obj.luminEvent && !obj.cyber_exposure_score) return null;
     return {
       timestamp: obj.timestamp ?? obj.last_seen ?? new Date().toISOString(),
@@ -75511,7 +75539,7 @@ function parseQualysVMDRB298Syslog(line: string): NormalizedLog | null {
 
 function parseQualysVMDRB298Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "QualysVMDR" && obj.source !== "QualysVMDR" && !obj.qualysVMDREvent && !obj.QID) return null;
     return {
       timestamp: obj.timestamp ?? obj.LAST_FOUND ?? new Date().toISOString(),
@@ -75551,7 +75579,7 @@ function parseRapid7InsightVMB298Syslog(line: string): NormalizedLog | null {
 
 function parseRapid7InsightVMB298Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "InsightVM" && obj.source !== "Rapid7InsightVM" && !obj.insightVMEvent && !obj.vulnerabilityId) return null;
     return {
       timestamp: obj.timestamp ?? obj.lastScanDate ?? new Date().toISOString(),
@@ -75591,7 +75619,7 @@ function parseTripwireIP360Syslog(line: string): NormalizedLog | null {
 
 function parseTripwireIP360Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "TripwireIP360" && obj.source !== "IP360" && !obj.ip360Event && !obj.vulnId) return null;
     return {
       timestamp: obj.timestamp ?? obj.scanDate ?? new Date().toISOString(),
@@ -75631,7 +75659,7 @@ function parseFrontlineCloudSyslog(line: string): NormalizedLog | null {
 
 function parseFrontlineCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "FrontlineCloud" && obj.source !== "DigitalDefense" && !obj.frontlineCloudEvent && !obj.vuln_signature) return null;
     return {
       timestamp: obj.timestamp ?? obj.detected_date ?? new Date().toISOString(),
@@ -75675,7 +75703,7 @@ function parseWizCNAPPSyslog(line: string): NormalizedLog | null {
 
 function parseWizCNAPPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "WizCNAPP" && obj.source !== "Wiz" && !obj.wizCnappEvent && !obj.wizIssueId && !obj.cloudAccountId) return null;
     return {
       timestamp: obj.timestamp ?? obj.createdAt ?? new Date().toISOString(),
@@ -75715,7 +75743,7 @@ function parseOrcaCNAPPSyslog(line: string): NormalizedLog | null {
 
 function parseOrcaCNAPPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "OrcaCNAPP" && obj.source !== "OrcaSecurity" && !obj.orcaCnappEvent && !obj.alert_id) return null;
     return {
       timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
@@ -75755,7 +75783,7 @@ function parseLaceworkCNAPPSyslog(line: string): NormalizedLog | null {
 
 function parseLaceworkCNAPPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "LaceworkCNAPP" && obj.source !== "Lacework" && !obj.laceworkCnappEvent && !obj.EVENT_ID) return null;
     return {
       timestamp: obj.timestamp ?? obj.START_TIME ?? new Date().toISOString(),
@@ -75795,7 +75823,7 @@ function parsePrismaCloudCNAPPSyslog(line: string): NormalizedLog | null {
 
 function parsePrismaCloudCNAPPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "PrismaCloudCNAPP" && obj.source !== "PrismaCloud" && !obj.prismaCloudCnappEvent && !obj.policyId) return null;
     return {
       timestamp: obj.timestamp ?? obj.alertTime ?? new Date().toISOString(),
@@ -75835,7 +75863,7 @@ function parseSysdigSecureCNAPPSyslog(line: string): NormalizedLog | null {
 
 function parseSysdigSecureCNAPPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.product !== "SysdigSecure" && obj.source !== "SysdigCNAPP" && !obj.sysdigCnappEvent && !obj.policyId && !obj.ruleName) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -75881,7 +75909,7 @@ function parseSuricataIDSAuditSyslog(line: string): NormalizedLog | null {
 
 function parseSuricataIDSAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.event_type !== "audit" && obj.source !== "SuricataAudit" && !obj.suricataAuditEvent && obj.engine !== "suricata-audit") return null;
     return {
       timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
@@ -75925,7 +75953,7 @@ function parseZeekBroAuditSyslog(line: string): NormalizedLog | null {
 
 function parseZeekBroAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.source !== "ZeekAudit" && obj["_path"] !== "audit" && !obj.zeekAuditEvent && obj.engine !== "zeek-audit") return null;
     return {
       timestamp: obj.timestamp ?? obj.ts ?? new Date().toISOString(),
@@ -75969,7 +75997,7 @@ function parseWazuhManagerAuditSyslog(line: string): NormalizedLog | null {
 
 function parseWazuhManagerAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.source !== "WazuhManager" && obj.product !== "Wazuh" && !obj.wazuhManagerAuditEvent && !obj.rule?.id) return null;
     return {
       timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
@@ -76011,7 +76039,7 @@ function parseGraylogAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGraylogAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.source !== "GraylogAudit" && obj.product !== "Graylog" && !obj.graylogAuditEvent && !obj.actor) return null;
     return {
       timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
@@ -76053,7 +76081,7 @@ function parseElasticStackAuditSyslog(line: string): NormalizedLog | null {
 
 function parseElasticStackAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.source !== "ElasticStackAudit" && obj["event.dataset"] !== "elasticsearch.audit" && !obj.elasticStackAuditEvent && obj["event.module"] !== "elasticsearch") return null;
     return {
       timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
@@ -76095,7 +76123,7 @@ function parseJenkinsSyslog(line: string): NormalizedLog | null {
 
 function parseJenkinsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.jenkins_event && !obj.jenkins_job && obj.product !== "jenkins") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76135,7 +76163,7 @@ function parseCircleCIAuditSyslog(line: string): NormalizedLog | null {
 
 function parseCircleCIAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.circleci_audit && obj.product !== "circleci" && !obj.workflow_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76175,7 +76203,7 @@ function parseGitHubActionsAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGitHubActionsAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gh_actions_audit && obj.product !== "github-actions" && !obj.workflow_run_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76215,7 +76243,7 @@ function parseGitLabCIAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGitLabCIAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gitlab_ci_audit && obj.product !== "gitlab-ci" && !obj.pipeline_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76255,7 +76283,7 @@ function parseBuildkiteAuditSyslog(line: string): NormalizedLog | null {
 
 function parseBuildkiteAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.buildkite_audit && obj.product !== "buildkite" && !obj.build_uuid) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76297,7 +76325,7 @@ function parseHashiCorpVaultB302Syslog(line: string): NormalizedLog | null {
 
 function parseHashiCorpVaultB302Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vault_audit_extended && obj.product !== "hashicorp-vault-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76337,7 +76365,7 @@ function parseAWSSecretsManagerB302Syslog(line: string): NormalizedLog | null {
 
 function parseAWSSecretsManagerB302Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.eventSource !== "secretsmanager.amazonaws.com" && !obj.aws_secretsmanager_ext) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -76377,7 +76405,7 @@ function parseAzureKeyVaultB302Syslog(line: string): NormalizedLog | null {
 
 function parseAzureKeyVaultB302Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.resourceType !== "Microsoft.KeyVault/vaults" && !obj.azure_keyvault_ext) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -76417,7 +76445,7 @@ function parseGCPSecretManagerSyslog(line: string): NormalizedLog | null {
 
 function parseGCPSecretManagerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     const svc = obj.protoPayload?.serviceName || obj.serviceName;
     if (svc !== "secretmanager.googleapis.com" && !obj.gcp_secretmanager) return null;
     return {
@@ -76458,7 +76486,7 @@ function parseDopplerSecretsSyslog(line: string): NormalizedLog | null {
 
 function parseDopplerSecretsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.doppler_event && obj.product !== "doppler" && !obj.workplace_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76500,7 +76528,7 @@ function parseMicrosoftThreatModelingToolSyslog(line: string): NormalizedLog | n
 
 function parseMicrosoftThreatModelingToolJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ms_tmt_event && obj.product !== "ms-tmt" && !obj.threat_model_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76540,7 +76568,7 @@ function parseOWASPThreatDragonSyslog(line: string): NormalizedLog | null {
 
 function parseOWASPThreatDragonJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threat_dragon_event && obj.product !== "threat-dragon") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76580,7 +76608,7 @@ function parseIriusRiskSyslog(line: string): NormalizedLog | null {
 
 function parseIriusRiskJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.iriusrisk_event && obj.product !== "iriusrisk" && !obj.threat_id) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76620,7 +76648,7 @@ function parseThreatModelerSyslog(line: string): NormalizedLog | null {
 
 function parseThreatModelerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.threatmodeler_event && obj.product !== "threatmodeler") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76660,7 +76688,7 @@ function parseSDElementsSyslog(line: string): NormalizedLog | null {
 
 function parseSDElementsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sd_elements_event && obj.product !== "sd-elements" && obj.vendor !== "security-compass") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76702,7 +76730,7 @@ function parseAWSTransitGatewayLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAWSTransitGatewayLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tgw_id && !obj.transit_gateway_id && obj.product !== "aws-tgw") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -76742,7 +76770,7 @@ function parseAzureVirtualWANLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAzureVirtualWANLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.resourceType !== "Microsoft.Network/virtualWans" && !obj.azure_vwan) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -76782,7 +76810,7 @@ function parseGCPCloudRouterLogsSyslog(line: string): NormalizedLog | null {
 
 function parseGCPCloudRouterLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     const svc = obj.protoPayload?.serviceName || obj.serviceName;
     if (svc !== "compute.googleapis.com" || !(obj.resource?.type === "gce_router" || obj.gcp_cloud_router)) {
       if (!obj.gcp_cloud_router) return null;
@@ -76825,7 +76853,7 @@ function parseAWSDirectConnectLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAWSDirectConnectLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.eventSource !== "directconnect.amazonaws.com" && !obj.aws_dx_event && !obj.connectionId) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -76865,7 +76893,7 @@ function parseAzureExpressRouteLogsSyslog(line: string): NormalizedLog | null {
 
 function parseAzureExpressRouteLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.resourceType !== "Microsoft.Network/expressRouteCircuits" && !obj.azure_expressroute) return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -76907,7 +76935,7 @@ function parseAWSPermissionBoundariesAuditSyslog(line: string): NormalizedLog | 
 
 function parseAWSPermissionBoundariesAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.permissionsBoundary && !obj.permission_boundary && obj.eventName !== "PutRolePermissionsBoundary") return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -76947,7 +76975,7 @@ function parseAzureRBACAuditSyslog(line: string): NormalizedLog | null {
 
 function parseAzureRBACAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     const op = obj.operationName || "";
     if (!op.includes("Microsoft.Authorization/roleAssignments") && !obj.azure_rbac_audit) return null;
     return {
@@ -76988,7 +77016,7 @@ function parseGCPIAMConditionsAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGCPIAMConditionsAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     const svc = obj.protoPayload?.serviceName || obj.serviceName;
     const hasCondition = !!(obj.protoPayload?.request?.policy?.bindings?.some?.((b: any) => b.condition));
     if (svc !== "iam.googleapis.com" && !obj.gcp_iam_conditions && !hasCondition) return null;
@@ -77030,7 +77058,7 @@ function parseCyclopsIdentityVerificationSyslog(line: string): NormalizedLog | n
 
 function parseCyclopsIdentityVerificationJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyclops_event && obj.product !== "cyclops" && obj.vendor !== "cyclops") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77070,7 +77098,7 @@ function parseVezaAuthorizationPlatformSyslog(line: string): NormalizedLog | nul
 
 function parseVezaAuthorizationPlatformJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.veza_event && obj.product !== "veza" && obj.vendor !== "veza") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77114,7 +77142,7 @@ function parseCrystalBlockchainSyslog(line: string): NormalizedLog | null {
 
 function parseCrystalBlockchainJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.crystal_event && obj.product !== "crystal" && obj.vendor !== "bitfury") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77154,7 +77182,7 @@ function parseMerkleScienceSyslog(line: string): NormalizedLog | null {
 
 function parseMerkleScienceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.merkle_event && obj.product !== "merkle_science" && obj.vendor !== "merkle_science") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77194,7 +77222,7 @@ function parseCoinpathSyslog(line: string): NormalizedLog | null {
 
 function parseCoinpathJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.coinpath_event && obj.product !== "coinpath" && obj.vendor !== "bitquery") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77234,7 +77262,7 @@ function parseWhaleAlertSyslog(line: string): NormalizedLog | null {
 
 function parseWhaleAlertJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.whale_alert_event && obj.product !== "whale_alert" && obj.vendor !== "whale_alert") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77274,7 +77302,7 @@ function parseGlassnodeSyslog(line: string): NormalizedLog | null {
 
 function parseGlassnodeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.glassnode_event && obj.product !== "glassnode" && obj.vendor !== "glassnode") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77318,7 +77346,7 @@ function parseLookoutMTDExtSyslog(line: string): NormalizedLog | null {
 
 function parseLookoutMTDExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lookout_mtd_ext_event && obj.product !== "lookout_mtd_ext" && obj.vendor !== "lookout") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77358,7 +77386,7 @@ function parseZimperiumMTDExtSyslog(line: string): NormalizedLog | null {
 
 function parseZimperiumMTDExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zimperium_mtd_ext_event && obj.product !== "zimperium_mtd_ext" && obj.vendor !== "zimperium") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77398,7 +77426,7 @@ function parsePradeoMobileSyslog(line: string): NormalizedLog | null {
 
 function parsePradeoMobileJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pradeo_event && obj.product !== "pradeo" && obj.vendor !== "pradeo") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77438,7 +77466,7 @@ function parseBetterMobileSyslog(line: string): NormalizedLog | null {
 
 function parseBetterMobileJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.better_mobile_event && obj.product !== "better_mobile" && obj.vendor !== "better") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77478,7 +77506,7 @@ function parseWanderaJamfMTDExtSyslog(line: string): NormalizedLog | null {
 
 function parseWanderaJamfMTDExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wandera_jamf_mtd_ext_event && obj.product !== "wandera_jamf_mtd_ext" && obj.vendor !== "jamf") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77522,7 +77550,7 @@ function parseDocuSignAuditSyslog(line: string): NormalizedLog | null {
 
 function parseDocuSignAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.docusign_audit_event && obj.product !== "docusign" && obj.vendor !== "docusign") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77562,7 +77590,7 @@ function parseBoxEnterpriseAuditSyslog(line: string): NormalizedLog | null {
 
 function parseBoxEnterpriseAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.box_enterprise_audit_event && obj.product !== "box_enterprise" && obj.vendor !== "box") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77602,7 +77630,7 @@ function parseEgnyteAuditSyslog(line: string): NormalizedLog | null {
 
 function parseEgnyteAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.egnyte_audit_event && obj.product !== "egnyte" && obj.vendor !== "egnyte") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77642,7 +77670,7 @@ function parseCitrixShareFileAuditSyslog(line: string): NormalizedLog | null {
 
 function parseCitrixShareFileAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sharefile_audit_event && obj.product !== "sharefile" && obj.vendor !== "citrix") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77682,7 +77710,7 @@ function parseAsanaEnterpriseAuditSyslog(line: string): NormalizedLog | null {
 
 function parseAsanaEnterpriseAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.asana_enterprise_audit_event && obj.product !== "asana_enterprise" && obj.vendor !== "asana") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77726,7 +77754,7 @@ function parseDefenderIoTExtSyslog(line: string): NormalizedLog | null {
 
 function parseDefenderIoTExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.defender_iot_ext_event && obj.product !== "defender_iot_ext" && obj.vendor !== "microsoft") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77766,7 +77794,7 @@ function parseArmisExtSyslog(line: string): NormalizedLog | null {
 
 function parseArmisExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.armis_ext_event && obj.product !== "armis_ext" && obj.vendor !== "armis") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77806,7 +77834,7 @@ function parseForescoutEyeInspectExtSyslog(line: string): NormalizedLog | null {
 
 function parseForescoutEyeInspectExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.forescout_eyeinspect_ext_event && obj.product !== "forescout_eyeinspect_ext" && obj.vendor !== "forescout") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77846,7 +77874,7 @@ function parseClarotyXDomeExtSyslog(line: string): NormalizedLog | null {
 
 function parseClarotyXDomeExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.claroty_xdome_ext_event && obj.product !== "claroty_xdome_ext" && obj.vendor !== "claroty") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77886,7 +77914,7 @@ function parseNozomiVantageExtSyslog(line: string): NormalizedLog | null {
 
 function parseNozomiVantageExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nozomi_vantage_ext_event && obj.product !== "nozomi_vantage_ext" && obj.vendor !== "nozomi") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77930,7 +77958,7 @@ function parseHackerOneSyslog(line: string): NormalizedLog | null {
 
 function parseHackerOneJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hackerone_event && obj.product !== "hackerone" && obj.vendor !== "hackerone") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -77970,7 +77998,7 @@ function parseBugcrowdSyslog(line: string): NormalizedLog | null {
 
 function parseBugcrowdJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bugcrowd_event && obj.product !== "bugcrowd" && obj.vendor !== "bugcrowd") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78010,7 +78038,7 @@ function parseSynackSyslog(line: string): NormalizedLog | null {
 
 function parseSynackJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.synack_event && obj.product !== "synack" && obj.vendor !== "synack") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78050,7 +78078,7 @@ function parseIntigritiSyslog(line: string): NormalizedLog | null {
 
 function parseIntigritiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.intigriti_event && obj.product !== "intigriti" && obj.vendor !== "intigriti") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78090,7 +78118,7 @@ function parseYesWeHackSyslog(line: string): NormalizedLog | null {
 
 function parseYesWeHackJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.yeswehack_event && obj.product !== "yeswehack" && obj.vendor !== "yeswehack") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78132,7 +78160,7 @@ function parseJwtSyslog(line: string): NormalizedLog | null {
 
 function parseJwtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.jwt_audit_extended && obj.product !== "jwt-audit-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78172,7 +78200,7 @@ function parseOauthTokenSyslog(line: string): NormalizedLog | null {
 
 function parseOauthTokenJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oauth_token_audit && obj.product !== "oauth-token-audit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78212,7 +78240,7 @@ function parseOidcTokenSyslog(line: string): NormalizedLog | null {
 
 function parseOidcTokenJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oidc_token_audit && obj.product !== "oidc-token-audit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78252,7 +78280,7 @@ function parseSamlSyslog(line: string): NormalizedLog | null {
 
 function parseSamlJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.saml_audit_extended && obj.product !== "saml-audit-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78292,7 +78320,7 @@ function parseKerberosSyslog(line: string): NormalizedLog | null {
 
 function parseKerberosJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.kerberos_audit_extended && obj.product !== "kerberos-audit-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78334,7 +78362,7 @@ function parseOracleDbVaultSyslog(line: string): NormalizedLog | null {
 
 function parseOracleDbVaultJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oracle_db_vault && obj.product !== "oracle-db-vault") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78374,7 +78402,7 @@ function parseMysqlEnterpriseAuditSyslog(line: string): NormalizedLog | null {
 
 function parseMysqlEnterpriseAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mysql_enterprise_audit && obj.product !== "mysql-enterprise-audit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78414,7 +78442,7 @@ function parsePostgresqlAuditSyslog(line: string): NormalizedLog | null {
 
 function parsePostgresqlAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pgaudit_extended && obj.product !== "postgresql-audit-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78454,7 +78482,7 @@ function parseMongoDbAuditSyslog(line: string): NormalizedLog | null {
 
 function parseMongoDbAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mongodb_audit_extended && obj.product !== "mongodb-audit-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78494,7 +78522,7 @@ function parseMssqlAuditSyslog(line: string): NormalizedLog | null {
 
 function parseMssqlAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mssql_audit_extended && obj.product !== "mssql-audit-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78536,7 +78564,7 @@ function parseSnowflakeAccessHistorySyslog(line: string): NormalizedLog | null {
 
 function parseSnowflakeAccessHistoryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snowflake_access_history_ext && obj.product !== "snowflake-access-history-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78576,7 +78604,7 @@ function parseDatabricksUnityCatalogSyslog(line: string): NormalizedLog | null {
 
 function parseDatabricksUnityCatalogJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.databricks_unity_catalog_ext && obj.product !== "databricks-unity-catalog-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78616,7 +78644,7 @@ function parseDynamoDbAuditSyslog(line: string): NormalizedLog | null {
 
 function parseDynamoDbAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dynamodb_audit && obj.product !== "dynamodb-audit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78656,7 +78684,7 @@ function parseCosmosDbAuditSyslog(line: string): NormalizedLog | null {
 
 function parseCosmosDbAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cosmosdb_audit && obj.product !== "cosmosdb-audit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78696,7 +78724,7 @@ function parseSpannerAuditSyslog(line: string): NormalizedLog | null {
 
 function parseSpannerAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.spanner_audit && obj.product !== "gcp-spanner-audit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78738,7 +78766,7 @@ function parseChromeEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseChromeEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.chrome_enterprise_ext && obj.product !== "chrome-enterprise-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78778,7 +78806,7 @@ function parseEdgeForBusinessSyslog(line: string): NormalizedLog | null {
 
 function parseEdgeForBusinessJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.edge_for_business_ext && obj.product !== "edge-for-business-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78818,7 +78846,7 @@ function parseFirefoxEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseFirefoxEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.firefox_enterprise && obj.product !== "firefox-enterprise") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78858,7 +78886,7 @@ function parseBraveEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseBraveEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.brave_enterprise && obj.product !== "brave-enterprise") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78898,7 +78926,7 @@ function parseVivaldiEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseVivaldiEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vivaldi_enterprise && obj.product !== "vivaldi-enterprise") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78940,7 +78968,7 @@ function parseOneDriveSyslog(line: string): NormalizedLog | null {
 
 function parseOneDriveJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.onedrive_for_business_ext && obj.product !== "onedrive-for-business-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -78980,7 +79008,7 @@ function parseGoogleDriveEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseGoogleDriveEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.google_drive_enterprise_ext && obj.product !== "google-drive-enterprise-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79020,7 +79048,7 @@ function parseDropboxBusinessSyslog(line: string): NormalizedLog | null {
 
 function parseDropboxBusinessJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dropbox_business_ext && obj.product !== "dropbox-business-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79060,7 +79088,7 @@ function parseBoxGovernanceSyslog(line: string): NormalizedLog | null {
 
 function parseBoxGovernanceJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.box_governance_ext && obj.product !== "box-governance-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79100,7 +79128,7 @@ function parseSharepointOnlineSyslog(line: string): NormalizedLog | null {
 
 function parseSharepointOnlineJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sharepoint_online_audit_ext && obj.product !== "sharepoint-online-audit-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79146,7 +79174,7 @@ function parseSnykCodeB316Syslog(line: string): NormalizedLog | null {
 
 function parseSnykCodeB316Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snyk_code_event && !obj.snykCodeFinding && obj.product !== "snyk-code") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79188,7 +79216,7 @@ function parseCheckmarxCxSASTB316Syslog(line: string): NormalizedLog | null {
 
 function parseCheckmarxCxSASTB316Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cxsast_event && !obj.checkmarx_scan && obj.scanner !== "CxSAST") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79230,7 +79258,7 @@ function parseVeracodeSASTB316Syslog(line: string): NormalizedLog | null {
 
 function parseVeracodeSASTB316Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.veracode_sast_event && !obj.veracodeFlaw && obj.engine !== "veracode-sast") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79272,7 +79300,7 @@ function parseSonarQubeB316Syslog(line: string): NormalizedLog | null {
 
 function parseSonarQubeB316Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sonarqube_event && !obj.sonarIssue && obj.product !== "sonarqube") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79314,7 +79342,7 @@ function parseFortifyStaticCodeB316Syslog(line: string): NormalizedLog | null {
 
 function parseFortifyStaticCodeB316Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.fortify_static_event && !obj.fortifySCAFinding && obj.engine !== "fortify-sca") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79360,7 +79388,7 @@ function parseCobaltIoSyslog(line: string): NormalizedLog | null {
 
 function parseCobaltIoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cobalt_io_event && !obj.cobaltFinding && obj.platform !== "cobalt.io") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79402,7 +79430,7 @@ function parseSynackPentestSyslog(line: string): NormalizedLog | null {
 
 function parseSynackPentestJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.synack_pentest_event && !obj.synackVuln && obj.product !== "synack-pentest") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79444,7 +79472,7 @@ function parseNetSPIResolveSyslog(line: string): NormalizedLog | null {
 
 function parseNetSPIResolveJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.netspi_resolve_event && !obj.netspiFinding && obj.product !== "netspi-resolve") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79486,7 +79514,7 @@ function parseBishopFoxCosmosSyslog(line: string): NormalizedLog | null {
 
 function parseBishopFoxCosmosJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bishopfox_cosmos_event && !obj.cosmosFinding && obj.product !== "bishopfox-cosmos") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79528,7 +79556,7 @@ function parsePenteraB317Syslog(line: string): NormalizedLog | null {
 
 function parsePenteraB317Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pentera_automated_event && !obj.penteraAttack && obj.product !== "pentera-automated") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79574,7 +79602,7 @@ function parseHackerOneB318Syslog(line: string): NormalizedLog | null {
 
 function parseHackerOneB318Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hackerone_ext_event && !obj.h1ReportExt && obj.product !== "hackerone-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79616,7 +79644,7 @@ function parseBugcrowdB318Syslog(line: string): NormalizedLog | null {
 
 function parseBugcrowdB318Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bugcrowd_ext_event && !obj.bugcrowdSubmissionExt && obj.product !== "bugcrowd-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79658,7 +79686,7 @@ function parseSynackBBSyslog(line: string): NormalizedLog | null {
 
 function parseSynackBBJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.synack_bb_event && !obj.synackBugBounty && obj.product !== "synack-bb") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79700,7 +79728,7 @@ function parseYesWeHackB318Syslog(line: string): NormalizedLog | null {
 
 function parseYesWeHackB318Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.yeswehack_ext_event && !obj.yeswehackReportExt && obj.product !== "yeswehack-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79742,7 +79770,7 @@ function parseOpenBugBountySyslog(line: string): NormalizedLog | null {
 
 function parseOpenBugBountyJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.open_bug_bounty_event && !obj.obbReport && obj.platform !== "openbugbounty") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79788,7 +79816,7 @@ function parseTenableOTB319Syslog(line: string): NormalizedLog | null {
 
 function parseTenableOTB319Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tenable_ot_ext_event && !obj.tenableOtExt && obj.product !== "tenable-ot-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79830,7 +79858,7 @@ function parseClarotyCTDB319Syslog(line: string): NormalizedLog | null {
 
 function parseClarotyCTDB319Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.claroty_ctd_ext_event && !obj.clarotyAnalytics && obj.product !== "claroty-ctd-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79872,7 +79900,7 @@ function parseNozomiGuardianB319Syslog(line: string): NormalizedLog | null {
 
 function parseNozomiGuardianB319Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nozomi_guardian_ext_event && !obj.nozomiAlertExt && obj.product !== "nozomi-guardian-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79914,7 +79942,7 @@ function parseDragosSitestoreSyslog(line: string): NormalizedLog | null {
 
 function parseDragosSitestoreJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dragos_sitestore_event && !obj.dragosSitestoreAlert && obj.product !== "dragos-sitestore") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -79956,7 +79984,7 @@ function parseForescoutSilentDefenseB319Syslog(line: string): NormalizedLog | nu
 
 function parseForescoutSilentDefenseB319Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.forescout_silentdefense_ext_event && !obj.silentDefenseExt && obj.product !== "forescout-silentdefense-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80002,7 +80030,7 @@ function parseAWSKMSSyslog(line: string): NormalizedLog | null {
 
 function parseAWSKMSJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_kms_audit_event && !obj.kmsAudit && obj.eventSource !== "kms.amazonaws.com") return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -80044,7 +80072,7 @@ function parseAzureKeyVaultB320Syslog(line: string): NormalizedLog | null {
 
 function parseAzureKeyVaultB320Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_keyvault_ext_event && !obj.keyVaultAuditExt && obj.resourceProvider !== "Microsoft.KeyVault") return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -80086,7 +80114,7 @@ function parseGCPCloudKMSSyslog(line: string): NormalizedLog | null {
 
 function parseGCPCloudKMSJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gcp_cloudkms_audit_event && !obj.cloudKmsAudit && obj.serviceName !== "cloudkms.googleapis.com") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80128,7 +80156,7 @@ function parseHashiCorpVaultTransitSyslog(line: string): NormalizedLog | null {
 
 function parseHashiCorpVaultTransitJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vault_transit_event && !obj.vaultTransit && obj.mount_type !== "transit") return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -80170,7 +80198,7 @@ function parseThalesCipherTrustB320Syslog(line: string): NormalizedLog | null {
 
 function parseThalesCipherTrustB320Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.thales_ciphertrust_ext_event && !obj.ciphertrustExt && obj.product !== "thales-ciphertrust-ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80216,7 +80244,7 @@ function parsePurviewDLPSyslog(line: string): NormalizedLog | null {
 
 function parsePurviewDLPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.purviewDlpRule && !obj.dlpPolicyId && obj.product !== "PurviewDLP") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80256,7 +80284,7 @@ function parseGoogleCloudDLPSyslog(line: string): NormalizedLog | null {
 
 function parseGoogleCloudDLPJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.infoType && !obj.dlpJobName && obj.product !== "GoogleCloudDLP") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80296,7 +80324,7 @@ function parseMacieSyslog(line: string): NormalizedLog | null {
 
 function parseMacieJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.macieFindingType && !obj.classificationDetails && obj.service !== "Macie") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80336,7 +80364,7 @@ function parseSymantecDLPCloudSyslog(line: string): NormalizedLog | null {
 
 function parseSymantecDLPCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.symcDlpCloudIncident && obj.product !== "SymantecDLPCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80376,7 +80404,7 @@ function parseForcepointDLPCloudSyslog(line: string): NormalizedLog | null {
 
 function parseForcepointDLPCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.forcepointDlpCloudPolicy && obj.product !== "ForcepointDLPCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80420,7 +80448,7 @@ function parseF5DistributedCloudSyslog(line: string): NormalizedLog | null {
 
 function parseF5DistributedCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.f5xcEvent && obj.product !== "F5DistributedCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80460,7 +80488,7 @@ function parseImpervaDDoSSyslog(line: string): NormalizedLog | null {
 
 function parseImpervaDDoSJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.impervaDdosAttack && obj.product !== "ImpervaDDoS") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80500,7 +80528,7 @@ function parseCloudflareBotSyslog(line: string): NormalizedLog | null {
 
 function parseCloudflareBotJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.botScore && !obj.botManagement && obj.product !== "CloudflareBotManagement") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80540,7 +80568,7 @@ function parseAWSShieldB322Syslog(line: string): NormalizedLog | null {
 
 function parseAWSShieldB322Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.shieldAdvancedAttack && obj.service !== "ShieldAdvanced") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80580,7 +80608,7 @@ function parseAzureDDoSSyslog(line: string): NormalizedLog | null {
 
 function parseAzureDDoSJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azureDdosMitigation && obj.product !== "AzureDDoSProtection") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80624,7 +80652,7 @@ function parseDefenderForIdentitySyslog(line: string): NormalizedLog | null {
 
 function parseDefenderForIdentityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mdiAlertId && obj.product !== "MDIExtended") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80664,7 +80692,7 @@ function parseQuestActiveRolesSyslog(line: string): NormalizedLog | null {
 
 function parseQuestActiveRolesJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.activeRolesPolicy && obj.product !== "QuestActiveRoles") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80704,7 +80732,7 @@ function parseTenableADSyslog(line: string): NormalizedLog | null {
 
 function parseTenableADJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tenableAdIndicator && obj.product !== "TenableAD") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80744,7 +80772,7 @@ function parseSemperisADFRSyslog(line: string): NormalizedLog | null {
 
 function parseSemperisADFRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.semperisAdfrEvent && obj.product !== "SemperisADFR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80784,7 +80812,7 @@ function parseNetwrixADSyslog(line: string): NormalizedLog | null {
 
 function parseNetwrixADJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.netwrixAuditorADEvent && obj.product !== "NetwrixAuditorAD") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80828,7 +80856,7 @@ function parseGuardDutyB324Syslog(line: string): NormalizedLog | null {
 
 function parseGuardDutyB324Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guarddutyFindingExtended && obj.product !== "GuardDutyExtended") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80868,7 +80896,7 @@ function parseAzureDefenderSyslog(line: string): NormalizedLog | null {
 
 function parseAzureDefenderJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azureDefenderAlertExt && obj.product !== "AzureDefenderExtended") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80908,7 +80936,7 @@ function parseGCPSCCSyslog(line: string): NormalizedLog | null {
 
 function parseGCPSCCJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gcpSccFindingExt && obj.product !== "GCPSCCExtended") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80948,7 +80976,7 @@ function parseFalcoCloudSyslog(line: string): NormalizedLog | null {
 
 function parseFalcoCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falcoCloudRule && obj.product !== "FalcoCloudProvider") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -80988,7 +81016,7 @@ function parseSysdigCloudSyslog(line: string): NormalizedLog | null {
 
 function parseSysdigCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sysdigCloudNativePolicy && obj.product !== "SysdigCloudNativeExtended") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81032,7 +81060,7 @@ function parseOpenShiftAuditSyslog(line: string): NormalizedLog | null {
 
 function parseOpenShiftAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.openshiftAuditEventExt && obj.product !== "OpenShiftAuditExtended") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81072,7 +81100,7 @@ function parseRancherAuditSyslog(line: string): NormalizedLog | null {
 
 function parseRancherAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rancherAuditEventExt && obj.product !== "RancherAuditExtended") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81112,7 +81140,7 @@ function parseTanzuAuditSyslog(line: string): NormalizedLog | null {
 
 function parseTanzuAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tanzuAuditEvent && obj.product !== "VMwareTanzuAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81152,7 +81180,7 @@ function parseMirantisSyslog(line: string): NormalizedLog | null {
 
 function parseMirantisJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mirantisMccEvent && obj.product !== "MirantisContainerCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81192,7 +81220,7 @@ function parseNomadAuditSyslog(line: string): NormalizedLog | null {
 
 function parseNomadAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nomadAuditEvent && obj.product !== "NomadAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81236,7 +81264,7 @@ function parseLunaHSMSyslog(line: string): NormalizedLog | null {
 
 function parseLunaHSMJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.luna_hsm_event && obj.product !== "LunaHSM") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81276,7 +81304,7 @@ function parseNShieldExtSyslog(line: string): NormalizedLog | null {
 
 function parseNShieldExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nshield_event && obj.product !== "nShield") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81316,7 +81344,7 @@ function parseCloudHSMExtSyslog(line: string): NormalizedLog | null {
 
 function parseCloudHSMExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloudhsm_event && obj.eventSource !== "cloudhsm.amazonaws.com") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81356,7 +81384,7 @@ function parseAzureDedicatedHSMSyslog(line: string): NormalizedLog | null {
 
 function parseAzureDedicatedHSMJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_dedicated_hsm_event && obj.resourceType !== "Microsoft.HardwareSecurityModules/dedicatedHSMs") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81396,7 +81424,7 @@ function parseUtimacoSecurityServerSyslog(line: string): NormalizedLog | null {
 
 function parseUtimacoSecurityServerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.utimaco_event && obj.product !== "SecurityServer") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81440,7 +81468,7 @@ function parseOneTrustDSARSyslog(line: string): NormalizedLog | null {
 
 function parseOneTrustDSARJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dsar_event && obj.product !== "OneTrustDSAR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81480,7 +81508,7 @@ function parseBigIDPrivacyExtSyslog(line: string): NormalizedLog | null {
 
 function parseBigIDPrivacyExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bigid_privacy_event && obj.product !== "BigIDPrivacy") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81520,7 +81548,7 @@ function parseTrustArcDSRSyslog(line: string): NormalizedLog | null {
 
 function parseTrustArcDSRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dsr_event && obj.product !== "TrustArcDSR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81560,7 +81588,7 @@ function parseDataGrailSyslog(line: string): NormalizedLog | null {
 
 function parseDataGrailJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.datagrail_event && obj.product !== "DataGrail") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81600,7 +81628,7 @@ function parsePrivyaAISyslog(line: string): NormalizedLog | null {
 
 function parsePrivyaAIJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.privya_event && obj.product !== "PrivyaAI") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81644,7 +81672,7 @@ function parseFalconLogScaleSyslog(line: string): NormalizedLog | null {
 
 function parseFalconLogScaleJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.logscale_event && obj.product !== "FalconLogScale") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81684,7 +81712,7 @@ function parseSentinelOneStorylineSyslog(line: string): NormalizedLog | null {
 
 function parseSentinelOneStorylineJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.storyline_id && obj.product !== "SentinelOneStoryline") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81724,7 +81752,7 @@ function parseDefenderXDRTelemetrySyslog(line: string): NormalizedLog | null {
 
 function parseDefenderXDRTelemetryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.defender_xdr_telemetry && obj.product !== "DefenderXDRTelemetry") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81764,7 +81792,7 @@ function parseCortexXDRTelemetrySyslog(line: string): NormalizedLog | null {
 
 function parseCortexXDRTelemetryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cortex_xdr_telemetry && obj.product !== "CortexXDRTelemetry") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81804,7 +81832,7 @@ function parseTrendVisionOneTelemetrySyslog(line: string): NormalizedLog | null 
 
 function parseTrendVisionOneTelemetryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.visionone_telemetry && obj.product !== "TrendVisionOneTelemetry") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81848,7 +81876,7 @@ function parseDatadogLogsSyslog(line: string): NormalizedLog | null {
 
 function parseDatadogLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ddsource && obj.product !== "DatadogLogs") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81888,7 +81916,7 @@ function parseNewRelicLogsSyslog(line: string): NormalizedLog | null {
 
 function parseNewRelicLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.newrelic && obj.product !== "NewRelicLogs") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81928,7 +81956,7 @@ function parseLogzIoSyslog(line: string): NormalizedLog | null {
 
 function parseLogzIoJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.logzio_event && obj.product !== "LogzIo") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -81968,7 +81996,7 @@ function parseSumoLogicLogsExtSyslog(line: string): NormalizedLog | null {
 
 function parseSumoLogicLogsExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sumologic_event && obj.product !== "SumoLogicLogs") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82008,7 +82036,7 @@ function parseBetterStackLogsSyslog(line: string): NormalizedLog | null {
 
 function parseBetterStackLogsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.logtail_event && obj.product !== "BetterStackLogs") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82052,7 +82080,7 @@ function parseAlienVaultOTXExtSyslog(line: string): NormalizedLog | null {
 
 function parseAlienVaultOTXExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.otx_indicator && obj.product !== "AlienVaultOTX") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82092,7 +82120,7 @@ function parseMandiantThreatIntelExtSyslog(line: string): NormalizedLog | null {
 
 function parseMandiantThreatIntelExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mandiant_intel && obj.product !== "MandiantThreatIntel") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82132,7 +82160,7 @@ function parseFalconIntelSyslog(line: string): NormalizedLog | null {
 
 function parseFalconIntelJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falcon_intel && obj.product !== "FalconIntel") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82172,7 +82200,7 @@ function parseRecordedFutureIntelExtSyslog(line: string): NormalizedLog | null {
 
 function parseRecordedFutureIntelExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.recordedfuture_intel && obj.product !== "RecordedFutureIntel") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82212,7 +82240,7 @@ function parseXForceExchangeExtSyslog(line: string): NormalizedLog | null {
 
 function parseXForceExchangeExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.xforce_event && obj.product !== "XForceExchange") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82258,7 +82286,7 @@ function parseOktaWorkforceB331Syslog(line: string): NormalizedLog | null {
 
 function parseOktaWorkforceB331Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.okta_workforce_ext && obj.product !== "OktaWorkforceExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82300,7 +82328,7 @@ function parseEntraIdSyslog(line: string): NormalizedLog | null {
 
 function parseEntraIdJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.entra_id_event && obj.product !== "EntraID") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82342,7 +82370,7 @@ function parseGoogleCloudIdentityB331Syslog(line: string): NormalizedLog | null 
 
 function parseGoogleCloudIdentityB331Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloud_identity_ext && obj.product !== "CloudIdentityExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82383,7 +82411,7 @@ function parsePingDaVinciSyslog(line: string): NormalizedLog | null {
 
 function parsePingDaVinciJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.davinci_event && obj.product !== "DaVinci") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82425,7 +82453,7 @@ function parseAuth0AuditSyslog(line: string): NormalizedLog | null {
 
 function parseAuth0AuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.auth0_audit && obj.product !== "Auth0Audit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82471,7 +82499,7 @@ function parseRACFSyslog(line: string): NormalizedLog | null {
 
 function parseRACFJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.racf_event && obj.product !== "RACF") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82513,7 +82541,7 @@ function parseACF2Syslog(line: string): NormalizedLog | null {
 
 function parseACF2Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.acf2_event && obj.product !== "ACF2") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82555,7 +82583,7 @@ function parseTopSecretB332Syslog(line: string): NormalizedLog | null {
 
 function parseTopSecretB332Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.top_secret_event && obj.product !== "CATopSecret") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82597,7 +82625,7 @@ function parseZOSAuditSyslog(line: string): NormalizedLog | null {
 
 function parseZOSAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zos_audit_event && obj.product !== "zOSAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82639,7 +82667,7 @@ function parseBMCAMISecuritySyslog(line: string): NormalizedLog | null {
 
 function parseBMCAMISecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bmc_ami_event && obj.product !== "BMCAMI") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82685,7 +82713,7 @@ function parsePureStorageAuditSyslog(line: string): NormalizedLog | null {
 
 function parsePureStorageAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.pure_storage_audit && obj.product !== "PureStorage") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82727,7 +82755,7 @@ function parseNetAppONTAPAuditSyslog(line: string): NormalizedLog | null {
 
 function parseNetAppONTAPAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ontap_audit_event && obj.product !== "ONTAPAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82769,7 +82797,7 @@ function parseDellEMCAuditSyslog(line: string): NormalizedLog | null {
 
 function parseDellEMCAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dell_emc_audit && obj.product !== "DellEMCAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82811,7 +82839,7 @@ function parseHPE3PARAuditSyslog(line: string): NormalizedLog | null {
 
 function parseHPE3PARAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hpe_3par_audit && obj.product !== "HPE3PAR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82853,7 +82881,7 @@ function parseHitachiVantaraAuditSyslog(line: string): NormalizedLog | null {
 
 function parseHitachiVantaraAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hitachi_vantara_audit && obj.product !== "HitachiVantara") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82898,7 +82926,7 @@ function parseVeeamBackupVerifSyslog(line: string): NormalizedLog | null {
 
 function parseVeeamBackupVerifJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.veeam_verif_event && obj.product !== "VeeamVerif") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82940,7 +82968,7 @@ function parseCohesityDataLockSyslog(line: string): NormalizedLog | null {
 
 function parseCohesityDataLockJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cohesity_datalock && obj.product !== "CohesityDataLock") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -82982,7 +83010,7 @@ function parseRubrikAirGapSyslog(line: string): NormalizedLog | null {
 
 function parseRubrikAirGapJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.rubrik_airgap && obj.product !== "RubrikAirGap") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83024,7 +83052,7 @@ function parseCommvaultAirGapSyslog(line: string): NormalizedLog | null {
 
 function parseCommvaultAirGapJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.commvault_airgap && obj.product !== "CommvaultAirGap") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83066,7 +83094,7 @@ function parseDruvaInviolableSyslog(line: string): NormalizedLog | null {
 
 function parseDruvaInviolableJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.druva_inviolable && obj.product !== "DruvaInviolable") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83112,7 +83140,7 @@ function parseGuardDutyNetworkSyslog(line: string): NormalizedLog | null {
 
 function parseGuardDutyNetworkJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.guardduty_network && obj.product !== "GuardDutyNetwork") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83154,7 +83182,7 @@ function parseAzureNetworkWatcherSyslog(line: string): NormalizedLog | null {
 
 function parseAzureNetworkWatcherJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.network_watcher_threat && obj.product !== "NetworkWatcherThreat") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83196,7 +83224,7 @@ function parseGCPVPCServiceControlsSyslog(line: string): NormalizedLog | null {
 
 function parseGCPVPCServiceControlsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vpc_sc_ext_event && obj.product !== "VPCServiceControlsExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83238,7 +83266,7 @@ function parseAWSVPCLatticeSyslog(line: string): NormalizedLog | null {
 
 function parseAWSVPCLatticeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vpc_lattice_event && obj.product !== "VPCLattice") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83280,7 +83308,7 @@ function parseAzureAppGatewayWAFSyslog(line: string): NormalizedLog | null {
 
 function parseAzureAppGatewayWAFJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.app_gateway_waf_ext && obj.product !== "AppGatewayWAFExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83322,7 +83350,7 @@ function parseFalconXDRSyslog(line: string): NormalizedLog | null {
 
 function parseFalconXDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falcon_insight_xdr && obj.product !== "FalconInsightXDR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83362,7 +83390,7 @@ function parseSentinelOneXDRSyslog(line: string): NormalizedLog | null {
 
 function parseSentinelOneXDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sentinelone_singularity_xdr && obj.product !== "SentinelOneSingularityXDR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83402,7 +83430,7 @@ function parseMicrosoftSentinelXDRSyslog(line: string): NormalizedLog | null {
 
 function parseMicrosoftSentinelXDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.microsoft_sentinel_xdr && obj.product !== "MicrosoftSentinelXDR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83442,7 +83470,7 @@ function parseCortexXDRExtSyslog(line: string): NormalizedLog | null {
 
 function parseCortexXDRExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cortex_xdr_ext && obj.product !== "CortexXDRExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83482,7 +83510,7 @@ function parseTrellixXDRSyslog(line: string): NormalizedLog | null {
 
 function parseTrellixXDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trellix_xdr && obj.product !== "TrellixXDR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83524,7 +83552,7 @@ function parseProofpointEmailExtSyslog(line: string): NormalizedLog | null {
 
 function parseProofpointEmailExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.proofpoint_email_ext && obj.product !== "ProofpointEmailExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83564,7 +83592,7 @@ function parseMimecastEmailExtSyslog(line: string): NormalizedLog | null {
 
 function parseMimecastEmailExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mimecast_email_ext && obj.product !== "MimecastEmailExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83604,7 +83632,7 @@ function parseCiscoSecureEmailExtSyslog(line: string): NormalizedLog | null {
 
 function parseCiscoSecureEmailExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cisco_secure_email_ext && obj.product !== "CiscoSecureEmailExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83644,7 +83672,7 @@ function parseDefenderO365ExtSyslog(line: string): NormalizedLog | null {
 
 function parseDefenderO365ExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.defender_o365_ext && obj.product !== "DefenderO365Ext") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83684,7 +83712,7 @@ function parseBarracudaEmailExtB337Syslog(line: string): NormalizedLog | null {
 
 function parseBarracudaEmailExtB337Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.barracuda_email_ext_b337 && obj.product !== "BarracudaEmailGatewayExtB337") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83726,7 +83754,7 @@ function parseAWSCloudTrailLakeSyslog(line: string): NormalizedLog | null {
 
 function parseAWSCloudTrailLakeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloudtrail_lake && obj.product !== "AWSCloudTrailLake") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83766,7 +83794,7 @@ function parseAzureMonitorActivitySyslog(line: string): NormalizedLog | null {
 
 function parseAzureMonitorActivityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_monitor_activity && obj.product !== "AzureMonitorActivity") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83806,7 +83834,7 @@ function parseGCPCloudLoggingAuditSyslog(line: string): NormalizedLog | null {
 
 function parseGCPCloudLoggingAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gcp_cloud_logging_audit && obj.product !== "GCPCloudLoggingAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83846,7 +83874,7 @@ function parseOracleCloudActivitySyslog(line: string): NormalizedLog | null {
 
 function parseOracleCloudActivityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oracle_cloud_activity && obj.product !== "OracleCloudActivity") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83886,7 +83914,7 @@ function parseIBMCloudActivityExtSyslog(line: string): NormalizedLog | null {
 
 function parseIBMCloudActivityExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ibm_cloud_activity_ext && obj.product !== "IBMCloudActivityTrackerExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83928,7 +83956,7 @@ function parseDefenderForIdentityExtSyslog(line: string): NormalizedLog | null {
 
 function parseDefenderForIdentityExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.defender_for_identity_ext && obj.product !== "DefenderForIdentityExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -83968,7 +83996,7 @@ function parseFalconIdentityProtectionSyslog(line: string): NormalizedLog | null
 
 function parseFalconIdentityProtectionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falcon_identity_protection && obj.product !== "FalconIdentityProtection") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84008,7 +84036,7 @@ function parseSilverfortB339Syslog(line: string): NormalizedLog | null {
 
 function parseSilverfortB339Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.silverfort_b339 && obj.product !== "SilverfortB339") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84048,7 +84076,7 @@ function parseAuthomizeITDRSyslog(line: string): NormalizedLog | null {
 
 function parseAuthomizeITDRJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.authomize_itdr && obj.product !== "AuthomizeITDR") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84088,7 +84116,7 @@ function parseOortIdentitySyslog(line: string): NormalizedLog | null {
 
 function parseOortIdentityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oort_identity && obj.product !== "OortIdentity") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84130,7 +84158,7 @@ function parseAWSInspectorExtSyslog(line: string): NormalizedLog | null {
 
 function parseAWSInspectorExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_inspector_ext && obj.product !== "AWSInspectorExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84170,7 +84198,7 @@ function parseAWSDetectiveExtSyslog(line: string): NormalizedLog | null {
 
 function parseAWSDetectiveExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_detective_ext && obj.product !== "AWSDetectiveExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84210,7 +84238,7 @@ function parseAzureSentinelFusionSyslog(line: string): NormalizedLog | null {
 
 function parseAzureSentinelFusionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_sentinel_fusion && obj.product !== "AzureSentinelFusion") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84250,7 +84278,7 @@ function parseGCPChronicleExtSyslog(line: string): NormalizedLog | null {
 
 function parseGCPChronicleExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gcp_chronicle_ext && obj.product !== "GCPChronicleExt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84290,7 +84318,7 @@ function parseAWSConfigConformancePackSyslog(line: string): NormalizedLog | null
 
 function parseAWSConfigConformancePackJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_config_conformance_pack && obj.product !== "AWSConfigConformancePack") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84332,7 +84360,7 @@ function parseVirtruSyslog(line: string): NormalizedLog | null {
 
 function parseVirtruJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.virtru && obj.product !== "Virtru") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84372,7 +84400,7 @@ function parseZixEncryptSyslog(line: string): NormalizedLog | null {
 
 function parseZixEncryptJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.zix_encrypt && obj.product !== "ZixEncrypt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84412,7 +84440,7 @@ function parseEchoworxSyslog(line: string): NormalizedLog | null {
 
 function parseEchoworxJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.echoworx && obj.product !== "Echoworx") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84452,7 +84480,7 @@ function parseVoltageSecureMailSyslog(line: string): NormalizedLog | null {
 
 function parseVoltageSecureMailJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.voltage_securemail && obj.product !== "VoltageSecureMail") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84492,7 +84520,7 @@ function parseTrustifiSyslog(line: string): NormalizedLog | null {
 
 function parseTrustifiJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trustifi && obj.product !== "Trustifi") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84534,7 +84562,7 @@ function parseHuntersAISyslog(line: string): NormalizedLog | null {
 
 function parseHuntersAIJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hunters_ai && obj.product !== "HuntersAI") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84574,7 +84602,7 @@ function parseCyborgHunterSyslog(line: string): NormalizedLog | null {
 
 function parseCyborgHunterJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cyborg_hunter && obj.product !== "CyborgHUNTER") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84614,7 +84642,7 @@ function parseRecordedFutureHuntingSyslog(line: string): NormalizedLog | null {
 
 function parseRecordedFutureHuntingJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.recorded_future_hunting && obj.product !== "RecordedFutureHunting") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84654,7 +84682,7 @@ function parseVectraRecallSyslog(line: string): NormalizedLog | null {
 
 function parseVectraRecallJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vectra_recall && obj.product !== "VectraRecall") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84694,7 +84722,7 @@ function parseSumoLogicHuntingSyslog(line: string): NormalizedLog | null {
 
 function parseSumoLogicHuntingJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sumologic_hunting && obj.product !== "SumoLogicHunting") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84736,7 +84764,7 @@ function parseOneTrustPrivacyAssessmentSyslog(line: string): NormalizedLog | nul
 
 function parseOneTrustPrivacyAssessmentJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.onetrust_privacy_assessment && obj.product !== "OneTrustPrivacyAssessment") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84776,7 +84804,7 @@ function parseTrustArcDPIASyslog(line: string): NormalizedLog | null {
 
 function parseTrustArcDPIAJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trustarc_dpia && obj.product !== "TrustArcDPIA") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84816,7 +84844,7 @@ function parseBigIDDPIASyslog(line: string): NormalizedLog | null {
 
 function parseBigIDDPIAJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bigid_dpia && obj.product !== "BigIDDPIA") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84856,7 +84884,7 @@ function parsePrivyaDPIASyslog(line: string): NormalizedLog | null {
 
 function parsePrivyaDPIAJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.privya_dpia && obj.product !== "PrivyaDPIA") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84896,7 +84924,7 @@ function parseIAPPPrivacyTemplatesSyslog(line: string): NormalizedLog | null {
 
 function parseIAPPPrivacyTemplatesJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.iapp_privacy_templates && obj.product !== "IAPPPrivacyTemplates") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84938,7 +84966,7 @@ function parseTenableOTAssetMgmtSyslog(line: string): NormalizedLog | null {
 
 function parseTenableOTAssetMgmtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.tenable_ot_asset_mgmt && obj.product !== "TenableOTAssetMgmt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -84978,7 +85006,7 @@ function parseClarotyXDomeAssetSyslog(line: string): NormalizedLog | null {
 
 function parseClarotyXDomeAssetJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.claroty_xdome_asset && obj.product !== "ClarotyxDomeAsset") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85018,7 +85046,7 @@ function parseNozomiAssetIntelSyslog(line: string): NormalizedLog | null {
 
 function parseNozomiAssetIntelJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nozomi_asset_intel && obj.product !== "NozomiAssetIntel") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85058,7 +85086,7 @@ function parseForescoutOTAssetSyslog(line: string): NormalizedLog | null {
 
 function parseForescoutOTAssetJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.forescout_ot_asset && obj.product !== "ForescoutOTAsset") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85098,7 +85126,7 @@ function parseArmisOTAssetSyslog(line: string): NormalizedLog | null {
 
 function parseArmisOTAssetJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.armis_ot_asset && obj.product !== "ArmisOTAsset") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85140,7 +85168,7 @@ function parseBitlockerAuditSyslog(line: string): NormalizedLog | null {
 
 function parseBitlockerAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bitlocker_audit && obj.product !== "BitlockerAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85180,7 +85208,7 @@ function parseFileVaultAuditSyslog(line: string): NormalizedLog | null {
 
 function parseFileVaultAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.filevault_audit && obj.product !== "FileVaultAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85220,7 +85248,7 @@ function parseLUKSAuditSyslog(line: string): NormalizedLog | null {
 
 function parseLUKSAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.luks_audit && obj.product !== "LUKSAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85260,7 +85288,7 @@ function parseVMwareVSANEncryptionSyslog(line: string): NormalizedLog | null {
 
 function parseVMwareVSANEncryptionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vmware_vsan_encryption && obj.product !== "VMwarevSANEncryption") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85300,7 +85328,7 @@ function parseAzureDiskEncryptionSyslog(line: string): NormalizedLog | null {
 
 function parseAzureDiskEncryptionJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_disk_encryption && obj.product !== "AzureDiskEncryption") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85342,7 +85370,7 @@ function parseVectraDetectSyslog(line: string): NormalizedLog | null {
 
 function parseVectraDetectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.vectra_detect && obj.product !== "VectraDetect") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85382,7 +85410,7 @@ function parseDarktraceAntigenaSyslog(line: string): NormalizedLog | null {
 
 function parseDarktraceAntigenaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.darktrace_antigena && obj.product !== "DarktraceAntigena") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85422,7 +85450,7 @@ function parseCrowdStrikeFalconInsightSyslog(line: string): NormalizedLog | null
 
 function parseCrowdStrikeFalconInsightJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.crowdstrike_falcon_insight && obj.product !== "CrowdStrikeFalconInsight") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85462,7 +85490,7 @@ function parseMicrosoftSentinelDetectSyslog(line: string): NormalizedLog | null 
 
 function parseMicrosoftSentinelDetectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.microsoft_sentinel_detect && obj.product !== "MicrosoftSentinelDetect") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85502,7 +85530,7 @@ function parseCortexXDRDetectSyslog(line: string): NormalizedLog | null {
 
 function parseCortexXDRDetectJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cortex_xdr_detect && obj.product !== "CortexXDRDetect") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85544,7 +85572,7 @@ function parseCiliumNetworkPolicyAuditSyslog(line: string): NormalizedLog | null
 
 function parseCiliumNetworkPolicyAuditJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cilium_network_policy_audit && obj.product !== "CiliumNetworkPolicyAudit") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85584,7 +85612,7 @@ function parseCalicoCloudSyslog(line: string): NormalizedLog | null {
 
 function parseCalicoCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.calico_cloud && obj.product !== "CalicoCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85624,7 +85652,7 @@ function parseAWSAppMeshControlPlaneSyslog(line: string): NormalizedLog | null {
 
 function parseAWSAppMeshControlPlaneJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_app_mesh_control_plane && obj.product !== "AWSAppMeshControlPlane") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85664,7 +85692,7 @@ function parseAzureServiceFabricMeshSyslog(line: string): NormalizedLog | null {
 
 function parseAzureServiceFabricMeshJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_service_fabric_mesh && obj.product !== "AzureServiceFabricMesh") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85704,7 +85732,7 @@ function parseGCPCloudServiceMeshSyslog(line: string): NormalizedLog | null {
 
 function parseGCPCloudServiceMeshJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gcp_cloud_service_mesh && obj.product !== "GCPCloudServiceMesh") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85746,7 +85774,7 @@ function parseNewRelicVulnMgmtSyslog(line: string): NormalizedLog | null {
 
 function parseNewRelicVulnMgmtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.newrelic_vuln_mgmt && obj.product !== "NewRelicVulnMgmt") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85786,7 +85814,7 @@ function parseDatadogASMSyslog(line: string): NormalizedLog | null {
 
 function parseDatadogASMJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.datadog_asm && obj.product !== "DatadogASM") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85826,7 +85854,7 @@ function parseAppDynamicsCiscoSecureSyslog(line: string): NormalizedLog | null {
 
 function parseAppDynamicsCiscoSecureJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.appdynamics_cisco_secure && obj.product !== "AppDynamicsCiscoSecure") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85866,7 +85894,7 @@ function parseDynatraceAppSecSyslog(line: string): NormalizedLog | null {
 
 function parseDynatraceAppSecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.dynatrace_appsec && obj.product !== "DynatraceAppSec") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85906,7 +85934,7 @@ function parseSumoLogicAppObsSyslog(line: string): NormalizedLog | null {
 
 function parseSumoLogicAppObsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sumologic_app_obs && obj.product !== "SumoLogicAppObs") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85948,7 +85976,7 @@ function parseWizMultiCloudSyslog(line: string): NormalizedLog | null {
 
 function parseWizMultiCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wiz_multicloud && obj.product !== "WizMultiCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -85988,7 +86016,7 @@ function parseOrcaMultiCloudSyslog(line: string): NormalizedLog | null {
 
 function parseOrcaMultiCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.orca_multicloud && obj.product !== "OrcaMultiCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86028,7 +86056,7 @@ function parseLaceworkMultiCloudSyslog(line: string): NormalizedLog | null {
 
 function parseLaceworkMultiCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.lacework_multicloud && obj.product !== "LaceworkMultiCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86068,7 +86096,7 @@ function parsePrismaCloudMultiCloudSyslog(line: string): NormalizedLog | null {
 
 function parsePrismaCloudMultiCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.prisma_cloud_multicloud && obj.product !== "PrismaCloudMultiCloud") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86108,7 +86136,7 @@ function parseCrowdStrikeFalconCloudSecSyslog(line: string): NormalizedLog | nul
 
 function parseCrowdStrikeFalconCloudSecJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.crowdstrike_falcon_cloud_sec && obj.product !== "CrowdStrikeFalconCloudSec") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86150,7 +86178,7 @@ function parseOpenSourceSIEMFedSyslog(line: string): NormalizedLog | null {
 
 function parseOpenSourceSIEMFedJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.open_source_siem_fed && obj.product !== "OpenSourceSIEMFed") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86190,7 +86218,7 @@ function parseCrossCloudAuditAggSyslog(line: string): NormalizedLog | null {
 
 function parseCrossCloudAuditAggJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cross_cloud_audit_agg && obj.product !== "CrossCloudAuditAgg") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86230,7 +86258,7 @@ function parseUnifiedIdentityRiskSyslog(line: string): NormalizedLog | null {
 
 function parseUnifiedIdentityRiskJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.unified_identity_risk && obj.product !== "UnifiedIdentityRisk") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86270,7 +86298,7 @@ function parseUniversalAssetTelemetrySyslog(line: string): NormalizedLog | null 
 
 function parseUniversalAssetTelemetryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.universal_asset_telemetry && obj.product !== "UniversalAssetTelemetry") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86310,7 +86338,7 @@ function parseFederatedThreatIntelSyslog(line: string): NormalizedLog | null {
 
 function parseFederatedThreatIntelJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.federated_threat_intel && obj.product !== "FederatedThreatIntel") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86354,7 +86382,7 @@ function parseNistPqcSyslog(line: string): NormalizedLog | null {
 
 function parseNistPqcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.nist_pqc && obj.product !== "NistPqc" && obj.algorithm_family !== "PQC") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86394,7 +86422,7 @@ function parseCrystalsKyberSyslog(line: string): NormalizedLog | null {
 
 function parseCrystalsKyberJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.crystals_kyber && obj.product !== "CrystalsKyber" && obj.kem_algorithm !== "Kyber") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86434,7 +86462,7 @@ function parseFalconSyslog(line: string): NormalizedLog | null {
 
 function parseFalconJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falcon_signature && obj.product !== "FalconSignature" && obj.signature_algorithm !== "FALCON") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86474,7 +86502,7 @@ function parseSphincsPlusSyslog(line: string): NormalizedLog | null {
 
 function parseSphincsPlusJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sphincs_plus && obj.product !== "SphincsPlus" && obj.hash_signature !== "SPHINCS+") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86514,7 +86542,7 @@ function parseBikeHqcSyslog(line: string): NormalizedLog | null {
 
 function parseBikeHqcJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.bike_hqc && obj.product !== "BikeHqc" && obj.code_based_kem !== "BIKE" && obj.code_based_kem !== "HQC") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86558,7 +86586,7 @@ function parseHyperledgerFabricSyslog(line: string): NormalizedLog | null {
 
 function parseHyperledgerFabricJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hyperledger_fabric && obj.product !== "HyperledgerFabric" && obj.chaincode_id === undefined && obj.fabric_channel === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86598,7 +86626,7 @@ function parseR3CordaSyslog(line: string): NormalizedLog | null {
 
 function parseR3CordaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.r3_corda && obj.product !== "R3Corda" && obj.corda_flow === undefined && obj.notary_id === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86638,7 +86666,7 @@ function parseEthereumEnterpriseSyslog(line: string): NormalizedLog | null {
 
 function parseEthereumEnterpriseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ethereum_enterprise && obj.product !== "EthereumEnterprise" && obj.eth_block_number === undefined && obj.smart_contract === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86678,7 +86706,7 @@ function parseQuorumSyslog(line: string): NormalizedLog | null {
 
 function parseQuorumJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.consensys_quorum && obj.product !== "ConsenSysQuorum" && obj.quorum_node === undefined && obj.private_tx === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86718,7 +86746,7 @@ function parseHederaHashgraphSyslog(line: string): NormalizedLog | null {
 
 function parseHederaHashgraphJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.hedera_hashgraph && obj.product !== "HederaHashgraph" && obj.hcs_topic === undefined && obj.hbar_account === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86762,7 +86790,7 @@ function parseIntelSgxSyslog(line: string): NormalizedLog | null {
 
 function parseIntelSgxJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.intel_sgx && obj.product !== "IntelSgx" && obj.enclave_id === undefined && obj.attestation_quote === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86802,7 +86830,7 @@ function parseAmdSevSnpSyslog(line: string): NormalizedLog | null {
 
 function parseAmdSevSnpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.amd_sev_snp && obj.product !== "AmdSevSnp" && obj.sev_guest_id === undefined && obj.snp_attestation === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86842,7 +86870,7 @@ function parseAzureConfidentialVmSyslog(line: string): NormalizedLog | null {
 
 function parseAzureConfidentialVmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_confidential_vm && obj.product !== "AzureConfidentialVM" && obj.cvm_id === undefined && obj.maa_attestation === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86882,7 +86910,7 @@ function parseAwsNitroEnclavesSyslog(line: string): NormalizedLog | null {
 
 function parseAwsNitroEnclavesJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_nitro_enclaves && obj.product !== "AwsNitroEnclaves" && obj.enclave_cid === undefined && obj.nitro_attestation === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86922,7 +86950,7 @@ function parseGcpConfidentialVmSyslog(line: string): NormalizedLog | null {
 
 function parseGcpConfidentialVmJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gcp_confidential_vm && obj.product !== "GcpConfidentialVM" && obj.gcp_cvm_id === undefined && obj.vtpm_quote === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -86966,7 +86994,7 @@ function parseTxOneNetworksSyslog(line: string): NormalizedLog | null {
 
 function parseTxOneNetworksJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.txone_networks && obj.product !== "TXOneNetworks" && obj.edge_ips_id === undefined && obj.ot_protocol === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87006,7 +87034,7 @@ function parseOtorioRam2Syslog(line: string): NormalizedLog | null {
 
 function parseOtorioRam2Json(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.otorio_ram2 && obj.product !== "OtorioRam2" && obj.ram2_risk_score === undefined && obj.ot_asset_id === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87046,7 +87074,7 @@ function parseMissionSecureSyslog(line: string): NormalizedLog | null {
 
 function parseMissionSecureJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.mission_secure && obj.product !== "MissionSecure" && obj.msi_platform === undefined && obj.ot_segment === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87086,7 +87114,7 @@ function parseOpswatIndustrialSyslog(line: string): NormalizedLog | null {
 
 function parseOpswatIndustrialJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.opswat_industrial && obj.product !== "OpswatIndustrial" && obj.neuralyzer_scan === undefined && obj.metaaccess_check === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87126,7 +87154,7 @@ function parseOwlCyberDefenseSyslog(line: string): NormalizedLog | null {
 
 function parseOwlCyberDefenseJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.owl_cyber_defense && obj.product !== "OwlCyberDefense" && obj.data_diode_id === undefined && obj.unidirectional_xfer === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87170,7 +87198,7 @@ function parseAwsIotGreengrassSyslog(line: string): NormalizedLog | null {
 
 function parseAwsIotGreengrassJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aws_iot_greengrass && obj.product !== "AwsIotGreengrass" && obj.greengrass_core === undefined && obj.gg_component === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87210,7 +87238,7 @@ function parseAzureIotEdgeSyslog(line: string): NormalizedLog | null {
 
 function parseAzureIotEdgeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_iot_edge && obj.product !== "AzureIotEdge" && obj.edge_module_id === undefined && obj.edge_hub === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87250,7 +87278,7 @@ function parseGoogleEdgeCloudSyslog(line: string): NormalizedLog | null {
 
 function parseGoogleEdgeCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.google_edge_cloud && obj.product !== "GoogleEdgeCloud" && obj.gdce_cluster === undefined && obj.edge_node_id === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87290,7 +87318,7 @@ function parseCiscoEdgeIntelSyslog(line: string): NormalizedLog | null {
 
 function parseCiscoEdgeIntelJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cisco_edge_intelligence && obj.product !== "CiscoEdgeIntelligence" && obj.edge_intel_id === undefined && obj.iox_app === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87330,7 +87358,7 @@ function parseCloudflareWorkersSyslog(line: string): NormalizedLog | null {
 
 function parseCloudflareWorkersJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cloudflare_workers && obj.product !== "CloudflareWorkers" && obj.worker_script_id === undefined && obj.cf_worker_event === undefined) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87372,7 +87400,7 @@ function parseAquaWorkloadSyslog(line: string): NormalizedLog | null {
 
 function parseAquaWorkloadJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aqua_workload && !obj.aqua_runtime && obj.product !== "aqua-workload") return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87412,7 +87440,7 @@ function parseSysdigFalcoWorkloadSyslog(line: string): NormalizedLog | null {
 
 function parseSysdigFalcoWorkloadJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falco_workload && obj.source !== "falco-workload" && !obj.rule) return null;
     if (obj.rule && !/workload|container|k8s|pod/i.test(JSON.stringify(obj))) return null;
     return {
@@ -87453,7 +87481,7 @@ function parseCrowdStrikeFalconWorkloadSyslog(line: string): NormalizedLog | nul
 
 function parseCrowdStrikeFalconWorkloadJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falcon_workload && obj.product !== "falcon-workload" && obj.event_simpleName !== "WorkloadDetect") return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
@@ -87493,7 +87521,7 @@ function parseDefenderForServersSyslog(line: string): NormalizedLog | null {
 
 function parseDefenderForServersJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.productName !== "Microsoft Defender for Servers" && !obj.defender_for_servers && obj.SignalType !== "DefenderForServers") return null;
     return {
       timestamp: obj.timestamp ?? obj.TimeGenerated ?? new Date().toISOString(),
@@ -87533,7 +87561,7 @@ function parseTrendMicroWorkloadSecuritySyslog(line: string): NormalizedLog | nu
 
 function parseTrendMicroWorkloadSecurityJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.trendmicro_workload && obj.product !== "TrendMicro-WorkloadSecurity" && obj.vendor !== "TrendMicro") return null;
     return {
       timestamp: obj.timestamp ?? obj.LogGenerationTime ?? new Date().toISOString(),
@@ -87575,7 +87603,7 @@ function parseSentinelSoarSyslog(line: string): NormalizedLog | null {
 
 function parseSentinelSoarJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sentinel_soar && obj.product !== "Sentinel-SOAR" && obj.PlaybookName === undefined) return null;
     return {
       timestamp: obj.timestamp ?? obj.TimeGenerated ?? new Date().toISOString(),
@@ -87615,7 +87643,7 @@ function parseSplunkSoarCloudSyslog(line: string): NormalizedLog | null {
 
 function parseSplunkSoarCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.splunk_soar_cloud && obj.product !== "Splunk-SOAR-Cloud" && !obj.phantom_cloud) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87655,7 +87683,7 @@ function parseCortexXsoarCloudSyslog(line: string): NormalizedLog | null {
 
 function parseCortexXsoarCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.cortex_xsoar_cloud && obj.product !== "Cortex-XSOAR-Cloud" && !obj.xsoar_cloud) return null;
     return {
       timestamp: obj.timestamp ?? obj.created ?? new Date().toISOString(),
@@ -87695,7 +87723,7 @@ function parseIbmSoarCloudSyslog(line: string): NormalizedLog | null {
 
 function parseIbmSoarCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ibm_soar_cloud && obj.product !== "IBM-SOAR-Cloud" && !obj.resilient_cloud) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87735,7 +87763,7 @@ function parseServiceNowSecOpsSoarCloudSyslog(line: string): NormalizedLog | nul
 
 function parseServiceNowSecOpsSoarCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.servicenow_secops_soar && obj.product !== "ServiceNow-SecOps-SOAR" && !obj.sn_si_incident) return null;
     return {
       timestamp: obj.timestamp ?? obj.sys_created_on ?? new Date().toISOString(),
@@ -87777,7 +87805,7 @@ function parseAwsMacieExtSyslog(line: string): NormalizedLog | null {
 
 function parseAwsMacieExtJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (obj.source !== "aws.macie" && !obj.macie_classification && obj.serviceName !== "Macie") return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -87817,7 +87845,7 @@ function parseAzureInfoProtCloudSyslog(line: string): NormalizedLog | null {
 
 function parseAzureInfoProtCloudJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.azure_info_protection && obj.product !== "AIP-Cloud" && obj.LogService !== "AzureInformationProtection") return null;
     return {
       timestamp: obj.timestamp ?? obj.TimeGenerated ?? new Date().toISOString(),
@@ -87857,7 +87885,7 @@ function parseGcpDlpDiscoverySyslog(line: string): NormalizedLog | null {
 
 function parseGcpDlpDiscoveryJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.gcp_dlp_discovery && obj.product !== "GCP-DLP-Discovery" && (obj.serviceName !== "dlp.googleapis.com" || !obj.discovery)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87897,7 +87925,7 @@ function parseOracleCloudDataSafeSyslog(line: string): NormalizedLog | null {
 
 function parseOracleCloudDataSafeJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.oracle_data_safe && obj.product !== "Oracle-Cloud-Data-Safe" && obj.eventSource !== "datasafe") return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -87937,7 +87965,7 @@ function parseIbmCpsDlpSyslog(line: string): NormalizedLog | null {
 
 function parseIbmCpsDlpJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.ibm_cps_dlp && obj.product !== "IBM-CloudPak-Security-DLP" && !obj.cloud_pak_dlp) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -87979,7 +88007,7 @@ function parseSysdigImageScannerSyslog(line: string): NormalizedLog | null {
 
 function parseSysdigImageScannerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.sysdig_image_scan && obj.product !== "Sysdig-Image-Scanner" && obj.scanner !== "sysdig") return null;
     return {
       timestamp: obj.timestamp ?? obj.scan_time ?? new Date().toISOString(),
@@ -88019,7 +88047,7 @@ function parseAquaImageScannerSyslog(line: string): NormalizedLog | null {
 
 function parseAquaImageScannerJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.aqua_image_scan && obj.product !== "Aqua-Image-Scanner" && obj.scanner !== "aqua") return null;
     return {
       timestamp: obj.timestamp ?? obj.scan_time ?? new Date().toISOString(),
@@ -88059,7 +88087,7 @@ function parseSnykContainerImageSyslog(line: string): NormalizedLog | null {
 
 function parseSnykContainerImageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.snyk_container && obj.product !== "Snyk-Container-Image" && obj.scanner !== "snyk-container") return null;
     return {
       timestamp: obj.timestamp ?? obj.scan_time ?? new Date().toISOString(),
@@ -88099,7 +88127,7 @@ function parseAnchoreContainerImageSyslog(line: string): NormalizedLog | null {
 
 function parseAnchoreContainerImageJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.anchore_container && obj.product !== "Anchore-Container-Image" && obj.scanner !== "anchore") return null;
     return {
       timestamp: obj.timestamp ?? obj.scan_time ?? new Date().toISOString(),
@@ -88139,7 +88167,7 @@ function parseTwistlockImagePrismaSyslog(line: string): NormalizedLog | null {
 
 function parseTwistlockImagePrismaJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.twistlock_image && obj.product !== "Twistlock-Image-Prisma" && obj.scanner !== "twistlock") return null;
     return {
       timestamp: obj.timestamp ?? obj.scan_time ?? new Date().toISOString(),
@@ -88181,7 +88209,7 @@ function parseAwsSecurityHubFindingsSyslog(line: string): NormalizedLog | null {
 
 function parseAwsSecurityHubFindingsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.security_hub_finding && obj.source !== "aws.securityhub" && !obj.Findings) return null;
     return {
       timestamp: obj.timestamp ?? obj.UpdatedAt ?? new Date().toISOString(),
@@ -88221,7 +88249,7 @@ function parseAzureDefenderRecommendationsSyslog(line: string): NormalizedLog | 
 
 function parseAzureDefenderRecommendationsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.defender_recommendation && obj.product !== "Azure-Defender-Recommendations" && obj.recommendationName === undefined) return null;
     return {
       timestamp: obj.timestamp ?? obj.TimeGenerated ?? new Date().toISOString(),
@@ -88261,7 +88289,7 @@ function parseGcpSccFindingsSyslog(line: string): NormalizedLog | null {
 
 function parseGcpSccFindingsJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.scc_finding && obj.product !== "GCP-SCC-Findings" && obj.findingClass === undefined) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
@@ -88301,7 +88329,7 @@ function parseFalcoSidekickVizSyslog(line: string): NormalizedLog | null {
 
 function parseFalcoSidekickVizJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.falco_sidekick_viz && obj.product !== "FalcoSidekick-Visualization" && obj.source !== "falcosidekick") return null;
     return {
       timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
@@ -88341,7 +88369,7 @@ function parseWazuhDashboardVizSyslog(line: string): NormalizedLog | null {
 
 function parseWazuhDashboardVizJson(line: string): NormalizedLog | null {
   try {
-    const obj = JSON.parse(line);
+    const obj = _parseJsonMemo(line);
     if (!obj.wazuh_dashboard_viz && obj.product !== "Wazuh-Dashboard-Visualization" && (!obj.rule || !obj.dashboard)) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
