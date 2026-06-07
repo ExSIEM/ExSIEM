@@ -1327,6 +1327,23 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
   const isAlert = obj.event_type === "alert";
   const severity = obj.alert?.severity;
 
+  // For alerts, surface signature id (gid:sid:rev) into application so rules
+  // can pivot on the specific Suricata signature. For HTTP/DNS, surface the
+  // observed host/query — those are the canonical detection pivots for
+  // those event_types.
+  let application: string | undefined;
+  if (isAlert && obj.alert?.signature_id) {
+    application = `sid-${obj.alert.gid ?? 1}:${obj.alert.signature_id}:${obj.alert.rev ?? 0}`;
+  } else if (obj.event_type === "http" && obj.http?.hostname) {
+    application = obj.http.hostname;
+  } else if (obj.event_type === "dns" && obj.dns?.rrname) {
+    application = obj.dns.rrname;
+  } else if (obj.event_type === "tls" && obj.tls?.sni) {
+    application = obj.tls.sni;
+  }
+  // User attribution from HTTP basic-auth / proxy auth events (rare in EVE
+  // but happens with stream-pcap replay + decode).
+  const user = obj.http?.http_user_agent ? undefined : (obj.user ?? obj.alert?.metadata?.user);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "suricata",
@@ -1337,7 +1354,9 @@ function parseSuricataEVE(obj: any): NormalizedLog | null {
     destinationIp: obj.dest_ip,
     port: obj.dest_port,
     protocol: obj.proto,
-    action: obj.alert?.action,
+    action: obj.alert?.action || (obj.event_type === "alert" ? "alert" : obj.event_type),
+    application,
+    user,
     rawLine: JSON.stringify(obj),
     parserUsed: "suricata",
   };
@@ -1447,6 +1466,13 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     sourceIp: obj.sourceIPAddress,
     user: obj.userIdentity?.userName || obj.userIdentity?.arn,
     application: obj.eventSource,
+    // The AWS API operation is the canonical detection pivot — ConsoleLogin,
+    // AssumeRole, AttachUserPolicy, etc. — so detection rules can match on
+    // action=ConsoleLogin instead of a substring scan over message.
+    action: obj.eventName,
+    // CloudTrail's recipientAccountId is the target AWS account; promote it
+    // to hostname so cross-account abuse is visible in the standard field.
+    hostname: obj.recipientAccountId,
     rawLine: JSON.stringify(obj),
     parserUsed: "cloudtrail",
   };
@@ -2053,11 +2079,25 @@ function parseOkta(obj: any): NormalizedLog | null {
     return null;
   }
   const isFailure = obj.outcome?.result === "FAILURE" || obj.outcome?.result === "DENY";
+  // Okta target[] usually carries an AppInstance or User the event acted on;
+  // surface the first app-shaped target as `application` so analysts can
+  // see WHICH app the auth event was for (Salesforce vs Workday, etc.).
+  const targetApp = Array.isArray(obj.target)
+    ? obj.target.find((t: any) => t?.type === "AppInstance")?.displayName
+       ?? obj.target[0]?.displayName
+    : undefined;
   return {
     timestamp: obj.published ? new Date(obj.published) : new Date(),
     source: "okta", level: isFailure ? "warn" : "info",
-    category: "authentication", message: `${obj.eventType || ""} ${obj.outcome?.reason || obj.displayMessage || ""}`,
-    sourceIp: obj.client?.ipAddress, user: obj.actor?.alternateId || obj.actor?.displayName,
+    category: "authentication",
+    message: `${obj.eventType || ""} ${obj.outcome?.reason || obj.displayMessage || ""}`,
+    sourceIp: obj.client?.ipAddress,
+    user: obj.actor?.alternateId || obj.actor?.displayName,
+    // Okta eventType is the canonical action — user.session.start /
+    // user.account.lock / policy.evaluate_sign_on / etc. — detection rules
+    // pivot on it directly.
+    action: obj.eventType,
+    application: targetApp,
     rawLine: JSON.stringify(obj), parserUsed: "okta",
   };
 }
@@ -2534,6 +2574,23 @@ function parseSysmon(line: string): NormalizedLog | null {
 
   const evt = SYSMON_EVENTS[eventId || ""] || { category: "sysmon", level: "info" as const };
 
+  // Per-EventID action name — canonical Sysmon operation, gives detection
+  // rules a structured pivot (action=process_create vs message LIKE scans).
+  const SYSMON_ACTION: Record<string, string> = {
+    "1": "process_create",         "2": "file_time_change",
+    "3": "network_connection",     "5": "process_terminate",
+    "6": "driver_load",            "7": "image_load",
+    "8": "remote_thread_create",   "10": "process_access",
+    "11": "file_create",           "12": "registry_create_delete",
+    "13": "registry_value_set",    "14": "registry_rename",
+    "15": "file_stream_create",    "17": "pipe_create",
+    "18": "pipe_connect",          "19": "wmi_filter",
+    "20": "wmi_consumer",          "21": "wmi_binding",
+    "22": "dns_query",             "23": "file_delete_archived",
+    "24": "clipboard_change",      "25": "process_tampering",
+    "26": "file_delete",
+  };
+
   return {
     timestamp: time ? new Date(time) : new Date(),
     source: "sysmon", level: evt.level, category: evt.category,
@@ -2542,6 +2599,13 @@ function parseSysmon(line: string): NormalizedLog | null {
     destinationIp: dstIp,
     port: safePort(dstPortRaw),
     user, hostname: computer,
+    // Image path is the canonical pivot for process events
+    // (application="C:\\Windows\\System32\\cmd.exe").
+    application: image,
+    action: eventId ? (SYSMON_ACTION[eventId] || `sysmon_event_${eventId}`) : undefined,
+    // Hash extracted from the Sysmon Hashes field already — surface it as
+    // an IOC so detection rules and threat-intel enrichment can pivot on it.
+    iocs: hash ? [`${hash.length === 64 ? "sha256" : hash.length === 40 ? "sha1" : "md5"}:${hash.toLowerCase()}`] : undefined,
     rawLine: line, parserUsed: "sysmon",
   };
 }
