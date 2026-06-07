@@ -12,6 +12,18 @@ import { storage } from "./storage";
 import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
 
+// Fail fast at module load when SESSION_SECRET is missing or too short.
+// Previously a missing/empty secret survived module load and only blew up
+// deep inside express-session on the first request — operators saw a
+// confusing "secret option required" stack trace instead of a clear message.
+// A 16-char min stops trivial defaults like "secret" / "changeme".
+if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 16) {
+  throw new Error(
+    "SESSION_SECRET must be set to a value of at least 16 characters. " +
+    "Generate one with: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\"",
+  );
+}
+
 function parseUserAgent(ua: string | undefined): string {
   if (!ua) return 'Unknown';
   if (ua.includes('Mobile')) return 'Mobile Browser';

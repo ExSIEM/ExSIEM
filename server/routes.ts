@@ -6624,11 +6624,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(404).json({ message: "File not found in storage" });
       }
       
-      // Set download headers
+      // Set download headers. nosniff + the explicit "attachment" disposition
+      // is what stops a malicious SVG / HTML uploaded into a note from rendering
+      // inline if a proxy ever strips Content-Disposition — defense in depth.
       res.set({
         'Content-Type': attachment.mimeType,
         'Content-Disposition': `attachment; filename="${(attachment.originalName || 'download').replace(/["\r\n\\]/g, '_')}"`,
-        'Content-Length': attachment.fileSize
+        'Content-Length': attachment.fileSize,
+        'X-Content-Type-Options': 'nosniff',
       });
       
       // Stream the file
