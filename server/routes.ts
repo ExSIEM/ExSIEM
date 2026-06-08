@@ -1509,6 +1509,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
             && /^\/api\/correlation-rules\/[^/]+\/(backtest|stats)$/.test(path)) {
           break;
         }
+        // Bulk alert ops live on dedicated /api/alerts/bulk/* handlers in this
+        // file, NOT in the /api/siem/alerts router. Without this guard the
+        // prefix rewrite sends them into the siem router where '/bulk/...' is
+        // swallowed by '/alerts/:id/...' (id="bulk" → "Alert not found") or
+        // 404s — so bulk acknowledge/close/escalate silently never run.
+        if (from === "/api/alerts" && path.startsWith("/api/alerts/bulk/")) {
+          break;
+        }
         req.url = to + req.url.substring(from.length);
         break;
       }
@@ -12798,12 +12806,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ─── Alerts: Bulk Operations ──────────────────────────────────────────────
-  const ALLOWED_BULK_STATUSES = new Set(["acknowledged", "resolved", "dismissed"]);
+  // Must match the alert status enum AND the statuses the bulk handlers below
+  // actually pass. Previously this set was {acknowledged, resolved, dismissed}
+  // — "dismissed" isn't a valid alert status, and the close/escalate handlers
+  // pass "closed"/"escalated", which were rejected here (every bulk close and
+  // bulk escalate threw "Invalid status" → 500).
+  const ALLOWED_BULK_STATUSES = new Set(["acknowledged", "resolved", "closed", "escalated"]);
   async function bulkUpdateAlerts(alertIds: string[], status: string, tenantId: string): Promise<number> {
     if (!alertIds?.length) return 0;
     if (!ALLOWED_BULK_STATUSES.has(status)) throw new Error(`Invalid status: ${status}`);
     const result = await db.update(alertsTable)
-      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), ...(status === "resolved" ? { resolvedAt: new Date() } : {}) })
+      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), ...(status === "resolved" || status === "closed" ? { resolvedAt: new Date() } : {}) })
       .where(and(inArray(alertsTable.id, alertIds), eq(alertsTable.tenantId, tenantId)));
     return (result as any)?.rowCount ?? alertIds.length;
   }
