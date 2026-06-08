@@ -396,7 +396,7 @@ function mapOktaEventType(eventType: string): string {
 // ── Platform pollers ───────────────────────────────────────────────────────────
 
 /** CrowdStrike Falcon */
-async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl = c.baseUrl ?? "https://api.crowdstrike.com";
   const cur = cursor(c);
 
@@ -468,7 +468,7 @@ async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchLogEntry
 }
 
 /** SentinelOne */
-async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl = c.baseUrl ?? "https://usea1.sentinelone.net";
   const cur = cursor(c);
 
@@ -506,8 +506,8 @@ async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchLogEntry
 }
 
 /** Microsoft Defender for Endpoint */
-async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const azureTenantId = c.extraConfig?.azure_tenant_id ?? "";
+export async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const azureTenantId = c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? "";
   const cur = cursor(c);
 
   // OAuth2 client_credentials
@@ -564,10 +564,10 @@ async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLogEntry[
 }
 
 /** AWS Security Hub */
-async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const region    = (c.extraConfig?.aws_region ?? "us-east-1");
-  const accessKey = (c.extraConfig?.aws_access_key_id ?? "");
-  const secretKey = (c.extraConfig?.aws_secret_access_key ?? "");
+export async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const region    = (c.extraConfig?.awsRegion ?? c.extraConfig?.aws_region ?? "us-east-1");
+  const accessKey = (c.extraConfig?.awsAccessKeyId ?? c.extraConfig?.aws_access_key_id ?? "");
+  const secretKey = (c.extraConfig?.awsSecretAccessKey ?? c.extraConfig?.aws_secret_access_key ?? "");
   const cur       = cursor(c);
 
   const host   = `securityhub.${region}.amazonaws.com`;
@@ -627,7 +627,7 @@ async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: BatchLogEn
 }
 
 /** Okta System Log */
-async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl = c.baseUrl ?? "https://your-domain.okta.com";
   const cur = cursor(c);
 
@@ -646,15 +646,25 @@ async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cur
   const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
     const published = (event.published as string | undefined) ?? new Date().toISOString();
     if (published > newCursor) newCursor = published;
+    const outcome = (event.outcome as Record<string, unknown> | undefined) ?? {};
+    const result  = (outcome.result as string | undefined) ?? "";
+    // Prefer the outcome to drive level: FAILURE/DENY → warn. Fall back to
+    // the explicit severity field if outcome is missing (older Okta logs).
     const severity = (event.severity as string | undefined) ?? "INFO";
-    const level = severity === "ERROR" ? "error" : severity === "WARN" ? "warn" : "info";
+    const level = result === "FAILURE" || result === "DENY" ? "warn"
+                : severity === "ERROR" ? "error"
+                : severity === "WARN"  ? "warn"
+                : "info";
     const actor = (event.actor as Record<string, unknown> | undefined) ?? {};
+    const client = (event.client as Record<string, unknown> | undefined) ?? {};
     return toNormalizedLog(c.tenantId, {
       source:   "okta",
       category: mapOktaEventType((event.eventType as string | undefined) ?? ""),
       level,
       message:  (event.displayMessage as string | undefined) ?? "Okta event",
       user:     (actor.alternateId as string | undefined) ?? undefined,
+      sourceIp: (client.ipAddress as string | undefined) ?? undefined,
+      action:   (event.eventType as string | undefined) ?? undefined,
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
@@ -662,9 +672,12 @@ async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cur
 }
 
 /** GitHub Audit Log */
-async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl = c.baseUrl ?? "https://api.github.com";
-  const org = c.extraConfig?.org ?? "";
+  // UI labels this field `githubOrg`; older configs may have it as `org`.
+  // Accept either so existing collectors keep working.
+  const org = c.extraConfig?.githubOrg ?? c.extraConfig?.org ?? "";
+  if (!org) throw new Error("GitHub Audit Log requires githubOrg in extraConfig");
   const cur = cursor(c);
 
   const url =
@@ -701,8 +714,10 @@ async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchLogEntry
 }
 
 /** Cloudflare Firewall / Security Events */
-async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const zoneId = c.extraConfig?.zone_id ?? "";
+export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  // UI labels this field `zoneId`; older configs may have it as `zone_id`.
+  const zoneId = c.extraConfig?.zoneId ?? c.extraConfig?.zone_id ?? "";
+  if (!zoneId) throw new Error("Cloudflare requires zoneId in extraConfig");
   const cur = cursor(c);
 
   const body = JSON.stringify({
@@ -751,7 +766,7 @@ async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLogEntry[
 }
 
 /** Duo Security — Admin API (Authentication Logs v2) */
-async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const host     = c.baseUrl ?? "";
   const ikey     = c.clientId ?? "";
   const skey     = c.clientSecret ?? "";
@@ -777,15 +792,21 @@ async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[]; curs
 
   let newCursor = mintime;
   const events: BatchLogEntry[] = logs.map((entry) => {
-    const ts = new Date((Number(entry.timestamp ?? 0)) * 1000).toISOString();
+    // Duo v2 returns ISO timestamp; v1 returned epoch seconds. Accept either.
+    const ts = (entry.isotimestamp as string | undefined)
+            ?? (entry.timestamp ? new Date(Number(entry.timestamp) * 1000).toISOString() : new Date().toISOString());
     if (ts > newCursor) newCursor = ts;
-    const result = (entry.result as string | undefined) ?? "";
+    const result = ((entry.result as string | undefined) ?? "").toLowerCase();
+    // Duo result codes: success / failure / denied / fraud (all lowercase in v2)
+    const isFail = result === "failure" || result === "denied" || result === "fraud";
     return toNormalizedLog(c.tenantId, {
       source:   "duo",
       category: "Authentication",
-      level:    result === "FAILURE" ? "warn" : "info",
-      message:  `Duo auth ${result} for ${(entry.user as any)?.name ?? "unknown"} via ${entry.factor ?? "unknown"}`,
+      level:    isFail ? "warn" : "info",
+      message:  `Duo auth ${result || "unknown"} for ${(entry.user as any)?.name ?? "unknown"} via ${entry.factor ?? "unknown"}`,
       sourceIp: (entry.access_device as any)?.ip ?? undefined,
+      user:     (entry.user as any)?.name as string | undefined,
+      action:   result || undefined,
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
@@ -793,8 +814,8 @@ async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[]; curs
 }
 
 /** Azure Entra ID — Microsoft Graph sign-in logs */
-async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const tenantId = c.extraConfig?.azure_tenant_id ?? "";
+export async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const tenantId = c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? "";
   const cur = cursor(c);
 
   // Acquire token via client credentials
@@ -834,6 +855,9 @@ async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLogEntry[
       level:    success ? "info" : "warn",
       message:  `Azure Entra sign-in ${success ? "success" : "failure"}: ${entry.userPrincipalName} → ${entry.appDisplayName}`,
       sourceIp: (entry.ipAddress as string | undefined) ?? undefined,
+      user:     (entry.userPrincipalName as string | undefined) ?? undefined,
+      application: (entry.appDisplayName as string | undefined) ?? undefined,
+      action:   success ? "sign_in_success" : "sign_in_failure",
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
@@ -841,8 +865,8 @@ async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLogEntry[
 }
 
 /** GCP Cloud Audit Logs — via Cloud Logging API */
-async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const projectId  = c.extraConfig?.gcp_project_id ?? "";
+export async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const projectId  = c.extraConfig?.gcpProjectId ?? c.extraConfig?.gcp_project_id ?? "";
   const serviceKey = c.apiToken ?? "";
   const cur = cursor(c);
 
@@ -872,12 +896,15 @@ async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[];
                 : severity === "warning" ? "warn" : "info";
     const proto = (entry.protoPayload as Record<string, unknown> | undefined) ?? {};
     const msg = (proto.methodName as string | undefined) ?? (proto.status as string | undefined) ?? "GCP audit event";
+    const authInfo = (proto.authenticationInfo as Record<string, unknown> | undefined) ?? {};
     return toNormalizedLog(c.tenantId, {
       source:   "gcp_audit",
       category: "Cloud",
       level,
-      message:  `GCP ${entry.logName}: ${msg}`,
+      message:  `GCP ${entry.logName ?? "audit"}: ${msg}`,
       sourceIp: ((proto.requestMetadata as any)?.callerIp) ?? undefined,
+      user:     (authInfo.principalEmail as string | undefined) ?? undefined,
+      action:   (proto.methodName as string | undefined) ?? undefined,
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
@@ -885,7 +912,7 @@ async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogEntry[];
 }
 
 /** Palo Alto Cortex XDR — Alerts API */
-async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl   = c.baseUrl ?? "https://api.xdr.us.paloaltonetworks.com";
   const apiKey    = c.apiToken ?? "";
   const apiKeyId  = c.clientId ?? "";
@@ -942,7 +969,7 @@ async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogEntry[];
 }
 
 /** Splunk — REST Search API (saved search or real-time search) */
-async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl  = c.baseUrl ?? "https://localhost:8089";
   const token    = c.apiToken ?? "";
   const search   = c.extraConfig?.splunkSearch ?? "search index=main earliest=-5m | head 200";
@@ -991,7 +1018,7 @@ async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEntry[]; c
 }
 
 /** VMware Carbon Black — Alerts API v6 */
-async function pollCarbonBlack(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollCarbonBlack(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl  = c.baseUrl ?? "https://defense.conferdeploy.net";
   const token    = c.apiToken ?? "";
   const connectorId = c.clientId ?? "";
@@ -1034,7 +1061,7 @@ async function pollCarbonBlack(c: EdrCollector): Promise<{ events: BatchLogEntry
 }
 
 /** Elasticsearch — Search API */
-async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl = c.baseUrl ?? "https://localhost:9200";
   const token   = c.apiToken ?? "";
   const index   = c.extraConfig?.elasticIndex ?? "logs-*";
@@ -1155,7 +1182,7 @@ export async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: Batc
 //   2. GET contentUri → array of audit events
 // Docs: https://learn.microsoft.com/en-us/office/office-365-management-api/office-365-management-activity-api-reference
 export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const azureTenantId = c.extraConfig?.azure_tenant_id ?? "";
+  const azureTenantId = c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? "";
   if (!azureTenantId) throw new Error("M365 Audit requires azure_tenant_id in extraConfig");
   const contentType = c.extraConfig?.m365_content_type ?? "Audit.General";
   const cur = cursor(c);
@@ -1241,7 +1268,7 @@ export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLog
 // API: GET /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationalInsights/workspaces/{ws}
 //          /providers/Microsoft.SecurityInsights/incidents?api-version=2023-02-01
 export async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
-  const azureTenantId  = c.extraConfig?.azure_tenant_id ?? "";
+  const azureTenantId  = c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? "";
   const subscriptionId = c.extraConfig?.azure_subscription_id ?? "";
   const resourceGroup  = c.extraConfig?.azure_resource_group ?? "";
   const workspaceName  = c.extraConfig?.sentinel_workspace_name ?? "";
@@ -1394,7 +1421,7 @@ export async function testCollectorConnectivity(
           scope:         "https://api.securitycenter.microsoft.com/.default",
         });
         const res = await fetch(
-          `https://login.microsoftonline.com/${c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
+          `https://login.microsoftonline.com/${c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
           {
             method:  "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -1407,14 +1434,14 @@ export async function testCollectorConnectivity(
       }
       case "aws_securityhub": {
         // Test with a minimal findings request
-        const region    = c.extraConfig?.aws_region ?? "us-east-1";
+        const region    = c.extraConfig?.awsRegion ?? c.extraConfig?.aws_region ?? "us-east-1";
         const host      = `securityhub.${region}.amazonaws.com`;
         const path      = "/findings";
         const body      = JSON.stringify({ MaxResults: 1 });
         const sigHeaders = signAwsRequest({
           method: "POST", host, path, body, service: "securityhub", region,
-          accessKeyId:     c.extraConfig?.aws_access_key_id ?? "",
-          secretAccessKey: c.extraConfig?.aws_secret_access_key ?? "",
+          accessKeyId:     c.extraConfig?.awsAccessKeyId ?? c.extraConfig?.aws_access_key_id ?? "",
+          secretAccessKey: c.extraConfig?.awsSecretAccessKey ?? c.extraConfig?.aws_secret_access_key ?? "",
         });
         const res = await fetch(`https://${host}${path}`, {
           method: "POST", headers: sigHeaders, body, signal: AbortSignal.timeout(10000),
@@ -1474,7 +1501,7 @@ export async function testCollectorConnectivity(
         break;
       }
       case "azure_entra": {
-        const tenantId = c.extraConfig?.azure_tenant_id ?? "";
+        const tenantId = c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? "";
         const form = new URLSearchParams({
           grant_type: "client_credentials",
           client_id: c.clientId ?? "",
@@ -1491,7 +1518,7 @@ export async function testCollectorConnectivity(
         break;
       }
       case "gcp_audit": {
-        const projectId = c.extraConfig?.gcp_project_id ?? "";
+        const projectId = c.extraConfig?.gcpProjectId ?? c.extraConfig?.gcp_project_id ?? "";
         const res = await fetch(
           `https://logging.googleapis.com/v2/projects/${encodeURIComponent(projectId)}/logs?pageSize=1`,
           {
@@ -1579,7 +1606,7 @@ export async function testCollectorConnectivity(
           scope:         "https://manage.office.com/.default",
         });
         const res = await fetch(
-          `https://login.microsoftonline.com/${c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
+          `https://login.microsoftonline.com/${c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
           { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1593,7 +1620,7 @@ export async function testCollectorConnectivity(
           scope:         "https://management.azure.com/.default",
         });
         const res = await fetch(
-          `https://login.microsoftonline.com/${c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
+          `https://login.microsoftonline.com/${c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
           { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

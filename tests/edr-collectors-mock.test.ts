@@ -410,6 +410,329 @@ async function testConnectivityFailures(): Promise<void> {
   assert(caught, "Sentinel missing-config throws before any fetch");
 }
 
+// ── CrowdStrike Falcon ──────────────────────────────────────────────────────
+async function testCrowdStrike(): Promise<void> {
+  section("CrowdStrike Falcon");
+  resetRoutes();
+  route("https://api.crowdstrike.com/oauth2/token", () =>
+    jsonResponse(200, { access_token: "cs-tok", expires_in: 1800 }));
+  route(/^https:\/\/api\.crowdstrike\.com\/detects\/queries\/detects/, () =>
+    jsonResponse(200, { resources: ["det-1", "det-2"] }));
+  route("https://api.crowdstrike.com/detects/entities/summaries/GET/v1", () =>
+    jsonResponse(200, { resources: [
+      { created_timestamp: "2024-06-04T02:00:00Z", max_severity: 80, description: "Suspicious PowerShell", device: { local_ip: "10.0.0.5" } },
+      { created_timestamp: "2024-06-04T02:10:00Z", max_severity: 30, description: "Allowed download",    device: { local_ip: "10.0.0.6" } },
+    ] }));
+  const { pollCrowdstrike } = await import("../server/edrCollectors");
+  const result = await pollCrowdstrike(mkCollector({ platform: "crowdstrike", lastEventCursor: "2024-06-04T01:00:00Z" }));
+  assertEq(seenRequests[0].method, "POST", "OAuth token POST");
+  assert(seenRequests[0].body!.includes("client_id=ci"), "client_id in token body");
+  assertEq(seenRequests[1].auth, "Bearer cs-tok", "Query call uses bearer");
+  assertEq(result.events.length, 2, "2 detections emitted");
+  const high = result.events.find(e => /PowerShell/.test(e.message ?? ""));
+  const low  = result.events.find(e => /download/.test(e.message ?? ""));
+  assertEq(high!.level, "error", "severity 80 → error");
+  assertEq(low!.level, "info", "severity 30 → info");
+  assertEq(high!.source, "crowdstrike_falcon", "source tag");
+  assertEq(high!.sourceIp, "10.0.0.5", "device.local_ip → sourceIp");
+  assertEq(result.cursor, "2024-06-04T02:10:00Z", "cursor advanced to latest");
+}
+
+// ── SentinelOne ─────────────────────────────────────────────────────────────
+async function testSentinelOne(): Promise<void> {
+  section("SentinelOne");
+  resetRoutes();
+  route(/^https:\/\/usea1\.sentinelone\.net\/api\/v2\.1\/threats/, () =>
+    jsonResponse(200, { data: [
+      { threatInfo: { createdAt: "2024-06-04T03:00:00Z", threatName: "TrojanX", confidenceLevel: "malicious" },
+        agentRealtimeInfo: { agentIpV4: "10.0.0.7" } },
+      { threatInfo: { createdAt: "2024-06-04T03:30:00Z", threatName: "AdwareY", confidenceLevel: "suspicious" },
+        agentRealtimeInfo: { agentIpV4: "10.0.0.8" } },
+    ] }));
+  const { pollSentinelOne } = await import("../server/edrCollectors");
+  const result = await pollSentinelOne(mkCollector({
+    platform: "sentinelone", apiToken: "s1-tok", lastEventCursor: "2024-06-04T02:00:00Z",
+  }));
+  assertEq(seenRequests[0].auth, "ApiToken s1-tok", "ApiToken auth header");
+  assertEq(result.events.length, 2, "2 threats emitted");
+  const malicious = result.events.find(e => /TrojanX/.test(e.message ?? ""));
+  const suspicious = result.events.find(e => /AdwareY/.test(e.message ?? ""));
+  assertEq(malicious!.level, "error", "malicious → error");
+  assertEq(suspicious!.level, "warn", "suspicious → warn");
+  assertEq(malicious!.sourceIp, "10.0.0.7", "agentIpV4 → sourceIp");
+  assertEq(result.cursor, "2024-06-04T03:30:00Z", "cursor = latest createdAt");
+}
+
+// ── Microsoft Defender for Endpoint ─────────────────────────────────────────
+async function testMsDefender(): Promise<void> {
+  section("Microsoft Defender for Endpoint");
+  resetRoutes();
+  route(/^https:\/\/login\.microsoftonline\.com\/.*\/oauth2\/v2\.0\/token$/, () =>
+    jsonResponse(200, { access_token: "mde-tok", expires_in: 3600 }));
+  route(/^https:\/\/api\.securitycenter\.microsoft\.com\/api\/alerts/, () =>
+    jsonResponse(200, { value: [
+      { createdDateTime: "2024-06-04T04:00:00Z", title: "Lateral movement detected", severity: "High",
+        evidence: [{ ipAddress: "10.0.0.9" }] },
+      { createdDateTime: "2024-06-04T04:15:00Z", title: "Suspicious script", severity: "Medium",
+        evidence: [{ ipAddress: "10.0.0.10" }] },
+    ] }));
+  const { pollMsDefender } = await import("../server/edrCollectors");
+  const result = await pollMsDefender(mkCollector({
+    platform: "ms_defender", extraConfig: { azureTenantId: "tnt-uuid" },
+    lastEventCursor: "2024-06-04T03:00:00Z",
+  }));
+  assert(seenRequests[0].body!.includes("securitycenter.microsoft.com"), "Defender scope in token request");
+  assertEq(seenRequests[1].auth, "Bearer mde-tok", "Alerts call uses bearer");
+  assertEq(result.events.length, 2, "2 alerts emitted");
+  const high = result.events.find(e => /Lateral/.test(e.message ?? ""));
+  assertEq(high!.level, "error", "High → error");
+  assertEq(high!.sourceIp, "10.0.0.9", "evidence[0].ipAddress → sourceIp");
+}
+
+// ── Okta System Log ─────────────────────────────────────────────────────────
+async function testOkta(): Promise<void> {
+  section("Okta System Log");
+  resetRoutes();
+  route(/^https:\/\/yourorg\.okta\.com\/api\/v1\/logs/, () =>
+    jsonResponse(200, [
+      { published: "2024-06-04T05:00:00Z", eventType: "user.authentication.auth_via_mfa",
+        actor: { alternateId: "alice@corp.com" }, outcome: { result: "SUCCESS" }, displayMessage: "MFA pass",
+        client: { ipAddress: "203.0.113.20" } },
+      { published: "2024-06-04T05:05:00Z", eventType: "user.session.access_admin_app",
+        actor: { alternateId: "alice@corp.com" }, outcome: { result: "FAILURE", reason: "Denied by policy" },
+        displayMessage: "Admin access denied", client: { ipAddress: "203.0.113.21" } },
+    ]));
+  const { pollOkta } = await import("../server/edrCollectors");
+  const result = await pollOkta(mkCollector({
+    platform: "okta", baseUrl: "https://yourorg.okta.com", apiToken: "okta-tok",
+    lastEventCursor: "2024-06-04T04:00:00Z",
+  }));
+  assertEq(seenRequests[0].auth, "SSWS okta-tok", "Okta SSWS auth");
+  assertEq(result.events.length, 2, "2 events emitted");
+  const fail = result.events.find(e => /Admin/.test(e.message ?? ""));
+  assertEq(fail!.level, "warn", "FAILURE outcome → warn");
+  assertEq(fail!.user, "alice@corp.com", "actor.alternateId → user");
+  assertEq(fail!.sourceIp, "203.0.113.21", "client.ipAddress → sourceIp");
+}
+
+// ── GitHub Audit Log ────────────────────────────────────────────────────────
+async function testGithubAudit(): Promise<void> {
+  section("GitHub Audit Log");
+  resetRoutes();
+  route(/^https:\/\/api\.github\.com\/orgs\/.*\/audit-log/, () =>
+    jsonResponse(200, [
+      { "@timestamp": 1717470000000, action: "repo.access", actor: "alice", actor_ip: "203.0.113.30" },
+      { "@timestamp": 1717470600000, action: "team.add_member", actor: "bob", actor_ip: "203.0.113.31" },
+    ]));
+  const { pollGithubAudit } = await import("../server/edrCollectors");
+  const result = await pollGithubAudit(mkCollector({
+    platform: "github_audit", apiToken: "gh-pat",
+    extraConfig: { githubOrg: "acme" },
+    lastEventCursor: "2024-06-04T05:00:00Z",
+  }));
+  assertEq(seenRequests[0].auth, "Bearer gh-pat", "GitHub PAT auth");
+  assert(seenRequests[0].url.includes("/orgs/acme/audit-log"), "org substituted");
+  assertEq(result.events.length, 2, "2 events emitted");
+  assert(/repo\.access/.test(result.events[0].message ?? ""), "action surfaced in message");
+}
+
+// ── Cloudflare ──────────────────────────────────────────────────────────────
+async function testCloudflare(): Promise<void> {
+  section("Cloudflare");
+  resetRoutes();
+  // Cloudflare logs/received returns NDJSON
+  const ndjson = [
+    JSON.stringify({ EdgeStartTimestamp: "2024-06-04T06:00:00Z", FirewallMatchesActions: ["block"],
+      ClientIP: "203.0.113.40", ClientRequestHTTPMethodName: "GET", ClientRequestPath: "/.env" }),
+    JSON.stringify({ EdgeStartTimestamp: "2024-06-04T06:05:00Z", FirewallMatchesActions: ["managed_challenge"],
+      ClientIP: "203.0.113.41", ClientRequestHTTPMethodName: "POST", ClientRequestPath: "/login" }),
+  ].join("\n");
+  route(/^https:\/\/api\.cloudflare\.com\/client\/v4\/zones\/.*\/logs\/received/, () =>
+    new Response(ndjson, { status: 200, headers: { "Content-Type": "application/x-ndjson" } }));
+  const { pollCloudflare } = await import("../server/edrCollectors");
+  const result = await pollCloudflare(mkCollector({
+    platform: "cloudflare", apiToken: "cf-tok", extraConfig: { zoneId: "zone-uuid" },
+    lastEventCursor: "2024-06-04T05:30:00Z",
+  }));
+  assertEq(seenRequests[0].auth, "Bearer cf-tok", "Cloudflare bearer");
+  assert(seenRequests[0].url.includes("/zones/zone-uuid/"), "zoneId substituted");
+  assertEq(result.events.length, 2, "2 NDJSON events emitted");
+  const blocked = result.events.find(e => /\.env/.test(e.message ?? ""));
+  assertEq(blocked!.level, "warn", "block action → warn");
+  assertEq(blocked!.sourceIp, "203.0.113.40", "ClientIP → sourceIp");
+}
+
+// ── Azure Entra ID (sign-ins) ───────────────────────────────────────────────
+async function testAzureEntra(): Promise<void> {
+  section("Azure Entra ID");
+  resetRoutes();
+  route(/^https:\/\/login\.microsoftonline\.com\/.*\/oauth2\/v2\.0\/token$/, () =>
+    jsonResponse(200, { access_token: "graph-tok", expires_in: 3600 }));
+  route(/^https:\/\/graph\.microsoft\.com\/v1\.0\/auditLogs\/signIns/, () =>
+    jsonResponse(200, { value: [
+      { createdDateTime: "2024-06-04T07:00:00Z", userPrincipalName: "alice@corp.com",
+        appDisplayName: "Outlook", status: { errorCode: 0, failureReason: "" },
+        ipAddress: "203.0.113.50" },
+      { createdDateTime: "2024-06-04T07:30:00Z", userPrincipalName: "bob@corp.com",
+        appDisplayName: "Teams", status: { errorCode: 50126, failureReason: "Invalid creds" },
+        ipAddress: "203.0.113.51" },
+    ] }));
+  const { pollAzureEntra } = await import("../server/edrCollectors");
+  const result = await pollAzureEntra(mkCollector({
+    platform: "azure_entra", extraConfig: { azureTenantId: "tnt" },
+    lastEventCursor: "2024-06-04T06:00:00Z",
+  }));
+  assert(seenRequests[0].body!.includes("graph.microsoft.com"), "Graph scope requested");
+  assertEq(seenRequests[1].auth, "Bearer graph-tok", "signIns uses graph token");
+  assertEq(result.events.length, 2, "2 sign-ins emitted");
+  const failed = result.events.find(e => /bob/.test(e.user ?? ""));
+  assertEq(failed!.level, "warn", "errorCode != 0 → warn");
+  assertEq(failed!.sourceIp, "203.0.113.51", "ipAddress → sourceIp");
+}
+
+// ── GCP Audit Logs ──────────────────────────────────────────────────────────
+async function testGcpAudit(): Promise<void> {
+  section("GCP Cloud Audit Logs");
+  resetRoutes();
+  route("https://logging.googleapis.com/v2/entries:list", () =>
+    jsonResponse(200, { entries: [
+      { timestamp: "2024-06-04T08:00:00Z", severity: "ERROR",
+        protoPayload: { methodName: "google.iam.SetIamPolicy", authenticationInfo: { principalEmail: "alice@corp.com" } } },
+      { timestamp: "2024-06-04T08:15:00Z", severity: "INFO",
+        protoPayload: { methodName: "storage.objects.get", authenticationInfo: { principalEmail: "bob@corp.com" } } },
+    ] }));
+  const { pollGcpAudit } = await import("../server/edrCollectors");
+  const result = await pollGcpAudit(mkCollector({
+    platform: "gcp_audit", apiToken: "ya29-token",
+    extraConfig: { gcpProjectId: "my-proj" },
+    lastEventCursor: "2024-06-04T07:00:00Z",
+  }));
+  assertEq(seenRequests[0].auth, "Bearer ya29-token", "GCP bearer");
+  assert(seenRequests[0].body!.includes("my-proj"), "project filter in body");
+  assertEq(result.events.length, 2, "2 entries emitted");
+  const err = result.events.find(e => /SetIamPolicy/.test(e.message ?? ""));
+  assertEq(err!.level, "error", "GCP ERROR severity → error");
+  assertEq(err!.user, "alice@corp.com", "principalEmail → user");
+}
+
+// ── Palo Alto Cortex XDR ────────────────────────────────────────────────────
+async function testPaloAlto(): Promise<void> {
+  section("Palo Alto Cortex XDR");
+  resetRoutes();
+  route(/^https:\/\/api-fqdn\.xdr\.us\.paloaltonetworks\.com\/public_api\/v1\/alerts\/get_alerts_multi_events/, () =>
+    jsonResponse(200, { reply: { alerts: [
+      { alert_id: "a-100", creation_time: 1717480000000, severity: "high",
+        description: "Lateral movement to DC", user_name: "alice", local_ip: "10.0.0.50" },
+      { alert_id: "a-101", creation_time: 1717480300000, severity: "low",
+        description: "User login from new device", user_name: "bob", local_ip: "10.0.0.51" },
+    ] } }));
+  const { pollPaloAlto } = await import("../server/edrCollectors");
+  const result = await pollPaloAlto(mkCollector({
+    platform: "palo_alto", baseUrl: "https://api-fqdn.xdr.us.paloaltonetworks.com",
+    clientId: "42", apiToken: "xdr-api-key",
+    lastEventCursor: "2024-06-04T07:00:00Z",
+  }));
+  // Cortex XDR uses x-xdr-auth-id and HMAC headers (no Authorization)
+  const req = seenRequests[0];
+  assert(req.url.includes("/alerts/get_alerts_multi_events"), "alerts endpoint hit");
+  assertEq(result.events.length, 2, "2 alerts emitted");
+  const high = result.events.find(e => /Lateral/.test(e.message ?? ""));
+  assertEq(high!.level, "error", "high severity → error");
+}
+
+// ── Splunk ──────────────────────────────────────────────────────────────────
+async function testSplunk(): Promise<void> {
+  section("Splunk");
+  resetRoutes();
+  // Splunk uses exec_mode=oneshot → POST returns results directly (no
+  // separate poll). Mock returns the results envelope on POST.
+  route(/^https:\/\/splunk\.example\.com:8089\/services\/search\/jobs/, () =>
+    jsonResponse(200, { results: [
+      { _time: "2024-06-04T09:00:00Z", _raw: "alert: ssh brute force from 203.0.113.60",
+        source: "ssh", sourcetype: "linux_secure", host: "bastion-01" },
+    ] }));
+  const { pollSplunk } = await import("../server/edrCollectors");
+  const result = await pollSplunk(mkCollector({
+    platform: "splunk", baseUrl: "https://splunk.example.com:8089", apiToken: "splunk-tok",
+    extraConfig: { splunk_search: "search index=security | head 10" },
+    lastEventCursor: "2024-06-04T08:00:00Z",
+  }));
+  assertEq(seenRequests[0].auth, "Bearer splunk-tok", "Splunk bearer");
+  assert(result.events.length >= 1, "at least 1 result event emitted");
+}
+
+// ── Carbon Black ────────────────────────────────────────────────────────────
+async function testCarbonBlack(): Promise<void> {
+  section("VMware Carbon Black");
+  resetRoutes();
+  route(/^https:\/\/defense\.conferdeploy\.net\/appservices\/v6\/orgs\/.*\/alerts\/_search/, () =>
+    jsonResponse(200, { results: [
+      { id: "cb-1", create_time: "2024-06-04T10:00:00Z", severity: 8, reason: "Malware blocked",
+        device_external_ip: "203.0.113.70", device_username: "alice" },
+      { id: "cb-2", create_time: "2024-06-04T10:30:00Z", severity: 3, reason: "Policy violation",
+        device_external_ip: "203.0.113.71", device_username: "bob" },
+    ] }));
+  const { pollCarbonBlack } = await import("../server/edrCollectors");
+  const result = await pollCarbonBlack(mkCollector({
+    platform: "carbon_black", baseUrl: "https://defense.conferdeploy.net",
+    clientId: "ORG-KEY-XYZ", apiToken: "API-ID/API-SECRET",
+    lastEventCursor: "2024-06-04T09:00:00Z",
+  }));
+  // CB uses X-Auth-Token: ${apiToken}/${orgKey} format
+  assert(seenRequests[0].url.includes("/orgs/ORG-KEY-XYZ/"), "org key in URL");
+  assertEq(result.events.length, 2, "2 alerts emitted");
+}
+
+// ── Elastic / Elasticsearch ─────────────────────────────────────────────────
+async function testElastic(): Promise<void> {
+  section("Elasticsearch / Elastic");
+  resetRoutes();
+  route(/^https:\/\/elastic\.test:9200\/logs-\*\/_search/, () =>
+    jsonResponse(200, { hits: { hits: [
+      { _source: { "@timestamp": "2024-06-04T11:00:00Z", message: "auth failure on db-01",
+        "event.category": "authentication", "source.ip": "203.0.113.80", log: { level: "warn" } } },
+      { _source: { "@timestamp": "2024-06-04T11:15:00Z", message: "scheduled job ok",
+        "event.category": "scheduler", "source.ip": "10.0.0.20", log: { level: "info" } } },
+    ] } }));
+  const { pollElastic } = await import("../server/edrCollectors");
+  const result = await pollElastic(mkCollector({
+    platform: "elastic", baseUrl: "https://elastic.test:9200", apiToken: "es-api-key",
+    extraConfig: { elasticIndex: "logs-*" },
+    lastEventCursor: "2024-06-04T10:00:00Z",
+  }));
+  assertEq(seenRequests[0].auth, "ApiKey es-api-key", "Elastic ApiKey auth");
+  assertEq(result.events.length, 2, "2 hits emitted");
+  const warn = result.events.find(e => /auth failure/.test(e.message ?? ""));
+  assertEq(warn!.level, "warn", "log.level warn → warn");
+  assertEq(warn!.sourceIp, "203.0.113.80", "source.ip → sourceIp");
+}
+
+// ── Duo Security ────────────────────────────────────────────────────────────
+async function testDuo(): Promise<void> {
+  section("Duo Security");
+  resetRoutes();
+  // Duo uses HMAC-SHA1 signing; we just verify the request shape and
+  // that path/host are correct, not the signature itself (the poller
+  // computes it internally).
+  route(/^https:\/\/api-test\.duosecurity\.com\/admin\/v2\/logs\/authentication/, () =>
+    jsonResponse(200, { stat: "OK", response: { authlogs: [
+      { isotimestamp: "2024-06-04T12:00:00Z", result: "success", factor: "duo_push",
+        user: { name: "alice" }, access_device: { ip: "203.0.113.90" }, reason: "" },
+      { isotimestamp: "2024-06-04T12:05:00Z", result: "denied", factor: "duo_push",
+        user: { name: "bob" }, access_device: { ip: "203.0.113.91" }, reason: "User denied" },
+    ] } }));
+  const { pollDuo } = await import("../server/edrCollectors");
+  const result = await pollDuo(mkCollector({
+    platform: "duo", baseUrl: "https://api-test.duosecurity.com",
+    clientId: "DI-IKEY-XXXX", clientSecret: "SKEY-XXXX",
+    lastEventCursor: "2024-06-04T11:00:00Z",
+  }));
+  assert(/\/admin\/v2\/logs\/authentication/.test(seenRequests[0].url), "Duo auth log endpoint hit");
+  assertEq(result.events.length, 2, "2 auth events emitted");
+  const denied = result.events.find(e => /User denied/.test(e.message ?? "") || e.action === "denied");
+  assertEq(denied!.level, "warn", "denied → warn");
+}
+
 // ── Run ─────────────────────────────────────────────────────────────────────
 async function main(): Promise<void> {
   console.log("\n═══════════════════════════════════════════════════");
@@ -421,6 +744,19 @@ async function main(): Promise<void> {
     await testCiscoUmbrella();
     await testM365Audit();
     await testMsSentinel();
+    await testCrowdStrike();
+    await testSentinelOne();
+    await testMsDefender();
+    await testOkta();
+    await testGithubAudit();
+    await testCloudflare();
+    await testAzureEntra();
+    await testGcpAudit();
+    await testPaloAlto();
+    await testSplunk();
+    await testCarbonBlack();
+    await testElastic();
+    await testDuo();
     await testConnectivityFailures();
   } finally {
     uninstallFetchMock();
