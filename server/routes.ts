@@ -5869,26 +5869,36 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously
+      // both were ignored, so a client could never page past the first slice
+      // even though X-Total-Count advertised more rows.
+      const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 500, 1), 500);
+      const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
+      // Only the default full page is cached (its invalidation key is
+      // `offenses:${tenantId}`, deleted on create/update). Explicit paginated
+      // requests bypass the cache so they never serve a stale or wrong slice.
+      const isDefaultPage = limit === 500 && offset === 0;
       const cache = CacheService.getInstance();
       const cacheKey = `offenses:${tenantId}`;
-      const cached = cache.get<any[]>('query', cacheKey);
-      if (cached) {
-        // Cached body already includes the count value from the original
-        // computation; we still need to set X-Total-Count on every response.
-        const total = (cached as any)._total ?? cached.length;
-        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
-        res.setHeader("X-Total-Count", String(total));
-        return res.json((cached as any)._items ?? cached);
+      if (isDefaultPage) {
+        const cached = cache.get<any[]>('query', cacheKey);
+        if (cached) {
+          // Cached body already includes the count value from the original
+          // computation; we still need to set X-Total-Count on every response.
+          const total = (cached as any)._total ?? cached.length;
+          res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+          res.setHeader("X-Total-Count", String(total));
+          return res.json((cached as any)._items ?? cached);
+        }
       }
-      // Run page + total count concurrently. getOffenses caps at 500 rows;
-      // the count uses the same tenant predicate so the UI knows whether
-      // the response is the full set or a capped slice.
+      // Run page + total count concurrently. The count uses the same tenant
+      // predicate so the UI knows the full size regardless of the page slice.
       const [items, totalRows] = await Promise.all([
-        storage.getOffenses(tenantId),
+        storage.getOffenses(tenantId, limit, offset),
         db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(eq(offensesTable.tenantId, tenantId)),
       ]);
       const total = Number((totalRows as any)[0]?.n ?? items.length);
-      cache.set('query', cacheKey, { _items: items, _total: total } as any);
+      if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
       res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
       res.setHeader("X-Total-Count", String(total));
       res.json(items);
@@ -7794,20 +7804,29 @@ Be specific, actionable, and concise. Use security terminology.`;
       const { search } = req.query;
       const cache = CacheService.getInstance();
       if (!search) {
+        // Pagination: ?limit (1..10000, default 5000) + ?offset (>=0). Without
+        // this both params were ignored, so a client could never page past the
+        // first slice even though X-Total-Count advertised more rows.
+        const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 5000, 1), 10000);
+        const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
+        // Only the default full page is cached (key `ioc:list:${tenantId}`,
+        // invalidated on create/update); paginated requests bypass the cache.
+        const isDefaultPage = limit === 5000 && offset === 0;
         const cacheKey = `ioc:list:${tenantId}`;
-        const cached = cache.get<{ items: any[]; total: number }>('ioc', cacheKey);
-        if (cached) {
-          res.setHeader("X-Total-Count", String(cached.total));
-          return res.json(cached.items);
+        if (isDefaultPage) {
+          const cached = cache.get<{ items: any[]; total: number }>('ioc', cacheKey);
+          if (cached) {
+            res.setHeader("X-Total-Count", String(cached.total));
+            return res.json(cached.items);
+          }
         }
-        // Page + total in parallel — getIocEntries caps at 5000; the count
-        // lets the UI surface "showing 5000 of N" when there are more.
+        // Page + total in parallel — the count lets the UI surface "showing N of M".
         const [items, totalRows] = await Promise.all([
-          storage.getIocEntries(tenantId),
+          storage.getIocEntries(tenantId, limit, offset),
           db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable).where(eq(iocEntriesTable.tenantId, tenantId)),
         ]);
         const total = Number((totalRows as any)[0]?.n ?? items.length);
-        cache.set('ioc', cacheKey, { items, total });
+        if (isDefaultPage) cache.set('ioc', cacheKey, { items, total });
         res.setHeader("X-Total-Count", String(total));
         return res.json(items);
       }

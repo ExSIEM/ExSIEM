@@ -266,7 +266,7 @@ export interface IStorage {
   // Offense operations
   createOffense(offense: InsertOffense): Promise<Offense>;
   createOffenses(offenses: InsertOffense[]): Promise<Offense[]>;
-  getOffenses(tenantId?: string, limit?: number): Promise<Offense[]>;
+  getOffenses(tenantId?: string, limit?: number, offset?: number): Promise<Offense[]>;
   getOffense(id: string): Promise<Offense | undefined>;
   updateOffense(id: string, offense: Partial<Offense>): Promise<Offense>;
   deleteOffense(id: string, tenantId?: string): Promise<void>;
@@ -1573,14 +1573,17 @@ export class DatabaseStorage implements IStorage {
     return await db.insert(offenses).values(offenseRows).returning();
   }
 
-  async getOffenses(tenantId?: string, limit: number = 500): Promise<Offense[]> {
+  async getOffenses(tenantId?: string, limit: number = 500, offset: number = 0): Promise<Offense[]> {
+    // `id` tiebreaker makes the sort a strict total order. Without it, rows
+    // sharing a lastUpdated value (e.g. created together in one batch) order
+    // non-deterministically, so LIMIT/OFFSET pages overlap or skip rows.
     if (tenantId) {
       return await db.select().from(offenses)
         .where(eq(offenses.tenantId, tenantId))
-        .orderBy(desc(offenses.lastUpdated))
-        .limit(limit);
+        .orderBy(desc(offenses.lastUpdated), desc(offenses.id))
+        .limit(limit).offset(offset);
     }
-    return await db.select().from(offenses).orderBy(desc(offenses.lastUpdated)).limit(limit);
+    return await db.select().from(offenses).orderBy(desc(offenses.lastUpdated), desc(offenses.id)).limit(limit).offset(offset);
   }
 
   async getOffense(id: string): Promise<Offense | undefined> {
@@ -2014,15 +2017,17 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getIocEntries(tenantId?: string, limit = 5000): Promise<IocEntry[]> {
+  async getIocEntries(tenantId?: string, limit = 5000, offset = 0): Promise<IocEntry[]> {
     const cap = Math.min(limit, 10000);
+    // `id` tiebreaker → strict total order so LIMIT/OFFSET pages don't overlap
+    // or skip when rows share a lastSeen value.
     if (tenantId) {
       return await db.select().from(iocEntries)
         .where(eq(iocEntries.tenantId, tenantId))
-        .orderBy(desc(iocEntries.lastSeen))
-        .limit(cap);
+        .orderBy(desc(iocEntries.lastSeen), desc(iocEntries.id))
+        .limit(cap).offset(offset);
     }
-    return await db.select().from(iocEntries).orderBy(desc(iocEntries.lastSeen)).limit(cap);
+    return await db.select().from(iocEntries).orderBy(desc(iocEntries.lastSeen), desc(iocEntries.id)).limit(cap).offset(offset);
   }
 
   async getIocEntry(id: string): Promise<IocEntry | undefined> {
