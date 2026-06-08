@@ -465,9 +465,18 @@ async function startServer(): Promise<void> {
       });
     }, 5_000).unref();
 
-    // Graceful shutdown — stop all engines and flush buffers before exit
+    // Graceful shutdown — stop all engines and flush buffers before exit.
+    // A hard-exit safety net fires after 15s so a hung stop()/flush doesn't
+    // pin the process forever (systemd would kill it eventually but the
+    // explicit floor lets the operator see the abnormal shutdown in logs).
     const gracefulShutdown = async (signal: string) => {
       log(`${signal} received — stopping all engines...`);
+
+      const forceExit = setTimeout(() => {
+        log(`shutdown timed out after 15s — force exiting`);
+        process.exit(1);
+      }, 15_000);
+      forceExit.unref();
 
       // Stop background engines first (they write to DB)
       const { stopAlertStitching } = await import("./alertStitchingEngine");
@@ -500,6 +509,7 @@ async function startServer(): Promise<void> {
       await batchLogWriter.flushAll();
       batchLogWriter.stop();
 
+      clearTimeout(forceExit);
       log("All engines stopped — exiting");
       process.exit(0);
     };
