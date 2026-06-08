@@ -1268,18 +1268,29 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // "failed AND login"), build the message filter BEFORE the aggressive stopword stripping kicks in.
   // The stripping removes common security words ("error", "failed", "denied") as stopwords, which would
   // silently drop OR/AND terms and leave the expression incomplete.
-  if (!fullQuoteMatch && /\s+(?:OR|AND)\s+/i.test(baseSegment)) {
+  if (!fullQuoteMatch && !filters.some(f => f.field.startsWith("_virtual_")) && /\s+(?:OR|AND)\s+/i.test(baseSegment)) {
     // Remove all colon-shortcuts, field=value patterns, and source routing keywords from each OR/AND term.
     // Source routing keywords (logs, auth, firewall, etc.) must be stripped here too — otherwise a query
     // like "logs level:error OR level:warn" leaves "logs" as the sole surviving term and incorrectly
     // generates a spurious message ILIKE '%logs%' filter.
-    const stripShortcuts = (s: string) => s
-      .replace(/\w+:[^\s]+/g, "")
-      .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s]+)/g, "")
-      .replace(/\blast\s+\d+\s*\w+/gi, "")
-      .replace(/\b(today|yesterday|this\s+week|this\s+month)\b/gi, "")
-      .replace(/\b(AND|OR|NOT)\b/gi, "")
-      .replace(/[()]/g, "")
+    const stripShortcuts = (s: string) => {
+      const original = s.trim();
+      const structural = original
+        .replace(/\w+:[^\s]+/g, "")
+        .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s]+)/g, "")
+        .replace(/\blast\s+\d+\s*\w+/gi, "")
+        .replace(/\b(today|yesterday|this\s+week|this\s+month)\b/gi, "")
+        .replace(/\b(AND|OR|NOT)\b/gi, "")
+        .replace(/[()]/g, "")
+        .trim();
+      // A term carrying no colon-shortcut or field=value filter is pure free
+      // text — keep it verbatim even when the word doubles as a routing keyword
+      // ("powershell", "windows", "ssh"). Stripping those silently dropped a leg
+      // of a keyword OR/AND search (e.g. "mimikatz OR powershell" lost powershell).
+      if (!/\w+:[^\s]+|\w+\s*[=!><]+/.test(original)) return structural;
+      // Otherwise a surviving routing word is a routing prefix that accompanied
+      // the shortcut (e.g. "logs level:error") and should be removed.
+      return structural
       // Strip source-routing keywords (same set as keywordPart below)
       .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?)\b/gi, "")
       .replace(/\b(auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing)\b/gi, "")
@@ -1314,6 +1325,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       .replace(/\b(crowdstrike|falcon|sentinelone|sentinel_one|carbon_black|cylance|cybereason|trellix|cbr|cortex_xdr|jamf|intune|mobile_iron|workspace_one|lenel|genetec|ccure|physical_access|pacs)\b/gi, "")
       .replace(/\b(veeam|commvault|rubrik|cohesity|netapp|pure_storage|dell_emc|emc_isilon|attivo|illusive|canarytokens|zoom|webex|skype)\b/gi, "")
       .trim();
+    };
     if (/\s+OR\s+/i.test(baseSegment)) {
       const rawTerms = baseSegment.split(/\s+OR\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 0);
       if (rawTerms.length > 1 && !filters.some(f => f.field === "message")) {
@@ -1510,8 +1522,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const stripKwQuotes = (s: string) => s.replace(/^["'](.+?)["']$/, "$1").trim();
   // Strip any leftover bare quote characters (e.g. "" after word-list stripped content from "failed")
   const cleanKw = keywordPart.replace(/^["']+|["']+$/g, "").trim();
-  // Skip keyword filter if fullQuoteMatch already handled a quoted phrase filter
-  if (cleanKw.length > 1 && !fullQuoteMatch) {
+  // Skip keyword filter if fullQuoteMatch already handled a quoted phrase filter,
+  // or if the bare OR/AND pre-check above already built a message filter — adding
+  // a second `message contains` here would AND with it and silently narrow an OR
+  // search (e.g. "mimikatz OR powershell" → message IN(...) AND contains mimikatz).
+  if (cleanKw.length > 1 && !fullQuoteMatch && !filters.some(f => f.field === "message")) {
     if (/\bOR\b/i.test(cleanKw)) {
       const terms = cleanKw.split(/\s+OR\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
       filters.push({ field: "message", operator: "in", value: terms.join("|") });
@@ -6109,6 +6124,17 @@ function buildCondition(table: any, filter: Filter): any {
       const nums = terms.map(Number);
       if (nums.every(n => !isNaN(n) && isFinite(n))) {
         return inArray(col as any, nums);
+      }
+      // The free-text `message` column stores full log lines, so an IN list of
+      // keywords (e.g. "mimikatz OR powershell" → message IN mimikatz|powershell)
+      // must match as substrings — exact equality would never hit. Mirror the
+      // `contains` smart-routing: tsvector for single tokens, ILIKE otherwise.
+      if (validField === "message") {
+        return or(...terms.map(term =>
+          isSingleTsvectorToken(term)
+            ? sql`to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${term.toLowerCase()})`
+            : ilike(col, `%${escapeLike(term)}%`)
+        ));
       }
       // String IN: use exact equality OR (safer than ILIKE for enum-like fields)
       return or(...terms.map(term => eq(col, term)));
