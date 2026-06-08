@@ -80,7 +80,14 @@ export function subscribeLiveLogs(
   return () => {
     clearInterval(heartbeat);
     emitter.off("log", handler);
-    busLog.debug("Live log subscriber detached", { tenantId, listeners: emitter.listenerCount("log") });
+    const remaining = emitter.listenerCount("log");
+    busLog.debug("Live log subscriber detached", { tenantId, listeners: remaining });
+    // Garbage-collect tenant emitters that have no remaining subscribers.
+    // Without this, every tenant that ever opened a live-logs panel keeps
+    // an EventEmitter alive forever in tenantEmitters — small-but-real leak
+    // for MSSP installs that cycle through many tenants over the lifetime
+    // of a server process.
+    if (remaining === 0) tenantEmitters.delete(tenantId);
   };
 }
 
