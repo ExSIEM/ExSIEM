@@ -11265,6 +11265,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.patch("/api/soar/executions/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || req.user?.id;
       // Verify execution belongs to this tenant before updating
       const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
       const existing = executions.find((e: any) => e.id === req.params.id);
@@ -11284,7 +11285,27 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (approvalAttempt && (existing as any).status !== "waiting_approval") {
         return res.status(409).json({ message: "Execution is not awaiting approval" });
       }
+      const decision = String(sanitized.approvalDecision ?? "").toLowerCase();
+      const isRejection = decision === "rejected" || "rejectedBy" in sanitized;
+      const isApproval = approvalAttempt && !isRejection &&
+        (decision === "approved" || "approvedBy" in sanitized);
+      // A rejected approval is terminal — never runs.
+      if (approvalAttempt && isRejection) sanitized.status = "cancelled";
       const execution = await storage.updateSoarPlaybookExecution(req.params.id, sanitized);
+      // Approving a gated execution must actually run the playbook. Previously
+      // the decision was only recorded and the playbook never executed. Resume
+      // THIS execution record in place with its original trigger context.
+      if (isApproval) {
+        executePlaybook(
+          (existing as any).playbookId,
+          (sanitized.approvedBy as string) || userId,
+          "approved",
+          (existing as any).triggerEntityId,
+          (existing as any).triggerEntityType,
+          (existing as any).inputData,
+          req.params.id,
+        ).catch((err: any) => routeLog.error(`Approved playbook execution failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+      }
       res.json(execution);
     } catch (error: any) {
       routeLog.error(`Error updating execution: ${error?.message ?? String(error)}`, { stack: error?.stack });

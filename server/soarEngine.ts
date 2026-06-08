@@ -487,6 +487,7 @@ export async function executePlaybook(
   triggerEntityId?: string,
   triggerEntityType?: string,
   inputData?: any,
+  existingExecutionId?: string,
 ): Promise<any> {
   // Load playbook
   const [playbook] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, playbookId));
@@ -515,19 +516,32 @@ export async function executePlaybook(
     }
   }
 
-  // Create execution record
-  const [execution] = await db.insert(soarPlaybookExecutions).values({
-    playbookId,
-    triggeredBy,
-    triggerSource,
-    triggerEntityId,
-    triggerEntityType,
-    status: "running",
-    startedAt: new Date(),
-    totalSteps: steps.length,
-    inputData: inputData || {},
-    tenantId: playbook.tenantId,
-  }).returning();
+  // Create execution record — or, when resuming an approved waiting_approval
+  // execution, reuse that same record so the analyst's approved item proceeds
+  // to running→completed in place (instead of spawning a parallel execution).
+  let execution: typeof soarPlaybookExecutions.$inferSelect;
+  if (existingExecutionId) {
+    const [resumed] = await db.update(soarPlaybookExecutions)
+      .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
+      .where(eq(soarPlaybookExecutions.id, existingExecutionId))
+      .returning();
+    if (!resumed) throw new Error("Execution record not found for resume");
+    execution = resumed;
+  } else {
+    const [created] = await db.insert(soarPlaybookExecutions).values({
+      playbookId,
+      triggeredBy,
+      triggerSource,
+      triggerEntityId,
+      triggerEntityType,
+      status: "running",
+      startedAt: new Date(),
+      totalSteps: steps.length,
+      inputData: inputData || {},
+      tenantId: playbook.tenantId,
+    }).returning();
+    execution = created;
+  }
 
   const executionLog: StepResult[] = [];
   const context: Record<string, any> = {
