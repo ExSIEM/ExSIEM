@@ -5844,13 +5844,25 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cacheKey = `offenses:${tenantId}`;
       const cached = cache.get<any[]>('query', cacheKey);
       if (cached) {
+        // Cached body already includes the count value from the original
+        // computation; we still need to set X-Total-Count on every response.
+        const total = (cached as any)._total ?? cached.length;
         res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
-        return res.json(cached);
+        res.setHeader("X-Total-Count", String(total));
+        return res.json((cached as any)._items ?? cached);
       }
-      const offenses = await storage.getOffenses(tenantId);
-      cache.set('query', cacheKey, offenses);
+      // Run page + total count concurrently. getOffenses caps at 500 rows;
+      // the count uses the same tenant predicate so the UI knows whether
+      // the response is the full set or a capped slice.
+      const [items, totalRows] = await Promise.all([
+        storage.getOffenses(tenantId),
+        db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(eq(offensesTable.tenantId, tenantId)),
+      ]);
+      const total = Number((totalRows as any)[0]?.n ?? items.length);
+      cache.set('query', cacheKey, { _items: items, _total: total } as any);
       res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
-      res.json(offenses);
+      res.setHeader("X-Total-Count", String(total));
+      res.json(items);
     } catch (error: any) {
       routeLog.error(`Error fetching offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offenses" });
@@ -7754,13 +7766,24 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cache = CacheService.getInstance();
       if (!search) {
         const cacheKey = `ioc:list:${tenantId}`;
-        const cached = cache.get<any[]>('ioc', cacheKey);
-        if (cached) return res.json(cached);
-        const iocs = await storage.getIocEntries(tenantId);
-        cache.set('ioc', cacheKey, iocs);
-        return res.json(iocs);
+        const cached = cache.get<{ items: any[]; total: number }>('ioc', cacheKey);
+        if (cached) {
+          res.setHeader("X-Total-Count", String(cached.total));
+          return res.json(cached.items);
+        }
+        // Page + total in parallel — getIocEntries caps at 5000; the count
+        // lets the UI surface "showing 5000 of N" when there are more.
+        const [items, totalRows] = await Promise.all([
+          storage.getIocEntries(tenantId),
+          db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable).where(eq(iocEntriesTable.tenantId, tenantId)),
+        ]);
+        const total = Number((totalRows as any)[0]?.n ?? items.length);
+        cache.set('ioc', cacheKey, { items, total });
+        res.setHeader("X-Total-Count", String(total));
+        return res.json(items);
       }
       const iocs = await storage.searchIocEntries(search as string, tenantId);
+      res.setHeader("X-Total-Count", String(iocs.length));
       res.json(iocs);
     } catch (error: any) {
       routeLog.error(`Error fetching IOCs: ${error?.message ?? String(error)}`, { stack: error?.stack });

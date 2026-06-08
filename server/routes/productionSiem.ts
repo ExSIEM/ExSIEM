@@ -1090,18 +1090,27 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
       )
     );
 
-    const result = await db.select().from(alerts)
-      .where(and(...conditions))
-      .orderBy(desc(alerts.createdAt))
-      .limit(limit)
-      .offset(offset);
-    
+    // Run the page and the count in parallel — count goes against the
+    // SAME predicate so the UI can show "showing 50 of N" and pagination
+    // controls without a follow-up round-trip. The UI was previously
+    // guessing total via "if (rows.length === limit) maybeMore" which
+    // breaks on the last page.
+    const [pageResult, countResult] = await Promise.all([
+      db.select().from(alerts)
+        .where(and(...conditions))
+        .orderBy(desc(alerts.createdAt))
+        .limit(limit)
+        .offset(offset),
+      db.select({ n: sql<number>`count(*)::int` }).from(alerts).where(and(...conditions)),
+    ]);
+    const total = Number((countResult as any)[0]?.n ?? 0);
+
     // Transform to include fields the frontend expects
-    const enriched = result.map((alert: any) => {
+    const enriched = pageResult.map((alert: any) => {
       // Extract IPs from description
       const ips = (alert.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
       const techniques = alert.mitreTechniqueIds || [];
-      
+
       return {
         ...alert,
         sourceIp: ips[0] || null,
@@ -1113,7 +1122,8 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
         mitreAttackIds: techniques,
       };
     });
-    
+
+    res.setHeader("X-Total-Count", String(total));
     res.json(enriched);
   } catch (error: any) {
     siemLog.error(`Error fetching alerts: ${error?.message ?? String(error)}`, { stack: error?.stack });
