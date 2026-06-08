@@ -501,6 +501,29 @@ export async function executePlaybook(
 
   if (steps.length === 0) throw new Error("Playbook has no steps");
 
+  // Approval gate — enforced here so EVERY trigger path respects it. The manual
+  // /execute route gates itself, but the auto-trigger (alert_based) and
+  // AI-analyst paths call executePlaybook directly; without this a
+  // requiresApproval playbook (e.g. host isolation, run_script) would execute
+  // unattended on a matching alert, defeating the gate. An approved resume
+  // passes existingExecutionId and skips straight to running.
+  if ((playbook as any).requiresApproval && !existingExecutionId) {
+    const [pending] = await db.insert(soarPlaybookExecutions).values({
+      playbookId,
+      triggeredBy,
+      triggerSource,
+      triggerEntityId,
+      triggerEntityType,
+      status: "waiting_approval",
+      startedAt: new Date(),
+      totalSteps: steps.length,
+      inputData: inputData || {},
+      tenantId: playbook.tenantId,
+    }).returning();
+    slog.info(`Playbook "${playbook.name}" queued pending approval (trigger=${triggerSource})`);
+    return { executionId: pending.id, status: "waiting_approval", stepsCompleted: 0, stepsFailed: 0, totalSteps: steps.length, duration: 0, log: [] };
+  }
+
   // Enforce per-playbook concurrent execution limit. Schema defines
   // maxConcurrentExecutions (default 1) — without this check a burst of alerts
   // could spawn unbounded parallel executions and DoS the engine.
