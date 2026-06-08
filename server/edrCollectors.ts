@@ -63,7 +63,10 @@ export type EdrPlatform =
   | "palo_alto"
   | "splunk"
   | "carbon_black"
-  | "elastic";
+  | "elastic"
+  | "cisco_umbrella"
+  | "m365_audit"
+  | "ms_sentinel";
 
 export interface EdrCollector {
   id: string;
@@ -1080,6 +1083,236 @@ async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEntry[]; 
   return { events, cursor: newCursor };
 }
 
+// ── Cisco Umbrella (DNS Security) ──────────────────────────────────────────────
+// Auth: OAuth2 client credentials at https://api.umbrella.com/auth/v2/token
+// Activity API: GET /v2/organizations/{orgId}/activity
+// Docs: https://developer.cisco.com/docs/cloud-security/#!reporting-v2-overview
+async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const orgId = c.extraConfig?.umbrella_org_id ?? "";
+  if (!orgId) throw new Error("Cisco Umbrella requires umbrella_org_id in extraConfig");
+  const cur = cursor(c);
+  const fromMs = new Date(cur).getTime();
+  const toMs = Date.now();
+
+  // 1. OAuth2 token — Umbrella uses Basic-auth-header + grant_type=client_credentials
+  const basic = Buffer.from(`${c.clientId ?? ""}:${c.clientSecret ?? ""}`).toString("base64");
+  const tokenRes = await fetch("https://api.umbrella.com/auth/v2/token", {
+    method: "POST",
+    headers: {
+      Authorization:  `Basic ${basic}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body:   "grant_type=client_credentials",
+    signal: AbortSignal.timeout(10000),
+  });
+  checkApiResponse(tokenRes, "Cisco Umbrella auth");
+  const tokenData = await tokenRes.json() as { access_token: string };
+
+  // 2. Activity query — millisecond epoch range
+  const url = `https://reports.api.umbrella.com/v2/organizations/${encodeURIComponent(orgId)}/activity`
+            + `?from=${fromMs}&to=${toMs}&limit=1000`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    signal:  AbortSignal.timeout(15000),
+  });
+  checkApiResponse(res, "Cisco Umbrella activity");
+  const data = await res.json() as { data?: Record<string, unknown>[] };
+  const items = data.data ?? [];
+  if (items.length === 0) return { events: [], cursor: new Date(toMs).toISOString() };
+
+  let newCursorMs = fromMs;
+  const events: BatchLogEntry[] = items.map((act: Record<string, unknown>) => {
+    const tsRaw = (act.timestamp as number | string | undefined) ?? toMs;
+    const tsMs = typeof tsRaw === "number" ? tsRaw : new Date(tsRaw).getTime();
+    if (tsMs > newCursorMs) newCursorMs = tsMs;
+    const verdict = String(act.verdict ?? act.action ?? "").toLowerCase();
+    const level = verdict === "blocked" || verdict === "block" ? "warn"
+                : verdict === "allowed" || verdict === "allow" ? "info"
+                : "info";
+    const identities = Array.isArray(act.identities) ? act.identities : [];
+    const internalIp = (act.internalip as string | undefined) ?? (act.deviceIp as string | undefined);
+    const domain = (act.domain as string | undefined) ?? (act.url as string | undefined);
+    return toNormalizedLog(c.tenantId, {
+      source:        "cisco_umbrella",
+      category:      "DNS",
+      level,
+      message:       `${verdict || "dns"}: ${domain || "(no domain)"}`,
+      sourceIp:      internalIp,
+      action:        verdict || undefined,
+      protocol:      "dns",
+      timestamp:     new Date(tsMs),
+      user:          (identities[0] as Record<string, unknown> | undefined)?.label as string | undefined,
+    });
+  });
+  return { events, cursor: new Date(newCursorMs).toISOString() };
+}
+
+// ── Microsoft 365 Management Activity (audit logs) ─────────────────────────────
+// Auth: OAuth2 client credentials, scope=https://manage.office.com/.default
+// Two-stage flow:
+//   1. GET /api/v1.0/{tenantId}/activity/feed/subscriptions/content?contentType=X
+//      → list of { contentUri, contentCreated, contentId }
+//   2. GET contentUri → array of audit events
+// Docs: https://learn.microsoft.com/en-us/office/office-365-management-api/office-365-management-activity-api-reference
+async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const azureTenantId = c.extraConfig?.azure_tenant_id ?? "";
+  if (!azureTenantId) throw new Error("M365 Audit requires azure_tenant_id in extraConfig");
+  const contentType = c.extraConfig?.m365_content_type ?? "Audit.General";
+  const cur = cursor(c);
+
+  // OAuth2 token
+  const tokenForm = new URLSearchParams({
+    grant_type:    "client_credentials",
+    client_id:     c.clientId ?? "",
+    client_secret: c.clientSecret ?? "",
+    scope:         "https://manage.office.com/.default",
+  });
+  const tokenRes = await fetch(
+    `https://login.microsoftonline.com/${encodeURIComponent(azureTenantId)}/oauth2/v2.0/token`,
+    {
+      method:  "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body:    tokenForm.toString(),
+      signal:  AbortSignal.timeout(10000),
+    },
+  );
+  checkApiResponse(tokenRes, "M365 Audit auth");
+  const tokenData = await tokenRes.json() as { access_token: string };
+  const accessToken = tokenData.access_token;
+  const authHeader  = { Authorization: `Bearer ${accessToken}` };
+
+  // Subscriptions endpoint is per-tenant per-contentType. Operators are
+  // expected to /start the subscription out-of-band (one-time setup), but
+  // we attempt it idempotently here — the API returns 200 if already
+  // started, 400 with "AF20024" if not. Either is fine for the next step.
+  const startUrl = `https://manage.office.com/api/v1.0/${encodeURIComponent(azureTenantId)}/activity/feed/subscriptions/start?contentType=${encodeURIComponent(contentType)}`;
+  try {
+    await fetch(startUrl, { method: "POST", headers: authHeader, signal: AbortSignal.timeout(10000) });
+  } catch { /* idempotent best-effort */ }
+
+  // List available content references since the cursor
+  const since = encodeURIComponent(cur);
+  const listUrl = `https://manage.office.com/api/v1.0/${encodeURIComponent(azureTenantId)}/activity/feed/subscriptions/content?contentType=${encodeURIComponent(contentType)}&startTime=${since}`;
+  const listRes = await fetch(listUrl, { headers: authHeader, signal: AbortSignal.timeout(15000) });
+  checkApiResponse(listRes, "M365 Audit content list");
+  const blobs = await listRes.json() as Array<{ contentUri: string; contentCreated: string; contentId: string }>;
+  if (!Array.isArray(blobs) || blobs.length === 0) {
+    return { events: [], cursor: new Date().toISOString() };
+  }
+
+  // Fetch each content blob — each blob is an array of audit events.
+  // Cap at 50 blobs/poll to keep the cycle bounded.
+  let newCursor = cur;
+  const events: BatchLogEntry[] = [];
+  for (const blob of blobs.slice(0, 50)) {
+    try {
+      const bRes = await fetch(blob.contentUri, { headers: authHeader, signal: AbortSignal.timeout(15000) });
+      if (!bRes.ok) continue;
+      const auditEvents = await bRes.json() as Record<string, unknown>[];
+      if (!Array.isArray(auditEvents)) continue;
+      if (blob.contentCreated > newCursor) newCursor = blob.contentCreated;
+      for (const ev of auditEvents) {
+        const created = (ev.CreationTime as string | undefined) ?? blob.contentCreated;
+        const op = (ev.Operation as string | undefined) ?? "";
+        const wl = (ev.Workload as string | undefined) ?? "M365";
+        const user = (ev.UserId as string | undefined) ?? (ev.UserKey as string | undefined);
+        const ip = (ev.ClientIP as string | undefined) ?? (ev.ClientIPAddress as string | undefined);
+        const result = (ev.ResultStatus as string | undefined) ?? "";
+        const level = /fail|denied|error/i.test(result) ? "warn" : "info";
+        events.push(toNormalizedLog(c.tenantId, {
+          source:    `m365_${wl.toLowerCase()}`,
+          category:  wl,
+          level,
+          message:   `${op || "M365 audit"} on ${wl}${result ? ` — ${result}` : ""}`,
+          sourceIp:  ip,
+          user,
+          action:    op || undefined,
+          timestamp: new Date(created),
+        }));
+      }
+    } catch { /* skip this blob, keep going */ }
+  }
+  return { events, cursor: newCursor };
+}
+
+// ── Microsoft Sentinel (incidents) ─────────────────────────────────────────────
+// Auth: OAuth2 client credentials, scope=https://management.azure.com/.default
+// Required Azure RBAC: "Microsoft Sentinel Reader" on the workspace.
+// API: GET /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationalInsights/workspaces/{ws}
+//          /providers/Microsoft.SecurityInsights/incidents?api-version=2023-02-01
+async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+  const azureTenantId  = c.extraConfig?.azure_tenant_id ?? "";
+  const subscriptionId = c.extraConfig?.azure_subscription_id ?? "";
+  const resourceGroup  = c.extraConfig?.azure_resource_group ?? "";
+  const workspaceName  = c.extraConfig?.sentinel_workspace_name ?? "";
+  if (!azureTenantId || !subscriptionId || !resourceGroup || !workspaceName) {
+    throw new Error("MS Sentinel requires azure_tenant_id, azure_subscription_id, azure_resource_group, sentinel_workspace_name in extraConfig");
+  }
+  const cur = cursor(c);
+
+  // OAuth2 token
+  const tokenForm = new URLSearchParams({
+    grant_type:    "client_credentials",
+    client_id:     c.clientId ?? "",
+    client_secret: c.clientSecret ?? "",
+    scope:         "https://management.azure.com/.default",
+  });
+  const tokenRes = await fetch(
+    `https://login.microsoftonline.com/${encodeURIComponent(azureTenantId)}/oauth2/v2.0/token`,
+    {
+      method:  "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body:    tokenForm.toString(),
+      signal:  AbortSignal.timeout(10000),
+    },
+  );
+  checkApiResponse(tokenRes, "MS Sentinel auth");
+  const tokenData = await tokenRes.json() as { access_token: string };
+  const accessToken = tokenData.access_token;
+
+  // ARM REST: incidents list, filtered by createdTimeUtc > cursor.
+  // $filter uses OData; createdTimeUtc gt 'ISO'
+  const filter = encodeURIComponent(`properties/createdTimeUtc gt ${cur}`);
+  const url = `https://management.azure.com/subscriptions/${encodeURIComponent(subscriptionId)}`
+            + `/resourceGroups/${encodeURIComponent(resourceGroup)}`
+            + `/providers/Microsoft.OperationalInsights/workspaces/${encodeURIComponent(workspaceName)}`
+            + `/providers/Microsoft.SecurityInsights/incidents`
+            + `?api-version=2023-02-01&$filter=${filter}&$top=100&$orderby=properties/createdTimeUtc asc`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal:  AbortSignal.timeout(15000),
+  });
+  checkApiResponse(res, "MS Sentinel incidents");
+  const data = await res.json() as { value?: Array<{ id: string; properties: Record<string, unknown> }> };
+  const incidents = data.value ?? [];
+  if (incidents.length === 0) return { events: [], cursor: new Date().toISOString() };
+
+  let newCursor = cur;
+  const events: BatchLogEntry[] = incidents.map(incident => {
+    const props = incident.properties || {};
+    const created = (props.createdTimeUtc as string | undefined) ?? new Date().toISOString();
+    if (created > newCursor) newCursor = created;
+    const severity = String(props.severity ?? "Medium");
+    const level = severity === "High" || severity === "Critical" ? "error"
+                : severity === "Medium" ? "warn"
+                : "info";
+    const status  = (props.status as string | undefined) ?? "";
+    const title   = (props.title  as string | undefined) ?? "Sentinel incident";
+    const owner   = (props.owner  as Record<string, unknown> | undefined);
+    return toNormalizedLog(c.tenantId, {
+      source:    "ms_sentinel",
+      category:  "SIEM",
+      level,
+      message:   `[${severity}] ${title}${status ? ` (${status})` : ""}`,
+      action:    status || undefined,
+      user:      (owner?.email as string | undefined) ?? (owner?.userPrincipalName as string | undefined),
+      timestamp: new Date(created),
+    });
+  });
+  return { events, cursor: newCursor };
+}
+
 // ── Platform dispatcher ────────────────────────────────────────────────────────
 
 export async function runCollectorPoll(
@@ -1102,6 +1335,9 @@ export async function runCollectorPoll(
     case "splunk":         result = await pollSplunk(c);         break;
     case "carbon_black":   result = await pollCarbonBlack(c);    break;
     case "elastic":        result = await pollElastic(c);        break;
+    case "cisco_umbrella": result = await pollCiscoUmbrella(c);  break;
+    case "m365_audit":     result = await pollM365Audit(c);      break;
+    case "ms_sentinel":    result = await pollMsSentinel(c);     break;
     default: {
       const _exhaustive: never = c.platform;
       throw new Error(`Unknown EDR platform: ${String(_exhaustive)}`);
@@ -1318,6 +1554,48 @@ export async function testCollectorConnectivity(
           headers: { Authorization: `ApiKey ${c.apiToken ?? ""}` },
           signal: AbortSignal.timeout(10000),
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "cisco_umbrella": {
+        // Validate OAuth2 client creds against Umbrella's token endpoint.
+        const basic = Buffer.from(`${c.clientId ?? ""}:${c.clientSecret ?? ""}`).toString("base64");
+        const res = await fetch("https://api.umbrella.com/auth/v2/token", {
+          method:  "POST",
+          headers: { Authorization: `Basic ${basic}`, "Content-Type": "application/x-www-form-urlencoded" },
+          body:    "grant_type=client_credentials",
+          signal:  AbortSignal.timeout(10000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "m365_audit": {
+        // Validate Azure App Reg client creds — same flow as ms_defender but
+        // with the Office Management Activity audience.
+        const form = new URLSearchParams({
+          grant_type:    "client_credentials",
+          client_id:     c.clientId ?? "",
+          client_secret: c.clientSecret ?? "",
+          scope:         "https://manage.office.com/.default",
+        });
+        const res = await fetch(
+          `https://login.microsoftonline.com/${c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
+          { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) },
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        break;
+      }
+      case "ms_sentinel": {
+        const form = new URLSearchParams({
+          grant_type:    "client_credentials",
+          client_id:     c.clientId ?? "",
+          client_secret: c.clientSecret ?? "",
+          scope:         "https://management.azure.com/.default",
+        });
+        const res = await fetch(
+          `https://login.microsoftonline.com/${c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
+          { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) },
+        );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         break;
       }

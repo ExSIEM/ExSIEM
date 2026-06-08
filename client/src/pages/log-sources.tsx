@@ -257,7 +257,8 @@ const CLOUD_API_TEMPLATES: Array<{
 type PlatformKey =
   | "crowdstrike" | "sentinelone" | "ms_defender" | "aws_securityhub"
   | "okta" | "github_audit" | "cloudflare" | "duo" | "azure_entra"
-  | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic";
+  | "gcp_audit" | "palo_alto" | "splunk" | "carbon_black" | "elastic"
+  | "cisco_umbrella" | "m365_audit" | "ms_sentinel";
 
 interface PlatformApiMeta {
   label: string;
@@ -360,6 +361,31 @@ const PLATFORM_API_META: Record<PlatformKey, PlatformApiMeta> = {
       { key: "baseUrl",       label: "Elasticsearch URL", placeholder: "https://elastic.example.com:9200" },
       { key: "apiToken",      label: "API Key",           type: "password", placeholder: "Elasticsearch API key" },
       { key: "elasticIndex",  label: "Index Pattern",     placeholder: "logs-* or security-*", extra: true },
+    ] },
+  cisco_umbrella:  { label: "Cisco Umbrella",          color: "text-cyan-300",    authNote: "OAuth2 API Key + Secret",
+    setupGuide: "Umbrella Dashboard → Admin → API Keys → Add (Umbrella Reporting). Copy the key & secret. The Organization ID is shown in the URL of any dashboard page (number after /o/).",
+    fields: [
+      { key: "clientId",         label: "API Key",         placeholder: "Umbrella API key" },
+      { key: "clientSecret",     label: "API Secret",      type: "password", placeholder: "Umbrella API secret" },
+      { key: "umbrella_org_id",  label: "Organization ID", placeholder: "Numeric org id from dashboard URL", extra: true },
+    ] },
+  m365_audit:      { label: "Microsoft 365 Audit (Unified)", color: "text-blue-200", authNote: "Azure App Reg (OAuth2) + ActivityFeed.Read",
+    setupGuide: "Azure Portal → App Registrations → New registration → API permissions: Office 365 Management APIs → ActivityFeed.Read (and ActivityFeed.ReadDlp if needed). Grant admin consent. Create a client secret. Subscribe to Audit.General once on first poll (handled automatically).",
+    fields: [
+      { key: "clientId",            label: "App (client) ID", placeholder: "Azure App client ID" },
+      { key: "clientSecret",        label: "Client Secret",   type: "password" },
+      { key: "azure_tenant_id",     label: "Azure Tenant ID", placeholder: "Azure Directory (tenant) ID", extra: true },
+      { key: "m365_content_type",   label: "Content Type",    placeholder: "Audit.General | Audit.Exchange | Audit.SharePoint | Audit.AzureActiveDirectory", extra: true },
+    ] },
+  ms_sentinel:     { label: "Microsoft Sentinel",       color: "text-blue-500",    authNote: "Azure App Reg (OAuth2) + Sentinel Reader",
+    setupGuide: "Azure Portal → App Registrations → New registration → Grant the app the 'Microsoft Sentinel Reader' role on the workspace. Create a client secret. The poller pulls incidents from your Log Analytics workspace.",
+    fields: [
+      { key: "clientId",                  label: "App (client) ID",   placeholder: "Azure App client ID" },
+      { key: "clientSecret",              label: "Client Secret",     type: "password" },
+      { key: "azure_tenant_id",           label: "Azure Tenant ID",   placeholder: "Azure Directory (tenant) ID", extra: true },
+      { key: "azure_subscription_id",     label: "Subscription ID",   placeholder: "Azure Subscription ID", extra: true },
+      { key: "azure_resource_group",      label: "Resource Group",    placeholder: "RG containing the Sentinel workspace", extra: true },
+      { key: "sentinel_workspace_name",   label: "Workspace Name",    placeholder: "Log Analytics workspace name", extra: true },
     ] },
 };
 
