@@ -41615,7 +41615,10 @@ function parseSailPointINowJson(obj: any): NormalizedLog | null {
     return null;
   }
   if (!event && !identityId) return null;
-  if (!obj.entitlementName && !obj.applicationName && !obj.action) return null;
+  // Drop the bare `action` qualifier — combined with a generic `type`/`event`
+  // it matched non-identity JSON (container scans, etc.). IdentityNow access
+  // events always reference an entitlement or application.
+  if (!obj.entitlementName && !obj.applicationName) return null;
   const entitlement = obj.entitlementName ?? obj.applicationName ?? "";
   const approver = obj.requestedByDisplayName ?? obj.approver ?? "";
   const action = obj.action ?? obj.decision ?? "";
@@ -43626,8 +43629,11 @@ function parseCrowdStrikeRTRJson(obj: any): NormalizedLog | null {
   const operator = obj?.OperatorName ?? obj?.operator ?? obj?.operator_name;
   const hostname = obj?.HostName ?? obj?.host_name ?? obj?.ComputerName;
   const status = obj?.Status ?? obj?.status;
-  if (!sessionId && !cmdName) return null;
-  if (!evtType && !operator) return null;
+  // RTR (Real Time Response) is operator-driven remote command execution, so a
+  // genuine record always names a command or the operator who ran it. Keying off
+  // a bare SessionId+EventType pair swallowed unrelated JSON (backup jobs, etc.).
+  if (!cmdName && !operator) return null;
+  if (!sessionId && !evtType) return null;
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "crowdstrike-rtr",
