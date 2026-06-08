@@ -8574,10 +8574,15 @@ Be specific, actionable, and concise. Use security terminology.`;
     })(req, res, next);
   });
 
-  // GET /api/auth/saml/metadata — SP metadata XML
+  // GET /api/auth/saml/metadata — SP metadata XML.
+  // When SAML isn't configured this returns 404 rather than 503: SAML is
+  // strictly opt-in (env-driven) so the resource genuinely doesn't exist
+  // until the operator enables it. 503 implies the platform is degraded;
+  // 404 matches what operators expect for an unconfigured feature and
+  // stops the cosmetic "Service Unavailable" log on /sso-config visits.
   app.get("/api/auth/saml/metadata", (req, res) => {
     const xml = getSamlMetadata();
-    if (xml === "SAML not configured") return res.status(503).json({ message: xml });
+    if (xml === "SAML not configured") return res.status(404).json({ message: xml });
     res.type("application/xml").send(xml);
   });
 

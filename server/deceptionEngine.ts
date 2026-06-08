@@ -17,7 +17,6 @@ import type { Express, Request, Response } from "express";
 import { db } from "./db";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
-import { workerId } from "./cluster";
 import { alerts, tenants } from "@shared/schema";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
@@ -407,17 +406,14 @@ let _app: Express | null = null;
 export async function initDeceptionEngine(app: Express): Promise<void> {
   _app = app;
 
-  // Gate DDL to worker 1 (or single-process mode) so 4 concurrent workers
-  // don't race on CREATE TABLE / CREATE INDEX IF NOT EXISTS — PG
-  // serializes the DDL but the parallel attempts still produce
-  // 'tuple concurrently updated'-style errors that pollute the startup
-  // log with three identical 'Table creation skipped' warns. The
-  // remaining init steps (seeding traps, route registration, in-memory
-  // setup) still run on every worker.
-  const _doDdl = workerId() <= 1;
-
-  // Ensure tables exist (best-effort — migrations should handle this)
-  if (_doDdl) try {
+  // CREATE TABLE IF NOT EXISTS is idempotent in Postgres; every worker
+  // runs it so a fresh DB is correctly populated regardless of which
+  // worker happens to come up first. The earlier "gate DDL to worker 1"
+  // optimisation produced a race: workers 2-4 would query the honeypots
+  // table BEFORE worker 1 finished the CREATE TABLE, surfacing as
+  // `relation "honeypots" does not exist` in the startup log. The NOTICE
+  // chatter from parallel CREATE TABLE IF NOT EXISTS calls is harmless.
+  try {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS honeypots (
         id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),

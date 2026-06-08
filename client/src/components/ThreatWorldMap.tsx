@@ -185,14 +185,28 @@ export function ThreatWorldMap({
     (async () => {
       const localUrl  = "/world-atlas-countries-110m.json";
       const cdnUrl    = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
+
+      // Local copy first. Static-asset routes fall through to the SPA
+      // index.html on miss (200 HTML), so checking content-type rather than
+      // status is what actually distinguishes "asset exists" from "missing".
+      // Skip the CDN fallback when the local asset is missing — the CDN is
+      // almost always blocked in production deployments anyway, and the
+      // resulting cert/403 just adds console noise without a working map.
       try {
         const localRes = await fetch(localUrl, { cache: "force-cache" });
-        if (localRes.ok) {
+        const ct = localRes.headers.get("content-type") ?? "";
+        if (localRes.ok && /json/i.test(ct)) {
           const json = await localRes.json();
           if (!cancelled) setGeography(json);
           return;
         }
-      } catch { /* fall through to CDN */ }
+        // Local missing — render markers over plain ocean, skip CDN.
+        return;
+      } catch {
+        // Network error reaching the same-origin asset is extremely unusual
+        // (means the page itself wouldn't have loaded). Fall through to CDN
+        // as a last-resort retry.
+      }
       try {
         const cdnRes = await fetch(cdnUrl, { cache: "force-cache" });
         if (cdnRes.ok) {
