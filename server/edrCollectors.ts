@@ -1087,7 +1087,7 @@ async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEntry[]; 
 // Auth: OAuth2 client credentials at https://api.umbrella.com/auth/v2/token
 // Activity API: GET /v2/organizations/{orgId}/activity
 // Docs: https://developer.cisco.com/docs/cloud-security/#!reporting-v2-overview
-async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const orgId = c.extraConfig?.umbrella_org_id ?? "";
   if (!orgId) throw new Error("Cisco Umbrella requires umbrella_org_id in extraConfig");
   const cur = cursor(c);
@@ -1154,7 +1154,7 @@ async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: BatchLogEnt
 //      → list of { contentUri, contentCreated, contentId }
 //   2. GET contentUri → array of audit events
 // Docs: https://learn.microsoft.com/en-us/office/office-365-management-api/office-365-management-activity-api-reference
-async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const azureTenantId = c.extraConfig?.azure_tenant_id ?? "";
   if (!azureTenantId) throw new Error("M365 Audit requires azure_tenant_id in extraConfig");
   const contentType = c.extraConfig?.m365_content_type ?? "Audit.General";
@@ -1240,7 +1240,7 @@ async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLogEntry[]
 // Required Azure RBAC: "Microsoft Sentinel Reader" on the workspace.
 // API: GET /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.OperationalInsights/workspaces/{ws}
 //          /providers/Microsoft.SecurityInsights/incidents?api-version=2023-02-01
-async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
+export async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const azureTenantId  = c.extraConfig?.azure_tenant_id ?? "";
   const subscriptionId = c.extraConfig?.azure_subscription_id ?? "";
   const resourceGroup  = c.extraConfig?.azure_resource_group ?? "";
