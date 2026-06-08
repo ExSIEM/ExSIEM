@@ -153,6 +153,15 @@ export async function updateSavedSearch(id: string, updates: Partial<SavedSearch
   }
   if (Object.keys(allowed).length === 0) return getSavedSearch(id);
   allowed.updatedAt = new Date();
+  // Changing the query invalidates the materialised result cache. Without this,
+  // the /cached read path keeps serving the OLD query's rows (with cached:true)
+  // under the NEW query until the next run — misleading on pinned dashboards.
+  if (allowed.query !== undefined) {
+    await ensureCacheColumns();
+    allowed.cachedRows = null;
+    allowed.cachedTotalCount = null;
+    allowed.cachedAt = null;
+  }
   const whereClause = tenantId
     ? and(eq(savedSearchesTable.id, id), eq(savedSearchesTable.tenantId, tenantId))
     : eq(savedSearchesTable.id, id);
