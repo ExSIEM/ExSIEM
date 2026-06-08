@@ -20,7 +20,7 @@
 
 import { db } from "./db";
 import { iocEntries, securityLogs, alerts, tenants, threatIntelFeeds } from "@shared/schema";
-import { eq, and, or, desc, sql, gte, inArray } from "drizzle-orm";
+import { eq, and, or, desc, sql, gte, inArray, notInArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 
@@ -176,9 +176,12 @@ function parseOTXPulse(pulse: any, feedName: string): NormalizedIOC[] {
 async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): Promise<number> {
   let matchCount = 0;
 
-  // Batch IOC values by type for efficient SQL queries
-  const ips = iocs.filter(i => i.type === "ip").map(i => i.value);
-  const domains = iocs.filter(i => i.type === "domain").map(i => i.value);
+  // Batch IOC values by type for efficient SQL queries. Compare case-insensitively:
+  // IOCs are persisted with the canonical capitalized enum form ("IP"/"Domain"),
+  // so the previous lowercase-only check ("ip"/"domain") matched nothing and the
+  // entire threat-intel correlation silently produced zero alerts.
+  const ips = iocs.filter(i => (i.type || "").toLowerCase() === "ip").map(i => i.value);
+  const domains = iocs.filter(i => (i.type || "").toLowerCase() === "domain").map(i => i.value);
 
   if (ips.length === 0 && domains.length === 0) return 0;
 
@@ -215,11 +218,26 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
         if (log.destinationIp && !ipToLog.has(log.destinationIp)) ipToLog.set(log.destinationIp, log);
       }
 
+      // Dedup: feeds poll on a schedule and re-correlate ALL active IOCs each
+      // cycle, so without this every poll would re-create the same
+      // "Threat Intel Match: <ip>" alert for any IP still appearing in recent
+      // logs. Skip IPs that already have an OPEN threat-intel alert; once an
+      // analyst resolves/closes it, a fresh match may legitimately re-alert.
+      const candidateTitles = batch.map(ip => `Threat Intel Match: ${ip}`);
+      const openExisting = await db.select({ title: alerts.title }).from(alerts)
+        .where(and(
+          eq(alerts.tenantId, tenantId),
+          inArray(alerts.title, candidateTitles),
+          notInArray(alerts.status, ["resolved", "closed", "false_positive"]),
+        ));
+      const alreadyAlerted = new Set(openExisting.map((r: { title: string }) => r.title));
+
       // Batch insert all alerts in one query
       const alertValues = batch
         .map(ip => {
           const logMatch = ipToLog.get(ip);
           if (!logMatch) return null;
+          if (alreadyAlerted.has(`Threat Intel Match: ${ip}`)) return null;
           const ioc = iocs.find(x => x.value === ip);
           return {
             tenantId,
