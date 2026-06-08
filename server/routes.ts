@@ -564,6 +564,15 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
   const pipes: string[] = [];
   const q = query.toLowerCase();
 
+  // Pure keyword/boolean expressions ("mimikatz OR powershell", "log4j AND
+  // exploit") are not natural language — hand them straight to ExQL so its
+  // keyword engine matches the message. Otherwise the category heuristics below
+  // rewrite a term like "powershell" into category=windows and drop the literal,
+  // making boolean keyword searches return the wrong rows (or none).
+  const looksBoolean = /\s+(?:OR|AND)\s+/i.test(query) &&
+    !/\b(alerts?|offenses?|last|today|yesterday|this\s+(?:week|month|year)|top\s+\d|count\s+by|most\s+(?:common|frequent)|timeline)\b/i.test(query);
+  if (looksBoolean) return query.trim();
+
   // Detect data source
   if (/\balerts?\b/.test(q)) parts.push("alerts");
   else if (/\boffenses?\b/.test(q)) parts.push("offenses");
@@ -682,6 +691,26 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
   // Add timeline for chronological queries
   if (/\btimeline\b|chronolog|sequence|order/i.test(q)) {
     pipes.push("timeline");
+  }
+
+  // Free-text keyword fallback. The structured mapping above only recognizes
+  // known categories / sources / IPs / users / levels — any other term (a
+  // process name, file hash, hostname, or bare keyword like "mimikatz") was
+  // silently dropped, so a plain keyword search fell through to "last 24h" and
+  // returned ALL recent logs instead of matching the term. When no content
+  // filter and no aggregation pipe was derived, treat the leftover text as a
+  // literal keyword search so executeExQL matches it against the message.
+  const hasContentFilter = parts.some(p =>
+    p.startsWith("category=") || p.startsWith("ip:") || p.startsWith("user:") ||
+    p === "alerts" || p === "offenses" || p.startsWith("blade:"));
+  if (!hasContentFilter && pipes.length === 0) {
+    const kw = query
+      .replace(/\blast\s*\d*\s*\w+/gi, "")
+      .replace(/\b(today|yesterday|this\s*week|this\s*month|this\s*year|last\s*week|last\s*month|last\s*year)\b/gi, "")
+      .replace(/\b(critical|error|warning|warn)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (kw.length > 1) parts.unshift(kw);
   }
 
   // Build final ExQL query
