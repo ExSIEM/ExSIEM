@@ -38,6 +38,12 @@ import { eq, and, or, desc, sql, max, ilike, inArray, gte, count, isNull } from 
 import { randomBytes } from "crypto";
 import { z } from "zod";
 import os from "os";
+import {
+  parseMultipleSigmaYaml,
+  convertSigmaToCorrelationRule,
+  importSigmaRules,
+  listSigmaImportedRules,
+} from "../sigmaImporter";
 
 const router = Router();
 
@@ -4429,108 +4435,6 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
     res.status(500).json({ message: "Failed to fetch dashboard summary" });
   }
 });
-
-router.get("/system-health", isAuthenticated, async (_req: Request, res: Response) => {
-  try {
-    const bwStats = batchLogWriter.getStats();
-    const uptimeSec = Math.round(process.uptime());
-
-    // CPU usage: normalise the 1-min load average to a percentage (capped at 100)
-    const cpus = os.cpus().length || 1;
-    const loadAvg1m = os.loadavg()[0];
-    const cpuUsage = Math.min(100, Math.round((loadAvg1m / cpus) * 100));
-
-    // Memory
-    const totalMem = os.totalmem();
-    const freeMem  = os.freemem();
-    const memUsage = Math.round(((totalMem - freeMem) / totalMem) * 100);
-
-    const status = cpuUsage > 90 || memUsage > 95 ? "degraded" : "healthy";
-
-    res.json({
-      status,
-      timestamp: new Date().toISOString(),
-      uptime: uptimeSec,
-      components: {
-        database:        { status: "healthy", latency: 5 },
-        batchWriter:     { status: "healthy", eventsPerSecond: bwStats.eventsPerSecond, queueDepth: bwStats.queueDepths.critical + bwStats.queueDepths.high },
-        correlationEngine: { status: "healthy", rulesActive: 0 },
-        aiPipeline:      { status: "healthy" },
-      },
-      metrics: {
-        cpuUsage,
-        memoryUsage:         memUsage,
-        diskUsage:           0,  // no cross-platform disk API without extra deps
-        activeConnections:   0,
-        requestsPerMinute:   0,
-        averageLatency:      0,
-      },
-    });
-  } catch (err: any) {
-    siemLog.error(`system-health error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.status(500).json({ message: "Failed to fetch system health" });
-  }
-});
-
-router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const days = Math.min(Math.max(parseInt(req.query.days as string) || 7, 1), 30);
-    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-
-    // Group alerts by date and severity using SQL
-    const rows = await db.select({
-      day:      sql<string>`DATE(${alerts.createdAt})::text`,
-      severity: alerts.severity,
-      n:        count(),
-    }).from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, since)))
-      .groupBy(sql`DATE(${alerts.createdAt})`, alerts.severity)
-      .orderBy(sql`DATE(${alerts.createdAt})`);
-
-    // Pivot into per-day totals
-    const byDay: Record<string, { total: number; critical: number; high: number; medium: number; low: number }> = {};
-    for (const r of rows) {
-      const d = r.day;
-      if (!byDay[d]) byDay[d] = { total: 0, critical: 0, high: 0, medium: 0, low: 0 };
-      const n = Number(r.n || 0);
-      byDay[d].total += n;
-      const sev = (r.severity || "low") as keyof typeof byDay[typeof d];
-      if (sev in byDay[d]) (byDay[d] as any)[sev] += n;
-    }
-
-    const trends = Object.entries(byDay).map(([date, v]) => ({ date, ...v }));
-    const totalAlerts = trends.reduce((s, t) => s + t.total, 0);
-    const avgPerDay = days > 0 ? Math.round(totalAlerts / days) : 0;
-
-    const sevTotals = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const r of rows) {
-      const sev = (r.severity || "low") as keyof typeof sevTotals;
-      if (sev in sevTotals) sevTotals[sev] += Number(r.n || 0);
-    }
-    const mostCommonSeverity = (Object.entries(sevTotals).sort((a, b) => b[1] - a[1])[0]?.[0]) || "low";
-
-    res.json({
-      period: { days, startDate: since.toISOString() },
-      trends,
-      summary: { totalAlerts, avgPerDay, mostCommonSeverity },
-    });
-  } catch (err: any) {
-    siemLog.error(`metrics/alert-trends error: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.status(500).json({ message: "Failed to fetch alert trends" });
-  }
-});
-
-// ===== SIGMA RULE IMPORTER =====
-
-import {
-  parseSigmaYaml,
-  parseMultipleSigmaYaml,
-  convertSigmaToCorrelationRule,
-  importSigmaRules,
-  listSigmaImportedRules,
-} from '../sigmaImporter';
-
 // POST /api/sigma/import — import one or more Sigma rules from YAML
 router.post("/sigma/import", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {

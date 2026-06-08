@@ -1493,29 +1493,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     next();
   });
 
-  // Native local auth routes (username/password + TOTP 2FA)
+  // Native local auth routes (username/password + TOTP 2FA).
+  // setupLocalAuth already registers `/api/setup/status` as an alias of
+  // `/api/auth/setup-status` (array form), so the redundant inline handler
+  // that used to live here was dead code.
   setupLocalAuth(app);
-
-  // /api/setup/status — README/installer-friendly alias of the auth-side
-  // /api/auth/setup-status. Registered as a direct handler (not a URL
-  // rewrite) because the canonical target lives in setupLocalAuth above,
-  // which Express has already passed by the time our rewriter runs.
-  app.get('/api/setup/status', async (req, res) => {
-    try {
-      const { isFirstInstall } = await import("./localAuth");
-      // Same loopback / EXSIEM_ALLOW_REMOTE_REGISTRATION guard as the canonical
-      // route — public callers get a constant response so they can't tell
-      // unregistered installs apart from registered ones.
-      const ip = req.ip || (req.socket?.remoteAddress) || '';
-      const isLocal = /^(127\.|::1$|::ffff:127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
-      if (!isLocal && process.env.EXSIEM_ALLOW_REMOTE_REGISTRATION !== 'true') {
-        return res.json({ firstInstall: false });
-      }
-      res.json({ firstInstall: await isFirstInstall() });
-    } catch {
-      res.status(500).json({ message: 'Failed to check setup status' });
-    }
-  });
 
   // URL rewriter (alias map) lives ABOVE setupLocalAuth now — see the
   // big comment block where it's installed. Old duplicate block removed.
@@ -9491,97 +9473,6 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: "Failed to fetch dashboard shares" });
     }
   });
-
-  // AI Dashboard Generation API routes
-  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = req.tenantId;
-      const userId = req.user?.claims?.sub;
-      
-      if (!userId) {
-        return res.status(401).json({ message: "User not authenticated" });
-      }
-
-      const { prompt } = req.body;
-      
-      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
-        return res.status(400).json({ message: "Valid prompt is required" });
-      }
-
-      if (prompt.length > 1000) {
-        return res.status(400).json({ message: "Prompt too long. Maximum 1000 characters." });
-      }
-
-      // Import the AI dashboard service
-      
-      
-      // Generate dashboard preview (no persistence)
-      const result = await aiDashboardService.generatePreview(
-        prompt.trim(),
-        userId,
-        tenantId
-      );
-
-      if (!result.success) {
-        // Log failed generation attempt
-        await auditLog({
-          event: SecurityEvents.SECURITY_ALERT,
-          success: false,
-          details: `AI dashboard preview failed: ${result.errors?.join(', ') || 'Unknown error'}`,
-          userId,
-          ip: req.ip
-        }, req);
-        
-        return res.status(400).json({
-          message: "Failed to generate dashboard preview",
-          errors: result.errors,
-          warnings: result.warnings,
-          suggestions: result.suggestions
-        });
-      }
-
-      // Log successful preview generation
-      await auditLog({
-        event: SecurityEvents.AI_DASHBOARD_GENERATED,
-        success: true,
-        details: `AI dashboard preview generated: "${result.dashboard?.name}" from prompt: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}"`,
-        userId,
-        ip: req.ip
-      }, req);
-
-      // Return preview data in format expected by frontend
-      res.json({
-        success: true,
-        dashboard: result.dashboard,
-        widgets: result.widgets,
-        reasoning: result.reasoning,
-        dataSourcesUsed: result.dataSourcesUsed,
-        tokensUsed: result.tokensUsed,
-        executionTime: result.executionTime,
-        cacheHit: result.cacheHit,
-        warnings: result.warnings,
-        suggestions: result.suggestions
-      });
-
-    } catch (error: any) {
-      routeLog.error(`Error generating AI dashboard preview: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      
-      // Log the error for monitoring
-      await auditLog({
-        event: SecurityEvents.SECURITY_ALERT,
-        success: false,
-        details: `AI dashboard preview generation failed: ${error instanceof Error ? error.message : String(error)}`,
-        userId: req.user?.claims?.sub,
-        ip: req.ip
-      }, req);
-
-      res.status(500).json({ 
-        message: "Failed to generate dashboard preview with AI",
-        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
-      });
-    }
-  });
-
   app.post("/api/custom-dashboards/:id/ai-regenerate", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
@@ -12110,31 +12001,6 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // Aggregate UEBA stats for dashboard widgets — profile counts by risk level
   // plus open-anomaly totals, scoped to the caller's tenant.
-  app.get("/api/ueba/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    try {
-      const tenantId = (req as any).tenantId;
-      const profiles = await storage.getUebaUserProfiles(tenantId, undefined, 2000, 0);
-      const anomalies = await storage.getUebaAnomalies(undefined, tenantId);
-      const byRiskLevel: Record<string, number> = {};
-      let riskScoreSum = 0;
-      for (const p of profiles) {
-        const lvl = (p as any).riskLevel || "unknown";
-        byRiskLevel[lvl] = (byRiskLevel[lvl] || 0) + 1;
-        riskScoreSum += Number((p as any).riskScore) || 0;
-      }
-      const openAnomalies = anomalies.filter((a: any) => a.status === "open" || a.status === "new").length;
-      res.json({
-        totalProfiles: profiles.length,
-        byRiskLevel,
-        avgRiskScore: profiles.length ? Math.round((riskScoreSum / profiles.length) * 100) / 100 : 0,
-        totalAnomalies: anomalies.length,
-        openAnomalies,
-      });
-    } catch (error: any) {
-      routeLog.error(`Error fetching UEBA stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch UEBA stats" });
-    }
-  });
 
   app.get("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

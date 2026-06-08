@@ -110,6 +110,11 @@ function collectBackendRoutes(): BackendRoute[] {
   for (const h of single) {
     const m = h.match;
     if (m[1] === "url" || m[1] === "req" || m[1] === "res") continue;
+    // Skip lines that are inside JSDoc / block comments (start with `* ` or
+    // `/* `) or single-line // comments — code examples in module docs
+    // commonly include `app.delete("/api/foo")` syntax samples.
+    const trimmed = h.text.trimStart();
+    if (trimmed.startsWith("*") || trimmed.startsWith("//")) continue;
     out.push({
       method: m[2].toUpperCase(),
       path:   m[3],

@@ -408,59 +408,7 @@ export default router;
 // ===== AI ANALYST CONTEXT ENDPOINTS =====
 
 
-// AI-accessible offense notes (for AI analyst context)
-router.get("/ai/offense-notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const notes = await db.select().from(offenseNotes)
-      .where(and(
-        eq(offenseNotes.tenantId, tenantId),
-        eq(offenseNotes.aiAccessible, true),
-      ))
-      .orderBy(desc(offenseNotes.createdAt))
-      .limit(100);
-    res.json(notes);
-  } catch (error: any) {
-    res.json([]);
-  }
-});
 
-// Network hierarchy for AI context
-router.get("/ai/network-hierarchy", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const assets = await db.select().from(networkAssets)
-      .where(eq(networkAssets.tenantId, tenantId))
-      .limit(500);
-    
-    let segments: any[] = [];
-    try {
-      segments = await db.select().from(networkSegments)
-        .where(eq(networkSegments.tenantId, tenantId))
-        .limit(100);
-    } catch (segErr: any) {
-      missingLog.debug(`networkSegments query failed (non-fatal): ${segErr?.message ?? String(segErr)}`);
-    }
-
-    res.json({ assets, segments });
-  } catch (error: any) {
-    res.json({ assets: [], segments: [] });
-  }
-});
-
-// AI insights (file analysis results)
-router.get("/insights", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const insights = await db.select().from(aiInsights)
-      .where(eq(aiInsights.tenantId, tenantId))
-      .orderBy(desc(aiInsights.createdAt))
-      .limit(50);
-    res.json(insights);
-  } catch (error: any) {
-    res.json([]);
-  }
-});
 
 // ═══════════════════════════════════════════════════════════════════════════
 // AUDIT EVENTS
@@ -731,18 +679,6 @@ router.get("/data-fields", isAuthenticated, async (_req: Request, res: Response)
 // COMPLIANCE ASSESSMENTS & FRAMEWORKS
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/compliance/frameworks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  res.json([
-    { id: "pci-dss",   name: "PCI DSS 4.0",         description: "Payment Card Industry Data Security Standard",     controlCount: 264 },
-    { id: "hipaa",     name: "HIPAA",                description: "Health Insurance Portability and Accountability",  controlCount: 75  },
-    { id: "sox",       name: "SOX",                  description: "Sarbanes-Oxley Act",                               controlCount: 42  },
-    { id: "gdpr",      name: "GDPR",                 description: "General Data Protection Regulation",               controlCount: 99  },
-    { id: "nist-800",  name: "NIST SP 800-53",       description: "Security and Privacy Controls",                    controlCount: 323 },
-    { id: "iso27001",  name: "ISO/IEC 27001:2022",   description: "Information Security Management Systems",          controlCount: 93  },
-    { id: "cis",       name: "CIS Controls v8",      description: "Center for Internet Security Controls",            controlCount: 153 },
-    { id: "mitre",     name: "MITRE ATT&CK",         description: "Adversarial Tactics, Techniques and Common Knowledge", controlCount: 196 },
-  ]);
-});
 
 router.get("/compliance/assessments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {

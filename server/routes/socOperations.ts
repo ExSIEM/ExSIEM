@@ -38,94 +38,8 @@ router.use(apiLimiter);
 // BULK ALERT OPERATIONS
 // ══════════════════════════════════════════════════════════════════════════════
 
-// Bulk acknowledge alerts
-router.post("/alerts/bulk/acknowledge", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const { alertIds, filter } = req.body;
 
-    if (alertIds && Array.isArray(alertIds) && alertIds.length > 1000)
-      return res.status(400).json({ error: "Max 1000 alerts per request" });
 
-    let updated = 0;
-    if (alertIds && Array.isArray(alertIds) && alertIds.length > 0) {
-      const result = await db.update(alerts)
-        .set({ status: "acknowledged", acknowledgedAt: new Date() })
-        .where(and(eq(alerts.tenantId, tenantId), inArray(alerts.id, alertIds), eq(alerts.status, "new")));
-      updated = alertIds.length;
-    } else if (filter) {
-      // Acknowledge by filter: severity, status, age
-      const conditions: any[] = [eq(alerts.tenantId, tenantId), eq(alerts.status, "new")];
-      if (filter.severity) conditions.push(eq(alerts.severity, filter.severity));
-      if (filter.olderThanHours) {
-        const _hrs = Math.max(0, parseInt(String(filter.olderThanHours), 10) || 0);
-        conditions.push(sql`${alerts.createdAt} < NOW() - (${_hrs} * INTERVAL '1 hour')`);
-      }
-      await db.update(alerts).set({ status: "acknowledged", acknowledgedAt: new Date() }).where(and(...conditions));
-      const [count] = await db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(and(eq(alerts.tenantId, tenantId), eq(alerts.status, "acknowledged")));
-      updated = count?.count || 0;
-    }
-
-    log.info("Bulk acknowledge", { tenantId, updated });
-    res.json({ success: true, updated });
-  } catch (error: any) {
-    log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Bulk acknowledge failed" });
-  }
-});
-
-// Bulk close alerts
-router.post("/alerts/bulk/close", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const { alertIds, filter, resolution } = req.body;
-
-    if (alertIds && Array.isArray(alertIds) && alertIds.length > 1000)
-      return res.status(400).json({ error: "Max 1000 alerts per request" });
-
-    if (alertIds && Array.isArray(alertIds)) {
-      await db.update(alerts)
-        .set({ status: "closed", resolvedAt: new Date() })
-        .where(and(eq(alerts.tenantId, tenantId), inArray(alerts.id, alertIds)));
-      res.json({ success: true, closed: alertIds.length });
-    } else if (filter) {
-      const conditions: any[] = [eq(alerts.tenantId, tenantId)];
-      if (filter.severity) conditions.push(eq(alerts.severity, filter.severity));
-      if (filter.status) conditions.push(eq(alerts.status, filter.status));
-      if (filter.olderThanHours) {
-        const _hrs = Math.max(0, parseInt(String(filter.olderThanHours), 10) || 0);
-        conditions.push(sql`${alerts.createdAt} < NOW() - (${_hrs} * INTERVAL '1 hour')`);
-      }
-      await db.update(alerts).set({ status: "closed", resolvedAt: new Date() }).where(and(...conditions));
-      res.json({ success: true, filter });
-    } else {
-      res.status(400).json({ error: "Provide alertIds array or filter object" });
-    }
-  } catch (error: any) {
-    log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Bulk close failed" });
-  }
-});
-
-// Bulk escalate alerts
-router.post("/alerts/bulk/escalate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const { alertIds, escalateTo } = req.body;
-
-    if (!alertIds || !Array.isArray(alertIds)) return res.status(400).json({ error: "alertIds array required" });
-    if (alertIds.length > 1000) return res.status(400).json({ error: "Max 1000 alerts per request" });
-
-    await db.update(alerts)
-      .set({ status: "escalated", escalatedTo: escalateTo, escalatedAt: new Date() })
-      .where(and(eq(alerts.tenantId, tenantId), inArray(alerts.id, alertIds)));
-
-    res.json({ success: true, escalated: alertIds.length, escalateTo });
-  } catch (error: any) {
-    log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Bulk escalate failed" });
-  }
-});
 
 // ══════════════════════════════════════════════════════════════════════════════
 // BULK OFFENSE OPERATIONS
@@ -160,25 +74,6 @@ router.post("/offenses/bulk/update", isAuthenticated, enforceTenantIsolation, as
   }
 });
 
-// Bulk close offenses
-router.post("/offenses/bulk/close", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const { offenseIds, resolution } = req.body;
-
-    if (!offenseIds || !Array.isArray(offenseIds)) return res.status(400).json({ error: "offenseIds array required" });
-    if (offenseIds.length > 1000) return res.status(400).json({ error: "Max 1000 offenses per request" });
-
-    await db.update(offenses)
-      .set({ status: "closed", resolvedAt: new Date(), lastUpdated: new Date() })
-      .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds)));
-
-    res.json({ success: true, closed: offenseIds.length });
-  } catch (error: any) {
-    log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Bulk close failed" });
-  }
-});
 
 // ══════════════════════════════════════════════════════════════════════════════
 // DIRECT RESPONSE ACTIONS (no AI needed)
@@ -309,94 +204,6 @@ router.post("/response/unwatch-user", isAuthenticated, enforceTenantIsolation, a
 // LOG INGESTION REST API
 // ══════════════════════════════════════════════════════════════════════════════
 
-// Ingest a single log line or array of log objects (parsed automatically)
-router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    const body = req.body;
-
-    // Normalize any level value to valid enum (critical/fatal/high → error, etc.)
-    const normLevel = (v: string): "error"|"warn"|"info"|"debug" => {
-      const s = (v ?? "").toLowerCase();
-      if (["emergency","alert","critical","fatal","severe","high","error"].includes(s)) return "error";
-      if (["warn","warning","notice","medium"].includes(s)) return "warn";
-      if (["debug","trace","verbose","low"].includes(s)) return "debug";
-      return "info";
-    };
-
-    // Handle array payloads (Elastic/Logstash style batch)
-    if (Array.isArray(body)) {
-      let accepted = 0, dropped = 0;
-      await Promise.all(body.map(async (item: any) => {
-        const raw = item.raw || item.message || item.msg || JSON.stringify(item);
-        const lvl = normLevel(item.level || item.severity || "info");
-        const src = item.source || item.host?.name || item.hostname || "api";
-        const gate = await gateLog(raw, src, lvl, item.category || item.type || "ingested");
-        if (gate.action === 'drop') { dropped++; return; }
-        accepted++;
-        const rp = { ...item, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
-        batchLogWriter.enqueue({
-          tenantId,
-          source:        src,
-          level:         gate.level,
-          category:      gate.category,
-          message:       gate.message,
-          sourceIp:      gate.parsedFields.sourceIp ?? item.sourceIp ?? item.source_ip ?? item.src_ip ?? item.host?.ip,
-          destinationIp: gate.parsedFields.destinationIp ?? item.destinationIp ?? item.destination_ip ?? item.dst_ip,
-          port:          gate.parsedFields.port ?? (item.port != null ? Number(item.port) : undefined),
-          protocol:      gate.parsedFields.protocol ?? item.protocol,
-          user:          gate.parsedFields.user ?? item.user,
-          action:        gate.parsedFields.action ?? item.action,
-          timestamp:     item.timestamp || item["@timestamp"] ? new Date(item.timestamp || item["@timestamp"]) : new Date(),
-          rawPayload:    rp,
-          normalizedPayload: {
-            hostname:    gate.parsedFields.hostname ?? item.hostname,
-            application: gate.parsedFields.application ?? item.application,
-          },
-        } as any);
-      }));
-      return res.json({ success: true, accepted, dropped, total: body.length });
-    }
-
-    const { message, source, level, category, sourceIp, timestamp } = body;
-    if (!message && !body.raw) return res.status(400).json({ error: "message or raw log required" });
-
-    const raw = body.raw || message;
-    const lvl = normLevel((level as any) || "info");
-    const cat: string = category || "general";
-
-    const gate = await gateLog(raw, source || "api", lvl, cat);
-    if (gate.action === 'drop') {
-      return res.json({ success: true, action: 'dropped', reason: gate.reason, parser: gate.parserUsed || 'none' });
-    }
-
-    const rp = { ...body, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
-    batchLogWriter.enqueue({
-      tenantId,
-      source:        source || "api",
-      level:         gate.level,
-      category:      gate.category,
-      message:       gate.message,
-      sourceIp:      gate.parsedFields.sourceIp ?? sourceIp ?? body.source_ip ?? body.src_ip,
-      destinationIp: gate.parsedFields.destinationIp ?? body.destinationIp ?? body.destination_ip ?? body.dst_ip,
-      port:          gate.parsedFields.port ?? (body.port != null ? Number(body.port) : undefined),
-      protocol:      gate.parsedFields.protocol ?? body.protocol,
-      user:          gate.parsedFields.user ?? body.user,
-      action:        gate.parsedFields.action ?? body.action,
-      timestamp:     timestamp ? new Date(timestamp) : new Date(),
-      rawPayload:    rp,
-      normalizedPayload: {
-        hostname:    gate.parsedFields.hostname ?? body.hostname,
-        application: gate.parsedFields.application ?? body.application,
-      },
-    } as any);
-
-    res.json({ success: true, action: 'stored', parser: gate.parserUsed || 'raw', reason: gate.reason });
-  } catch (error: any) {
-    log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Ingest failed" });
-  }
-});
 
 // Ingest batch of log lines — gate-filtered
 router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -870,27 +677,6 @@ router.post("/iocs/quick-import", isAuthenticated, enforceTenantIsolation, async
 // DEMO SEEDER — Quick evaluation without setting up real log sources
 // ══════════════════════════════════════════════════════════════════════════════
 
-router.post("/demo/seed", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-
-    const { seedDemoData } = await import("../demoSeeder");
-    const result = await seedDemoData({
-      tenantId,
-      scenario: req.body?.scenario || "all",
-    });
-
-    res.json({
-      success: true,
-      message: `Demo data seeded: ${result.scenarios.join(", ")}`,
-      ...result,
-    });
-  } catch (error: any) {
-    log.error(`Demo seed failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-    res.status(500).json({ error: "Demo seed failed" });
-  }
-});
 
 
 // ══════════════════════════════════════════════════════════════════════════════
