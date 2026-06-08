@@ -3,6 +3,7 @@ import { createChildLogger } from "./logger";
 import { db } from "./db";
 import { systemSettings } from "../shared/schema";
 import { eq } from "drizzle-orm";
+import { workerId } from "./cluster";
 
 const log = createChildLogger("license");
 
@@ -96,6 +97,10 @@ let _devModeLogged = false;
 function maybeLogDevMode(): void {
   if (_devModeLogged) return;
   _devModeLogged = true;
+  // Gate to worker 1 (or single-process mode) so the cluster doesn't
+  // print the same warning four times on every startup. The flag above
+  // is process-local; without this gate each of N workers would hit it.
+  if (workerId() > 1) return;
   if (process.env.NODE_ENV === "production") {
     const warning =
       "License check bypassed: EXSIEM_LICENSE_DEV_MODE=true in a production build. " +
