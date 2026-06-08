@@ -29,13 +29,35 @@ interface RetentionResult {
   deletedCount: number;
 }
 
-async function enforceRetentionForTenant(tenantId: string, retentionDays: number): Promise<RetentionResult[]> {
+interface ResolvedRetention {
+  logDays: number;
+  alertDays: number;
+  aiInsightDays: number;
+}
+
+// Map a retention_policies row to per-table day counts. The engine previously
+// read a non-existent `retentionDays` column, so every lookup returned
+// undefined and silently fell back to a hardcoded 90 days — ignoring the
+// tenant's configured policy (logs deleted at 90d even when set to 365, a
+// compliance hazard). Read the real columns the schema actually defines.
+function resolveRetention(policy: any): ResolvedRetention {
+  return {
+    logDays: Number(policy?.logRetentionDays) || 90,
+    alertDays: Number(policy?.alertRetentionDays) || 180,
+    aiInsightDays: Number(policy?.aiInsightRetentionDays) || 365,
+  };
+}
+
+async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetention): Promise<RetentionResult[]> {
   if (!tenantId || typeof tenantId !== 'string') {
     throw new Error(`enforceRetentionForTenant: invalid tenantId: ${tenantId}`);
   }
 
   const results: RetentionResult[] = [];
-  const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const cutoff = new Date(Date.now() - ret.logDays * DAY_MS);       // security_logs / ueba / soar
+  const alertCutoff = new Date(Date.now() - ret.alertDays * DAY_MS);
+  const aiCutoff = new Date(Date.now() - ret.aiInsightDays * DAY_MS);
 
   // security_logs — the big one, delete in batches
   // rowCount may be undefined on some driver versions; treat that as 0 (no more to delete).
@@ -57,9 +79,9 @@ async function enforceRetentionForTenant(tenantId: string, retentionDays: number
 
   // alerts — only delete resolved/closed/false_positive
   const alertResult = await db.execute(sql`
-    DELETE FROM alerts 
-    WHERE tenant_id = ${tenantId} 
-      AND created_at < ${cutoff}
+    DELETE FROM alerts
+    WHERE tenant_id = ${tenantId}
+      AND created_at < ${alertCutoff}
       AND status IN ('resolved', 'closed', 'false_positive')
   `);
   const alertCount = (alertResult as any).rowCount || 0;
@@ -67,14 +89,14 @@ async function enforceRetentionForTenant(tenantId: string, retentionDays: number
 
   // ai_insights
   const aiResult = await db.execute(sql`
-    DELETE FROM ai_insights 
-    WHERE tenant_id = ${tenantId} AND created_at < ${cutoff}
+    DELETE FROM ai_insights
+    WHERE tenant_id = ${tenantId} AND created_at < ${aiCutoff}
   `);
   const aiCount = (aiResult as any).rowCount || 0;
   if (aiCount > 0) results.push({ table: "ai_insights", deletedCount: aiCount });
 
   // login_events — keep shorter (retentionDays / 2, min 30 days)
-  const loginCutoff = new Date(Date.now() - Math.max(30, retentionDays / 2) * 24 * 60 * 60 * 1000);
+  const loginCutoff = new Date(Date.now() - Math.max(30, ret.logDays / 2) * DAY_MS);
   const loginResult = await db.execute(sql`
     DELETE FROM login_events 
     WHERE tenant_id = ${tenantId} AND created_at < ${loginCutoff}
@@ -114,7 +136,7 @@ async function runRetentionEnforcement(): Promise<void> {
     const [defaultPolicy] = await db.select().from(retentionPolicies)
       .where(eq(retentionPolicies.isDefault, true))
       .limit(1);
-    const defaultRetentionDays = (defaultPolicy as any)?.retentionDays || 90;
+    const defaultRet = resolveRetention(defaultPolicy);
 
     for (const tenant of allTenants) {
       // Get retention policy for this tenant
@@ -122,15 +144,13 @@ async function runRetentionEnforcement(): Promise<void> {
         .where(eq(retentionPolicies.tenantId, tenant.id))
         .limit(1);
 
-      const retentionDays = policies.length > 0
-        ? ((policies[0] as any).retentionDays || 90)
-        : defaultRetentionDays;
+      const ret = policies.length > 0 ? resolveRetention(policies[0]) : defaultRet;
 
-      const results = await enforceRetentionForTenant(tenant.id, retentionDays);
+      const results = await enforceRetentionForTenant(tenant.id, ret);
 
       if (results.length > 0) {
         const summary = results.map(r => `${r.table}: ${r.deletedCount}`).join(", ");
-        rlog.info(`Tenant ${tenant.name} (${retentionDays}d policy): ${summary}`);
+        rlog.info(`Tenant ${tenant.name} (logs=${ret.logDays}d alerts=${ret.alertDays}d ai=${ret.aiInsightDays}d): ${summary}`);
       }
     }
   } catch (err: any) {
