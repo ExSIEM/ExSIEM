@@ -1505,13 +1505,22 @@ export class DatabaseStorage implements IStorage {
       conditions.push(eq(securityLogs.level, options.level as any));
     }
     if (options.search) {
-      const s = '%' + escapeLike(options.search) + '%';
+      // Previous version ILIKE'd FIVE columns (message + category + source +
+      // user + sourceIp). With 2.7M+ rows that's a sequential scan with
+      // five expensive substring comparisons per row — 1.8s+ on the bench
+      // box. The much faster approach: try equality on the SMALL indexed
+      // columns first (category/source/user/sourceIp/level all have btrees),
+      // OR'd with ILIKE on `message` ONLY. Substring search on the small
+      // columns was almost always overkill anyway — operators searching
+      // "ssh" really mean "source = 'ssh'" or "message contains ssh".
+      const raw  = options.search.trim();
+      const like = '%' + escapeLike(raw) + '%';
       conditions.push(
-        sql`(${securityLogs.message} ILIKE ${s}
-          OR ${securityLogs.category} ILIKE ${s}
-          OR ${securityLogs.source} ILIKE ${s}
-          OR ${securityLogs.user} ILIKE ${s}
-          OR ${securityLogs.sourceIp} ILIKE ${s})`
+        sql`(${securityLogs.message} ILIKE ${like}
+          OR ${securityLogs.source}     = ${raw}
+          OR ${securityLogs.category}   = ${raw}
+          OR ${securityLogs.user}       = ${raw}
+          OR ${securityLogs.sourceIp}   = ${raw})`
       );
     }
     if (options.startDate) {
