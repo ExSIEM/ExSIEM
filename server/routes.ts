@@ -13556,6 +13556,49 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
     });
 
+    // POST /api/edr-collectors/test — pre-save connectivity check.
+    // The /:id/test variant below requires a stored collector and reuses the
+    // saved (encrypted) secrets. This variant takes the in-progress form
+    // payload and builds a transient EdrCollector, so the operator can
+    // validate credentials BEFORE committing a row. Nothing is persisted.
+    app.post("/api/edr-collectors/test", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+      try {
+        const tenantId: string = (req as any).tenantId;
+        const body = req.body as Record<string, unknown>;
+        if (!body.platform || typeof body.platform !== "string") {
+          return res.status(400).json({ message: "platform is required" });
+        }
+        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl))) {
+          return res.status(400).json({ message: "baseUrl must be a public HTTPS/HTTP URL (private/loopback blocked)" });
+        }
+        // Synthetic collector — never written to DB. createdAt/lastPolledAt
+        // are placeholders; testCollectorConnectivity only reads creds.
+        const transient = {
+          id:               "transient-test",
+          tenantId,
+          name:             String(body.name ?? "test"),
+          platform:         body.platform as any,
+          baseUrl:          (body.baseUrl as string | null) ?? null,
+          clientId:         (body.clientId as string | null) ?? null,
+          clientSecret:     (body.clientSecret as string | null) ?? null,
+          apiToken:         (body.apiToken as string | null) ?? null,
+          extraConfig:      (body.extraConfig as Record<string, string>) ?? {},
+          enabled:          true,
+          pollInterval:     120,
+          lastPolledAt:     null,
+          lastEventCursor:  null,
+          lastError:        null,
+          eventsCollected:  0,
+          createdAt:        new Date(),
+        } as any;
+        const result = await testCollectorConnectivity(transient);
+        res.json(result);
+      } catch (err: any) {
+        routeLog.error(`POST /api/edr-collectors/test failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        res.status(500).json({ message: "EDR connection test failed", success: false });
+      }
+    });
+
     // POST /api/edr-collectors/:id/test — test connectivity
     app.post("/api/edr-collectors/:id/test", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
       try {

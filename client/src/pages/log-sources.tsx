@@ -507,6 +507,34 @@ export default function LogSources() {
     onError: (err: any) => setPlatformTestResult({ ok: false, msg: err?.message || "Connection test failed." }),
   });
 
+  // Pre-save test — sends the in-progress form payload to the backend's
+  // transient-test endpoint so operators can validate credentials BEFORE
+  // saving a bad collector row.
+  const testCollectorDraftMut = useMutation({
+    mutationFn: (payload: any) =>
+      apiJson<{ success: boolean; message: string }>('/api/edr-collectors/test', 'POST', payload),
+    onSuccess: (data: any) => setPlatformTestResult({ ok: !!data?.success, msg: data?.message || "Connection successful" }),
+    onError: (err: any) => setPlatformTestResult({ ok: false, msg: err?.message || "Connection test failed." }),
+  });
+
+  function buildPlatformPayload(): any {
+    const meta = PLATFORM_API_META[platformFormPlatform];
+    const extraConfig: Record<string, string> = {};
+    for (const f of meta.fields) {
+      if (f.extra) extraConfig[f.key] = platformForm[f.key] || "";
+    }
+    return {
+      name:         platformForm._name || meta.label,
+      platform:     platformFormPlatform,
+      baseUrl:      platformForm.baseUrl || null,
+      clientId:     platformForm.clientId || null,
+      clientSecret: platformForm.clientSecret || null,
+      apiToken:     platformForm.apiToken || null,
+      extraConfig,
+      pollInterval: parseInt(platformForm._pollInterval || "120") || 120,
+    };
+  }
+
   function openPlatformCreate(pk: PlatformKey) {
     setPlatformFormPlatform(pk);
     setPlatformEditingId(null);
@@ -527,21 +555,7 @@ export default function LogSources() {
   }
 
   function submitPlatformForm() {
-    const meta = PLATFORM_API_META[platformFormPlatform];
-    const extraConfig: Record<string, string> = {};
-    for (const f of meta.fields) {
-      if (f.extra) extraConfig[f.key] = platformForm[f.key] || "";
-    }
-    const payload = {
-      name: platformForm._name || meta.label,
-      platform: platformFormPlatform,
-      baseUrl: platformForm.baseUrl || null,
-      clientId: platformForm.clientId || null,
-      clientSecret: platformForm.clientSecret || null,
-      apiToken: platformForm.apiToken || null,
-      extraConfig,
-      pollInterval: parseInt(platformForm._pollInterval || "120") || 120,
-    };
+    const payload = buildPlatformPayload();
     if (platformEditingId) {
       updateCollectorMut.mutate({ id: platformEditingId, data: payload });
     } else {
@@ -1975,16 +1989,29 @@ export default function LogSources() {
             <Button variant="outline" onClick={() => { setPlatformDialogOpen(false); setPlatformTestResult(null); }}>
               Cancel
             </Button>
-            {platformEditingId && (
-              <Button
-                variant="outline"
-                onClick={() => testCollectorMut.mutate(platformEditingId)}
-                disabled={testCollectorMut.isPending}
-              >
-                {testCollectorMut.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Wifi className="h-4 w-4 mr-2" />}
-                Test Connection
-              </Button>
-            )}
+            <Button
+              variant="outline"
+              onClick={() => {
+                // Edit mode reuses the saved (encrypted) secrets on the server.
+                // Create mode sends the in-progress form payload to the
+                // transient-test endpoint so credentials get validated
+                // before any row is written.
+                if (platformEditingId) {
+                  testCollectorMut.mutate(platformEditingId);
+                } else {
+                  testCollectorDraftMut.mutate(buildPlatformPayload());
+                }
+              }}
+              disabled={
+                testCollectorMut.isPending || testCollectorDraftMut.isPending
+                || !platformForm._name
+              }
+            >
+              {(testCollectorMut.isPending || testCollectorDraftMut.isPending)
+                ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                : <Wifi className="h-4 w-4 mr-2" />}
+              Test Connection
+            </Button>
             <Button
               onClick={submitPlatformForm}
               disabled={
