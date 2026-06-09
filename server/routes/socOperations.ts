@@ -88,7 +88,7 @@ router.post("/response/block-ip", isAuthenticated, enforceTenantIsolation, async
     if (!ip) return res.status(400).json({ error: "ip required" });
 
     const [ioc] = await db.insert(iocEntries).values({
-      tenantId, value: ip, type: "ip",
+      tenantId, value: ip, type: "IP",
       threatLevel: "high", source: source || "soc-api",
       isActive: true,
       description: `Blocked via API: ${reason || "manual block"}`,
@@ -627,14 +627,17 @@ router.post("/iocs/quick-import", isAuthenticated, enforceTenantIsolation, async
     const errors: string[] = [];
 
     for (const line of lines) {
+      // Map to the canonical iocEntries type enum
+      // (["IP","Domain","URL","Hash","Email","Registry","File"]). The previous
+      // values ("ip","hash_sha256","url",…) matched none of them, so every
+      // quick-imported IOC was stored with a type the UI filters, correlation
+      // and dedup don't recognize.
       let type: string | null = null;
-      if (ipv4.test(line)) type = "ip";
-      else if (sha256.test(line)) type = "hash_sha256";
-      else if (sha1.test(line)) type = "hash_sha1";
-      else if (md5.test(line)) type = "hash_md5";
-      else if (url.test(line)) type = "url";
-      else if (email.test(line)) type = "email";
-      else if (domain.test(line)) type = "domain";
+      if (ipv4.test(line)) type = "IP";
+      else if (sha256.test(line) || sha1.test(line) || md5.test(line)) type = "Hash";
+      else if (url.test(line)) type = "URL";
+      else if (email.test(line)) type = "Email";
+      else if (domain.test(line)) type = "Domain";
 
       if (!type) {
         skipped++;

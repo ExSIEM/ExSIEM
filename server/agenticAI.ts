@@ -290,7 +290,7 @@ reg({
   parameters: "ip: string, reason: string",
   execute: async (params, ctx) => {
     const t0 = Date.now();
-    await db.insert(iocEntries).values({ tenantId: ctx.tenantId, value: params.ip, type: "ip", threatLevel: "high", source: "ai-analyst", isActive: true, description: `Blocked by AI: ${params.reason}` } as any);
+    await db.insert(iocEntries).values({ tenantId: ctx.tenantId, value: params.ip, type: "IP", threatLevel: "high", source: "ai-analyst", isActive: true, description: `Blocked by AI: ${params.reason}` } as any);
     return { actionName: "block_ip", success: true, duration: Date.now() - t0, summary: `IP ${params.ip} blocked`, data: { ip: params.ip } };
   },
 });

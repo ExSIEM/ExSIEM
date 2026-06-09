@@ -258,7 +258,7 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
 
   await db.insert(iocEntries).values([
     {
-      tenantId, type: "ip", value: c2Server, source: "demo-seed",
+      tenantId, type: "IP", value: c2Server, source: "demo-seed",
       threatLevel: "critical", confidence: 95, isActive: true,
       tags: ["c2", "ransomware", "demo"],
       firstSeen: new Date(now - 600000), lastSeen: new Date(),
