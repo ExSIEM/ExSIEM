@@ -223,16 +223,21 @@ export class CacheService {
   private evictOldest(category: CacheCategory): void {
     const cache = this.caches.get(category);
     if (!cache) return;
-    
-    // Find oldest 10% of entries by creation time
-    const entries = Array.from(cache.entries())
-      .sort((a, b) => a[1].created - b[1].created);
-    
-    const toEvict = Math.max(1, Math.floor(entries.length * 0.1));
-    
-    for (let i = 0; i < toEvict; i++) {
-      cache.delete(entries[i][0]);
+
+    // JavaScript Map preserves insertion order, so the oldest 10% are
+    // simply the first N keys returned by the iterator. The prior
+    // implementation materialised the entire entry list AND O(n log n)
+    // sorted it by created-time on every eviction — for the ioc cache
+    // (maxEntries = 50 000) that's a 50 k-entry sort triggered by every
+    // single set() call at steady state. Walking the iterator is O(toEvict)
+    // and uses the same insertion order semantics for correctness.
+    const toEvict = Math.max(1, Math.floor(cache.size * 0.1));
+    let evicted = 0;
+    for (const key of cache.keys()) {
+      if (evicted >= toEvict) break;
+      cache.delete(key);
       this.stats[category].evictions++;
+      evicted++;
     }
   }
   
