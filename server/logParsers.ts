@@ -2686,12 +2686,45 @@ function parseAzureADSignIn(obj: any): NormalizedLog | null {
 
   const failed = p.status?.errorCode !== 0 && p.status?.errorCode !== undefined;
   const user = p.userPrincipalName || p.signInIdentifier;
+
+  // Identity Protection risk fields attached to the sign-in. A SUCCESSFUL
+  // sign-in with `riskLevelAggregated=high` and `riskState=atRisk` is the
+  // canonical "compromised credentials in use right now" signal — most
+  // SIEMs leave it at `info` because the status code is 0. Escalate.
+  const riskLevelAgg     = String(p.riskLevelAggregated     ?? "").toLowerCase();
+  const riskLevelDuring  = String(p.riskLevelDuringSignIn   ?? "").toLowerCase();
+  const riskState        = String(p.riskState               ?? "").toLowerCase();
+  const riskEventTypes   = Array.isArray(p.riskEventTypes)    ? p.riskEventTypes
+                        : Array.isArray(p.riskEventTypes_v2) ? p.riskEventTypes_v2
+                        : [];
+  const hasHighRisk = riskLevelAgg === "high" || riskLevelDuring === "high"
+                   || riskState === "confirmedcompromised"
+                   || (riskState === "atrisk" && (riskLevelAgg === "high" || riskLevelDuring === "high"));
+  const hasMedRisk = !hasHighRisk
+                   && (riskLevelAgg === "medium" || riskLevelDuring === "medium"
+                       || riskState === "atrisk");
+
+  const level: "error" | "warn" | "info" = hasHighRisk
+    ? "error"
+    : (failed || hasMedRisk ? "warn" : "info");
+
+  const riskTag = hasHighRisk || hasMedRisk
+    ? ` risk=${riskLevelAgg || riskLevelDuring || riskState}${riskEventTypes.length ? `(${riskEventTypes.slice(0,3).join(",")})` : ""}`
+    : "";
+
   return {
     timestamp: p.createdDateTime ? new Date(p.createdDateTime) : obj.time ? new Date(obj.time) : new Date(),
-    source: "azure-ad", level: failed ? "warn" : "info", category: "authentication",
-    message: `${failed ? "FAILED" : "OK"} sign-in: ${user || "unknown"} via ${p.appDisplayName || "unknown"} ${failed ? `(${p.status?.failureReason || ""})` : ""}`,
+    source: "azure-ad",
+    level,
+    category: "authentication",
+    message: `${failed ? "FAILED" : "OK"} sign-in: ${user || "unknown"} via ${p.appDisplayName || "unknown"}${failed ? ` (${p.status?.failureReason || ""})` : ""}${riskTag}`,
     sourceIp: p.ipAddress, user, hostname: p.deviceDetail?.displayName,
-    rawLine: JSON.stringify(obj), parserUsed: "azure-ad",
+    action: hasHighRisk || hasMedRisk
+      ? (riskEventTypes[0] ?? `risky_sign_in_${riskLevelAgg || riskLevelDuring || riskState}`)
+      : (failed ? "sign_in_failure" : "sign_in_success"),
+    application: p.appDisplayName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "azure-ad",
   };
 }
 
@@ -42614,11 +42647,18 @@ function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
 
 function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // SentinelOne Ranger IoT: deviceType + networkStatus + riskLevel
+  // SentinelOne Ranger IoT: deviceType + networkStatus + riskLevel.
+  // Original gate ("device-type-keyword OR any riskLevel") was too loose
+  // and stole bare {riskLevel,userPrincipalName} shapes that belong to
+  // Microsoft Identity Protection riskyUsers. Require the device-type
+  // keyword OR a Ranger-distinctive marker (macAddress / openPorts /
+  // sentinelone field). Having only `riskLevel` is not enough.
   const deviceType = obj.deviceType ?? obj.device?.type ?? "";
   const riskLevel = obj.riskLevel ?? obj.device?.riskLevel ?? "";
+  const isIotDevice = /printer|camera|router|switch|iot|network|scanner|embedded/i.test(deviceType);
+  const hasRangerMarker = !!(obj.macAddress || obj.device?.macAddress || obj.openPorts || obj.sentinelone || obj.vendor === "sentinelone");
+  if (!isIotDevice && !hasRangerMarker) return null;
   if (!deviceType && !riskLevel) return null;
-  if (!/printer|camera|router|switch|iot|network|scanner|embedded/i.test(deviceType) && !riskLevel) return null;
   const ip = obj.externalIp ?? obj.ip ?? obj.device?.ip ?? "";
   const mac = obj.macAddress ?? obj.device?.macAddress ?? "";
   const os = obj.osType ?? obj.device?.osType ?? "";
@@ -43268,30 +43308,83 @@ function parseAzureADPIMJson(obj: any): NormalizedLog | null {
   };
 }
 
-// Azure AD Identity Protection risk event JSON
-//   { "riskLevel": "high", "riskState": "atRisk", "riskEventType": "unfamiliarFeatures", "userPrincipalName": "...", "ipAddress": "...", "location": { "city": "...", "countryOrRegion": "..." } }
+// Microsoft Entra ID Identity Protection — handles all three Graph API
+// shapes that most SIEMs get wrong:
+//
+//   1. /identityProtection/riskDetections — has riskEventType + risk fields
+//        + ipAddress + location + userPrincipalName.
+//   2. /identityProtection/riskyUsers — per-user summary: riskState +
+//        riskLevel + riskDetail + userPrincipalName, NO riskEventType.
+//   3. /auditLogs/signIns with risk fields — riskLevelDuringSignIn,
+//        riskLevelAggregated, riskEventTypes[]. Caught by parseAzureADSignIn
+//        below; this parser only fires when the risk fields are the PRIMARY
+//        signal (the riskDetections / riskyUsers shapes).
+//
+// Critical for SIEM correctness: riskState=confirmedCompromised and
+// riskLevel=high MUST score as `error`. Most parsers silently leave them
+// at `info`, hiding the most actionable identity events.
 function parseAzureADRiskEventJson(obj: any): NormalizedLog | null {
   const riskLevel = obj?.riskLevel ?? obj?.risk_level;
   const riskState = obj?.riskState ?? obj?.risk_state;
   const riskType = obj?.riskEventType ?? obj?.risk_event_type ?? obj?.riskType;
+  const riskDetail = obj?.riskDetail ?? obj?.risk_detail;
+  const riskEventTypes = Array.isArray(obj?.riskEventTypes) ? obj.riskEventTypes
+                       : Array.isArray(obj?.riskEventTypes_v2) ? obj.riskEventTypes_v2
+                       : [];
   const upn = obj?.userPrincipalName ?? obj?.userDisplayName;
   const ipAddr = obj?.ipAddress ?? obj?.location?.ipAddress;
-  if (!riskType || !upn) return null;
-  if (!riskLevel && !riskState) return null;
-  const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", medium: "warn", low: "info", none: "info",
-  };
-  const location = obj?.location ? `${obj.location.city ?? "?"},${obj.location.countryOrRegion ?? "?"}` : "?";
+
+  // Distinguish risky-user shapes from plain Azure AD sign-ins. A
+  // sign-in carries appDisplayName / status / clientAppUsed; the
+  // identity-protection shapes don't.
+  const hasRiskMarker = !!(riskType
+                          || riskState
+                          || riskDetail
+                          || (riskEventTypes.length > 0));
+  if (!hasRiskMarker) return null;
+  // Need either a UPN or a userId for the event to be useful.
+  if (!upn && !obj?.userId && !obj?.userDisplayName) return null;
+
+  // Skip when this is actually a sign-in event (the dedicated sign-in
+  // parser will pick up the risk fields via its own escalation logic).
+  const isSignIn = !!(obj?.appDisplayName || obj?.clientAppUsed || obj?.conditionalAccessStatus);
+  if (isSignIn && !riskType) return null;
+
+  // riskState dominates: confirmedCompromised is the operator-reviewed
+  // "this user is owned" signal regardless of the numeric riskLevel.
+  // atRisk + high → error. atRisk + medium → warn. remediated/dismissed → info.
+  const stateLc = (riskState ?? "").toLowerCase();
+  const lvlLc   = (riskLevel ?? "").toLowerCase();
+  let level: "error" | "warn" | "info";
+  if (stateLc === "confirmedcompromised") level = "error";
+  else if (lvlLc === "high" || lvlLc === "critical") level = "error";
+  else if (stateLc === "atrisk" && lvlLc === "medium") level = "warn";
+  else if (stateLc === "atrisk") level = "warn";
+  else if (stateLc === "remediated" || stateLc === "dismissed") level = "info";
+  else if (lvlLc === "medium") level = "warn";
+  else level = "info";
+
+  const eventTypeStr = riskType ?? riskEventTypes[0] ?? "riskyUser";
+  const location = obj?.location
+    ? [obj.location.city, obj.location.state, obj.location.countryOrRegion].filter(Boolean).join(",")
+    : "";
   return {
-    timestamp: obj?.detectedDateTime ?? obj?.activityDateTime ? new Date(obj?.detectedDateTime ?? obj?.activityDateTime) : new Date(),
+    timestamp: obj?.detectedDateTime ?? obj?.activityDateTime ?? obj?.riskLastUpdatedDateTime
+      ? new Date(obj?.detectedDateTime ?? obj?.activityDateTime ?? obj?.riskLastUpdatedDateTime)
+      : new Date(),
     source: "azure-ad-identity-protection",
-    level: sevMap[(riskLevel ?? "").toLowerCase()] ?? "warn",
+    level,
     category: "authentication",
-    message: `Azure AD Risk: ${riskType} user=${upn} riskLevel=${riskLevel ?? "?"} state=${riskState ?? "?"} from=${ipAddr ?? "?"} loc=${location}`,
+    message: `Identity Protection [${eventTypeStr}] user=${upn} riskLevel=${riskLevel ?? "?"} state=${riskState ?? "?"} detail=${riskDetail ?? "?"} ip=${ipAddr ?? "?"}${location ? ` loc=${location}` : ""}`,
     user: upn,
     sourceIp: ipAddr,
+    // action surfaces the riskEventType (anonymizedIPAddress, atypicalTravel,
+    // leakedCredentials, malware, suspiciousBrowser, etc.) OR the riskState
+    // ("confirmedCompromised" / "atRisk") for the riskyUsers shape. Detection
+    // rules can pivot on either.
+    action: riskType ?? riskEventTypes[0] ?? riskState,
     rawLine: JSON.stringify(obj),
-    parserUsed: "parseAzureADRiskEventJson",
+    parserUsed: "azure-ad-identity-protection",
   };
 }
 
@@ -43796,9 +43889,13 @@ function parseTrellixATDJson(obj: any): NormalizedLog | null {
 //     "ThreatFamilyName": "...", "MitreTechniques": ["T1059"], "ComputerName": "...", "AccountName": "..." }
 function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
   // Use the Defender-specific alert key, not a generic `id` — {title, hostname,
-  // id} was matching as a Defender alert. A real Defender alert also carries a
-  // threat-family or MITRE technique list, required below.
-  const alertId = obj?.AlertId ?? obj?.alert_id;
+  // id} was matching as a Defender alert. EXCEPTION: Microsoft's canonical
+  // /api/alerts payload uses `id: "ra:..."` (the "ra" prefix is unique to
+  // Defender for Endpoint alerts). Accept that form too so the real
+  // Microsoft API output isn't dropped to generic JSON.
+  const alertIdRaw = obj?.AlertId ?? obj?.alert_id
+                  ?? (typeof obj?.id === "string" && /^(ra|da):/.test(obj.id) ? obj.id : undefined);
+  const alertId = alertIdRaw;
   const title = obj?.Title ?? obj?.title;
   const category = obj?.Category ?? obj?.category;
   const severity = obj?.Severity ?? obj?.severity;
@@ -52529,6 +52626,15 @@ function parseJSON(line: string): NormalizedLog | null {
 
     const mongodb = parseMongoDB(obj);
     if (mongodb) return mongodb;
+
+    // Microsoft Entra ID Identity Protection (riskyUsers / riskDetections)
+    // MUST come before the plain sign-in parser. The dedicated parser
+    // self-skips when the input looks like a regular sign-in (it has
+    // appDisplayName + status etc.); without this early dispatch, every
+    // riskyUsers / riskDetections shape was being picked up later as a
+    // false-positive by SentinelOne Ranger or stayed unmatched.
+    const azureRisk = parseAzureADRiskEventJson(obj);
+    if (azureRisk) return azureRisk;
 
     const azureAD = parseAzureADSignIn(obj);
     if (azureAD) return azureAD;

@@ -233,6 +233,99 @@ async function main(): Promise<void> {
     ok(r.sourceIp === "203.0.113.120", `src_ip → sourceIp`);
   }
 
+  // ── Microsoft Graph: /identityProtection/riskDetections ────────────────────
+  // The canonical risky-user detection event. Real producers include
+  // Azure Event Hub exports of Identity Protection, Sentinel risk-event
+  // workflows, and the raw Graph API output.
+  // Most SIEMs miss this entirely or score `atRisk` as info — this audit
+  // forces the level to track the riskState/riskLevel combination
+  // operators actually care about.
+  section("Microsoft Graph riskDetections (canonical risky-user event)");
+  {
+    const r = parseLogLine(JSON.stringify({
+      id: "rd-001",
+      riskType: "anonymizedIPAddress",
+      riskEventType: "anonymizedIPAddress",
+      riskState: "atRisk",
+      riskLevel: "high",
+      riskDetail: "none",
+      source: "IdentityProtection",
+      detectionTimingType: "realtime",
+      activity: "signin",
+      activityDateTime: "2024-06-04T10:00:00Z",
+      detectedDateTime: "2024-06-04T10:00:05Z",
+      userId: "guid-1",
+      userDisplayName: "Alice W",
+      userPrincipalName: "alice@corp.com",
+      ipAddress: "185.220.101.42",
+      location: { city: "Berlin", state: "BE", countryOrRegion: "DE" },
+      additionalInfo: "[{\"key\":\"alertUrl\",\"value\":\"https://...\"}]",
+    }));
+    ok((r.parserUsed ?? "").toLowerCase().includes("risk") || (r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed indicates risky-user (got ${r.parserUsed})`);
+    ok(r.user === "alice@corp.com", `userPrincipalName → user`);
+    ok(r.sourceIp === "185.220.101.42", `ipAddress → sourceIp`);
+    ok(r.level === "error", `high riskLevel + atRisk → error (got ${r.level})`);
+    ok((r.message ?? "").includes("anonymizedIPAddress") || r.action === "anonymizedIPAddress",
+       `riskEventType surfaced`);
+    ok((r.message ?? "").includes("Berlin") || (r.message ?? "").includes("DE"),
+       `location surfaced in message`);
+  }
+
+  // ── Microsoft Graph: /identityProtection/riskyUsers ────────────────────────
+  // Collection item — different shape: NO riskEventType, just a per-user
+  // risk summary. Most parsers reject it because they require riskEventType.
+  section("Microsoft Graph riskyUsers (confirmedCompromised)");
+  {
+    const r = parseLogLine(JSON.stringify({
+      id: "user-guid-1",
+      userPrincipalName: "alice@corp.com",
+      userDisplayName: "Alice W",
+      riskLevel: "high",
+      riskState: "confirmedCompromised",
+      riskDetail: "adminConfirmedUserCompromised",
+      riskLastUpdatedDateTime: "2024-06-04T10:30:00Z",
+      isProcessing: false,
+      isDeleted: false,
+    }));
+    ok((r.parserUsed ?? "").toLowerCase().includes("risk") || (r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed indicates risky-user (got ${r.parserUsed})`);
+    ok(r.user === "alice@corp.com", `userPrincipalName → user`);
+    ok(r.level === "error", `confirmedCompromised → error (got ${r.level})`);
+    ok((r.message ?? "").includes("confirmedCompromised") || r.action === "confirmedCompromised",
+       `riskState surfaced`);
+  }
+
+  // ── Microsoft Graph: /auditLogs/signIns with risk fields ───────────────────
+  // The canonical Azure AD/Entra sign-in event with Identity Protection
+  // risk metadata attached. Existing parseAzureADSignIn matches but
+  // ignores the risk fields, so a high-risk sign-in is indistinguishable
+  // from a normal success in the gate's eyes — the level stays `info`.
+  section("Azure AD sign-in WITH risk fields (Identity Protection enabled)");
+  {
+    const r = parseLogLine(JSON.stringify({
+      id: "sign-in-1",
+      createdDateTime: "2024-06-04T10:00:00Z",
+      userPrincipalName: "alice@corp.com",
+      userDisplayName: "Alice W",
+      appDisplayName: "Office 365",
+      clientAppUsed: "Browser",
+      ipAddress: "203.0.113.99",
+      status: { errorCode: 0 },
+      riskState: "atRisk",
+      riskLevelAggregated: "high",
+      riskLevelDuringSignIn: "high",
+      riskDetail: "none",
+      riskEventTypes: ["anonymizedIPAddress"],
+      conditionalAccessStatus: "success",
+      location: { city: "Berlin", state: "BE", countryOrRegion: "DE" },
+    }));
+    ok(r.user === "alice@corp.com", `userPrincipalName → user`);
+    ok(r.sourceIp === "203.0.113.99", `ipAddress → sourceIp`);
+    ok(r.level === "warn" || r.level === "error",
+       `high risk on sign-in must NOT be info (got ${r.level}) — most SIEMs get this wrong`);
+  }
+
   // ── Summary ────────────────────────────────────────────────────────────────
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ${passed} passed, ${failed} failed`);
