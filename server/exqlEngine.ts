@@ -5878,15 +5878,24 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "ilike": {
       // SQL ILIKE pattern with % and _ wildcards, case-insensitive. The
-      // pattern is constant across every row this filter sees — compile
-      // it once on first use and cache on the Filter. Saves one regex
-      // construction per row on every multi-million-row scan.
+      // pattern is constant across every row WHEN f.value isn't itself a
+      // field name in the row — field-vs-field ilike (`a ilike b` where
+      // `b` is another field, not a literal) has a per-row right-hand side
+      // and must NOT be cached. (#189 missed that distinction.)
+      const fieldVsField = (f.value in row);
+      if (fieldVsField) {
+        return new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
+      }
       if (!f._ilikeRegex) {
         f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
       }
       return f._ilikeRegex.test(rowStr.toLowerCase());
     }
     case "not_ilike": {
+      const fieldVsField = (f.value in row);
+      if (fieldVsField) {
+        return !new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
+      }
       if (!f._ilikeRegex) {
         f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
       }
