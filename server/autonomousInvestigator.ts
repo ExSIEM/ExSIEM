@@ -412,9 +412,12 @@ async function runInvestigation(
       rawLogs = [...rawLogs, ...keywordLogs].slice(0, 500);
     }
 
-    const sortedLogs = rawLogs.sort(
-      (a: any, b: any) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-    );
+    // Decorate-sort-undecorate so each log's timestamp is parsed exactly
+    // once, instead of O(N log N) Date constructions inside the comparator.
+    const sortedLogs = rawLogs
+      .map((l: any) => ({ l, _t: new Date(l.timestamp).getTime() }))
+      .sort((a: any, b: any) => a._t - b._t)
+      .map(({ l }: any) => l);
 
     // Extract more IPs/domains/users from logs
     const allLogText = sortedLogs.map((l: any) => l.message).join(" ");

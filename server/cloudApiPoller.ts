@@ -251,7 +251,11 @@ async function pollSource(source: any): Promise<void> {
   // CPU on the cloud-ingest hot path.
   const entries = events.slice(0, MAX_EVENTS_PER_POLL).map((evt: any) => {
     const rawTs = evt[timestampField] || evt.time || evt.created_at || evt.eventTime;
-    const ts = rawTs && !isNaN(new Date(rawTs).getTime()) ? new Date(rawTs) : new Date();
+    // Parse once and reuse — the prior `!isNaN(new Date(rawTs).getTime())
+    // ? new Date(rawTs) : new Date()` constructed Date twice for every
+    // valid timestamp.
+    const parsedTs = rawTs ? new Date(rawTs) : null;
+    const ts = parsedTs && !isNaN(parsedTs.getTime()) ? parsedTs : new Date();
     let evtJson: string | null = null;
     const getEvtJson = () => evtJson ?? (evtJson = JSON.stringify(evt));
     const message = typeof evt[messageField] === "string"
