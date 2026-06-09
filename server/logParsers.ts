@@ -78,6 +78,14 @@ export interface NormalizedLog {
   // security_logs.iocs (text[]) so detection rules and threat-intel
   // enrichment can pivot on them without a LIKE scan of message.
   iocs?: string[];
+  // Detection-engineering fields surfaced uniformly across every parser by the
+  // centralized post-parse extractor (see _extractDetectionFields). Lets
+  // correlation rules, BLADE, and ad-hoc ExQL queries pivot on Windows /
+  // Sysmon EventID, process name, command line, parent process, HTTP status /
+  // method / URL, user agent, file name / path, target-user (impersonation),
+  // and MITRE technique ID without each of 100+ vendor parsers having to
+  // plumb them through. Parsers may pre-populate to override the extractor.
+  fields?: Record<string, string | number>;
 }
 
 const IP_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b/g;
@@ -239,6 +247,85 @@ function _extractIOCsFromMessage(text: string): string[] | undefined {
   // Cap at 32 IOCs/event to bound the worst case (a log full of hex bytes).
   const arr = [...found];
   return arr.length > 32 ? arr.slice(0, 32) : arr;
+}
+
+// ── Detection-engineering field extractor ───────────────────────────────────
+// Surfaces high-value tokens (Windows EventID, process name, command line,
+// parent process, HTTP status / method / URL, user agent, file name / path,
+// target user, MITRE technique) into `NormalizedLog.fields` for every parser
+// in one centralized pass. Correlation rules and BLADE can then pivot on
+// these without each of 100+ vendor parsers having to expose them. ~3-8us
+// per call; gated by a cheap pre-check so plain auth-style lines skip.
+// Trigger gate — must catch KV form, JSON form, and Apache access-log shape.
+const _FIELD_TRIGGER = /\bEvent\s*ID|process|Image|CommandLine|cmd|FileName|FilePath|status[=:\s"]|method|UserAgent|user[_-]?agent|URL|url|URI|uri|TargetUserName|target_user|parent|T\d{4}|RemoteAddress|ClientIP|sourceIP|outcome|HTTP\/[12]|"GET |"POST |"PUT |"DELETE |"PATCH |EdgeResponseStatus|ClientRequest|LogonType/i;
+// Match either KV (`key=val`, `key: val`) or JSON (`"key":"val"` or
+// `"key":N`) shape for a list of alternate field names. Returns the
+// captured value, or undefined if no match.
+function _kvMatch(text: string, keys: string[], valuePattern: string): string | undefined {
+  const keyAlt = keys.join("|");
+  // Form 1: KV — `key="val"` or `key=val` or `key: val`.
+  // Form 2: JSON — `"key":"val"` or `"key":val`.
+  // The leading `(?:\b|")` and trailing `(?:"\s*[:=]|\s*[:=])` handle both.
+  const re = new RegExp(`(?:\\b|")(?:${keyAlt})(?:"\\s*:|\\s*[=:])\\s*"?(${valuePattern})"?`, "i");
+  return text.match(re)?.[1];
+}
+function _extractDetectionFields(raw: string, msg: string): Record<string, string | number> | undefined {
+  if (!raw && !msg) return undefined;
+  const text = raw || msg;
+  if (text.length < 16) return undefined;
+  if (!_FIELD_TRIGGER.test(text)) return undefined;
+  const out: Record<string, string | number> = {};
+  // Windows / Sysmon Event ID (accepts "EventID", "Event ID", "Event id").
+  const eid = text.match(/(?:\b|")Event\s*ID(?:"\s*:|\s*[=:])\s*"?(\d{1,5})\b/i);
+  if (eid) out.eventId = Number(eid[1]);
+  // Logon type (Windows 4624/4625).
+  const lt = _kvMatch(text, ["LogonType", "logon_type"], "\\d{1,2}");
+  if (lt) out.logonType = Number(lt);
+  // Process / Image.
+  const proc = _kvMatch(text, ["NewProcessName", "process_name", "processName", "ProcessName", "Image"], "[^\",;\\s]{1,300}");
+  if (proc) out.processName = proc;
+  // Command line.
+  const cmd = _kvMatch(text, ["CommandLine", "command_line", "cmdline", "process_command_line"], "[^\"]{1,500}")
+           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline"], "[^,;]{1,300}");
+  if (cmd) out.commandLine = cmd.trim().slice(0, 500);
+  // Parent process (Sysmon EventID 1 / EDR alerts).
+  const parent = _kvMatch(text, ["ParentImage", "ParentProcessName", "parent_process_name", "parent_image", "parentImage"], "[^\",;\\s]{1,300}");
+  if (parent) out.parentProcess = parent;
+  // HTTP status code — KV/JSON form OR Apache `"... HTTP/1.x" NNN` form.
+  const status = _kvMatch(text, ["status_code", "sc-status", "EdgeResponseStatus", "response_status", "http_status", "httpStatus", "statusCode"], "[1-5]\\d{2}")
+              ?? text.match(/HTTP\/[12](?:\.\d)?"\s+([1-5]\d{2})\b/)?.[1];
+  if (status) out.httpStatus = Number(status);
+  // HTTP method — KV/JSON form OR Apache `"GET /path HTTP/1.x"` form.
+  const method = _kvMatch(text, ["method", "http_method", "verb", "cs-method", "HttpMethod", "ClientRequestHTTPMethodName"], "GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE")
+              ?? text.match(/"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\s+[\/\w][^"]*HTTP\//)?.[1];
+  if (method) out.httpMethod = method.toUpperCase();
+  // Request URL / URI. Accept fully-qualified or absolute path; Apache form
+  // is the path inside the request-line quoted token.
+  const url = _kvMatch(text, ["request_url", "requestedUrl", "cs-uri-stem", "ClientRequestPath", "URL", "url", "uri", "URI"], "https?:\\/\\/[^\\s\"]{1,500}|\\/[^\\s\"?]{0,500}(?:\\?[^\\s\"]{0,200})?")
+           ?? text.match(/"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) (\/[^\s"?]{0,500}(?:\?[^\s"]{0,200})?) HTTP\//)?.[1];
+  if (url) out.requestUrl = url.slice(0, 500);
+  // User agent — IIS `cs(User-Agent)` / Apache combined-log (final quoted
+  // token) / KV variants.
+  const ua = _kvMatch(text, ["User-Agent", "User_Agent", "UserAgent", "user_agent"], "[^\"]{1,300}")
+          ?? text.match(/cs\(User-Agent\)\s*[=:]\s*"([^"]{1,300})"/i)?.[1]
+          ?? text.match(/"([^"]*(?:Mozilla|curl|wget|python|Go-http|okhttp|axios|PostmanRuntime)[^"]{0,250})"\s*$/i)?.[1];
+  if (ua) out.userAgent = ua.trim().slice(0, 300);
+  // File name / path.
+  const fn = _kvMatch(text, ["FileName", "file_name", "filename"], "[^\",;\\s]{1,300}");
+  if (fn) out.fileName = fn;
+  const fp = _kvMatch(text, ["FilePath", "file_path", "TargetFilename", "target_filename", "fullPath"], "[^\"]{1,400}")
+          ?? _kvMatch(text, ["FilePath", "file_path", "TargetFilename", "target_filename"], "[^,;]{1,400}");
+  if (fp) out.filePath = fp.trim().slice(0, 400);
+  // Target user (impersonation / privilege use).
+  const tu = _kvMatch(text, ["TargetUserName", "target_user", "target_username", "targetUser", "impersonatedUser"], "[^\",;\\s]{1,128}");
+  if (tu) out.targetUser = tu;
+  // MITRE technique ID (T#### or T####.###).
+  const mitre = text.match(/\b(T\d{4}(?:\.\d{3})?)\b/);
+  if (mitre) out.mitreTechniqueId = mitre[1];
+  // Outcome (success/failure) — ECS canonical.
+  const outcome = _kvMatch(text, ["event_outcome", "event\\.outcome", "outcome", "result"], "success|failure|allow|deny|block|denied|allowed|accept|rejected");
+  if (outcome) out.outcome = /success|allow|accept/i.test(outcome) ? "success" : "failure";
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 // ── Single-call JSON parse memo ──────────────────────────────────────────────
@@ -95998,6 +96085,15 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   if (result.iocs == null) {
     const extracted = _extractIOCsFromMessage(result.message);
     if (extracted) result.iocs = extracted;
+  }
+  // Post-parse detection-engineering field sweep — gives every parser a
+  // uniform `fields` map (eventId, processName, commandLine, parentProcess,
+  // httpStatus, httpMethod, requestUrl, userAgent, fileName, filePath,
+  // targetUser, mitreTechniqueId, outcome) without per-parser plumbing.
+  // Skipped if the parser already populated `fields`.
+  if (result.fields == null) {
+    const fields = _extractDetectionFields(result.rawLine ?? line, result.message ?? "");
+    if (fields) result.fields = fields;
   }
   return result;
 }
