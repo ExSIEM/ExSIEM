@@ -448,12 +448,18 @@ export function startEnrichmentWorker(): void {
 
   workerInterval = setInterval(async () => {
     try {
-      // Fetch 20 most recent logs with sourceIp not already cached
+      // Fetch distinct sourceIps from the last hour only — without the
+      // time bound the planner can't use the (source_ip, timestamp)
+      // index efficiently and ends up scanning a huge slice of
+      // security_logs every 10 s (which on a busy install translates
+      // to multi-second worker latency and serialisable lock pressure).
+      const recentCutoff = new Date(Date.now() - 60 * 60 * 1000);
       const rows = await db.execute(sql`
         SELECT DISTINCT source_ip
         FROM security_logs
         WHERE source_ip IS NOT NULL
           AND source_ip != ''
+          AND timestamp >= ${recentCutoff}
         ORDER BY timestamp DESC
         LIMIT 40
       `).then((r: any) => r.rows ?? r).catch(() => [] as any[]);
