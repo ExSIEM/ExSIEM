@@ -477,6 +477,258 @@ async function main(): Promise<void> {
       iocsHave: ["sha256:e3b0c44", "url:https://evil.example.com", "cve:CVE-2024-12345", "email:attacker@evil.test"],
     }, parseLogLine);
 
+  // ── More cloud / SaaS audit ───────────────────────────────────────────────
+  section("Cloud / SaaS audit (round 2)");
+
+  await check("CrowdStrike Falcon detection",
+    JSON.stringify({
+      metadata: { eventType: "DetectionSummaryEvent", eventCreationTime: 1717459200000 },
+      event: {
+        Name: "Suspicious PowerShell command",
+        Severity: 5,
+        SeverityName: "High",
+        ComputerName: "WS01",
+        UserName: "alice",
+        DetectName: "Malicious PowerShell",
+        FileName: "powershell.exe",
+        SHA256String: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        Tactic: "ExecutionWindowsManagement",
+        Technique: "T1059",
+        FalconHostLink: "https://falcon.crowdstrike.com/...",
+      },
+    }),
+    {
+      parserUsed: /crowdstrike/i,
+      level: /error|warn/,
+      hostname: "WS01",
+      iocsHave: ["sha256:e3b0c44"],
+    }, parseLogLine);
+
+  await check("Carbon Black Cloud alert",
+    JSON.stringify({
+      type: "CB_ANALYTICS",
+      org_key: "ORG123",
+      severity: 8,
+      reason: "Malware found",
+      device_external_ip: "203.0.113.70",
+      device_username: "alice",
+      threat_id: "thr-1",
+      create_time: "2024-06-08T12:00:00Z",
+    }),
+    {
+      parserUsed: /carbon|cb/i,
+      level: /error|warn/,
+    }, parseLogLine);
+
+  await check("Cloudflare WAF event (NDJSON line)",
+    JSON.stringify({
+      EdgeStartTimestamp: "2024-06-08T12:00:00Z",
+      ClientIP: "203.0.113.99",
+      ClientRequestHTTPMethodName: "POST",
+      ClientRequestPath: "/wp-login.php",
+      ClientCountry: "RU",
+      EdgeResponseStatus: 403,
+      WAFRuleID: "100000",
+      WAFAction: "block",
+    }),
+    {
+      sourceIp: "203.0.113.99",
+      level: /warn|info/,
+    }, parseLogLine);
+
+  await check("GitHub audit log entry",
+    JSON.stringify({
+      "@timestamp": 1717459200000,
+      action: "team.add_member",
+      actor: "alice",
+      actor_ip: "203.0.113.30",
+      org: "acme",
+      user: "bob",
+      repo: "acme/secrets-repo",
+    }),
+    {
+      parserUsed: /github/i,
+      sourceIp: "203.0.113.30",
+      user: "alice",
+      messageHas: ["team.add_member"],
+    }, parseLogLine);
+
+  await check("Slack audit log entry",
+    JSON.stringify({
+      id: "0123abc",
+      date_create: 1717459200,
+      action: "user_login_failed",
+      actor: { type: "user", user: { name: "alice", email: "alice@corp.com" } },
+      entity: { type: "workspace", workspace: { id: "T123", name: "acme" } },
+      context: { ip_address: "203.0.113.30", user_agent: "Mozilla/5.0" },
+    }),
+    {
+      parserUsed: /slack/i,
+      sourceIp: "203.0.113.30",
+      level: /warn/,
+    }, parseLogLine);
+
+  await check("Atlassian Jira Cloud audit",
+    JSON.stringify({
+      id: "audit-1",
+      authorAccountId: "acc-1",
+      authorKey: "alice",
+      created: "2024-06-08T12:00:00Z",
+      summary: "User permissions changed",
+      category: "permissions",
+      eventSource: "USER",
+      remoteAddress: "203.0.113.30",
+    }),
+    {
+      sourceIp: "203.0.113.30",
+    }, parseLogLine);
+
+  // ── VPN ──────────────────────────────────────────────────────────────────
+  section("VPN");
+
+  await check("OpenVPN connect",
+    "Mon Jun  8 12:00:00 2024 alice/203.0.113.40:54321 TLS: Initial packet from [AF_INET]203.0.113.40:54321, sid=abcd1234",
+    {
+      parserUsed: /openvpn/,
+      sourceIp: "203.0.113.40",
+    }, parseLogLine);
+
+  await check("WireGuard handshake",
+    "Jun  8 12:00:00 wg-host wireguard: peer abcd1234... handshake completed for peer 10.10.10.5:51820",
+    {
+      parserUsed: /wireguard/,
+    }, parseLogLine);
+
+  // ── Mail security ───────────────────────────────────────────────────────
+  section("Mail security");
+
+  await check("Mimecast Awareness log",
+    JSON.stringify({
+      aCode: "abc123",
+      acCode: "ac-1",
+      heldReason: "TooManyAttachments",
+      senderAddress: "attacker@evil.com",
+      recipientAddress: "victim@corp.com",
+      subject: "Urgent invoice",
+      route: "internal-to-external",
+      datetime: "2024-06-08T12:00:00Z",
+    }),
+    {
+      parserUsed: "mimecast",
+    }, parseLogLine);
+
+  await check("Postfix delivery reject",
+    "Jun  8 12:00:00 mail1 postfix/smtpd[1234]: NOQUEUE: reject: RCPT from unknown[203.0.113.42]: 550 5.1.1 <nope@corp.com>: Recipient address rejected: User unknown",
+    {
+      parserUsed: /postfix/,
+      sourceIp: "203.0.113.42",
+    }, parseLogLine);
+
+  // ── PAM / Privileged access management ─────────────────────────────────
+  section("PAM / Privileged Access");
+
+  await check("Linux auditd execve",
+    'type=EXECVE msg=audit(1717459200.123:456): argc=3 a0="cat" a1="/etc/shadow" a2="-n"',
+    {
+      parserUsed: /auditd|execve/,
+      messageHas: ["shadow"],
+    }, parseLogLine);
+
+  await check("Linux PAM session opened",
+    "Jun  8 12:00:00 host1 sshd[1234]: pam_unix(sshd:session): session opened for user alice by (uid=0)",
+    {
+      parserUsed: /authlog|pam|sshd|syslog/,
+      user: "alice",
+    }, parseLogLine);
+
+  // ── Web proxy ───────────────────────────────────────────────────────────
+  section("Web Proxy / DLP / WAF");
+
+  await check("Squid access log",
+    "1717459200.123 215 10.0.0.5 TCP_DENIED/403 1234 GET http://malware.test/x.exe alice DIRECT/203.0.113.40 text/html",
+    {
+      parserUsed: /squid/,
+      sourceIp: "10.0.0.5",
+      level: /warn/,
+    }, parseLogLine);
+
+  await check("Zscaler ZIA access log (JSON)",
+    JSON.stringify({
+      datetime: "2024-06-08T12:00:00Z",
+      ClientIP: "10.0.0.5",
+      ServerIP: "203.0.113.50",
+      User: "alice@corp.com",
+      URL: "https://malware.test/x.exe",
+      Action: "Blocked",
+      Reason: "MalwareDetected",
+      vendor: "zscaler",
+    }),
+    {
+      parserUsed: /zscaler/i,
+      sourceIp: "10.0.0.5",
+    }, parseLogLine);
+
+  await check("ModSecurity WAF alert in Apache error log",
+    `[Sat Jun 08 12:00:00.123 2024] [security2:error] [pid 1234] [client 203.0.113.42] ModSecurity: Access denied with code 403 (phase 2). Pattern match "(?i)select.*from.*information_schema" at REQUEST_URI. [file "/etc/modsecurity/rules.conf"] [line "10"] [id "200001"] [msg "SQL Injection Attempt"] [data "select * from information_schema.tables"]`,
+    {
+      level: /warn|error/,
+      sourceIp: "203.0.113.42",
+    }, parseLogLine);
+
+  // ── NetFlow / Flow ─────────────────────────────────────────────────────
+  section("Flow records");
+
+  await check("Elastic ECS network flow",
+    JSON.stringify({
+      "@timestamp": "2024-06-08T12:00:00Z",
+      event: { category: "network", outcome: "success" },
+      source: { ip: "10.0.0.1", port: 12345, bytes: 5000 },
+      destination: { ip: "8.8.8.8", port: 53, bytes: 100 },
+      network: { transport: "udp", direction: "outbound" },
+      message: "flow",
+    }),
+    {
+      parserUsed: /elastic|ecs/i,
+      sourceIp: "10.0.0.1",
+      destinationIp: "8.8.8.8",
+    }, parseLogLine);
+
+  // ── Container runtime ──────────────────────────────────────────────────
+  section("Container runtime");
+
+  await check("Docker daemon log",
+    "Jun  8 12:00:00 docker-host dockerd[1234]: time=\"2024-06-08T12:00:00Z\" level=warning msg=\"container starting with insecure options\" container=abc123 image=alpine:latest",
+    {
+      level: /warn|info/,
+    }, parseLogLine);
+
+  await check("Falco runtime alert",
+    JSON.stringify({
+      output: "12:00:00.123456789: Notice Privileged container started (user=root container=cont-1 image=alpine:latest)",
+      priority: "Notice",
+      rule: "Privileged container started",
+      time: "2024-06-08T12:00:00Z",
+      output_fields: { "user.name": "root", "container.id": "cont-1", "container.image.repository": "alpine" },
+    }),
+    {
+      parserUsed: /falco/i,
+    }, parseLogLine);
+
+  // ── Generic JSON shapes (regression guards) ────────────────────────────
+  section("Regression guards");
+
+  await check("Empty line",
+    "",
+    {
+      parserUsed: "empty",
+    }, parseLogLine);
+
+  await check("RFC 5424 syslog (no payload)",
+    "<134>1 2024-06-08T12:00:00Z host1 sshd 1234 - - User login from 1.2.3.4",
+    {
+      parserUsed: /sshd|authlog|syslog/,
+    }, parseLogLine);
+
   // ── Summary ──────────────────────────────────────────────────────────────
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ${passed} passed, ${failed} failed`);

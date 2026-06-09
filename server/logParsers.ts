@@ -1673,6 +1673,10 @@ function parseEDRJson(obj: any): NormalizedLog | null {
   // CrowdStrike
   if (obj.metadata?.eventType || obj.event?.DetectName) {
     const evt = obj.event || obj;
+    const csIocs: string[] = [];
+    if (typeof evt.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(evt.SHA256String)) csIocs.push(`sha256:${evt.SHA256String.toLowerCase()}`);
+    if (typeof evt.SHA1String === "string" && /^[0-9a-f]{40}$/i.test(evt.SHA1String)) csIocs.push(`sha1:${evt.SHA1String.toLowerCase()}`);
+    if (typeof evt.MD5String === "string" && /^[0-9a-f]{32}$/i.test(evt.MD5String)) csIocs.push(`md5:${evt.MD5String.toLowerCase()}`);
     return {
       timestamp: evt.ProcessStartTime ? new Date(evt.ProcessStartTime * 1000) :
                  obj.metadata?.eventCreationTime ? new Date(obj.metadata.eventCreationTime * 1000) : new Date(),
@@ -1683,6 +1687,7 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       sourceIp: evt.LocalIP || evt.ExternalIP,
       user: evt.UserName,
       hostname: evt.ComputerName || evt.MachineName,
+      iocs: csIocs.length > 0 ? csIocs : undefined,
       rawLine: JSON.stringify(obj),
       parserUsed: "crowdstrike",
     };
@@ -2965,13 +2970,23 @@ function parseRADIUS(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseOpenVPN(line: string): NormalizedLog | null {
-  if (!/openvpn|ovpn-/i.test(line)) return null;
+  // Match either the explicit "openvpn" tag or OpenVPN's distinctive on-wire
+  // log syntax: "TLS: Initial packet from [AF_INET]ip:port", "MULTI:" client
+  // events, "VERIFY OK/ERROR" CN events, "AUTH_FAILED" username errors, or
+  // the "user/ip:port" prefix that openvpn-server stamps each line with.
+  if (!/openvpn|ovpn-/i.test(line)
+      && !/\bTLS:\s+Initial packet from\b/i.test(line)
+      && !/\[AF_INET\d?\]/i.test(line)
+      && !/\bMULTI: (?:new connection|primary virtual IP|Learn:)/i.test(line)
+      && !/\bAUTH_FAILED\b/.test(line)
+      && !/\bVERIFY (?:OK|ERROR)\b.*\bCN=/.test(line)) return null;
   const isFailed = /AUTH_FAILED|TLS Error|Connection reset|VERIFY ERROR/i.test(line);
   return {
     timestamp: new Date(), source: "openvpn",
     level: isFailed ? "warn" : "info", category: "vpn",
     message: line, sourceIp: extractIPs(line)[0],
-    user: line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1],
+    user: line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1]
+       ?? line.match(/^\s*\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+\s+([A-Za-z0-9_.-]+)\/\d+\.\d+\.\d+\.\d+:\d+/)?.[1],
     rawLine: line, parserUsed: "openvpn",
   };
 }
@@ -42608,18 +42623,21 @@ function parseMicrosoftGraphSecurityJson(obj: any): NormalizedLog | null {
 
 function parseZscalerInternetAccessJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // Zscaler Internet Access (ZIA) NSS/API log: source=zscaler or action + url + user
+  // Zscaler Internet Access (ZIA) NSS/API log: source=zscaler or action + url + user.
+  // ZIA's NSS feed ships uppercase camel-case keys (URL/Action/User/ClientIP/
+  // ServerIP/Reason), while the streaming API ships lowercase. Accept both.
   const source = obj.sourcetype ?? obj.source ?? obj.product ?? "";
   if (!/zscaler/i.test(source + (obj.vendor ?? ""))) return null;
-  const url = obj.url ?? obj.requestedUrl ?? "";
-  const user = obj.login ?? obj.user ?? obj.email ?? "";
+  const url = obj.url ?? obj.URL ?? obj.requestedUrl ?? "";
+  const user = obj.login ?? obj.user ?? obj.User ?? obj.email ?? "";
   if (!url && !user) return null;
-  const action = obj.action ?? obj.urlcategory ?? "";
-  const cat = obj.urlcategory ?? obj.category ?? "";
-  const srcIp = obj.clientip ?? obj.srcip ?? "";
-  const dstIp = obj.serverip ?? obj.dstip ?? "";
-  const threat = obj.malwareclass ?? obj.threatname ?? "";
-  const lvl = threat ? "warn" : /block/i.test(action) ? "warn" : "info";
+  const action = obj.action ?? obj.Action ?? obj.urlcategory ?? "";
+  const cat = obj.urlcategory ?? obj.category ?? obj.URLCategory ?? "";
+  const srcIp = obj.clientip ?? obj.ClientIP ?? obj.srcip ?? "";
+  const dstIp = obj.serverip ?? obj.ServerIP ?? obj.dstip ?? "";
+  const threat = obj.malwareclass ?? obj.threatname ?? obj.Reason ?? "";
+  const isBlock = /block|deny|quarantine/i.test(String(action));
+  const lvl = threat || isBlock ? "warn" : "info";
   return {
     timestamp: obj.datetime ? new Date(obj.datetime) : new Date(),
     source: "zscaler-ia",
@@ -47343,16 +47361,21 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
   const ev = obj.event;
   const sev = Number(ev.Severity || ev.SeverityName === "Critical" ? 4 : ev.SeverityName === "High" ? 3 : ev.SeverityName === "Medium" ? 2 : 1);
   const isBlocked = /Blocked|Prevented|Killed/i.test(ev.PatternDispositionDescription || ev.Tactic || "");
+  const iocs: string[] = [];
+  if (typeof ev.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(ev.SHA256String)) iocs.push(`sha256:${ev.SHA256String.toLowerCase()}`);
+  if (typeof ev.SHA1String === "string" && /^[0-9a-f]{40}$/i.test(ev.SHA1String)) iocs.push(`sha1:${ev.SHA1String.toLowerCase()}`);
+  if (typeof ev.MD5String === "string" && /^[0-9a-f]{32}$/i.test(ev.MD5String)) iocs.push(`md5:${ev.MD5String.toLowerCase()}`);
   return {
     timestamp: ev.ProcessStartTime ? new Date(ev.ProcessStartTime * 1000) : ev.DetectTime ? new Date(ev.DetectTime * 1000) : new Date(),
     source: "crowdstrike-falcon",
     level: sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
     category: /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
-    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType} host=${ev.ComputerName || ""} user=${ev.UserName || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"`,
+    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType} host=${ev.ComputerName || ""} user=${ev.UserName || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"${ev.SHA256String ? ` sha256=${ev.SHA256String}` : ""}${ev.Tactic ? ` tactic=${ev.Tactic}` : ""}${ev.Technique ? ` technique=${ev.Technique}` : ""}`,
     sourceIp: ev.LocalIP || ev.NetworkAccessIP,
     hostname: ev.ComputerName,
     user: ev.UserName,
     action: isBlocked ? "deny" : "allow",
+    iocs: iocs.length > 0 ? iocs : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "crowdstrike-falcon-json",
   };
@@ -51722,7 +51745,7 @@ function parseSlackAudit(obj: any): NormalizedLog | null {
   if (!obj?.action || !obj?.actor?.type) return null;
   if (!obj?.entity?.type && !obj?.context?.ip_address) return null;
   if (!obj?.actor?.user?.email && !obj?.actor?.admin) return null;
-  const isRisky = /member_left|channel_deleted|admin|role_change|app_install|bulk_export|email_change|password_change/i.test(obj.action);
+  const isRisky = /member_left|channel_deleted|admin|role_change|app_install|bulk_export|email_change|password_change|_failed|login_failed|mfa_disable|file_public_link/i.test(obj.action);
   return {
     timestamp: obj.date_create ? new Date(parseInt(obj.date_create) * 1000) : new Date(),
     source: "slack-enterprise",
@@ -52064,20 +52087,42 @@ function parsePagerDuty(obj: any): NormalizedLog | null {
 //    { "type": "...", "affectedObject": { "name": "...", "id": "..." }, "author": {...} }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseAtlassian(obj: any): NormalizedLog | null {
-  if (!obj?.type || !obj?.affectedObject || !obj?.author) return null;
-  if (!obj?.changedValues && !obj?.associatedItems) return null;
-  const isRisky = /delete|admin|permission|global_role|password|token|api_key/i.test(obj.type);
-  return {
-    timestamp: obj.created ? new Date(obj.created) : new Date(),
-    source: "atlassian",
-    level: isRisky ? "warn" : "info",
-    category: "application",
-    message: `${obj.type}: ${obj.affectedObject?.name || ""} by ${obj.author?.displayName || ""}`,
-    user: obj.author?.id,
-    action: obj.type.toLowerCase(),
-    rawLine: JSON.stringify(obj).substring(0, 500),
-    parserUsed: "atlassian",
-  };
+  // Original Atlassian admin audit (Cloud admin/console events).
+  if (obj?.type && obj?.affectedObject && obj?.author && (obj?.changedValues || obj?.associatedItems)) {
+    const isRisky = /delete|admin|permission|global_role|password|token|api_key/i.test(obj.type);
+    return {
+      timestamp: obj.created ? new Date(obj.created) : new Date(),
+      source: "atlassian",
+      level: isRisky ? "warn" : "info",
+      category: "application",
+      message: `${obj.type}: ${obj.affectedObject?.name || ""} by ${obj.author?.displayName || ""}`,
+      user: obj.author?.id,
+      action: obj.type.toLowerCase(),
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "atlassian",
+    };
+  }
+  // Jira Cloud audit record (REST /rest/api/3/auditing/record). Shape:
+  //   { id, authorKey, authorAccountId, created, summary, category,
+  //     eventSource, remoteAddress, objectItem?, changedValues?, associatedItems? }
+  if (obj?.summary && obj?.category && (obj?.authorKey || obj?.authorAccountId) && (obj?.remoteAddress || obj?.created)) {
+    const cat = String(obj.category).toLowerCase();
+    const isRisky = /permission|user management|group management|password|workflow|project|application|auth/i.test(cat)
+                 || /delete|remov|disable|revok|grant/i.test(String(obj.summary).toLowerCase());
+    return {
+      timestamp: obj.created ? new Date(obj.created) : new Date(),
+      source: "jira-cloud-audit",
+      level: isRisky ? "warn" : "info",
+      category: "application",
+      message: `[Jira audit] ${obj.summary}${obj.category ? ` category=${obj.category}` : ""}${obj.eventSource ? ` source=${obj.eventSource}` : ""}`,
+      sourceIp: obj.remoteAddress,
+      user: obj.authorKey || obj.authorAccountId,
+      action: String(obj.summary).toLowerCase().replace(/\s+/g, "_").slice(0, 60),
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "jira-cloud-audit",
+    };
+  }
+  return null;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -52252,6 +52297,51 @@ function parseCribl(obj: any): NormalizedLog | null {
 // Elastic Security (detection engine alerts)
 //    { "kibana.alert.rule.name": "...", "kibana.alert.severity": "...", "kibana.alert.status": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════════
+// Elastic Common Schema (ECS) generic event — Beats/Agent network/host events,
+// generic flow records, and any third-party shipper that adopts ECS naming.
+// Distinguishing markers: @timestamp + nested event.category + (source.ip /
+// destination.ip / host.name / network.transport) addressed as nested objects
+// (not flat dotted strings — those land on parseElasticSecurity).
+// ══════════════════════════════════════════════════════════════════════════════
+function parseElasticECS(obj: any): NormalizedLog | null {
+  if (!obj || typeof obj !== "object") return null;
+  if (!obj["@timestamp"]) return null;
+  const ev = obj.event;
+  if (!ev || typeof ev !== "object") return null;
+  // event.category or event.action is the ECS-mandatory routing field.
+  if (!ev.category && !ev.action && !ev.kind && !ev.dataset) return null;
+  const src = obj.source && typeof obj.source === "object" ? obj.source : null;
+  const dst = obj.destination && typeof obj.destination === "object" ? obj.destination : null;
+  const host = obj.host && typeof obj.host === "object" ? obj.host : null;
+  const user = obj.user && typeof obj.user === "object" ? obj.user : null;
+  const net  = obj.network && typeof obj.network === "object" ? obj.network : null;
+  // Need at least one nested ECS object — bare `event.category` on its own can
+  // also describe vendor-specific shapes already handled upstream.
+  if (!src && !dst && !host && !user && !net) return null;
+  const outcome = String(ev.outcome ?? "").toLowerCase();
+  const category = Array.isArray(ev.category) ? ev.category.join(",") : String(ev.category ?? ev.kind ?? "event");
+  const action = Array.isArray(ev.action) ? ev.action.join(",") : (ev.action ?? ev.type ?? "");
+  return {
+    timestamp: new Date(obj["@timestamp"]),
+    source: "elastic-ecs",
+    level: outcome === "failure" ? "warn" : outcome === "unknown" ? "info" : "info",
+    category: category || "event",
+    message: typeof obj.message === "string"
+      ? obj.message
+      : `[ECS] ${category}${action ? ` action=${action}` : ""}${src?.ip ? ` src=${src.ip}` : ""}${dst?.ip ? ` dst=${dst.ip}` : ""}${net?.transport ? ` proto=${net.transport}` : ""}`,
+    sourceIp: src?.ip,
+    destinationIp: dst?.ip,
+    port: typeof dst?.port === "number" ? dst.port : undefined,
+    protocol: net?.transport ?? net?.protocol,
+    user: user?.name ?? user?.email,
+    hostname: host?.name ?? host?.hostname,
+    action: action || undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "elastic-ecs",
+  };
+}
+
 function parseElasticSecurity(obj: any): NormalizedLog | null {
   const ruleName = obj?.["kibana.alert.rule.name"] || obj?.["signal.rule.name"];
   const sev = obj?.["kibana.alert.severity"] || obj?.["signal.rule.severity"];
@@ -53094,6 +53184,11 @@ function parseJSON(line: string): NormalizedLog | null {
     // Elastic Security alerts — needs kibana.alert.rule.name + kibana.alert.severity
     const elasticSecurity = parseElasticSecurity(obj);
     if (elasticSecurity) return elasticSecurity;
+
+    // Elastic Common Schema generic event — needs @timestamp + event.category +
+    // (nested source / destination / host / network object).
+    const elasticEcs = parseElasticECS(obj);
+    if (elasticEcs) return elasticEcs;
 
     // Abnormal Security BEC/email — needs threatId + attackType + severity
     const abnormal = parseAbnormalSecurity(obj);
@@ -89361,8 +89456,14 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 35. OpenVPN
-  if (/openvpn|ovpn-/i.test(trimmed)) {
+  // 35. OpenVPN — covers tag-line and OpenVPN's distinctive on-wire syntax
+  // ("TLS: Initial packet from [AF_INET]...", "VERIFY OK/ERROR ... CN=",
+  // "AUTH_FAILED", "MULTI:" client lifecycle).
+  if (/openvpn|ovpn-/i.test(trimmed)
+      || /\bTLS:\s+Initial packet from\b/i.test(trimmed)
+      || /\bMULTI:\s+(?:new connection|primary virtual IP|Learn:)/i.test(trimmed)
+      || /\bVERIFY\s+(?:OK|ERROR)\b.*\bCN=/.test(trimmed)
+      || /\bAUTH_FAILED\b/.test(trimmed)) {
     const parsed = parseOpenVPN(trimmed);
     if (parsed) return parsed;
   }
