@@ -3669,8 +3669,11 @@ export async function executeExQL(query: string, tenantId: string | null, offset
               log.warn(`ClickHouse fan-out failed: ${String((chSettled as PromiseRejectedResult).reason)}`);
             }
 
-            // Merge: PG rows first (newest), CH rows appended (older), respect overall limit
-            rows = [...rows, ...chRows].slice(0, queryLimit);
+            // Merge: PG rows first (newest), CH rows appended (older), respect
+            // overall limit. Use concat instead of `[...rows, ...chRows]` to
+            // dodge the V8 spread stack-overflow once either side is in the
+            // ~100 k range — ExQL queries with high limits absolutely can be.
+            rows = rows.concat(chRows).slice(0, queryLimit);
             totalCount = pgTotal + chTotal;
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chRows.length };
             queryPlan = {
@@ -3729,7 +3732,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 iocs: r.iocs,
                 storageTier: r.storage_tier ?? r.storageTier ?? "cold",
               }));
-              rows = [...rows, ...normalized].slice(0, requestedLimit);
+              // concat instead of spread — see fanout merge above for rationale.
+              rows = rows.concat(normalized).slice(0, requestedLimit);
               totalCount += normalized.length;
               fanoutMeta = {
                 enabled: true,
