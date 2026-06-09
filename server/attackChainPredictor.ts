@@ -408,9 +408,17 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
         });
       }
 
-      const alertTimes = group.alerts.map((a) => new Date(a.createdAt).getTime());
-      const timeSpanHours = alertTimes.length > 1
-        ? (Math.max(...alertTimes) - Math.min(...alertTimes)) / (1000 * 60 * 60)
+      // Single-pass min/max instead of Math.min/max(...arr) spread —
+      // an incident-storm attack chain can absolutely accumulate enough
+      // alerts to hit the V8 spread stack limit (~100 k).
+      let alertMinMs = Infinity, alertMaxMs = -Infinity;
+      for (const a of group.alerts) {
+        const ms = new Date(a.createdAt).getTime();
+        if (ms < alertMinMs) alertMinMs = ms;
+        if (ms > alertMaxMs) alertMaxMs = ms;
+      }
+      const timeSpanHours = group.alerts.length > 1
+        ? (alertMaxMs - alertMinMs) / (1000 * 60 * 60)
         : 0;
 
       const confidence = calculateConfidence(
@@ -509,8 +517,8 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
           alertIds: group.alertIds,
           attackerProfile,
           killChainProgress,
-          firstObservedAt: new Date(Math.min(...alertTimes)),
-          lastActivityAt: new Date(Math.max(...alertTimes)),
+          firstObservedAt: new Date(alertMinMs === Infinity ? Date.now() : alertMinMs),
+          lastActivityAt: new Date(alertMaxMs === -Infinity ? Date.now() : alertMaxMs),
           createdAt: new Date(),
           updatedAt: new Date(),
         });
