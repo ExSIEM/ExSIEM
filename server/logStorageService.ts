@@ -381,9 +381,19 @@ export class LogStorageService {
     
     await this.writeToStorage(config, objectKey, finalData);
 
-    const timestamps = logs.map(l => new Date(l.timestamp));
-    const minTimestamp = new Date(Math.min(...timestamps.map(t => t.getTime())));
-    const maxTimestamp = new Date(Math.max(...timestamps.map(t => t.getTime())));
+    // Single-pass min/max — `Math.min(...arr)` and `Math.max(...arr)` blow
+    // up the stack once `arr` is in the ~100 k range (varies by engine), and
+    // a cold-tier transition can absolutely batch that many logs. The prior
+    // implementation also iterated 3× (new Date map, then getTime spread × 2);
+    // this version does it in one pass.
+    let _minMs = Infinity, _maxMs = -Infinity;
+    for (const l of logs) {
+      const ms = new Date(l.timestamp).getTime();
+      if (ms < _minMs) _minMs = ms;
+      if (ms > _maxMs) _maxMs = ms;
+    }
+    const minTimestamp = new Date(_minMs === Infinity ? Date.now() : _minMs);
+    const maxTimestamp = new Date(_maxMs === -Infinity ? Date.now() : _maxMs);
 
     return {
       objectKey,
@@ -549,9 +559,19 @@ export class LogStorageService {
     
     await this.writeToBucket(bucket, objectKey, finalData, config);
 
-    const timestamps = logs.map(l => new Date(l.timestamp));
-    const minTimestamp = new Date(Math.min(...timestamps.map(t => t.getTime())));
-    const maxTimestamp = new Date(Math.max(...timestamps.map(t => t.getTime())));
+    // Single-pass min/max — `Math.min(...arr)` and `Math.max(...arr)` blow
+    // up the stack once `arr` is in the ~100 k range (varies by engine), and
+    // a cold-tier transition can absolutely batch that many logs. The prior
+    // implementation also iterated 3× (new Date map, then getTime spread × 2);
+    // this version does it in one pass.
+    let _minMs = Infinity, _maxMs = -Infinity;
+    for (const l of logs) {
+      const ms = new Date(l.timestamp).getTime();
+      if (ms < _minMs) _minMs = ms;
+      if (ms > _maxMs) _maxMs = ms;
+    }
+    const minTimestamp = new Date(_minMs === Infinity ? Date.now() : _minMs);
+    const maxTimestamp = new Date(_maxMs === -Infinity ? Date.now() : _maxMs);
 
     return {
       objectKey,

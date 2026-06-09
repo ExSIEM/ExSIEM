@@ -3549,8 +3549,11 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                   switch (fn) {
                     case "avg":  aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
                     case "sum":  aggVal = vals.reduce((a, b) => a + b, 0); break;
-                    case "min":  aggVal = vals.length ? Math.min(...vals) : 0; break;
-                    case "max":  aggVal = vals.length ? Math.max(...vals) : 0; break;
+                    // Avoid Math.min/max(...vals) — the spread stack-overflows
+                    // once vals is in the ~100 k range, which an ExQL aggregate
+                    // over a million-row dataset will absolutely hit.
+                    case "min":  aggVal = vals.length ? vals.reduce((a, b) => a < b ? a : b) : 0; break;
+                    case "max":  aggVal = vals.length ? vals.reduce((a, b) => a > b ? a : b) : 0; break;
                     default:     aggVal = g.length; break;
                   }
                   return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
@@ -3561,8 +3564,8 @@ export async function executeExQL(query: string, tenantId: string | null, offset
                 switch (fn) {
                   case "avg":  aggVal = allVals.length ? allVals.reduce((a, b) => a + b, 0) / allVals.length : 0; break;
                   case "sum":  aggVal = allVals.reduce((a, b) => a + b, 0); break;
-                  case "min":  aggVal = allVals.length ? Math.min(...allVals) : 0; break;
-                  case "max":  aggVal = allVals.length ? Math.max(...allVals) : 0; break;
+                  case "min":  aggVal = allVals.length ? allVals.reduce((a, b) => a < b ? a : b) : 0; break;
+                  case "max":  aggVal = allVals.length ? allVals.reduce((a, b) => a > b ? a : b) : 0; break;
                   default:     aggVal = rows.length; break;
                 }
                 rows = [{ [aggLabel]: aggVal }];
@@ -3600,8 +3603,9 @@ export async function executeExQL(query: string, tenantId: string | null, offset
               switch (fn) {
                 case "avg": aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
                 case "sum": aggVal = vals.reduce((a, b) => a + b, 0); break;
-                case "min": aggVal = vals.length ? Math.min(...vals) : 0; break;
-                case "max": aggVal = vals.length ? Math.max(...vals) : 0; break;
+                // Avoid Math.min/max(...vals) spread — stack-overflows at ~100 k.
+                case "min": aggVal = vals.length ? vals.reduce((a, b) => a < b ? a : b) : 0; break;
+                case "max": aggVal = vals.length ? vals.reduce((a, b) => a > b ? a : b) : 0; break;
                 default: aggVal = g.length; break;
               }
               return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
@@ -5803,8 +5807,24 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
       const arr2 = Array.isArray(args[0]) ? args[0] : [args[0]];
       return arr2.length ? arr2.reduce((s, v) => s + (Number(v) || 0), 0) / arr2.length : null;
     }
-    case 'arr_min':  return Math.min(...(Array.isArray(args[0]) ? args[0] : [args[0]]).map(v => Number(v) || 0));
-    case 'arr_max':  return Math.max(...(Array.isArray(args[0]) ? args[0] : [args[0]]).map(v => Number(v) || 0));
+    // Manual reduce instead of Math.min/max(...arr) — the spread
+    // stack-overflows once the array is in the ~100 k range, which an ExQL
+    // arr_min / arr_max over a large IOC list or grouped-array column
+    // will hit.
+    case 'arr_min': {
+      const a = Array.isArray(args[0]) ? args[0] : [args[0]];
+      if (a.length === 0) return null;
+      let m = Number(a[0]) || 0;
+      for (let i = 1; i < a.length; i++) { const v = Number(a[i]) || 0; if (v < m) m = v; }
+      return m;
+    }
+    case 'arr_max': {
+      const a = Array.isArray(args[0]) ? args[0] : [args[0]];
+      if (a.length === 0) return null;
+      let m = Number(a[0]) || 0;
+      for (let i = 1; i < a.length; i++) { const v = Number(a[i]) || 0; if (v > m) m = v; }
+      return m;
+    }
 
     default: return null;
   }

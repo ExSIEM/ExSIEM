@@ -12375,10 +12375,21 @@ Be specific, actionable, and concise. Use security terminology.`;
       const user = profiles.find((p: ProfileRow) => p.userId === userId);
       const peers = profiles.filter((p: ProfileRow) => p.userId !== userId);
 
-      const peerScores = peers.map((p: ProfileRow) => (p.riskScore as number) || 0);
-      const avgPeerScore = peerScores.length > 0 ? peerScores.reduce((a: number, b: number) => a + b, 0) / peerScores.length : 0;
-      const maxPeerScore = peerScores.length > 0 ? Math.max(...peerScores) : 0;
-      const percentile = peerScores.filter((s: number) => s < ((user?.riskScore as number) || 0)).length / Math.max(peerScores.length, 1) * 100;
+      // Single-pass sum / max / below-count — the prior `Math.max(...peer
+      // Scores)` spread would have stack-overflowed once peerScores hit
+      // ~100 k entries (large tenants). Three array passes collapsed to one.
+      let peerSum = 0, peerMax = 0, peerBelowUser = 0;
+      const userScore = (user?.riskScore as number) || 0;
+      for (const p of peers) {
+        const s = (p.riskScore as number) || 0;
+        peerSum += s;
+        if (s > peerMax) peerMax = s;
+        if (s < userScore) peerBelowUser++;
+      }
+      const peerScoresLen = peers.length;
+      const avgPeerScore = peerScoresLen > 0 ? peerSum / peerScoresLen : 0;
+      const maxPeerScore = peerMax;
+      const percentile = peerBelowUser / Math.max(peerScoresLen, 1) * 100;
 
       res.json({
         userId,

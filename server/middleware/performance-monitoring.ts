@@ -366,13 +366,17 @@ export class PerformanceMonitor {
       const sorted = [...responseTimes].sort((a, b) => a - b);
       const sum = responseTimes.reduce((a, b) => a + b, 0);
       const errorCount = 0; // This would be tracked separately
-      
+
       analytics.set(endpoint, {
         endpoint,
         method: endpoint.split(' ')[0],
         averageResponseTime: sum / responseTimes.length,
-        minResponseTime: Math.min(...responseTimes),
-        maxResponseTime: Math.max(...responseTimes),
+        // `sorted` is the same array as responseTimes, just ordered — its
+        // first / last entries are the min / max. The prior `Math.min/max
+        // (...responseTimes)` spread would have stack-overflowed once
+        // responseTimes hit ~100 k entries on a busy endpoint.
+        minResponseTime: sorted[0],
+        maxResponseTime: sorted[sorted.length - 1],
         requestCount: responseTimes.length,
         errorCount,
         errorRate: errorCount / responseTimes.length,
