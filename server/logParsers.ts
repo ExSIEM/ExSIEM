@@ -3785,6 +3785,15 @@ function parseIIS(line: string): NormalizedLog | null {
   const method = parts[3], uri = parts[4], query = parts[5] !== "-" ? `?${parts[5]}` : "";
   const clientIp = parts[8], serverIp = parts[2], port = parseInt(parts[6]);
   const user = parts[7] !== "-" ? parts[7] : undefined;
+  // cs(User-Agent) is parts[9] when emitted as a single + -delimited token.
+  // IIS encodes spaces as + so the token never contains whitespace.
+  const ua = parts[9] && parts[9] !== "-" ? parts[9].replace(/\+/g, " ") : undefined;
+  const fields: Record<string, string | number> = {
+    httpMethod: method.toUpperCase(),
+    httpStatus: status,
+    requestUrl: `${uri}${query}`,
+  };
+  if (ua) fields.userAgent = ua;
   return {
     timestamp: new Date(`${parts[0]}T${parts[1]}Z`),
     source: "iis",
@@ -3797,6 +3806,7 @@ function parseIIS(line: string): NormalizedLog | null {
     protocol: "HTTP",
     action: status >= 400 ? "deny" : "allow",
     user,
+    fields,
     rawLine: line,
     parserUsed: "iis",
   };

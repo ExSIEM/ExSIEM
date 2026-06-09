@@ -799,6 +799,42 @@ async function main(): Promise<void> {
       },
     }, parseLogLine);
 
+  await check("IIS W3C log surfaces httpMethod + httpStatus + userAgent",
+    '2024-06-08 12:00:00 10.0.0.5 GET /admin/users - 443 alice 203.0.113.40 Mozilla/5.0+(Windows+NT+10.0) - 401 0 0 250',
+    {
+      fieldsHave: { httpMethod: "GET", httpStatus: 401 },
+    }, parseLogLine);
+
+  await check("Sysmon ProcessAccess (EventID 10) surfaces processName + targetUser",
+    'EventID=10 SourceImage=C:\\Windows\\System32\\lsass.exe TargetImage=C:\\evil.exe GrantedAccess=0x1410 TargetUserName=SYSTEM Technique=T1003.001',
+    {
+      fieldsHave: { eventId: 10, targetUser: "SYSTEM", mitreTechniqueId: "T1003.001" },
+    }, parseLogLine);
+
+  await check("Linux auditd EXECVE surfaces commandLine",
+    'type=EXECVE msg=audit(1717459200.123:456): argc=3 a0="cat" a1="/etc/shadow" a2="-n" CommandLine="cat /etc/shadow -n"',
+    {
+      fieldsHave: { commandLine: /cat \/etc\/shadow/ },
+    }, parseLogLine);
+
+  await check("Nginx access-log surfaces httpMethod + httpStatus",
+    '203.0.113.10 - - [08/Jun/2024:12:00:00 +0000] "POST /api/login HTTP/1.1" 401 23 "-" "curl/7.79.1"',
+    {
+      fieldsHave: { httpMethod: "POST", httpStatus: 401, userAgent: /curl/ },
+    }, parseLogLine);
+
+  await check("Vendor JSON with outcome field surfaces outcome",
+    JSON.stringify({
+      vendor: "okta",
+      eventType: "user.authentication.auth_via_mfa",
+      actor: { alternateId: "alice@corp.com" },
+      outcome: { result: "FAILURE" },
+      client: { ipAddress: "203.0.113.30" },
+    }),
+    {
+      fieldsHave: { outcome: "failure" },
+    }, parseLogLine);
+
   // ── Summary ──────────────────────────────────────────────────────────────
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ${passed} passed, ${failed} failed`);
