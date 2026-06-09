@@ -146,6 +146,12 @@ interface Filter {
           | "startswith" | "endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
   value: string;
   value2?: string; // used by "between"
+  // Lazily compiled at first use, cached on the Filter so subsequent rows
+  // in a multi-million-row scan don't rebuild the regex on every row.
+  _ilikeRegex?: RegExp;
+  // Same idea for the `regex` / `not_regex` operators. Set to null when
+  // the pattern fails ReDoS / length validation so we know not to retry.
+  _userRegex?: RegExp | null;
 }
 
 type PipeType =
@@ -5847,13 +5853,20 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "ilike": {
-      // SQL ILIKE pattern with % and _ wildcards, case-insensitive
-      const ilikeRe = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
-      return ilikeRe.test(rowStr.toLowerCase());
+      // SQL ILIKE pattern with % and _ wildcards, case-insensitive. The
+      // pattern is constant across every row this filter sees — compile
+      // it once on first use and cache on the Filter. Saves one regex
+      // construction per row on every multi-million-row scan.
+      if (!f._ilikeRegex) {
+        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+      }
+      return f._ilikeRegex.test(rowStr.toLowerCase());
     }
     case "not_ilike": {
-      const notIlikeRe = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
-      return !notIlikeRe.test(rowStr.toLowerCase());
+      if (!f._ilikeRegex) {
+        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+      }
+      return !f._ilikeRegex.test(rowStr.toLowerCase());
     }
     case "starts_with":
     case "startswith":   return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
@@ -5876,8 +5889,8 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       return !notInVals.includes(rowStr.toLowerCase());
     }
     case "regex": {
-      const re = safeRegex(f.value, "i");
-      return re ? re.test(rowStr) : false;
+      if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
+      return f._userRegex ? f._userRegex.test(rowStr) : false;
     }
     default:             return true; // unknown operator — pass through
   }
