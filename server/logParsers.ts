@@ -6399,11 +6399,17 @@ function parseBINDNamed(line: string): NormalizedLog | null {
 // Symantec / Blue Coat ProxySG access log (ELFF/W3C format)
 //   date time ip-address cs-username cs-auth-group cs-method cs-uri-stem sc-status cs-bytes sc-bytes s-action
 function parseBlueCoatProxySG(line: string): NormalizedLog | null {
-  // Word-boundary the tokens so a prose 'denied' / 'observed' inside a
-  // PG / RDS / app-error message (eg 'permission denied for table users')
-  // doesn't get mis-attributed to Blue Coat. PROXIED / TCP_MISS / TCP_HIT
-  // are already unambiguous.
-  if (!/bluecoat|ProxySG|proxy_log|\bPROXIED\b|\bTCP_MISS\b|\bTCP_HIT\b|\bTCP_TUNNEL\b|\bDENIED\b|\bOBSERVED\b|\bTUNNELED\b/.test(line)) return null;
+  // Gate ONLY on tokens unambiguous to Blue Coat ProxySG. Uppercase DENIED /
+  // OBSERVED are NOT proxy-specific — AppArmor ("apparmor=DENIED"), SELinux AVC
+  // and firewalls all emit them, so gating on them misattributed those logs to
+  // Blue Coat. PROXIED / TCP_MISS / TCP_HIT / TCP_TUNNEL / TUNNELED and the
+  // explicit product markers are distinctive; a Blue Coat DENIED/OBSERVED line
+  // always also carries one of those (and DENIED/OBSERVED stay in the action
+  // extraction below).
+  // `TCP_<CODE>` is the proxy cache-result family (TCP_MISS/HIT/DENIED/TUNNEL/
+  // NC_MISS/REFRESH_HIT…) — distinctive to proxy access logs; apparmor/selinux/
+  // firewalls don't emit it.
+  if (!/bluecoat|ProxySG|proxy_log|\bPROXIED\b|\bTUNNELED\b|\bTCP_[A-Z]/.test(line)) return null;
   const parts = line.split(/\s+/);
   const action = line.match(/\b(PROXIED|TCP_MISS|TCP_HIT|TCP_TUNNEL|DENIED|OBSERVED|TUNNELED)\b/i)?.[1];
   const clientIp = parts.find(p => /^\d+\.\d+\.\d+\.\d+$/.test(p));
