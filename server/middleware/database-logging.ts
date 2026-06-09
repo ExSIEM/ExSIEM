@@ -105,25 +105,29 @@ export class DatabaseLogger {
     
     const sanitized = Array.isArray(data) ? [...data] : { ...data };
     
-    const sensitiveFields = [
-      'password', 'currentPassword', 'newPassword',
-      'apiKey', 'accessToken', 'refreshToken', 'secret',
-      'mfaSecret', 'backupCodes', 'emergencyUnlockCode'
+    // Lowercased once at scope entry — the previous implementation
+    // re-lowercased each sensitive-field constant on every key check inside
+    // the recursive sanitiseObject (N keys × M fields per object).
+    const sensitiveFieldsLc = [
+      'password', 'currentpassword', 'newpassword',
+      'apikey', 'accesstoken', 'refreshtoken', 'secret',
+      'mfasecret', 'backupcodes', 'emergencyunlockcode'
     ];
 
     const sanitizeObject = (obj: any): any => {
       if (!obj || typeof obj !== 'object') return obj;
-      
+
       const result = Array.isArray(obj) ? [...obj] : { ...obj };
-      
+
       Object.keys(result).forEach(key => {
-        if (sensitiveFields.some(field => key.toLowerCase().includes(field.toLowerCase()))) {
+        const keyLc = key.toLowerCase();
+        if (sensitiveFieldsLc.some(field => keyLc.includes(field))) {
           result[key] = '[REDACTED]';
         } else if (typeof result[key] === 'object') {
           result[key] = sanitizeObject(result[key]);
         }
       });
-      
+
       return result;
     };
 

@@ -362,10 +362,12 @@ export class AILogger {
     if (!metadata) return metadata;
     
     const sanitized = { ...metadata };
-    const sensitiveFields = ['apiKey', 'token', 'secret', 'password', 'credentials'];
-    
+    // Lowercased once — see database-logging.ts for the perf rationale.
+    const sensitiveFieldsLc = ['apikey', 'token', 'secret', 'password', 'credentials'];
+
     Object.keys(sanitized).forEach(key => {
-      if (sensitiveFields.some(field => key.toLowerCase().includes(field.toLowerCase()))) {
+      const keyLc = key.toLowerCase();
+      if (sensitiveFieldsLc.some(field => keyLc.includes(field))) {
         sanitized[key] = '[REDACTED]';
       }
     });

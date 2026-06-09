@@ -486,17 +486,19 @@ export class ErrorHandler {
     if (!body) return body;
     
     const sanitized = { ...body };
-    const sensitiveFields = [
-      'password', 'currentPassword', 'newPassword',
-      'apiKey', 'token', 'secret', 'credential'
+    // Lowercased once — see database-logging.ts for the perf rationale.
+    const sensitiveFieldsLc = [
+      'password', 'currentpassword', 'newpassword',
+      'apikey', 'token', 'secret', 'credential'
     ];
-    
+
     Object.keys(sanitized).forEach(key => {
-      if (sensitiveFields.some(field => key.toLowerCase().includes(field.toLowerCase()))) {
+      const keyLc = key.toLowerCase();
+      if (sensitiveFieldsLc.some(field => keyLc.includes(field))) {
         sanitized[key] = '[REDACTED]';
       }
     });
-    
+
     return sanitized;
   }
 

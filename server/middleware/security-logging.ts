@@ -493,13 +493,16 @@ export class SecurityEventLogger {
     if (!metadata) return metadata;
     
     const sanitized = { ...metadata };
-    const sensitiveFields = [
+    // Lowercased once — the prior version re-lowercased each constant on
+    // every key check (N keys × M fields per object).
+    const sensitiveFieldsLc = [
       'password', 'token', 'key', 'secret', 'credential',
-      'apiKey', 'accessToken', 'authToken', 'sessionId'
+      'apikey', 'accesstoken', 'authtoken', 'sessionid'
     ];
-    
+
     Object.keys(sanitized).forEach(key => {
-      if (sensitiveFields.some(field => key.toLowerCase().includes(field.toLowerCase()))) {
+      const keyLc = key.toLowerCase();
+      if (sensitiveFieldsLc.some(field => keyLc.includes(field))) {
         sanitized[key] = '[REDACTED]';
       } else if (typeof sanitized[key] === 'object' && sanitized[key] !== null) {
         sanitized[key] = this.sanitizeMetadata(sanitized[key]);
