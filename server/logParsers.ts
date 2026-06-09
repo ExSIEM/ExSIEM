@@ -41026,7 +41026,11 @@ function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
   const finding = obj?.finding ?? obj;
   if (!finding?.category && !finding?.threatName) return null;
   if (!finding?.severity && !finding?.Severity) return null;
-  if (!finding?.networkInfo && !finding?.clientIp && !finding?.createTime) return null;
+  // Require a Cloud IDS network-threat signal. The old `createTime` fallback was
+  // generic to every GCP finding, so this greedily stole GCP SCC findings
+  // (category+severity+createTime) — and it runs before the SCC parser.
+  if (!finding?.networkInfo && !finding?.clientIp && !finding?.serverIp
+      && !finding?.threatName && finding?.threatId === undefined) return null;
   const category = String(finding.category ?? finding.threatName ?? "");
   const severity = String(finding.severity ?? finding.Severity ?? "").toUpperCase();
   const srcIp = String(finding.networkInfo?.clientIp ?? finding.clientIp ?? "");
@@ -45644,7 +45648,13 @@ function parseBeyondTrustJson(obj: any): NormalizedLog | null {
 function parseGCPSecurityCommandCenter(obj: any): NormalizedLog | null {
   const finding = obj?.finding ?? obj;
   if (!finding?.category || !finding?.severity) return null;
-  if (!finding?.resourceName && !finding?.name) return null;
+  // Require a GCP-specific identifier. A bare `name` isn't enough — it collides
+  // with generic {category, severity, name, description} JSON. Real SCC findings
+  // carry a `resourceName`, or a `name` in the .../findings/... path (same
+  // convention parseGCPSCC / parseGCPSCCFinding enforce).
+  const hasResource = typeof finding?.resourceName === "string" && finding.resourceName.length > 0;
+  const hasFindingName = typeof finding?.name === "string" && finding.name.includes("findings/");
+  if (!hasResource && !hasFindingName) return null;
   const category = String(finding.category ?? "");
   const severity = String(finding.severity ?? "LOW").toUpperCase();
   const state = String(finding.state ?? "ACTIVE");
