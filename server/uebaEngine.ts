@@ -502,12 +502,18 @@ type Detector = (tenantId: string, recentLogs: any[]) => DetectedAnomaly[];
 function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
 
-  // Group by source IP, count distinct destination ports
+  // Group by source IP, count distinct destination ports. Track per-source
+  // log refs in the same pass so the relatedLogIds projection at the end is
+  // O(1) instead of O(N) per anomaly — the prior `logs.filter(l => l.sourceIp
+  // === srcIp)` was N×K where K is the number of sources crossing threshold.
   const bySource = new Map<string, Set<number>>();
+  const logsBySource = new Map<string, any[]>();
   for (const l of logs) {
     if (!l.sourceIp || !l.port) continue;
     if (!bySource.has(l.sourceIp)) bySource.set(l.sourceIp, new Set());
     bySource.get(l.sourceIp)!.add(l.port);
+    if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
+    logsBySource.get(l.sourceIp)!.push(l);
   }
 
   for (const [srcIp, ports] of bySource) {
@@ -525,7 +531,7 @@ function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
         description: `${srcIp} contacted ${ports.size} distinct ports (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
         baselineDeviation: z,
         evidence: { distinctPorts: ports.size, baseline: baseline.mean, topPorts: [...ports].slice(0, 20) },
-        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+        sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
@@ -535,11 +541,14 @@ function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
 function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
   const bySource = new Map<string, Set<string>>();
+  const logsBySource = new Map<string, any[]>();
 
   for (const l of logs) {
     if (!l.sourceIp || !l.destinationIp) continue;
     if (!bySource.has(l.sourceIp)) bySource.set(l.sourceIp, new Set());
     bySource.get(l.sourceIp)!.add(l.destinationIp);
+    if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
+    logsBySource.get(l.sourceIp)!.push(l);
   }
 
   for (const [srcIp, dests] of bySource) {
@@ -557,7 +566,7 @@ function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
         description: `${srcIp} contacted ${dests.size} distinct hosts (baseline: ${Math.round(baseline.mean)})`,
         baselineDeviation: z,
         evidence: { distinctDests: dests.size, baseline: baseline.mean },
-        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+        sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
@@ -567,10 +576,13 @@ function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
 function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
   const bySource = new Map<string, number>();
+  const logsBySource = new Map<string, any[]>();
 
   for (const l of logs) {
     if (!l.sourceIp) continue;
     bySource.set(l.sourceIp, (bySource.get(l.sourceIp) || 0) + 1);
+    if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
+    logsBySource.get(l.sourceIp)!.push(l);
   }
 
   for (const [srcIp, connCount] of bySource) {
@@ -590,7 +602,7 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
         description: `${srcIp} generated ${connCount} connections in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(scaledBaseline.mean)})`,
         baselineDeviation: z,
         evidence: { connections: connCount, baseline: scaledBaseline.mean },
-        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+        sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
@@ -642,9 +654,12 @@ function detectUnusualCredentialUse(tenantId: string, logs: any[]): DetectedAnom
   // Users authenticating from new/unusual source IPs
   const authLogs = logs.filter(l => l.category === "authentication" && l.user && l.sourceIp);
   const byUser = new Map<string, Set<string>>();
+  const authLogsByUser = new Map<string, any[]>();
   for (const l of authLogs) {
     if (!byUser.has(l.user)) byUser.set(l.user, new Set());
     byUser.get(l.user)!.add(l.sourceIp);
+    if (!authLogsByUser.has(l.user)) authLogsByUser.set(l.user, []);
+    authLogsByUser.get(l.user)!.push(l);
   }
 
   for (const [user, ips] of byUser) {
@@ -662,7 +677,7 @@ function detectUnusualCredentialUse(tenantId: string, logs: any[]): DetectedAnom
         description: `${user} authenticated from ${ips.size} distinct IPs (baseline: ${Math.round(baseline.mean)})`,
         baselineDeviation: z,
         evidence: { sourceIps: [...ips], baseline: baseline.mean },
-        sourceIp: [...ips][0], relatedLogIds: authLogs.filter(l => l.user === user).slice(0, 10).map(l => l.id),
+        sourceIp: [...ips][0], relatedLogIds: (authLogsByUser.get(user) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
@@ -674,13 +689,18 @@ function detectUnusualCredentialUse(tenantId: string, logs: any[]): DetectedAnom
 function detectBeaconing(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
 
-  // Look for periodic connections to the same destination (C2 beaconing)
+  // Look for periodic connections to the same destination (C2 beaconing).
+  // Track per-pair logs alongside timestamps so the relatedLogIds lookup
+  // at the end is O(1) instead of O(N) per anomaly.
   const connPairs = new Map<string, number[]>(); // "src->dst" -> timestamps
+  const logsByPair = new Map<string, any[]>();
   for (const l of logs) {
     if (!l.sourceIp || !l.destinationIp) continue;
     const key = `${l.sourceIp}->${l.destinationIp}`;
     if (!connPairs.has(key)) connPairs.set(key, []);
     connPairs.get(key)!.push(new Date(l.timestamp).getTime());
+    if (!logsByPair.has(key)) logsByPair.set(key, []);
+    logsByPair.get(key)!.push(l);
   }
 
   for (const [pair, timestamps] of connPairs) {
@@ -710,7 +730,7 @@ function detectBeaconing(tenantId: string, logs: any[]): DetectedAnomaly[] {
         baselineDeviation: (0.3 - coeffOfVariation) / 0.1, // Higher = more regular
         evidence: { destination: dst, connectionCount: timestamps.length, avgIntervalSec: Math.round(intervalBaseline.mean / 1000), coeffOfVariation },
         sourceIp: src, destinationIp: dst,
-        relatedLogIds: logs.filter(l => l.sourceIp === src && l.destinationIp === dst).slice(0, 10).map(l => l.id),
+        relatedLogIds: (logsByPair.get(pair) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
@@ -722,9 +742,12 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const dnsLogs = logs.filter(l => l.category === "dns" || l.protocol === "dns" || /dns|query|nxdomain/i.test(l.message || ""));
   if (dnsLogs.length === 0) return anomalies;
 
-  // Failed/NXDOMAIN DNS queries per source
+  // Failed/NXDOMAIN DNS queries per source. Same N×K → N×1 fix as the
+  // network detectors: bucket per-source logs in the aggregation pass so
+  // each anomaly's relatedLogIds is an O(1) lookup, not an O(N) filter.
   const failedDNSBySource = new Map<string, number>();
   const totalDNSBySource = new Map<string, number>();
+  const dnsLogsBySource = new Map<string, any[]>();
 
   for (const l of dnsLogs) {
     const src = l.sourceIp || "unknown";
@@ -732,6 +755,8 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
     if (/nxdomain|fail|error|refused|timeout/i.test(l.message || "")) {
       failedDNSBySource.set(src, (failedDNSBySource.get(src) || 0) + 1);
     }
+    if (!dnsLogsBySource.has(src)) dnsLogsBySource.set(src, []);
+    dnsLogsBySource.get(src)!.push(l);
   }
 
   for (const [src, failedCount] of failedDNSBySource) {
@@ -751,7 +776,7 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
         description: `${src} has ${Math.round(failRate * 100)}% DNS failure rate (${failedCount}/${total} queries) — possible DGA/C2`,
         baselineDeviation: failRate * 10,
         evidence: { failedQueries: failedCount, totalQueries: total, failRate },
-        sourceIp: src, relatedLogIds: dnsLogs.filter(l => l.sourceIp === src).slice(0, 10).map(l => l.id),
+        sourceIp: src, relatedLogIds: (dnsLogsBySource.get(src) ?? []).slice(0, 10).map(l => l.id),
       });
     }
 
@@ -768,7 +793,7 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
           description: `${src} generated ${total} DNS queries in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean)}/hr)`,
           baselineDeviation: z,
           evidence: { queries: total, baselinePerHour: baseline.mean },
-          sourceIp: src, relatedLogIds: dnsLogs.filter(l => l.sourceIp === src).slice(0, 10).map(l => l.id),
+          sourceIp: src, relatedLogIds: (dnsLogsBySource.get(src) ?? []).slice(0, 10).map(l => l.id),
         });
       }
     }
@@ -781,11 +806,19 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
 function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
 
-  // Use message length as data volume proxy
+  // Use message length as data volume proxy. Build per-source aggregates
+  // (volume, event count, log refs) in a single pass — the prior version
+  // ran `logs.filter` once for the eventCount and once again per anomaly
+  // for relatedLogIds, both O(N) per source.
   const volumeBySource = new Map<string, number>();
+  const eventCountBySource = new Map<string, number>();
+  const logsBySource = new Map<string, any[]>();
   for (const l of logs) {
     if (!l.sourceIp) continue;
     volumeBySource.set(l.sourceIp, (volumeBySource.get(l.sourceIp) || 0) + (l.message || "").length);
+    eventCountBySource.set(l.sourceIp, (eventCountBySource.get(l.sourceIp) || 0) + 1);
+    if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
+    logsBySource.get(l.sourceIp)!.push(l);
   }
 
   for (const [srcIp, volume] of volumeBySource) {
@@ -793,7 +826,7 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
     const baseline = profile?.baselines.outboundConnsPerHour;
     if (!baseline || baseline.count < 10) continue;
 
-    const eventCount = logs.filter(l => l.sourceIp === srcIp).length;
+    const eventCount = eventCountBySource.get(srcIp) ?? 0;
     const scaledBaseline = { ...baseline, mean: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) };
     const z = zScore(eventCount, scaledBaseline);
 
@@ -806,7 +839,7 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
         description: `${srcIp} generated abnormal outbound activity (${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(scaledBaseline.mean)})`,
         baselineDeviation: z,
         evidence: { eventCount, dataVolumeProxy: volume, baseline: scaledBaseline.mean },
-        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+        sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
@@ -817,29 +850,45 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
 
 function detectBruteForce(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
-  const authFails = logs.filter(l =>
-    l.category === "authentication" && /fail|denied|invalid|incorrect|wrong/i.test(l.message || "")
-  );
-
-  // Group by target user
-  const byUser = new Map<string, { count: number; ips: Set<string>; logs: any[] }>();
-  for (const l of authFails) {
+  // Walk all auth events once — both failures (for byUser counts) and
+  // successes (so we can compute the cycle's actual fail-rate per user
+  // and compare against the user's baseline failedAuthRate).
+  const byUser = new Map<string, { count: number; totalAuth: number; ips: Set<string>; logs: any[] }>();
+  for (const l of logs) {
+    if (l.category !== "authentication") continue;
     const user = l.user || "unknown";
-    if (!byUser.has(user)) byUser.set(user, { count: 0, ips: new Set(), logs: [] });
+    if (!byUser.has(user)) byUser.set(user, { count: 0, totalAuth: 0, ips: new Set(), logs: [] });
     const entry = byUser.get(user)!;
-    entry.count++;
-    if (l.sourceIp) entry.ips.add(l.sourceIp);
-    entry.logs.push(l);
+    entry.totalAuth++;
+    if (/fail|denied|invalid|incorrect|wrong/i.test(l.message || "")) {
+      entry.count++;
+      if (l.sourceIp) entry.ips.add(l.sourceIp);
+      entry.logs.push(l);
+    }
   }
 
   for (const [user, data] of byUser) {
     if (data.count < 5) continue; // Minimum threshold
 
+    // Baseline-aware severity bump. Prior to this the `baseline` read was
+    // dead — fetched but never used, leaving brute-force severity purely
+    // count-based. With failedAuthRate now populated as a real per-day
+    // distribution (PR #186), we can z-score the current cycle's
+    // failure-rate against the user's history and bump severity one tier
+    // when the deviation is extreme (z ≥ HIGH = 4σ). Catches stealthy
+    // spraying where the count alone falls under the medium threshold
+    // but the rate is wildly out of line with the user's baseline.
     const profile = profileCache.get(`user:${tenantId}:${user}`);
     const baseline = profile?.baselines.failedAuthRate;
+    const cycleRate = data.totalAuth > 0 ? data.count / data.totalAuth : 0;
+    const baselineZ = baseline && baseline.count >= 10 ? zScore(cycleRate, baseline) : 0;
 
-    const severity: "critical" | "high" | "medium" | "low" =
+    let severity: "critical" | "high" | "medium" | "low" =
       data.count >= 50 ? "critical" : data.count >= 20 ? "high" : data.count >= 10 ? "medium" : "low";
+    if (baselineZ >= CONFIG.HIGH_SEVERITY_ZSCORE) {
+      // Bump up one tier when the baseline deviation is extreme.
+      severity = severity === "low" ? "medium" : severity === "medium" ? "high" : "critical";
+    }
 
     anomalies.push({
       entityId: user, entityType: "user",
@@ -848,9 +897,9 @@ function detectBruteForce(tenantId: string, logs: any[]): DetectedAnomaly[] {
       mitreTechniqueId: data.ips.size > 3 ? "T1110.003" : "T1110.001",
       mitreTechniqueName: data.ips.size > 3 ? "Password Spraying" : "Password Guessing",
       severity,
-      description: `${data.count} failed auth attempts against ${user} from ${data.ips.size} source(s) in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min`,
-      baselineDeviation: data.count / 5, // Normalized
-      evidence: { failedAttempts: data.count, sourceIps: [...data.ips], isSpray: data.ips.size > 3 },
+      description: `${data.count} failed auth attempts against ${user} from ${data.ips.size} source(s) in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min${baselineZ > 0 ? ` (baseline z=${baselineZ.toFixed(1)})` : ""}`,
+      baselineDeviation: baselineZ > 0 ? baselineZ : data.count / 5,
+      evidence: { failedAttempts: data.count, sourceIps: [...data.ips], isSpray: data.ips.size > 3, baselineZ },
       sourceIp: [...data.ips][0], relatedLogIds: data.logs.slice(0, 10).map(l => l.id),
     });
   }
