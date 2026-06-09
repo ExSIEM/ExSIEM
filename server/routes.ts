@@ -13874,38 +13874,32 @@ function generateLogAnalytics(logType: string, timeRange: string, tenantId: stri
 function convertLogsToCSV(logs: any[]): string {
   if (logs.length === 0) return '';
 
-  // Define CSV headers
+  // Columns match the exported security-log shape. The previous header list
+  // (component/operation/method/path/…) didn't match the data the one caller
+  // passes, so source/sourceIp/destinationIp/threatScore/category were dropped
+  // and most columns came out always-empty.
   const headers = [
-    'timestamp',
-    'level',
-    'message',
-    'component',
-    'operation',
-    'duration',
-    'userId',
-    'tenantId',
-    'ip',
-    'method',
-    'path',
-    'statusCode',
-    'requestId',
-    'correlationId'
+    'timestamp', 'level', 'message', 'source',
+    'sourceIp', 'destinationIp', 'threatScore', 'category',
   ];
 
-  // Create CSV content
+  // RFC-4180 quoting + spreadsheet formula-injection defang. Always quote so a
+  // comma, embedded quote, or newline in any field (log messages routinely
+  // contain all three) can't corrupt the row — the old code only quoted when a
+  // comma was present, so a quote or newline silently broke the CSV. A leading
+  // =,+,-,@ is prefixed with a tab so it can't execute when opened in a
+  // spreadsheet.
+  const cell = (val: any): string => {
+    if (val === undefined || val === null) return '""';
+    let s = String(val);
+    if (/^[=+\-@\t\r]/.test(s)) s = `\t${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+
   const csvRows = [headers.join(',')];
-  
-  logs.forEach((log: any) => {
-    const row = headers.map((header: any) => {
-      const value = log[header];
-      if (value === undefined || value === null) return '';
-      if (typeof value === 'string' && value.includes(',')) {
-        return `"${value.replace(/"/g, '""')}"`;
-      }
-      return value.toString();
-    });
-    csvRows.push(row.join(','));
-  });
+  for (const log of logs) {
+    csvRows.push(headers.map((h) => cell(log[h])).join(','));
+  }
 
   return csvRows.join('\n');
 }
