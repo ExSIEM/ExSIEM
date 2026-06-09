@@ -2129,7 +2129,7 @@ function parseOkta(obj: any): NormalizedLog | null {
   // etc. Demand the Okta-shaped outcome/published/legacyEventType wrapper
   // OR the actor.alternateId form (which is itself fairly distinctive).
   if (!obj.actor?.alternateId
-      && !(obj.eventType && (obj.outcome || obj.published || obj.legacyEventType || obj.authenticationContext))) {
+      && !(obj.eventType && ((obj.outcome && typeof obj.outcome === "object") || obj.published || obj.legacyEventType || obj.authenticationContext))) {
     return null;
   }
   const isFailure = obj.outcome?.result === "FAILURE" || obj.outcome?.result === "DENY";
@@ -43767,7 +43767,10 @@ function parseTrellixATDJson(obj: any): NormalizedLog | null {
 //   { "AlertId": "...", "Title": "...", "Category": "DefenseEvasion", "Severity": "High", "Status": "New",
 //     "ThreatFamilyName": "...", "MitreTechniques": ["T1059"], "ComputerName": "...", "AccountName": "..." }
 function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
-  const alertId = obj?.AlertId ?? obj?.alert_id ?? obj?.id;
+  // Use the Defender-specific alert key, not a generic `id` — {title, hostname,
+  // id} was matching as a Defender alert. A real Defender alert also carries a
+  // threat-family or MITRE technique list, required below.
+  const alertId = obj?.AlertId ?? obj?.alert_id;
   const title = obj?.Title ?? obj?.title;
   const category = obj?.Category ?? obj?.category;
   const severity = obj?.Severity ?? obj?.severity;
@@ -44306,7 +44309,9 @@ function parseThalesCipherTrustJson(obj: any): NormalizedLog | null {
   const keyId = obj?.affected_key ?? obj?.key_id ?? obj?.resource_id;
   const clientIp = obj?.client_info?.client_ip ?? obj?.client_ip;
   const user = obj?.user ?? obj?.initiating_user;
-  if (!evtType || (!keyId && !clientIp && !user)) return null;
+  // Key/resource identity or the client_info envelope is what makes this Thales
+  // CipherTrust; a bare `user` made {type, user, id} match generically.
+  if (!evtType || (!keyId && !obj?.client_info)) return null;
   if (!obj?.id && !obj?.time && !obj?.timestamp) return null;
   const isRisky = /delete|revoke|export|unauthorized|fail/i.test(evtType);
   return {
@@ -45277,8 +45282,11 @@ function parseAvastAVGJson(obj: any): NormalizedLog | null {
 // Webroot Business Endpoint Protection JSON event
 //   { "threat": "...", "classification": "...", "host": "...", "action": "...", "md5": "...", "path": "..." }
 function parseWebrootJson(obj: any): NormalizedLog | null {
+  // Require a Webroot-distinctive field. The old (threat||detection_name) +
+  // (classification||action) + host let a generic {threat, action, host} EDR-ish
+  // object match. detection_name / classification / md5 are Webroot-specific.
+  if (!obj?.detection_name && !obj?.classification && !obj?.md5) return null;
   if (!obj?.threat && !obj?.detection_name) return null;
-  if (!obj?.classification && !obj?.action) return null;
   if (!obj?.host && !obj?.hostname && !obj?.machine) return null;
   const threat = String(obj.threat ?? obj.detection_name ?? "");
   const classification = String(obj.classification ?? "");
@@ -45355,7 +45363,9 @@ function parseSonarQube(obj: any): NormalizedLog | null {
   const issue = obj?.issue ?? obj;
   if (!issue?.rule && !issue?.key) return null;
   if (!issue?.severity && !issue?.impacts) return null;
-  if (!issue?.type && !issue?.component) return null;
+  // `component` (project:path/file) is the SonarQube-distinctive field. The old
+  // `type || component` let a generic {type, severity, rule} object through.
+  if (!issue?.component && !issue?.impacts && obj?.issue === undefined) return null;
   const severity = String(issue.severity ?? "MAJOR").toUpperCase();
   const type = String(issue.type ?? "BUG").toUpperCase();
   const rule = String(issue.rule ?? "");
