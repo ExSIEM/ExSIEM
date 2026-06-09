@@ -2945,14 +2945,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
         destinationIp: offense.destinationIp
       }));
       
-      // Calculate severity distribution for charts
-      const severityDistribution = {
-        critical: offenses.filter((o: any) => o.severity === 'critical').length,
-        high: offenses.filter((o: any) => o.severity === 'high').length,
-        medium: offenses.filter((o: any) => o.severity === 'medium').length,
-        low: offenses.filter((o: any) => o.severity === 'low').length
-      };
-      
+      // Severity + status distribution from the DB so dashboard KPIs reflect
+      // ALL offenses — `offenses` above is capped at 500, so on larger tenants
+      // totalOffenses maxed out at 500 and the severity/status counts only
+      // covered the first page.
+      const severityDistribution = { critical: 0, high: 0, medium: 0, low: 0 };
+      let totalOffenses = 0, openOffenses = 0, resolvedOffenses = 0;
+      try {
+        const sevRows: any = await db.execute(sql`
+          SELECT COALESCE(severity,'low') AS severity, status, COUNT(*)::int AS n
+          FROM offenses WHERE tenant_id = ${tenantId}
+          GROUP BY COALESCE(severity,'low'), status
+        `);
+        for (const r of ((sevRows as any).rows ?? [])) {
+          const n = Number(r.n) || 0;
+          if (r.severity in severityDistribution) severityDistribution[r.severity as keyof typeof severityDistribution] += n;
+          totalOffenses += n;
+          if (r.status === 'open' || r.status === 'investigating') openOffenses += n;
+          else if (r.status === 'resolved' || r.status === 'closed') resolvedOffenses += n;
+        }
+      } catch {
+        // Fallback to the in-memory page if the aggregate query fails
+        severityDistribution.critical = offenses.filter((o: any) => o.severity === 'critical').length;
+        severityDistribution.high = offenses.filter((o: any) => o.severity === 'high').length;
+        severityDistribution.medium = offenses.filter((o: any) => o.severity === 'medium').length;
+        severityDistribution.low = offenses.filter((o: any) => o.severity === 'low').length;
+        totalOffenses = offenses.length;
+        openOffenses = offenses.filter((o: any) => o.status === 'open' || o.status === 'investigating').length;
+        resolvedOffenses = offenses.filter((o: any) => o.status === 'resolved' || o.status === 'closed').length;
+      }
+
       // Count configured log ingestion sources
       let logSources: any[] = [];
       try {
@@ -2962,15 +2984,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         logSources = lsResult.rows;
       } catch { /* ignore */ }
       
-      // Get IOCs count
-      const iocs = await storage.getIocEntries?.(tenantId) || [];
-      
-      // Calculate attack type distribution from offense categories
+      // IOC count via COUNT — getIocEntries caps at 5000 and would understate
+      // large sets.
+      let iocsCount = 0;
+      try {
+        const icRows: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM ioc_entries WHERE tenant_id = ${tenantId}`);
+        iocsCount = Number(((icRows as any).rows ?? [])[0]?.n ?? 0);
+      } catch { iocsCount = 0; }
+
+      // Attack-type distribution from offense categories (DB-aggregated, all offenses)
       const attackTypeMap: { [key: string]: number } = {};
-      offenses.forEach((o: any) => {
-        const category = o.category || 'Unknown';
-        attackTypeMap[category] = (attackTypeMap[category] || 0) + 1;
-      });
+      try {
+        const catRows: any = await db.execute(sql`
+          SELECT COALESCE(category,'Unknown') AS category, COUNT(*)::int AS n
+          FROM offenses WHERE tenant_id = ${tenantId}
+          GROUP BY COALESCE(category,'Unknown')
+        `);
+        for (const r of ((catRows as any).rows ?? [])) attackTypeMap[r.category] = Number(r.n) || 0;
+      } catch {
+        offenses.forEach((o: any) => { const c = o.category || 'Unknown'; attackTypeMap[c] = (attackTypeMap[c] || 0) + 1; });
+      }
       
       // Heatmap: count by (day-of-week, hour) for the last 7 days. Aggregates
       // from log_rollup_hourly (pre-computed) instead of raw security_logs —
@@ -3021,11 +3054,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({
         threatEvents,
         severityDistribution,
-        totalOffenses: offenses.length,
-        openOffenses: offenses.filter((o: any) => o.status === 'open' || o.status === 'investigating').length,
-        resolvedOffenses: offenses.filter((o: any) => o.status === 'resolved' || o.status === 'closed').length,
+        totalOffenses,
+        openOffenses,
+        resolvedOffenses,
         logSourcesCount: logSources.length,
-        iocsCount: iocs.length,
+        iocsCount,
         attackTypeDistribution: attackTypeMap,
         attackPatterns: attackTypeMap,
         recentOffenses: offenses.slice(0, 10),
