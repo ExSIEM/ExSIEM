@@ -40980,7 +40980,7 @@ function parseMicrosoftDefenderIoTJson(obj: any): NormalizedLog | null {
   if (!alert?.severity && !alert?.Severity) return null;
   // Require a Defender-for-IoT device/sensor id — a bare deviceName is generic
   // and matched {severity, title, deviceName}.
-  if (!alert?.deviceId && !alert?.device?.id && alert?.sensorId === undefined && obj?.alert === undefined) return null;
+  if (!alert?.deviceId && !alert?.device?.id && alert?.sensorId === undefined) return null;
   const title = String(alert.title ?? alert.alertType ?? "");
   const severity = String(alert.severity ?? alert.Severity ?? "").toUpperCase();
   const status = String(alert.status ?? "");
@@ -45386,7 +45386,7 @@ function parseSonarQube(obj: any): NormalizedLog | null {
   if (!issue?.severity && !issue?.impacts) return null;
   // `component` (project:path/file) is the SonarQube-distinctive field. The old
   // `type || component` let a generic {type, severity, rule} object through.
-  if (!issue?.component && !issue?.impacts && obj?.issue === undefined) return null;
+  if (!issue?.component && !issue?.impacts) return null;
   const severity = String(issue.severity ?? "MAJOR").toUpperCase();
   const type = String(issue.type ?? "BUG").toUpperCase();
   const rule = String(issue.rule ?? "");
@@ -45535,7 +45535,9 @@ function parseTrivyJson(obj: any): NormalizedLog | null {
 // Dynatrace problem JSON (webhook / Events API)
 //   { "problemId": "...", "severity": "AVAILABILITY", "title": "...", "status": "OPEN", "affectedEntities": [...] }
 function parseDynatrace(obj: any): NormalizedLog | null {
-  if (!obj?.problemId && !obj?.ProblemID && !obj?.eventType) return null;
+  // Dynatrace-distinctive: a problemId or impactLevel / affectedEntities. A bare
+  // eventType made {eventType, status, title} match generically.
+  if (!obj?.problemId && !obj?.ProblemID && obj?.impactLevel === undefined && obj?.affectedEntities === undefined) return null;
   if (!obj?.severity && !obj?.Severity && !obj?.status) return null;
   if (!obj?.title && !obj?.Title && !obj?.impactLevel) return null;
   const problemId = String(obj.problemId ?? obj.ProblemID ?? "");
