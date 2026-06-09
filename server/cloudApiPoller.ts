@@ -244,13 +244,19 @@ async function pollSource(source: any): Promise<void> {
       ? String(lastEvent[timestampField])
       : null;
 
-  // Build log entries for batchLogWriter
+  // Build log entries for batchLogWriter. Stringify each event at most once
+  // and slice both the message fallback and the rawLog from the shared
+  // result — the prior implementation serialised every event twice (once
+  // for the message fallback, once for rawLog), doubling JSON serialisation
+  // CPU on the cloud-ingest hot path.
   const entries = events.slice(0, MAX_EVENTS_PER_POLL).map((evt: any) => {
     const rawTs = evt[timestampField] || evt.time || evt.created_at || evt.eventTime;
     const ts = rawTs && !isNaN(new Date(rawTs).getTime()) ? new Date(rawTs) : new Date();
+    let evtJson: string | null = null;
+    const getEvtJson = () => evtJson ?? (evtJson = JSON.stringify(evt));
     const message = typeof evt[messageField] === "string"
       ? evt[messageField]
-      : evt.description || evt.msg || evt.text || JSON.stringify(evt).slice(0, 2000);
+      : evt.description || evt.msg || evt.text || getEvtJson().slice(0, 2000);
 
     return {
       tenantId: source.tenantId,
@@ -260,7 +266,7 @@ async function pollSource(source: any): Promise<void> {
       message,
       severity: evt.severity || evt.level || "info",
       category: evt.category || source.category || "general",
-      rawLog: JSON.stringify(evt).slice(0, 10000),
+      rawLog: getEvtJson().slice(0, 10000),
       format: "json" as const,
       // Pass through common fields for enrichment
       sourceIp: evt.source_ip || evt.src_ip || evt.ip || null,
@@ -405,13 +411,19 @@ export async function validateCloudApiEndpoint(config: {
     return { ok: true, eventCount: 0, sample: [], error: undefined };
   }
 
-  const sample = events.slice(0, 3).map((evt: any) => ({
-    timestamp: evt[timestampField] || evt.time || evt.created_at || new Date().toISOString(),
-    message: typeof evt[messageField] === "string"
-      ? evt[messageField]
-      : evt.description || evt.msg || JSON.stringify(evt).slice(0, 200),
-    raw: JSON.stringify(evt).slice(0, 500),
-  }));
+  const sample = events.slice(0, 3).map((evt: any) => {
+    // Stringify once and reuse for both the message fallback and the raw
+    // sample — only 3 events so the win is small, but applied for
+    // consistency with the entries map above.
+    const evtJson = JSON.stringify(evt);
+    return {
+      timestamp: evt[timestampField] || evt.time || evt.created_at || new Date().toISOString(),
+      message: typeof evt[messageField] === "string"
+        ? evt[messageField]
+        : evt.description || evt.msg || evtJson.slice(0, 200),
+      raw: evtJson.slice(0, 500),
+    };
+  });
 
   return { ok: true, eventCount: events.length, sample };
 }
