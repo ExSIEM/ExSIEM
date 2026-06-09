@@ -185,6 +185,13 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
 
   if (ips.length === 0 && domains.length === 0) return 0;
 
+  // O(1) IOC-value lookup: replaces the prior `iocs.find(x => x.value === ip)`
+  // call later in this function which ran linearly through the full IOC list
+  // per matched IP. For a 1000-IOC feed with a 100-IP batch that was 100k
+  // iterations per poll cycle.
+  const iocByValue = new Map<string, NormalizedIOC>();
+  for (const ioc of iocs) iocByValue.set(ioc.value, ioc);
+
   const recentWindow = new Date(Date.now() - 24 * 3600000); // Last 24h
 
   // Match IPs against source/destination IP in recent logs
@@ -238,7 +245,7 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
           const logMatch = ipToLog.get(ip);
           if (!logMatch) return null;
           if (alreadyAlerted.has(`Threat Intel Match: ${ip}`)) return null;
-          const ioc = iocs.find(x => x.value === ip);
+          const ioc = iocByValue.get(ip);
           return {
             tenantId,
             title: `Threat Intel Match: ${ip}`,
