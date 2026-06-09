@@ -664,8 +664,17 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   if (compiledRules.length > 0) {
     const ruleMatches: Array<{ rule: CompiledRule; log: BatchLogEntry }> = [];
     for (const log of batch) {
+      // Build the per-log lowercase cache once and reuse across every rule
+      // — same speedup as the streaming path (evaluateLogImmediate). The
+      // prior implementation called `evaluateRule` which re-lowercases
+      // every fieldValue and cond.value on every single rule × log combo;
+      // for 50k logs × 100 rules that's 10M+ redundant toLowerCase calls.
+      const lcBatch = buildLowerCache(log);
       for (const rule of compiledRules) {
-        if (evaluateRule(log, rule)) ruleMatches.push({ rule, log });
+        if (rule.tenantId && log.tenantId && rule.tenantId !== log.tenantId) continue;
+        if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
+          ruleMatches.push({ rule, log });
+        }
       }
     }
     if (ruleMatches.length > 0) {
