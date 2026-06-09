@@ -917,7 +917,10 @@ const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category
 
 function parseWindowsEventLog(line: string): NormalizedLog | null {
   // KV format: EventID=4625 or EventID:4625 or EventID 4625
-  const eventId = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  // Plus the "Event ID 4625" (with space) shape that Windows Event
+  // Viewer Details / EVTX-to-text conversions emit. Either Event ID 4625
+  // OR EventID=4625 OR <EventID>4625</EventID>.
+  const eventId = line.match(/\bEvent\s*ID[=:\s]+(\d+)/i)?.[1];
   // XML format: <EventID>4625</EventID>
   const xmlEventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
   // Bare WEC / EVTX text format with no "EventID=" prefix:
@@ -3596,12 +3599,19 @@ function parseArubaClearPass(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseIIS(line: string): NormalizedLog | null {
   if (line.startsWith("#")) return null; // IIS comment/header lines
-  // W3C fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken
+  // W3C fields (default ordering, s-sitename omitted by the operator):
+  //   date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken
+  //
+  // sc-status' offset from the START is fragile because cs(User-Agent)
+  // is a free-form field that can be ONE token ("Mozilla/5.0") or many
+  // when IIS leaves spaces unencoded. The last four fields are always
+  // sc-status, sc-substatus, sc-win32-status, time-taken — read sc-status
+  // from the END instead of the assumed-fixed index 11.
   const parts = line.split(" ");
   if (parts.length < 12) return null;
-  // Detect by date+time pattern at start then ip-like field
   if (!/^\d{4}-\d{2}-\d{2}/.test(parts[0]) || !/^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH)$/i.test(parts[3])) return null;
-  const status = parseInt(parts[11]) || 0;
+  const statusFromEnd = parseInt(parts[parts.length - 4]);
+  const status = Number.isInteger(statusFromEnd) ? statusFromEnd : (parseInt(parts[11]) || 0);
   const method = parts[3], uri = parts[4], query = parts[5] !== "-" ? `?${parts[5]}` : "";
   const clientIp = parts[8], serverIp = parts[2], port = parseInt(parts[6]);
   const user = parts[7] !== "-" ? parts[7] : undefined;
@@ -43796,23 +43806,59 @@ function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
   const threatFamily = obj?.ThreatFamilyName ?? obj?.threat_family ?? obj?.ThreatName;
   const mitre = obj?.MitreTechniques ?? obj?.mitreTechniques;
   const computer = obj?.ComputerName ?? obj?.computer_name ?? obj?.DeviceName ?? obj?.hostname;
-  const account = obj?.AccountName ?? obj?.account_name ?? obj?.InitiatingProcessAccountName;
+  let account = obj?.AccountName ?? obj?.account_name ?? obj?.InitiatingProcessAccountName;
+  // Real MDE /api/alerts payloads emit an `evidence` array with per-entity
+  // info — the User/Process/File rows carry accountName + ipAddress + file
+  // hashes. Use those when the legacy AccountName/ComputerName fields are
+  // missing.
+  const evidence = Array.isArray(obj?.evidence) ? obj.evidence : [];
+  const userEvidence = evidence.find((e: any) => e?.accountName || /user/i.test(e?.entityType ?? ""));
+  const ipEvidence   = evidence.find((e: any) => e?.ipAddress);
+  if (!account && userEvidence?.accountName) account = userEvidence.accountName;
+  const sourceIp = ipEvidence?.ipAddress;
+  const detectionSource = obj?.detectionSource ?? obj?.DetectionSource;
+
+  // Surface file hashes from File-type evidence entries as IOCs so
+  // detection rules and threat-intel enrichment can pivot on them
+  // without grepping the message text.
+  const mdeIocs: string[] = [];
+  for (const e of evidence) {
+    if (!e || typeof e !== "object") continue;
+    const h256 = (e.sha256 ?? e.SHA256) as string | undefined;
+    const h1   = (e.sha1   ?? e.SHA1)   as string | undefined;
+    const hm5  = (e.md5    ?? e.MD5)    as string | undefined;
+    if (h256 && /^[a-f0-9]{64}$/i.test(h256)) mdeIocs.push(`sha256:${h256.toLowerCase()}`);
+    if (h1   && /^[a-f0-9]{40}$/i.test(h1))   mdeIocs.push(`sha1:${h1.toLowerCase()}`);
+    if (hm5  && /^[a-f0-9]{32}$/i.test(hm5))  mdeIocs.push(`md5:${hm5.toLowerCase()}`);
+  }
+
   if (!alertId || !title) return null;
-  if (!computer && !category) return null;
+  // Original gate required computer OR category. That rejected the
+  // canonical /api/alerts payload from Microsoft's Defender API since
+  // the operator-visible alert ships `evidence` / `detectionSource`
+  // instead of those legacy fields. Accept either form.
+  const hasEvidenceShape = evidence.length > 0 || !!detectionSource;
+  if (!computer && !category && !hasEvidenceShape) return null;
+
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", medium: "warn", low: "info", informational: "info",
+    high: "error", critical: "error", medium: "warn", low: "info", informational: "info",
   };
   const mitreStr = Array.isArray(mitre) ? mitre.slice(0, 3).join(",") : String(mitre ?? "");
   return {
-    timestamp: obj?.AlertTime ?? obj?.alertTime ? new Date(obj.AlertTime ?? obj.alertTime) : new Date(),
+    timestamp: obj?.AlertTime ?? obj?.alertTime ?? obj?.createdDateTime
+      ? new Date(obj.AlertTime ?? obj.alertTime ?? obj.createdDateTime)
+      : new Date(),
     source: "ms-defender-endpoint",
     level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `Defender MDE: [${severity}] "${title}" cat=${category ?? "?"} host=${computer ?? "?"} user=${account ?? "?"} family=${threatFamily ?? "?"}${mitreStr ? " MITRE=" + mitreStr : ""}`,
     user: account,
     hostname: computer,
+    sourceIp,
+    action: status,
+    iocs: mdeIocs.length ? mdeIocs : undefined,
     rawLine: JSON.stringify(obj),
-    parserUsed: "parseMSDefenderEndpointRich",
+    parserUsed: "ms-defender-endpoint",
   };
 }
 
@@ -88885,7 +88931,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // ANY Microsoft-Windows-<X>-Auditing or Microsoft-Windows-<X>-Operational
   // provider tag followed by a numeric event id (PowerShell 4104,
   // Sysmon 1, etc.).
-  if (/EventID|<Event |Microsoft-Windows-[\w-]+\s+\d/i.test(trimmed)) {
+  if (/Event\s*ID|<Event |Microsoft-Windows-[\w-]+\s+\d/i.test(trimmed)) {
     const parsed = parseWindowsEventLog(trimmed);
     if (parsed) return parsed;
   }
