@@ -13,27 +13,24 @@ import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { requireAdmin } from "./rbac";
+import { isAllowedWebhookUrl } from "./integrationService";
 
 const log = createChildLogger("data-export");
 
 function isAllowedExportUrl(raw: string): boolean {
+  // Defer the IP-literal / private-range checks to the hardened shared guard,
+  // which also blocks the decimal ("2130706433"), hex ("0x7f000001") and octal
+  // ("0177.0.0.1") IPv4 notations and the IPv6 variants that this function used
+  // to miss — those bypassed the old string checks and resolved to loopback /
+  // private addresses (SSRF). Then layer on the DNS-name carve-outs (cloud
+  // metadata host + internal TLDs) the shared guard doesn't cover.
+  if (!isAllowedWebhookUrl(raw)) return false;
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  // Strip IPv6 brackets so "[::1]" → "::1" before comparison
   const rawH = url.hostname.toLowerCase();
   const h = rawH.startsWith("[") ? rawH.slice(1, -1) : rawH;
-  if (h === "localhost" || h === "::1" || h === "0.0.0.0") return false;
   if (h.endsWith(".local") || h.endsWith(".internal")) return false;
-  // IPv4 private ranges
-  if (/^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h)) return false;
-  if (h === "169.254.169.254" || h === "metadata.google.internal") return false;
-  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
-  if (/^::ffff:/i.test(h)) return false;
-  // Link-local IPv6 (fe80::/10)
-  if (/^fe[89ab][0-9a-f]:/i.test(h)) return false;
-  // Unique Local Address IPv6 (fc00::/7)
-  if (/^f[cd][0-9a-f]{2}:/i.test(h)) return false;
+  if (h === "metadata.google.internal") return false;
   return true;
 }
 
