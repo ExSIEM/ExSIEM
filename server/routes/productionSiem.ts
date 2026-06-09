@@ -2142,13 +2142,18 @@ router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIso
       const field = cond.field as string;
       const op = cond.operator as string;
       const val = String(cond.value ?? "").toLowerCase();
+      // Compile the regex once per condition instead of once per log row
+      // — for a 10k-log match the prior implementation did 10k RegExp
+      // constructions for the same constant pattern.
+      let condRegex: RegExp | null = null;
+      if (op === "regex") {
+        try { condRegex = new RegExp(val, "i"); } catch { condRegex = null; }
+      }
       matchingLogs = matchingLogs.filter((l) => {
         const raw = String((l as any)[field] ?? "").toLowerCase();
         if (op === "equals") return raw === val;
         if (op === "contains") return raw.includes(val);
-        if (op === "regex") {
-          try { return new RegExp(val, "i").test(raw); } catch { return false; }
-        }
+        if (op === "regex") return condRegex ? condRegex.test(raw) : false;
         if (op === "startsWith") return raw.startsWith(val);
         return true;
       });

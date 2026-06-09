@@ -10379,14 +10379,17 @@ Be specific, actionable, and concise. Use security terminology.`;
           const field = cond.field as string;
           const op = cond.operator as string;
           const val = String(cond.value ?? "").toLowerCase();
+          // Compile once per condition, not once per log row.
+          let condRegex: RegExp | null = null;
+          if (op === "regex") {
+            try { condRegex = new RegExp(val, "i"); } catch { condRegex = null; }
+          }
           matchingLogs = matchingLogs.filter((l: any) => {
             const raw = String(l[field] ?? "").toLowerCase();
             if (op === "equals") return raw === val;
             if (op === "contains") return raw.includes(val);
             if (op === "startsWith") return raw.startsWith(val);
-            if (op === "regex") {
-              try { return new RegExp(val, "i").test(raw); } catch { return false; }
-            }
+            if (op === "regex") return condRegex ? condRegex.test(raw) : false;
             return true;
           });
         }

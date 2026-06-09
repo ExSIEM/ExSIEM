@@ -179,6 +179,14 @@ const CICD_PROCESSES = [
 
 /** Package manager processes */
 const PKG_MANAGERS = ["npm", "pip", "pip3", "gem", "cargo", "nuget", "yarn", "pnpm", "poetry", "conda"];
+// Precompiled word-boundary regexes — one per manager, built once at module
+// load. The prior inline `new RegExp(\`\\b${p}\\b\`, "i")` ran per (log × manager),
+// which on a 10k-log baseline window times 10 managers is 100k RegExp
+// allocations per detection cycle.
+const PKG_MANAGER_REGEXES: Array<{ name: string; re: RegExp }> = PKG_MANAGERS.map(p => ({
+  name: p,
+  re: new RegExp(`\\b${p}\\b`, "i"),
+}));
 
 /** Shell indicators that package managers should NOT spawn in production */
 const SHELL_INDICATORS = ["/bin/bash", "/bin/sh", "/bin/zsh", "cmd.exe", "powershell.exe", "pwsh.exe"];
@@ -391,7 +399,7 @@ async function detectRisksInLogs(
 
   for (const logEntry of recentLogs) {
     const msg = logEntry.message;
-    const pkgMgr = PKG_MANAGERS.find(p => new RegExp(`\\b${p}\\b`, "i").test(msg));
+    const pkgMgr = PKG_MANAGER_REGEXES.find(p => p.re.test(msg))?.name;
     if (!pkgMgr) continue;
     const shell = SHELL_INDICATORS.find(s => msg.toLowerCase().includes(s.toLowerCase()));
     if (!shell) continue;
