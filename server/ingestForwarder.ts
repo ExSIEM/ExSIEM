@@ -69,9 +69,12 @@ export async function forwardLogsToManager(
   // manager (PR #5). If we somehow have neither, buffer the logs and let
   // the next heartbeat cycle register us — they'll be replayed then.
   if (!currentNodeId || !currentNodeSecret) {
+    // Concat instead of `buf.push(...logs)` — push-spread stack-overflows
+    // once logs is in the ~100 k range, which a single forwarded batch
+    // absolutely can reach during a write-amplification spike.
     const buf = logBufferByTenant.get(tenantId) ?? [];
-    buf.push(...logs);
-    logBufferByTenant.set(tenantId, buf.slice(-MAX_BUFFER));
+    const next = buf.concat(logs);
+    logBufferByTenant.set(tenantId, next.slice(-MAX_BUFFER));
     return { forwarded: 0, error: "not yet registered with manager — buffered" };
   }
 
@@ -126,12 +129,14 @@ export async function forwardLogsToManager(
     const message = error?.message ?? "Unknown error";
     fwdLog.error(`Failed to forward logs to manager, buffering: ${message}`);
 
-    // Buffer logs per-tenant; cap to MAX_BUFFER, dropping oldest on overflow
+    // Buffer logs per-tenant; cap to MAX_BUFFER, dropping oldest on overflow.
+    // Concat instead of push-spread for the same stack-overflow reason as
+    // the not-yet-registered path above.
     const incoming = logs;
     const buf = logBufferByTenant.get(tenantId) ?? [];
-    buf.push(...incoming);
-    logBufferByTenant.set(tenantId, buf.slice(-MAX_BUFFER));
-    if (buf.length > MAX_BUFFER) {
+    const next = buf.concat(incoming);
+    logBufferByTenant.set(tenantId, next.slice(-MAX_BUFFER));
+    if (next.length > MAX_BUFFER) {
       fwdLog.warn(`Buffer overflow for tenant ${tenantId}: capped at ${MAX_BUFFER}`);
     }
 
