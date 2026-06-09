@@ -739,6 +739,13 @@ export async function checkPlaybookTriggers(
     // Execute higher-priority playbooks first
     playbooks.sort((a: any, b: any) => ((b.priority || 0) - (a.priority || 0)));
 
+    // Cache lowercased entity fields once outside the playbook loop. With N
+    // playbooks evaluating the same alert, the prior implementation called
+    // `entity.title?.toLowerCase()` and `entity.category?.toLowerCase()`
+    // dozens of times against the same constant string.
+    const entityTitleLc = entity.title?.toLowerCase() ?? "";
+    const entityCategoryLc = entity.category?.toLowerCase() ?? "";
+
     for (const playbook of playbooks) {
       const conditions = (playbook.triggerConditions || {}) as any;
       const severityRank: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 };
@@ -758,18 +765,18 @@ export async function checkPlaybookTriggers(
       if (conditions.category && entity.category !== conditions.category) continue;
       // Single alertCategory
       if (conditions.alertCategory &&
-          entity.category?.toLowerCase() !== conditions.alertCategory.toLowerCase()) continue;
+          entityCategoryLc !== conditions.alertCategory.toLowerCase()) continue;
       // alertCategories list
       if (conditions.alertCategories?.length &&
           !conditions.alertCategories.some((c: string) =>
-            entity.category?.toLowerCase() === c.toLowerCase())) continue;
+            entityCategoryLc === c.toLowerCase())) continue;
       // Alert title substring or exact match
       if (conditions.alertTitle &&
-          !entity.title?.toLowerCase().includes(conditions.alertTitle.toLowerCase())) continue;
+          !entityTitleLc.includes(conditions.alertTitle.toLowerCase())) continue;
       // ruleNames list — match against correlationRuleId or title
       if (conditions.ruleNames?.length) {
         const titleMatch = conditions.ruleNames.some((n: string) =>
-          entity.title?.toLowerCase().includes(n.toLowerCase()));
+          entityTitleLc.includes(n.toLowerCase()));
         if (!titleMatch) continue;
       }
 
