@@ -244,12 +244,22 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     }
     existing.baselines.eventsPerHour = buildBaseline([...hourBuckets.values()]);
 
-    // Failed auth rate
-    const failedAuth = userLogs.filter(l => /fail|denied|reject|invalid/i.test(l.message || "")).length;
-    const totalAuth = userLogs.filter(l => l.category === "authentication").length;
-    if (totalAuth > 0) {
-      existing.baselines.failedAuthRate = buildBaseline([failedAuth / totalAuth]);
+    // Failed-auth rate per day. The prior implementation computed a single
+    // window-wide rate and called buildBaseline on a 1-element array — the
+    // resulting Baseline had count=1, which the zScore() guard rejects
+    // (count<10 returns 0) so no anomaly ever fired. Bucket by day across
+    // the 14-day window to produce a real distribution.
+    const failedByDay = new Map<string, { failed: number; total: number }>();
+    for (const l of userLogs) {
+      if (l.category !== "authentication") continue;
+      const day = new Date(l.timestamp).toISOString().split("T")[0];
+      if (!failedByDay.has(day)) failedByDay.set(day, { failed: 0, total: 0 });
+      const b = failedByDay.get(day)!;
+      b.total++;
+      if (/fail|denied|reject|invalid/i.test(l.message || "")) b.failed++;
     }
+    const dailyRates = [...failedByDay.values()].filter(b => b.total > 0).map(b => b.failed / b.total);
+    if (dailyRates.length > 0) existing.baselines.failedAuthRate = buildBaseline(dailyRates);
 
     // Distinct source IPs per day
     const ipsByDay = new Map<string, Set<string>>();
@@ -401,9 +411,19 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     }
     existing.baselines.distinctPortsPerHour = buildBaseline([...portsByHour.values()].map(s => s.size));
 
-    // Error/failure rate
-    const errors = epLogs.filter(l => l.level === "error" || /fail|denied|blocked|reject/i.test(l.message || "")).length;
-    existing.baselines.errorRate = buildBaseline([errors / Math.max(epLogs.length, 1)]);
+    // Error/failure rate per hour. Same fix as failedAuthRate above: bucket
+    // by hour to produce a real distribution instead of a 1-element
+    // baseline (which zScore would reject as count<10).
+    const errByHour = new Map<number, { errs: number; total: number }>();
+    for (const l of epLogs) {
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      if (!errByHour.has(bucket)) errByHour.set(bucket, { errs: 0, total: 0 });
+      const b = errByHour.get(bucket)!;
+      b.total++;
+      if (l.level === "error" || /fail|denied|blocked|reject/i.test(l.message || "")) b.errs++;
+    }
+    const hourlyErrorRates = [...errByHour.values()].filter(b => b.total > 0).map(b => b.errs / b.total);
+    if (hourlyErrorRates.length > 0) existing.baselines.errorRate = buildBaseline(hourlyErrorRates);
 
     // DNS query rate (if available)
     const dnsLogs = epLogs.filter(l => l.category === "dns" || l.protocol === "dns");
@@ -449,9 +469,18 @@ async function buildNetworkProfiles(tenantId: string, logs: BladeLog[]): Promise
   }
   existing.baselines.uniqueSourcesPerHour = buildBaseline([...srcsByHour.values()].map(s => s.size));
 
-  // Blocked/denied rate
-  const blocked = logs.filter((l: any) => /blocked|denied|reject|drop/i.test(l.action || l.message || "")).length;
-  existing.baselines.blockedRate = buildBaseline([blocked / Math.max(logs.length, 1)]);
+  // Blocked/denied rate per hour. Same fix: bucket so the resulting
+  // Baseline has count>=10 and can actually drive a z-score.
+  const blkByHour = new Map<number, { blocked: number; total: number }>();
+  for (const l of logs) {
+    const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+    if (!blkByHour.has(bucket)) blkByHour.set(bucket, { blocked: 0, total: 0 });
+    const b = blkByHour.get(bucket)!;
+    b.total++;
+    if (/blocked|denied|reject|drop/i.test((l as any).action || l.message || "")) b.blocked++;
+  }
+  const hourlyBlockedRates = [...blkByHour.values()].filter(b => b.total > 0).map(b => b.blocked / b.total);
+  if (hourlyBlockedRates.length > 0) existing.baselines.blockedRate = buildBaseline(hourlyBlockedRates);
 
   existing.totalEvents = logs.length;
   existing.lastUpdated = new Date();
