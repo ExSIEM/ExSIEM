@@ -1551,10 +1551,15 @@ export class DatabaseStorage implements IStorage {
     const total = countResult?.count || 0;
     const totalPages = Math.ceil(total / limit);
 
+    // `id` tiebreaker → strict total order. security_logs has heavy
+    // same-timestamp collisions (batch ingestion stamps thousands of rows with
+    // an identical timestamp), so ordering by timestamp alone made LIMIT/OFFSET
+    // pages overlap and skip rows — a paginating client saw duplicates and
+    // missed logs.
     const logs = await db.select()
       .from(securityLogs)
       .where(whereClause)
-      .orderBy(desc(securityLogs.timestamp))
+      .orderBy(desc(securityLogs.timestamp), desc(securityLogs.id))
       .limit(limit)
       .offset(offset);
 
