@@ -20,6 +20,13 @@ export interface SuppressionCondition {
   field: string;    // e.g. "sourceIp", "message", "category"
   operator: "equals" | "contains" | "regex" | "startsWith";
   value: string;
+  // Pre-compiled at rule load. `_lowerValue` skips a redundant per-alert
+  // toLowerCase() inside the contains/startsWith hot path (the rule value
+  // doesn't change between alerts). `_regex` removes per-alert RegExp
+  // construction — a malformed regex now fails-loud at load time instead
+  // of silently no-matching for every subsequent alert.
+  _lowerValue?: string;
+  _regex?: RegExp | null;
 }
 
 export interface SuppressionRule {
@@ -83,6 +90,23 @@ async function ensureTable(): Promise<void> {
 
 // ── Core matching logic ───────────────────────────────────────────────────────
 
+// Pre-compile a condition's lookup values once at rule load. Called by
+// getSuppressionRules; idempotent and tolerant of malformed regex (sets
+// _regex to null so the matcher knows to skip rather than re-throwing
+// every alert).
+function compileCondition(cond: SuppressionCondition): SuppressionCondition {
+  if (cond.operator === "contains" || cond.operator === "startsWith") {
+    cond._lowerValue = cond.value.toLowerCase();
+  } else if (cond.operator === "regex") {
+    try { cond._regex = new RegExp(cond.value, "i"); }
+    catch (err: any) {
+      log.warn(`Suppression rule has malformed regex "${cond.value}" — rule disabled: ${err?.message ?? String(err)}`);
+      cond._regex = null;
+    }
+  }
+  return cond;
+}
+
 function matchCondition(
   alert: Record<string, any>,
   cond: SuppressionCondition
@@ -92,11 +116,9 @@ function matchCondition(
   const val = String(raw);
   switch (cond.operator) {
     case "equals":     return val === cond.value;
-    case "contains":   return val.toLowerCase().includes(cond.value.toLowerCase());
-    case "startsWith": return val.toLowerCase().startsWith(cond.value.toLowerCase());
-    case "regex": {
-      try { return new RegExp(cond.value, "i").test(val); } catch { return false; }
-    }
+    case "contains":   return val.toLowerCase().includes(cond._lowerValue ?? cond.value.toLowerCase());
+    case "startsWith": return val.toLowerCase().startsWith(cond._lowerValue ?? cond.value.toLowerCase());
+    case "regex":      return cond._regex ? cond._regex.test(val) : false;
     default: return false;
   }
 }
@@ -145,7 +167,8 @@ export async function getSuppressionRules(tenantId: string): Promise<Suppression
       tenantId: r.tenant_id,
       name: r.name,
       description: r.description ?? "",
-      conditions: Array.isArray(r.conditions) ? r.conditions : JSON.parse(r.conditions ?? "[]"),
+      conditions: (Array.isArray(r.conditions) ? r.conditions : JSON.parse(r.conditions ?? "[]"))
+        .map((c: SuppressionCondition) => compileCondition(c)),
       suppressDurationMinutes: r.suppress_duration_minutes ?? 0,
       reason: r.reason ?? "",
       createdBy: r.created_by ?? "system",

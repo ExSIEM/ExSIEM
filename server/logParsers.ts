@@ -89215,13 +89215,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // through to the raw fallback below burns ~200µs per call (bench p95 for
   // raw inputs was 235µs before; after this short-circuit it drops to ~10µs
   // for clearly-unstructured ingest, freeing those cycles for real parsing).
-  // Trigger: no equals, no colon, no opening bracket/brace, no tab, no
-  // leading <PRI>. Such lines have no KV form, no JSON, no syslog envelope,
-  // no Apache/IIS structure, no CEF/LEEF — nothing to match. Skip the chain.
+  // Triggers (ALL must hold): no equals, no colon, no opening bracket /
+  // brace, no tab, no leading <PRI>, no leading ISO date or syslog month-
+  // day, length <200, ≤7 space-delimited tokens (8+ tokens implies
+  // tabular AWS VPC Flow / CSV-style data the chain knows how to parse),
+  // and no AWS-resource prefixes (eni-, i-, vpc-, subnet-, arn:). Such
+  // lines have no KV form, no JSON, no syslog envelope, no Apache / IIS
+  // structure, no CEF / LEEF — nothing to match. Skip the chain.
   if (trimmed.length < 200
       && !/[=:[\]{}<\t]/.test(trimmed)
       && !/^\d{4}-\d{2}-\d{2}/.test(trimmed)
-      && !/^\w{3}\s+\d{1,2}\s/.test(trimmed)) {
+      && !/^\w{3}\s+\d{1,2}\s/.test(trimmed)
+      && !/\b(?:eni-|i-[0-9a-f]{8}|vpc-|subnet-|arn:aws)/.test(trimmed)
+      && (trimmed.match(/\s+/g) ?? []).length < 8) {
     return {
       timestamp: new Date(),
       source: "unknown",
