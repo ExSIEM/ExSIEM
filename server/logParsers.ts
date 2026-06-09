@@ -41527,9 +41527,16 @@ function parseAbsoluteSecurityJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Absolute Security JSON: eventType + deviceId + username + freezeType/reason + location
   const eventType = obj.eventType ?? obj.event_type ?? obj.event ?? "";
-  const deviceId = obj.deviceId ?? obj.device_id ?? obj.id ?? "";
+  // Avoid claiming any object with a bare `id` — Microsoft Identity
+  // Protection riskDetections use { id, location, riskState, ... } too,
+  // and the previous fallback to obj.id was stealing those events.
+  const deviceId = obj.deviceId ?? obj.device_id ?? "";
   if (!eventType && !deviceId) return null;
-  if (!obj.freezeType && !obj.freeze_type && !obj.firmwarePersistence && !obj.location) return null;
+  // `location` alone is too generic — Microsoft Graph ships location on
+  // every signin / riskDetection. Require an Absolute-distinctive marker.
+  if (!obj.freezeType && !obj.freeze_type && !obj.firmwarePersistence
+      && obj.vendor !== "absolute" && obj.source !== "absolute"
+      && !obj.absoluteAgent && !obj.deviceFreezeStatus) return null;
   const user = obj.username ?? obj.user ?? obj.userEmail ?? "";
   const reason = obj.freezeType ?? obj.freeze_type ?? obj.reason ?? "";
   const location = obj.location ?? obj.lastKnownLocation ?? "";
@@ -43342,8 +43349,13 @@ function parseAzureADRiskEventJson(obj: any): NormalizedLog | null {
                           || riskDetail
                           || (riskEventTypes.length > 0));
   if (!hasRiskMarker) return null;
-  // Need either a UPN or a userId for the event to be useful.
-  if (!upn && !obj?.userId && !obj?.userDisplayName) return null;
+  // Need a principal identifier. Service-principal risk events ship
+  // servicePrincipalId / servicePrincipalDisplayName instead of UPN —
+  // accept those too. Compromised SPNs are the canonical cloud-to-cloud
+  // lateral-movement signal; missing them is a real coverage gap.
+  const spnId   = obj?.servicePrincipalId;
+  const spnName = obj?.servicePrincipalDisplayName;
+  if (!upn && !obj?.userId && !obj?.userDisplayName && !spnId && !spnName) return null;
 
   // Skip when this is actually a sign-in event (the dedicated sign-in
   // parser will pick up the risk fields via its own escalation logic).
@@ -43351,18 +43363,39 @@ function parseAzureADRiskEventJson(obj: any): NormalizedLog | null {
   if (isSignIn && !riskType) return null;
 
   // riskState dominates: confirmedCompromised is the operator-reviewed
-  // "this user is owned" signal regardless of the numeric riskLevel.
-  // atRisk + high → error. atRisk + medium → warn. remediated/dismissed → info.
+  // Level priority order matters here. riskState is the TERMINAL
+  // disposition of the risk event — it overrides the raw riskLevel for
+  // anything except the operator-confirmed "compromised" state. So:
+  //
+  //   1. confirmedCompromised → error  (SOC-confirmed; always alert)
+  //   2. dismissed / remediated / confirmedSafe → info
+  //        (operator already acted; staying at error/warn floods the
+  //         SOC with already-triaged alerts — the #1 SIEM noise
+  //         complaint operators have about risky-user feeds)
+  //   3. atRisk + riskLevel=high → error
+  //   4. atRisk + riskLevel=medium → warn
+  //   5. atRisk (no level) → warn
+  //   6. otherwise fall back to numeric riskLevel
   const stateLc = (riskState ?? "").toLowerCase();
   const lvlLc   = (riskLevel ?? "").toLowerCase();
   let level: "error" | "warn" | "info";
-  if (stateLc === "confirmedcompromised") level = "error";
-  else if (lvlLc === "high" || lvlLc === "critical") level = "error";
-  else if (stateLc === "atrisk" && lvlLc === "medium") level = "warn";
-  else if (stateLc === "atrisk") level = "warn";
-  else if (stateLc === "remediated" || stateLc === "dismissed") level = "info";
-  else if (lvlLc === "medium") level = "warn";
-  else level = "info";
+  if (stateLc === "confirmedcompromised") {
+    level = "error";
+  } else if (stateLc === "dismissed" || stateLc === "remediated" || stateLc === "confirmedsafe") {
+    level = "info";
+  } else if (stateLc === "atrisk" && (lvlLc === "high" || lvlLc === "critical")) {
+    level = "error";
+  } else if (stateLc === "atrisk" && lvlLc === "medium") {
+    level = "warn";
+  } else if (stateLc === "atrisk") {
+    level = "warn";
+  } else if (lvlLc === "high" || lvlLc === "critical") {
+    level = "error";
+  } else if (lvlLc === "medium") {
+    level = "warn";
+  } else {
+    level = "info";
+  }
 
   const eventTypeStr = riskType ?? riskEventTypes[0] ?? "riskyUser";
   const location = obj?.location
@@ -43375,8 +43408,12 @@ function parseAzureADRiskEventJson(obj: any): NormalizedLog | null {
     source: "azure-ad-identity-protection",
     level,
     category: "authentication",
-    message: `Identity Protection [${eventTypeStr}] user=${upn} riskLevel=${riskLevel ?? "?"} state=${riskState ?? "?"} detail=${riskDetail ?? "?"} ip=${ipAddr ?? "?"}${location ? ` loc=${location}` : ""}`,
-    user: upn,
+    // Surface either the UPN or the service-principal identifier so SPN
+    // events don't render as `user=undefined` in the SIEM list view.
+    message: `Identity Protection [${eventTypeStr}] ${spnName || spnId
+      ? `spn=${spnName ?? spnId}`
+      : `user=${upn ?? "?"}`} riskLevel=${riskLevel ?? "?"} state=${riskState ?? "?"} detail=${riskDetail ?? "?"} ip=${ipAddr ?? "?"}${location ? ` loc=${location}` : ""}`,
+    user: upn ?? spnName ?? spnId,
     sourceIp: ipAddr,
     // action surfaces the riskEventType (anonymizedIPAddress, atypicalTravel,
     // leakedCredentials, malware, suspiciousBrowser, etc.) OR the riskState

@@ -326,6 +326,215 @@ async function main(): Promise<void> {
        `high risk on sign-in must NOT be info (got ${r.level}) — most SIEMs get this wrong`);
   }
 
+  // ── Edge cases real Microsoft Graph emits that operators hit in
+  //     production. Each one is a separate failure mode in the wild,
+  //     usually because the parser was tuned to one Graph endpoint and
+  //     the operator's data feed comes from another. ──────────────────────────
+  section("riskDetections — leaked credentials (no `ipAddress`)");
+  {
+    // Leaked-credentials detections come from credential-monitoring
+    // services that never observed the sign-in itself, so they have
+    // NO ipAddress / location. Parsers requiring ipAddress drop them.
+    const r = parseLogLine(JSON.stringify({
+      id: "rd-002",
+      riskEventType: "leakedCredentials",
+      riskState: "atRisk",
+      riskLevel: "high",
+      riskDetail: "none",
+      source: "IdentityProtection",
+      detectedDateTime: "2024-06-04T10:00:00Z",
+      userId: "user-guid-2",
+      userPrincipalName: "bob@corp.com",
+      userDisplayName: "Bob",
+      activity: "user",
+      additionalInfo: "Credential found on a public dump site.",
+    }));
+    ok((r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed=identity-protection (got ${r.parserUsed})`);
+    ok(r.level === "error", `leakedCredentials + high + atRisk → error (got ${r.level})`);
+    ok(r.action === "leakedCredentials", `riskEventType → action`);
+    ok(r.user === "bob@corp.com", `userPrincipalName → user`);
+  }
+
+  section("riskDetections — service-principal sign-in (workload identity)");
+  {
+    // Microsoft Workload Identity Risk: same shape but the principal is
+    // an Azure service principal, not a human user. Operators want
+    // these surfaced because compromised SPNs are the top cloud-to-
+    // cloud lateral-movement vector.
+    const r = parseLogLine(JSON.stringify({
+      id: "rd-spn-1",
+      riskEventType: "investigationsThreatIntelligence",
+      riskState: "atRisk",
+      riskLevel: "high",
+      riskDetail: "investigationsThreatIntelligence",
+      source: "IdentityProtection",
+      detectionTimingType: "offline",
+      activity: "servicePrincipal",
+      activityDateTime: "2024-06-04T10:00:00Z",
+      servicePrincipalId: "spn-guid-1",
+      servicePrincipalDisplayName: "Some-API-App",
+      ipAddress: "185.220.101.55",
+      keyIds: ["key-guid-1"],
+      location: { city: "Berlin", countryOrRegion: "DE" },
+    }));
+    ok((r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed=identity-protection (got ${r.parserUsed})`);
+    ok(r.level === "error", `high risk SPN sign-in → error`);
+    ok(r.sourceIp === "185.220.101.55", `ipAddress → sourceIp`);
+    ok((r.message ?? "").includes("Some-API-App") || (r.message ?? "").includes("spn-guid-1"),
+       `service-principal identifier surfaced`);
+  }
+
+  section("riskyUsers — dismissed (false-positive triage signal)");
+  {
+    // A dismissed risky-user event MUST score info. Operators need this
+    // so the SOC's review doesn't keep generating noise on already-
+    // triaged events.
+    const r = parseLogLine(JSON.stringify({
+      id: "user-guid-3",
+      userPrincipalName: "charlie@corp.com",
+      userDisplayName: "Charlie",
+      riskLevel: "high",
+      riskState: "dismissed",
+      riskDetail: "adminDismissedAllRiskForUser",
+      riskLastUpdatedDateTime: "2024-06-04T10:30:00Z",
+    }));
+    ok((r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed=identity-protection (got ${r.parserUsed})`);
+    ok(r.level === "info",
+       `dismissed must be info (got ${r.level})`);
+  }
+
+  section("riskyUsers — confirmedSafe");
+  {
+    const r = parseLogLine(JSON.stringify({
+      id: "user-guid-4",
+      userPrincipalName: "dave@corp.com",
+      riskLevel: "none",
+      riskState: "confirmedSafe",
+      riskDetail: "aiConfirmedSigninSafe",
+      riskLastUpdatedDateTime: "2024-06-04T10:30:00Z",
+    }));
+    ok((r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed=identity-protection (got ${r.parserUsed})`);
+    ok(r.level === "info", `confirmedSafe → info`);
+  }
+
+  section("riskyUsers — remediated (post-password-reset)");
+  {
+    const r = parseLogLine(JSON.stringify({
+      id: "user-guid-5",
+      userPrincipalName: "eve@corp.com",
+      riskLevel: "high",
+      riskState: "remediated",
+      riskDetail: "userPerformedSecuredPasswordChange",
+      riskLastUpdatedDateTime: "2024-06-04T10:30:00Z",
+    }));
+    ok((r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed=identity-protection (got ${r.parserUsed})`);
+    ok(r.level === "info",
+       `remediated (user fixed it) → info (got ${r.level})`);
+  }
+
+  section("Microsoft Graph @odata array-wrapped riskyUser");
+  {
+    // Real Graph API output wraps collection results in
+    //   { "@odata.context": "...", "value": [ ... ] }
+    // Some SIEMs forward the outer wrapper to ingest. Verify the
+    // array-of-items shape (which parseJSON unwraps to the first
+    // element) is handled.
+    const r = parseLogLine(JSON.stringify([{
+      id: "user-guid-6",
+      userPrincipalName: "fiona@corp.com",
+      userDisplayName: "Fiona",
+      riskLevel: "high",
+      riskState: "atRisk",
+      riskDetail: "none",
+    }]));
+    ok((r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed=identity-protection (got ${r.parserUsed})`);
+    ok(r.user === "fiona@corp.com", `array-wrapped Graph item → user`);
+  }
+
+  section("Risky sign-in — atypicalTravel (impossible-travel)");
+  {
+    // atypicalTravel is the most actionable risky-sign-in detection.
+    // Real producers ship current location plus historical context in
+    // additionalInfo. Make sure the parser scores error AND the travel
+    // context isn't lost.
+    const r = parseLogLine(JSON.stringify({
+      id: "rd-travel-1",
+      riskEventType: "atypicalTravel",
+      riskType: "atypicalTravel",
+      riskState: "atRisk",
+      riskLevel: "high",
+      riskDetail: "none",
+      source: "IdentityProtection",
+      activity: "signin",
+      activityDateTime: "2024-06-04T10:00:00Z",
+      userPrincipalName: "grace@corp.com",
+      ipAddress: "185.220.101.99",
+      location: { city: "Moscow", countryOrRegion: "RU" },
+      additionalInfo: "[{\"Key\":\"PreviousIPAddress\",\"Value\":\"203.0.113.5\"},{\"Key\":\"PreviousLocation\",\"Value\":\"San Francisco, US\"}]",
+    }));
+    ok((r.parserUsed ?? "").includes("identity-protection"),
+       `parserUsed=identity-protection (got ${r.parserUsed})`);
+    ok(r.level === "error", `atypicalTravel + high → error`);
+    ok(r.action === "atypicalTravel", `action surfaces atypicalTravel`);
+    ok((r.message ?? "").includes("Moscow") || (r.message ?? "").includes("RU"),
+       `current location in message`);
+  }
+
+  section("Azure AD sign-in — high risk DURING sign-in AND errorCode != 0");
+  {
+    // Combined signal: high risk DURING the sign-in AND it failed.
+    // Some parsers surface only "failed" and miss the risk context,
+    // scoring it as a normal failed login.
+    const r = parseLogLine(JSON.stringify({
+      createdDateTime: "2024-06-04T10:00:00Z",
+      userPrincipalName: "henry@corp.com",
+      appDisplayName: "Office 365",
+      clientAppUsed: "Browser",
+      ipAddress: "185.220.101.77",
+      status: { errorCode: 50158, failureReason: "External challenge not satisfied." },
+      riskState: "atRisk",
+      riskLevelDuringSignIn: "high",
+      riskEventTypes: ["malware"],
+    }));
+    ok(r.user === "henry@corp.com", `userPrincipalName → user`);
+    ok(r.level === "error",
+       `failed sign-in WITH high risk → error (got ${r.level})`);
+    ok(r.action === "malware" || (r.message ?? "").includes("malware"),
+       `riskEventType surfaced`);
+  }
+
+  // ── M365 Defender XDR incident ────────────────────────────────────────────
+  section("M365 Defender XDR incident with related entities");
+  {
+    const r = parseLogLine(JSON.stringify({
+      incidentId: 7042,
+      displayName: "Multi-stage incident on multiple endpoints",
+      severity: "High",
+      status: "Active",
+      classification: null,
+      determination: null,
+      createdTime: "2024-06-04T10:00:00Z",
+      assignedTo: "soc-lead@corp.com",
+      entities: [
+        { entityType: "User", accountName: "alice", upn: "alice@corp.com" },
+        { entityType: "Ip", ipAddress: "185.220.101.42" },
+        { entityType: "File", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
+      ],
+    }));
+    ok((r.parserUsed ?? "").includes("m365-defender") || (r.parserUsed ?? "").includes("defender"),
+       `parserUsed indicates m365-defender (got ${r.parserUsed})`);
+    ok(r.level === "error", `High severity → error`);
+    ok(r.user === "alice" || r.user === "alice@corp.com",
+       `User entity → user (got ${r.user})`);
+    ok(r.sourceIp === "185.220.101.42", `Ip entity → sourceIp`);
+  }
+
   // ── Summary ────────────────────────────────────────────────────────────────
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ${passed} passed, ${failed} failed`);
