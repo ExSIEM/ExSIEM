@@ -1,0 +1,492 @@
+/**
+ * Parser field-completeness audit
+ *
+ * For each canonical security event source, asserts the parser captures
+ * the fields a detection engineer needs to write rules. The test deliberately
+ * picks a realistic input shape for each vendor (matches what their docs
+ * publish or what real shippers emit) and checks:
+ *
+ *   - the correct parser claims it (not raw / not generic json)
+ *   - source / category / level are correctly classified
+ *   - sourceIp + destinationIp + port + protocol surface when present
+ *   - user / hostname / application surface when present
+ *   - action carries the canonical event verb (logon_success, block, etc.)
+ *   - IOCs (hashes, URLs, CVEs) are surfaced into the iocs[] field
+ *
+ * Run:  npx tsx tests/parser-completeness.test.ts
+ */
+
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(32);
+if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
+
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+function ok(cond: any, msg: string): void {
+  if (cond) { passed++; }
+  else { failed++; failures.push(msg); console.log(`  ❌ ${msg}`); }
+}
+function section(name: string): void { console.log(`\n── ${name} ──`); }
+
+interface Expect {
+  parserUsed?:    RegExp | string;
+  source?:        RegExp | string;
+  level?:         RegExp | string;
+  category?:      RegExp | string;
+  user?:          string;
+  sourceIp?:      string;
+  destinationIp?: string;
+  port?:          number;
+  protocol?:      RegExp | string;
+  action?:        RegExp | string;
+  hostname?:      string;
+  application?:   RegExp | string;
+  messageHas?:    string[];
+  iocsHave?:      string[];
+}
+
+async function check(label: string, line: string, expect: Expect, parseLogLine: any) {
+  const r = parseLogLine(line) ?? {};
+  const matchVal = (actual: any, expected: any) => {
+    if (expected === undefined) return true;
+    if (expected instanceof RegExp) return expected.test(String(actual ?? ""));
+    return String(actual ?? "") === String(expected);
+  };
+  // Concise pass mark on success; explicit failures get printed via `ok()`.
+  let allOk = true;
+  const want = (field: keyof Expect, val: any): boolean => {
+    const exp = expect[field];
+    if (exp === undefined) return true;
+    const passed = matchVal(val, exp);
+    ok(passed, `[${label}] ${String(field)} → ${JSON.stringify(val)} expected ${exp instanceof RegExp ? exp.source : exp}`);
+    if (!passed) allOk = false;
+    return passed;
+  };
+  want("parserUsed",    r.parserUsed);
+  want("source",        r.source);
+  want("level",         r.level);
+  want("category",      r.category);
+  want("user",          r.user);
+  want("sourceIp",      r.sourceIp);
+  want("destinationIp", r.destinationIp);
+  want("port",          r.port);
+  want("protocol",      r.protocol);
+  want("action",        r.action);
+  want("hostname",      r.hostname);
+  want("application",   r.application);
+  if (expect.messageHas) {
+    for (const sub of expect.messageHas) {
+      const present = String(r.message ?? "").includes(sub);
+      ok(present, `[${label}] message has "${sub}" (got "${(r.message ?? "").slice(0, 60)}")`);
+      if (!present) allOk = false;
+    }
+  }
+  if (expect.iocsHave) {
+    for (const tag of expect.iocsHave) {
+      const present = Array.isArray(r.iocs) && r.iocs.some((i: string) => i.includes(tag));
+      ok(present, `[${label}] iocs has "${tag}" (got ${JSON.stringify(r.iocs)})`);
+      if (!present) allOk = false;
+    }
+  }
+  if (allOk) console.log(`  ✅ ${label}  (${r.parserUsed})`);
+}
+
+async function main(): Promise<void> {
+  const { parseLogLine } = await import("../server/logParsers");
+
+  console.log("\n═══════════════════════════════════════════════════");
+  console.log("  Parser field-completeness audit");
+  console.log("═══════════════════════════════════════════════════");
+
+  // ── Authentication ────────────────────────────────────────────────────────
+  section("Authentication");
+
+  await check("Linux sshd password fail",
+    "Jun  8 12:00:00 web01 sshd[1234]: Failed password for root from 203.0.113.42 port 22 ssh2",
+    {
+      parserUsed: /authlog|sshd|syslog/,
+      level: /warn|error/,
+      category: /auth/,
+      user: "root",
+      sourceIp: "203.0.113.42",
+      hostname: "web01",
+      action: /login_failed|failed/,
+    }, parseLogLine);
+
+  await check("Linux sshd password success",
+    "Jun  8 12:00:00 web01 sshd[1234]: Accepted password for alice from 10.0.0.5 port 22 ssh2",
+    {
+      parserUsed: /authlog|sshd|syslog/,
+      level: "info",
+      category: /auth/,
+      user: "alice",
+      sourceIp: "10.0.0.5",
+      action: /login_success|success/,
+    }, parseLogLine);
+
+  await check("Linux sudo",
+    "Jun  8 12:00:00 host1 sudo: alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow",
+    {
+      parserUsed: /authlog|sudo|syslog/,
+      user: "alice",
+      action: /sudo/,
+      messageHas: ["shadow"],
+    }, parseLogLine);
+
+  await check("Windows 4625 (failed logon)",
+    "Event ID 4625 An account failed to log on. TargetUserName: alice IpAddress: 203.0.113.80 LogonType: 3",
+    {
+      parserUsed: /windows/,
+      user: "alice",
+      sourceIp: "203.0.113.80",
+      level: /warn|error/,
+    }, parseLogLine);
+
+  // ── Web ──────────────────────────────────────────────────────────────────
+  section("Web servers");
+
+  await check("Apache combined log",
+    '10.0.0.1 - alice [08/Jun/2026:12:00:00 +0000] "POST /login HTTP/1.1" 401 567 "https://example.com" "Mozilla/5.0"',
+    {
+      parserUsed: /webaccess|apache|combined/,
+      sourceIp: "10.0.0.1",
+      user: "alice",
+      action: /POST/i,
+      level: /warn/,
+      category: /web|auth/,
+      messageHas: ["/login"],
+    }, parseLogLine);
+
+  await check("IIS W3C extended",
+    "2024-06-04 10:00:00 10.0.0.5 GET /admin - 443 alice 203.0.113.90 Mozilla/5.0 401 0 0 245",
+    {
+      parserUsed: "iis",
+      level: "warn",
+      sourceIp: "203.0.113.90",
+      user: "alice",
+      messageHas: ["/admin"],
+    }, parseLogLine);
+
+  await check("HAProxy http",
+    'Jun  8 12:00:00 lb1 haproxy[1234]: 10.0.0.1:54321 [08/Jun/2026:12:00:00.123] frontend backend/srv1 0/0/0/15/15 200 1234 - - ---- 10/5/3/2/0 0/0 "GET /h HTTP/1.1"',
+    {
+      parserUsed: /haproxy/,
+      sourceIp: "10.0.0.1",
+      level: "info",
+    }, parseLogLine);
+
+  await check("Nginx error log",
+    "2024/06/08 12:00:00 [error] 1234#0: *1 connect() failed (111: Connection refused) while connecting to upstream, client: 203.0.113.10, server: api.test, request: \"GET /v1/users HTTP/1.1\", upstream: \"http://10.0.0.10:8080\"",
+    {
+      parserUsed: /nginx/,
+      level: /error/,
+      sourceIp: "203.0.113.10",
+    }, parseLogLine);
+
+  // ── Firewall / Network ────────────────────────────────────────────────────
+  section("Firewall / Network");
+
+  await check("Fortinet FortiGate kv",
+    'date=2024-06-08 time=12:00:00 devname="FW01" devid="FGT1" srcip=10.1.1.1 dstip=8.8.8.8 srcport=12345 dstport=53 proto=17 action=accept',
+    {
+      parserUsed: /fortinet|fortigate/,
+      sourceIp: "10.1.1.1",
+      destinationIp: "8.8.8.8",
+      // FortiGate "accept" is normalized to "allow" by normalizeAction —
+      // matches the unified action vocabulary (allow | block | detect …).
+      action: /accept|allow/i,
+    }, parseLogLine);
+
+  await check("Cisco ASA 302013 (built TCP connection)",
+    "%ASA-6-302013: Built outbound TCP connection 1234 for outside:1.2.3.4/80 to inside:5.6.7.8/12345",
+    {
+      parserUsed: /cisco|asa/,
+      sourceIp: /5\.6\.7\.8|1\.2\.3\.4/,
+      level: /info|warn/,
+    }, parseLogLine);
+
+  await check("iptables denied",
+    "Jun  8 12:00:00 fw1 kernel: [12345.67] iptables-DROP: IN=eth0 OUT= MAC=... SRC=203.0.113.5 DST=10.0.0.5 PROTO=TCP SPT=12345 DPT=443",
+    {
+      parserUsed: /iptables|kernel|netfilter/,
+      sourceIp: "203.0.113.5",
+      destinationIp: "10.0.0.5",
+    }, parseLogLine);
+
+  await check("CEF — Palo Alto threat with hash",
+    "CEF:0|Palo Alto Networks|PAN-OS|10.1|threat|wildfire-virus|9|src=10.0.0.1 dst=8.8.8.8 act=blocked suser=alice fileHash=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 request=https://malware.test/x.exe",
+    {
+      parserUsed: "cef",
+      sourceIp: "10.0.0.1",
+      destinationIp: "8.8.8.8",
+      action: /block/i,
+      user: "alice",
+      iocsHave: ["sha256:e3b0c44", "url:https://malware.test"],
+    }, parseLogLine);
+
+  await check("LEEF — McAfee virus event",
+    "LEEF:1.0|McAfee|VirusScan|1.0.0|7654|src=1.2.3.4\tdst=5.6.7.8\tusrName=alice\tsrcPort=12345",
+    {
+      parserUsed: "leef",
+      sourceIp: "1.2.3.4",
+      destinationIp: "5.6.7.8",
+      user: "alice",
+    }, parseLogLine);
+
+  // ── IDS / IPS ─────────────────────────────────────────────────────────────
+  section("IDS / IPS");
+
+  await check("Suricata EVE alert",
+    JSON.stringify({
+      timestamp: "2024-06-08T12:00:00.000Z",
+      event_type: "alert",
+      src_ip: "10.0.0.1", dest_ip: "192.168.1.1", dest_port: 443, proto: "TCP",
+      alert: { signature: "ET MALWARE Trojan", signature_id: 2025001, gid: 1, rev: 3, severity: 1, action: "allowed" },
+    }),
+    {
+      parserUsed: "suricata",
+      sourceIp: "10.0.0.1",
+      destinationIp: "192.168.1.1",
+      port: 443,
+      protocol: /TCP/i,
+      level: /error|warn/,
+      category: "ids",
+      application: /sid-/,
+      action: /allow/,
+    }, parseLogLine);
+
+  await check("Snort syslog (new format, no [**])",
+    "Jun  8 12:00:00 ids1 snort[1234]: [1:2025001:3] ET POLICY suspicious user-agent {TCP} 10.0.0.1:54321 -> 8.8.8.8:443",
+    {
+      parserUsed: "snort",
+      sourceIp: "10.0.0.1",
+      destinationIp: "8.8.8.8",
+      protocol: /tcp/i,
+      category: "ids",
+      application: /sid-1:2025001/,
+    }, parseLogLine);
+
+  // ── Cloud ─────────────────────────────────────────────────────────────────
+  section("Cloud — AWS / GCP / Azure / Okta");
+
+  await check("AWS CloudTrail — failed IAM",
+    JSON.stringify({
+      eventVersion: "1.08", eventTime: "2024-06-08T12:00:00Z",
+      eventSource: "iam.amazonaws.com", eventName: "AttachUserPolicy",
+      userIdentity: { userName: "evil", arn: "arn:aws:iam::123:user/evil" },
+      sourceIPAddress: "203.0.113.42", recipientAccountId: "123456789012",
+      errorCode: "AccessDenied",
+    }),
+    {
+      parserUsed: "cloudtrail",
+      sourceIp: "203.0.113.42",
+      user: /evil/,
+      action: "AttachUserPolicy",
+      hostname: "123456789012",
+      level: /warn|error/,
+    }, parseLogLine);
+
+  await check("AWS GuardDuty finding",
+    JSON.stringify({
+      schemaVersion: "2.0",
+      detectorId: "x",
+      arn: "arn:aws:guardduty:us-east-1:123:detector/x/finding/y",
+      severity: 7.5,
+      type: "Recon:EC2/Portscan",
+      service: { serviceName: "guardduty" },
+      resource: { resourceType: "Instance", instanceDetails: { instanceId: "i-x" } },
+    }),
+    {
+      parserUsed: /guardduty/,
+      level: /warn|error/,
+    }, parseLogLine);
+
+  await check("GCP audit log (IAM)",
+    JSON.stringify({
+      timestamp: "2024-06-08T12:00:00Z",
+      severity: "ERROR",
+      logName: "projects/p/logs/cloudaudit.googleapis.com%2Factivity",
+      protoPayload: {
+        methodName: "google.iam.SetIamPolicy",
+        authenticationInfo: { principalEmail: "alice@corp.com" },
+        requestMetadata: { callerIp: "203.0.113.50" },
+      },
+    }),
+    {
+      parserUsed: /gcp/,
+      level: "error",
+      user: "alice@corp.com",
+      sourceIp: "203.0.113.50",
+      action: /SetIamPolicy/,
+    }, parseLogLine);
+
+  await check("Okta system log — failed admin access",
+    JSON.stringify({
+      published: "2024-06-08T12:00:00Z",
+      eventType: "user.session.access_admin_app",
+      actor: { alternateId: "alice@corp.com" },
+      outcome: { result: "FAILURE", reason: "Denied by policy" },
+      displayMessage: "Admin access denied",
+      client: { ipAddress: "203.0.113.21" },
+      target: [{ type: "AppInstance", displayName: "Salesforce" }],
+    }),
+    {
+      parserUsed: "okta",
+      user: "alice@corp.com",
+      sourceIp: "203.0.113.21",
+      action: /user\.session/,
+      application: /Salesforce/,
+      level: "warn",
+    }, parseLogLine);
+
+  await check("Azure AD sign-in (properties wrapper)",
+    JSON.stringify({
+      time: "2024-06-08T12:00:00Z",
+      properties: {
+        userPrincipalName: "bob@corp.com",
+        appDisplayName: "Office 365",
+        clientAppUsed: "Browser",
+        status: { errorCode: 50158 },
+        ipAddress: "203.0.113.55",
+      },
+    }),
+    {
+      parserUsed: "azure-ad",
+      user: "bob@corp.com",
+      sourceIp: "203.0.113.55",
+      level: /warn|error/,
+    }, parseLogLine);
+
+  // ── EDR ───────────────────────────────────────────────────────────────────
+  section("EDR / Endpoint");
+
+  await check("Sysmon EventID 1 (process create)",
+    `<Event><EventID>1</EventID><Provider Name="Microsoft-Windows-Sysmon"/><TimeCreated SystemTime="2024-06-08T12:00:00Z"/><Computer>WS01</Computer><Data Name="Image">C:\\Windows\\System32\\cmd.exe</Data><Data Name="CommandLine">cmd /c whoami</Data><Data Name="User">CORP\\alice</Data><Data Name="Hashes">SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</Data></Event>`,
+    {
+      parserUsed: "sysmon",
+      action: "process_create",
+      application: /cmd\.exe/,
+      hostname: "WS01",
+      iocsHave: ["sha256:e3b0c44"],
+    }, parseLogLine);
+
+  await check("SentinelOne threat",
+    JSON.stringify({
+      threatInfo: { createdAt: "2024-06-08T12:00:00Z", threatName: "TrojanX", confidenceLevel: "malicious" },
+      agentDetectedAt: "2024-06-08T12:00:00Z",
+      agentComputerName: "ws01",
+      agentLastLoggedInUserName: "alice",
+      agentIpAddress: "10.0.0.5",
+    }),
+    {
+      parserUsed: /sentinelone/,
+      level: /error|warn/,
+      hostname: "ws01",
+    }, parseLogLine);
+
+  // ── Database ──────────────────────────────────────────────────────────────
+  section("Database audit");
+
+  await check("MSSQL login_failed",
+    "2024-06-08 12:00:00 LOGIN_FAILED \\\\SQL01 alice 203.0.113.110 Login failed for user 'alice'. Reason: Password did not match",
+    {
+      parserUsed: /mssql/,
+      level: /warn|error/,
+    }, parseLogLine);
+
+  await check("MySQL error log (auth failure)",
+    "2024-06-08T12:00:00.000000Z 1234 [Warning] [MY-013360] [Server] Access denied for user 'evil'@'203.0.113.42' (using password: YES)",
+    {
+      parserUsed: /mysql|mariadb/,
+      level: /warn|error/,
+    }, parseLogLine);
+
+  await check("MongoDB 4.4+ structured log",
+    JSON.stringify({
+      t: { $date: "2024-06-08T12:00:00Z" }, s: "I", c: "ACCESS", msg: "Authentication failed",
+      attr: { client: "203.0.113.50:54321", user: "alice", reason: "AuthenticationFailed" },
+    }),
+    {
+      parserUsed: "mongodb",
+      sourceIp: "203.0.113.50",
+    }, parseLogLine);
+
+  // ── Container ─────────────────────────────────────────────────────────────
+  section("Container / Kubernetes");
+
+  await check("Kubernetes audit",
+    JSON.stringify({
+      kind: "Event",
+      apiVersion: "audit.k8s.io/v1",
+      level: "Metadata",
+      stage: "ResponseComplete",
+      requestURI: "/api/v1/namespaces/default/pods",
+      verb: "create",
+      user: { username: "system:serviceaccount:default:test" },
+      sourceIPs: ["10.0.0.1"],
+      objectRef: { resource: "pods", name: "evil-pod" },
+      responseStatus: { code: 201 },
+      requestReceivedTimestamp: "2024-06-08T12:00:00Z",
+    }),
+    {
+      parserUsed: /k8s|kubernetes|kubeaudit/,
+      sourceIp: "10.0.0.1",
+    }, parseLogLine);
+
+  // ── DNS ───────────────────────────────────────────────────────────────────
+  section("DNS");
+
+  await check("Cisco Umbrella DNS — blocked",
+    JSON.stringify({
+      timestamp: "2024-06-08T12:00:00Z",
+      action: "BLOCKED",
+      domain: "malware.test",
+      internalIp: "10.0.0.5",
+      identities: [{ label: "alice", type: "user" }],
+    }),
+    {
+      parserUsed: /umbrella/,
+      action: /block/i,
+      level: /warn/,
+    }, parseLogLine);
+
+  // ── Email ─────────────────────────────────────────────────────────────────
+  section("Email");
+
+  await check("Proofpoint SIEM API",
+    JSON.stringify({
+      spamScore: 90, phishScore: 100,
+      subject: "Urgent wire transfer", sender: "attacker@evil.com",
+      senderIP: "203.0.113.1",
+      recipient: ["victim@company.com"],
+      messageTime: "2024-06-08T12:00:00Z",
+    }),
+    {
+      parserUsed: "proofpoint",
+      sourceIp: "203.0.113.1",
+      level: /warn/,
+    }, parseLogLine);
+
+  // ── Generic JSON / IOC sweep ─────────────────────────────────────────────
+  section("IOC sweep on free-text events");
+
+  await check("Free-text alert with CVE + hash + URL + email",
+    "CVE-2024-12345 exploit detected: malware downloaded from https://evil.example.com/payload.exe (sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855) — phishing email from attacker@evil.test",
+    {
+      iocsHave: ["sha256:e3b0c44", "url:https://evil.example.com", "cve:CVE-2024-12345", "email:attacker@evil.test"],
+    }, parseLogLine);
+
+  // ── Summary ──────────────────────────────────────────────────────────────
+  console.log("\n═══════════════════════════════════════════════════");
+  console.log(`  ${passed} passed, ${failed} failed`);
+  console.log("═══════════════════════════════════════════════════");
+  if (failures.length > 0) {
+    console.log("\nFailures (each is a real field-capture gap):");
+    failures.forEach(f => console.log(`  ❌ ${f}`));
+    process.exit(1);
+  }
+  console.log("\n✅ All parsers capture the canonical security fields");
+}
+
+main().catch(err => { console.error("crash:", err); process.exit(2); });

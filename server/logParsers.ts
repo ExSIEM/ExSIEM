@@ -1607,14 +1607,33 @@ function parseGCPAuditLog(obj: any): NormalizedLog | null {
   const payload = obj.protoPayload || {};
   const isError = payload.status?.code !== 0 && payload.status?.code !== undefined;
 
+  // GCP Cloud Logging maps Stackdriver severities to a fixed scale. Honor
+  // the explicit obj.severity when present — it's the canonical Logging
+  // signal and was previously ignored, so every Cloud Audit Log entry
+  // (even ERROR / CRITICAL ones) scored as `info` because payload.status
+  // is rarely set on audit events.
+  const sev = String(obj.severity ?? "").toLowerCase();
+  const levelFromSev: "error" | "warn" | "info" =
+      sev === "error" || sev === "critical" || sev === "alert" || sev === "emergency" ? "error"
+    : sev === "warning" ? "warn"
+    : "info";
+  const level: "error" | "warn" | "info" =
+      levelFromSev === "error" ? "error"
+    : isError ? "warn"
+    : levelFromSev;
+
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: payload.serviceName || "gcp",
-    level: isError ? "warn" : "info",
+    level,
     category: /iam|login|auth|policy/i.test(payload.methodName || "") ? "authentication" : "cloud",
     message: `${payload.methodName || ""} ${isError ? `FAILED: ${payload.status?.message || ""}` : ""}`,
     sourceIp: payload.requestMetadata?.callerIp,
     user: payload.authenticationInfo?.principalEmail,
+    // Surface methodName so detection rules can pivot on the canonical
+    // GCP operation (SetIamPolicy / DeleteKey / TestIamPermissions /
+    // etc.) instead of grepping the message column.
+    action: payload.methodName,
     rawLine: JSON.stringify(obj),
     parserUsed: "gcp",
   };
@@ -2083,13 +2102,29 @@ function parseSnort(line: string): NormalizedLog | null {
 function parseSentinelOne(obj: any): NormalizedLog | null {
   if (!obj.agentDetectedAt && !obj.threatInfo && !obj.agentComputerName) return null;
   const threat = obj.threatInfo || obj;
+  // SentinelOne's confidenceLevel is `malicious` / `suspicious` / `n/a` —
+  // not a syslog severity. normalizeLevel() falls through to "info" on
+  // those values, so every malicious detection was scoring `info`.
+  // Map explicitly.
+  const conf = String(threat.confidenceLevel ?? threat.threatInfo?.confidenceLevel ?? "").toLowerCase();
+  const level: "error" | "warn" | "info" =
+      conf === "malicious" ? "error"
+    : conf === "suspicious" ? "warn"
+    : "info";
   return {
     timestamp: obj.agentDetectedAt ? new Date(obj.agentDetectedAt) : new Date(),
-    source: "sentinelone", level: normalizeLevel(threat.confidenceLevel || threat.threatInfo?.confidenceLevel || "medium"),
-    category: "edr", message: threat.threatName || threat.classification || JSON.stringify(obj).substring(0, 300),
+    source: "sentinelone",
+    level,
+    category: "edr",
+    message: threat.threatName || threat.classification || JSON.stringify(obj).substring(0, 300),
     sourceIp: obj.agentIpAddress || obj.networkInterfaces?.[0]?.inet?.[0] || obj.sourceIp || obj.externalIp,
-    user: obj.agentLastLoggedInUserName || obj.threatInfo?.initiatedBy, hostname: obj.agentComputerName,
-    rawLine: JSON.stringify(obj), parserUsed: "sentinelone",
+    user: obj.agentLastLoggedInUserName || obj.threatInfo?.initiatedBy,
+    hostname: obj.agentComputerName,
+    // Surface the threat classification (Malware / Ransomware / etc.) as
+    // the canonical action pivot for detection rules.
+    action: threat.classification ?? conf ?? undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "sentinelone",
   };
 }
 
