@@ -40978,7 +40978,9 @@ function parseMicrosoftDefenderIoTJson(obj: any): NormalizedLog | null {
   const alert = obj?.alert ?? obj;
   if (!alert?.title && !alert?.alertType) return null;
   if (!alert?.severity && !alert?.Severity) return null;
-  if (!alert?.deviceId && !alert?.device?.id && !alert?.deviceName) return null;
+  // Require a Defender-for-IoT device/sensor id — a bare deviceName is generic
+  // and matched {severity, title, deviceName}.
+  if (!alert?.deviceId && !alert?.device?.id && alert?.sensorId === undefined && obj?.alert === undefined) return null;
   const title = String(alert.title ?? alert.alertType ?? "");
   const severity = String(alert.severity ?? alert.Severity ?? "").toUpperCase();
   const status = String(alert.status ?? "");
@@ -41066,6 +41068,9 @@ function parseIBMXForceExchangeJson(obj: any): NormalizedLog | null {
   if (!obj?.type && !obj?.assessment) return null;
   if (obj?.score === undefined && !obj?.assessment?.reasonsArray) return null;
   if (!obj?.ip && !obj?.url && !obj?.hash && !obj?.malware) return null;
+  // X-Force Exchange reports carry an assessment block or category metadata;
+  // without them {type, score, hash} is a generic threat-intel-shaped object.
+  if (!obj?.assessment && obj?.cats === undefined && obj?.categoryDescriptions === undefined) return null;
   const type = String(obj.type ?? "indicator");
   const score = Number(obj.score ?? 0);
   const indicator = String(obj.ip ?? obj.url ?? obj.hash ?? obj.malware ?? "");
@@ -41172,7 +41177,10 @@ function parseSectigoJson(obj: any): NormalizedLog | null {
   const event = obj.event ?? obj.eventType ?? obj.action ?? "";
   const cn = obj.cn ?? obj.commonName ?? obj.subjectDN ?? "";
   if (!event && !cn) return null;
-  if (!obj.serialNumber && !obj.validTo && !obj.template) return null;
+  // Require a certificate-specific field. A bare serialNumber is NOT enough — it
+  // collides with device serial numbers (Jamf/MDM, asset inventories), so
+  // {event, serialNumber} was mis-tagged as a Sectigo cert event.
+  if (!cn && !obj.validTo && !obj.template) return null;
   const serial = obj.serialNumber ?? obj.serial ?? "";
   const validTo = obj.validTo ?? obj.expires ?? obj.expirationDate ?? "";
   const template = obj.template ?? obj.certificateType ?? "";
@@ -41450,7 +41458,9 @@ function parseJamfJson(obj: any): NormalizedLog | null {
   const eventType = obj.event_type ?? obj.eventType ?? obj.event ?? "";
   const serial = obj.serialNumber ?? obj.serial_number ?? obj.udid ?? "";
   if (!eventType && !serial) return null;
-  if (!obj.computerName && !obj.computer_name && !obj.deviceName && !obj.policyName) return null;
+  // Jamf-distinctive: an Apple device id (serial/udid) or a Jamf policy. A bare
+  // computerName/deviceName is generic and matched {event, deviceName}.
+  if (!serial && !obj.policyName) return null;
   const computer = obj.computerName ?? obj.computer_name ?? obj.deviceName ?? "";
   const user = obj.username ?? obj.user ?? obj.userEmailAddress ?? "";
   const policy = obj.policyName ?? obj.policy_name ?? "";
@@ -41810,6 +41820,9 @@ function parseFalcoRuntimeJson(obj: any): NormalizedLog | null {
   const rule = obj.rule ?? "";
   const priority = obj.priority ?? "";
   if (!rule || !priority) return null;
+  // Falco alerts always carry output / output_fields; without them {rule,
+  // priority} is just generic JSON.
+  if (obj.output_fields === undefined && obj.fields === undefined && obj.output === undefined) return null;
   const fields = obj.output_fields ?? obj.fields ?? {};
   const procName = fields["proc.name"] ?? fields.proc_name ?? "";
   const user = fields["user.name"] ?? fields.user ?? "";
@@ -43721,7 +43734,12 @@ function parseTrellixDLPJson(obj: any): NormalizedLog | null {
   const user = obj?.source_user ?? obj?.SourceUser ?? obj?.user;
   const action = obj?.action ?? obj?.Action;
   const fileName = obj?.file_name ?? obj?.FileName;
-  if (!policyName && !ruleName) return null;
+  // Require a DLP-distinctive signal: a DLP policy, a file/content subject, the
+  // dlp event_type, or a source user. Bare rule_name+severity is generic and
+  // matched non-DLP findings (e.g. an IAST/RASP {rule_name, severity, app}).
+  if (!policyName && !fileName && !obj?.content_type && !obj?.classification && !user
+      && !(typeof evtType === "string" && /dlp/i.test(evtType))) return null;
+  if (!ruleName && !policyName) return null;
   if (!evtType && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info",
@@ -44212,6 +44230,9 @@ function parseWallarmJson(obj: any): NormalizedLog | null {
   const target = obj?.target ?? obj?.uri ?? obj?.url;
   const action = obj?.action ?? obj?.block_flag;
   if (!type || (!clientIp && !target)) return null;
+  // Wallarm-distinctive fields — without them {type, url, timestamp} is a
+  // generic web log, not a Wallarm WAF event.
+  if (obj?.attack_type === undefined && obj?.block_flag === undefined) return null;
   if (!obj?.time && !obj?.timestamp && !obj?.response_code) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     sqli: "error", xss: "error", rce: "error", lfi: "warn", ssrf: "warn", traversal: "warn",
@@ -45415,7 +45436,9 @@ function parseFortifySSC(obj: any): NormalizedLog | null {
 function parseContrastSecurity(obj: any): NormalizedLog | null {
   if (!obj?.rule_name && !obj?.ruleName) return null;
   if (!obj?.severity && !obj?.Severity) return null;
-  if (!obj?.application?.name && !obj?.app_name && !obj?.status) return null;
+  // Require the Contrast application context — the old `|| status` let a generic
+  // {ruleName, severity, status} object match.
+  if (!obj?.application?.name && !obj?.app_name) return null;
   const rule = String(obj.rule_name ?? obj.ruleName ?? "");
   const severity = String(obj.severity ?? obj.Severity ?? "").toUpperCase();
   const appName = String(obj.application?.name ?? obj.app_name ?? "");
