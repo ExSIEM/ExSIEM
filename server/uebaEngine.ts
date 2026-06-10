@@ -1190,11 +1190,17 @@ function detectLateralHopping(tenantId: string, logs: any[]): DetectedAnomaly[] 
     /\b(ssh|rdp|winrm|wmi|smb|psexec|lateral|remote.login|remote.session)\b/i.test(l.message || "") && l.user
   );
 
+  // Same N×K → N×1 pattern as #187: track per-user logs in the same
+  // aggregation pass so relatedLogIds is an O(1) Map lookup, not an
+  // O(N) filter() per anomaly.
   const byUser = new Map<string, Set<string>>();
+  const remoteLogsByUser = new Map<string, any[]>();
   for (const l of remoteLogs) {
     if (!l.user || !l.hostname) continue;
     if (!byUser.has(l.user)) byUser.set(l.user, new Set());
     byUser.get(l.user)!.add(l.hostname);
+    if (!remoteLogsByUser.has(l.user)) remoteLogsByUser.set(l.user, []);
+    remoteLogsByUser.get(l.user)!.push(l);
   }
 
   for (const [user, hosts] of byUser) {
@@ -1208,7 +1214,7 @@ function detectLateralHopping(tenantId: string, logs: any[]): DetectedAnomaly[] 
         description: `User "${user}" accessed ${hosts.size} distinct hosts via remote services in the analysis window — possible lateral movement`,
         baselineDeviation: hosts.size,
         evidence: { distinctHosts: hosts.size, sampleHosts: [...hosts].slice(0, 10) },
-        relatedLogIds: remoteLogs.filter(l => l.user === user).slice(0, 10).map(l => l.id),
+        relatedLogIds: (remoteLogsByUser.get(user) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
@@ -1222,10 +1228,15 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
     /\b(accessed|opened|read)\s+\d+\s+file/i.test(l.message || "")
   );
 
+  // Same N×K → N×1 pattern as #187: track per-user logs in the same
+  // aggregation pass for O(1) relatedLogIds lookup.
   const byUser = new Map<string, number>();
+  const fileLogsByUser = new Map<string, any[]>();
   for (const l of fileLogs) {
     if (!l.user) continue;
     byUser.set(l.user, (byUser.get(l.user) || 0) + 1);
+    if (!fileLogsByUser.has(l.user)) fileLogsByUser.set(l.user, []);
+    fileLogsByUser.get(l.user)!.push(l);
   }
 
   for (const [user, fileCount] of byUser) {
@@ -1242,7 +1253,7 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
         description: `User "${user}" accessed ${fileCount} files (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
         baselineDeviation: z,
         evidence: { fileCount, baselineMean: Math.round(baseline.mean), zScore: Math.round(z * 10) / 10 },
-        relatedLogIds: fileLogs.filter(l => l.user === user).slice(0, 10).map(l => l.id),
+        relatedLogIds: (fileLogsByUser.get(user) ?? []).slice(0, 10).map(l => l.id),
       });
     }
   }
