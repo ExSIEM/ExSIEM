@@ -10,11 +10,11 @@
 > refactored to Ed25519-signed tokens (`EXS2-…`) and no hardcoded support key
 > exists in the code any more.)
 
-**Version 2.1.0** | Open-Source Core (GPLv2) · Cloud & Enterprise available | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.1.0** | Free & Open Source (GPLv2) | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 > **Latest (2.1.0) — Performance & correctness sweep (~40 PRs):** Parser pipeline median throughput nearly tripled — 28.5 → 10.3 µs/call (~35 k → ~97 k EPS/core) via the raw-line fast-path (skips the 1000-gate dispatch for clearly-unstructured lines, 40-50× win on noisy ingest) and the parseJSON generic-only fast-path (skips the 300-deep vendor chain when keys are all generic-log fields, 50× win on flat JSON). BLADE engine: `buildBaseline` rewritten as a single-pass O(n) routine — 30-88× faster at the operating range (n=100-10 000). Single shared baseline fetch replacing 3× `SELECT *` per cycle. 9 O(N×K) `logs.filter(l => l.user === user)` anti-patterns in detector loops collapsed to O(1) `byUser` Map lookups. 3 dead-code BLADE baselines (`failedAuthRate`, `errorRate`, `blockedRate`) wired with proper per-day/hour distributions instead of single-element arrays the z-score guard would always reject. ExQL: cached `ilike`/regex compilation on `Filter` (was rebuilt per row across million-row scans) — plus a follow-up correctness fix for field-vs-field comparisons. 7 `Math.min/max(...arr)` and `push(...arr)` spread sites switched to single-pass loops / `concat` — these stack-overflow at ~100 k elements which a busy SIEM hits routinely. N+1 seeder loops in deception engine, out-of-box rules, out-of-box playbooks, retention engine, and storage tiering engine collapsed to 2-query batch patterns (each was 2N round-trips at engine boot — on a 1000-tenant install, 2000 → 2). ~15 multi-pass `.filter(...).filter(...).reduce()` aggregations across `routes.ts`, `securityRoutes`, `socOperations`, `entityProfilingRoutes`, `emailService`, `soarEngine` collapsed to single-pass for-loops. 14 detection-engineering fields (`eventId`, `processName`, `commandLine`, `parentProcess`, `httpStatus`, `httpMethod`, `requestUrl`, `userAgent`, `fileName`, `filePath`, `targetUser`, `mitreTechniqueId`, `outcome`, `logonType`) now surfaced uniformly across all ~150 vendor parsers via a centralised post-parse extractor — correlation rules, BLADE, and ExQL can pivot on them without per-parser plumbing. Six vendor field-capture gaps closed (CrowdStrike `SHA256String` → `iocs[]`, Slack `_failed` actions → warn, Jira Cloud `remoteAddress` → `sourceIp`, OpenVPN distinctive on-wire syntax recognised, Zscaler ZIA uppercase NSS keys, Elastic ECS network flows). Smoke 13 632/13 632, parser-completeness 191/191, Microsoft 80/80, EDR mocks 116/116. See [CHANGELOG.md](CHANGELOG.md#210---2026-05-29) for the full list.
 
-ExSIEM is an open-core Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. The **core is free and open source under the GPLv2** — run, modify, and redistribute it freely — and an optional managed **ExSIEM Cloud** and **Enterprise** add-ons are available for teams that want them (see [§ License](#license)). It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
+ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM — run, modify, and redistribute it freely, with optional managed hosting and support available for teams that want them (see [§ License](#license)). It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
 ---
 
@@ -2520,19 +2520,19 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 
 ## License
 
-ExSIEM uses an **open-core** model (see [LICENSING.md](LICENSING.md)):
+ExSIEM is **free and open source** under the **GNU General Public License v2.0**
+([LICENSE](LICENSE)) — the same model as [Wazuh](https://wazuh.com). You may
+run, study, modify, and redistribute the whole product under the GPLv2, with no
+"enterprise-only" code and no feature gating (see [LICENSING.md](LICENSING.md)).
 
-- The **ExSIEM core** — this repository — is **free and open source under the
-  GNU General Public License v2.0** ([LICENSE](LICENSE)). You may run, study,
-  modify, and redistribute it under the GPLv2.
-- **ExSIEM Cloud** (hosted SaaS) and optional **Enterprise** add-on features are
-  proprietary and licensed commercially
-  ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). The commercial terms never
-  reduce your GPLv2 rights in the core.
+Development is funded through **optional** paid services — managed hosting
+(**ExSIEM Cloud**) and **support** subscriptions — which are services offered
+alongside the software and never change or restrict the GPLv2 license of the
+code.
 
-On first use the app shows a short **Terms of Use & Licensing Notice** restating
-this split. Contributions are accepted under the GPLv2 plus a lightweight CLA —
-see [CONTRIBUTING.md](CONTRIBUTING.md).
+On first use the app shows a short **Free Software Notice** (GPLv2 + no-warranty
+disclaimer). Contributions are accepted under the GPLv2 — see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

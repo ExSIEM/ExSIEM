@@ -155,7 +155,7 @@ router.get("/billing/info", isAuthenticated, enforceTenantIsolation, async (req:
 
     res.json({
       plan: "open_source",
-      planName: "ExSIEM Open Source (Self-Hosted Core)",
+      planName: "ExSIEM Open Source (Self-Hosted)",
       billingCycle: "N/A — Self-hosted",
       pricePerMonth: 0,
       currency: "USD",
@@ -169,7 +169,7 @@ router.get("/billing/info", isAuthenticated, enforceTenantIsolation, async (req:
         maxAiModels: "unlimited",
         slaSupport: false,
       },
-      message: "The ExSIEM core is free and open source (GPLv2) — no billing required for self-hosted use. ExSIEM Cloud and Enterprise features are available under a commercial subscription.",
+      message: "ExSIEM is free and open source (GPLv2) — no billing required. Optional managed hosting (ExSIEM Cloud) and support subscriptions are available to fund development, but never restrict the software.",
     });
   } catch (error: any) {
     missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });

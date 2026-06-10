@@ -7,107 +7,54 @@ import { Checkbox } from "@/components/ui/checkbox";
 
 export const EULA_VERSION = "2.0";
 
-const EULA_TEXT = `EXSIEM TERMS OF USE & LICENSING NOTICE
-Version ${EULA_VERSION} — Effective Upon First Use
+const EULA_TEXT = `EXSIEM — FREE SOFTWARE NOTICE
+Version ${EULA_VERSION}
 
-IMPORTANT — READ CAREFULLY:
-ExSIEM follows an OPEN-CORE model. The ExSIEM core — the software in this repository that you are running — is free and open-source software licensed under the GNU General Public License, version 2 (GPLv2); see the LICENSE file. Separately, ExSIEM Cloud (the hosted service) and optional Enterprise add-on features are proprietary and licensed commercially. These Terms explain your rights under the open-source license and set out the additional terms that apply ONLY if and when you use ExSIEM Cloud or Enterprise features. By continuing, you acknowledge this notice.
+ExSIEM is free and open-source software. The entire product is licensed to you
+under the GNU General Public License, version 2 (GPLv2). The full license text
+is in the LICENSE file included with ExSIEM.
 
 ──────────────────────────────────────────────────
-1. OPEN-SOURCE CORE — YOUR RIGHTS (GPLv2)
+1. YOUR RIGHTS (GPLv2)
 ──────────────────────────────────────────────────
-The ExSIEM core is licensed to you under the GNU General Public License, version 2. This means you are free, at no charge and without needing Licensor's approval, to:
-• Run ExSIEM for any purpose, including internal security monitoring and commercial use.
+At no charge, and without needing anyone's permission, you are free to:
+• Run ExSIEM for any purpose, including commercial use and self-hosting it for
+  your own organization or your clients.
 • Study how ExSIEM works and inspect its source code, which is publicly available.
 • Modify ExSIEM and adapt it to your needs.
-• Redistribute copies, and distribute your modified versions, under the terms of the GPLv2 (notably, by keeping them under the GPLv2 and making source available).
+• Redistribute copies, including your modified versions, under the terms of the
+  GPLv2 (keep them under the GPLv2 and make corresponding source available).
 
-NOTHING in these Terms limits, removes, or adds conditions to the rights the GPLv2 grants you for the open-source core. Where these Terms and the GPLv2 conflict with respect to the core, the GPLv2 governs.
-
-──────────────────────────────────────────────────
-2. INTELLECTUAL PROPERTY & TRADEMARKS
-──────────────────────────────────────────────────
-The ExSIEM core is copyrighted by Stump Industries, LLC ("Licensor") and licensed to the public under the GPLv2 — copyright is retained, but the GPL freedoms above are granted to everyone.
-
-You acknowledge that:
-• "ExSIEM" and associated names and logos are trademarks of Licensor; the GPL license of the code does not grant trademark rights.
-• ExSIEM Cloud infrastructure and the optional Enterprise add-on modules, binaries, and machine-learning model weights are NOT part of the open-source core. They are proprietary and confidential, and are licensed only under the separate commercial terms (see the LICENSE-COMMERCIAL file and LICENSING.md).
+There are no "enterprise-only" code modules and no feature gating in the license.
+The GPLv2 applies to the whole product. Optional paid services — managed hosting
+(ExSIEM Cloud) and support subscriptions — are available to fund development, but
+they are entirely optional and change nothing about your rights above.
 
 ──────────────────────────────────────────────────
-3. COMMERCIAL COMPONENTS — EXSIEM CLOUD & ENTERPRISE
+2. YOUR DATA
 ──────────────────────────────────────────────────
-The following terms apply ONLY to the hosted ExSIEM Cloud service and to optional Enterprise features/modules activated under a paid subscription. They DO NOT apply to, and do not restrict your GPLv2 rights in, the open-source core. With respect to ExSIEM Cloud and Enterprise components, Licensee is prohibited from:
-
-a) REDISTRIBUTION & RESALE: Selling, sublicensing, renting, leasing, lending, distributing, or otherwise transferring proprietary Enterprise modules or Cloud access to any third party without Licensor's express written authorization.
-
-b) REVERSE ENGINEERING (PROPRIETARY PARTS ONLY): Decompiling, disassembling, or reverse engineering the ExSIEM Cloud infrastructure or any Enterprise binary, model, or component that is NOT distributed in source form, or attempting to derive the trade secrets therein. (This does not apply to the open-source core, whose source you already have under the GPLv2.)
-
-c) CIRCUMVENTION: Bypassing, disabling, or circumventing subscription, license-key, authentication, or access-control mechanisms that gate ExSIEM Cloud or Enterprise features.
-
-d) UNAUTHORIZED SHARING: Sharing ExSIEM Cloud or Enterprise access credentials, API keys, or session tokens with unauthorized parties.
-
-e) AI TRAINING WITHOUT CONSENT: Using proprietary ExSIEM Cloud or Enterprise outputs, detection logic, or AI model responses to train, fine-tune, or improve a competing AI or ML system without Licensor's prior written consent.
+Security logs, events, and data generated by your infrastructure and ingested
+into ExSIEM remain yours. Community threat-intelligence sharing (contributing
+anonymized, aggregated indicators of compromise) is strictly OPT-IN and can be
+enabled or disabled at any time in settings.
 
 ──────────────────────────────────────────────────
-4. CUSTOMER DATA OWNERSHIP
+3. NO WARRANTY
 ──────────────────────────────────────────────────
-Security logs, events, and data generated by Licensee's own infrastructure and ingested into ExSIEM ("Customer Data") remain the property of Licensee. For ExSIEM Cloud, Licensor will not access, use, or disclose Customer Data except as required to provide the service or as required by law.
-
-──────────────────────────────────────────────────
-5. IOC AND THREAT INTELLIGENCE SHARING
-──────────────────────────────────────────────────
-If Licensee participates in ExSIEM's community threat intelligence sharing program, Licensee grants Licensor a limited, non-exclusive license to use anonymized and aggregated threat indicators (IOCs) for the purpose of improving collective security. Individual attribution will not be shared. Participation is opt-in and may be disabled at any time in settings.
-
-──────────────────────────────────────────────────
-6. CONFIDENTIALITY
-──────────────────────────────────────────────────
-Licensee agrees to maintain the confidentiality of Licensor's non-public information relating to ExSIEM Cloud and Enterprise components — including proprietary Enterprise features, pricing, and infrastructure details — using at least the same degree of care used to protect its own confidential information, but no less than reasonable care. This obligation does not apply to the open-source core, whose source code is public.
-
-──────────────────────────────────────────────────
-7. UPDATES AND SUPPORT
-──────────────────────────────────────────────────
-Updates, patches, and new versions are provided pursuant to Licensee's active support subscription. Licensor reserves the right to modify, suspend, or discontinue any feature with reasonable notice. Support services are governed by the separate Support Terms document.
-
-──────────────────────────────────────────────────
-8. WARRANTY DISCLAIMER
-──────────────────────────────────────────────────
-EXSIEM IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, OR NON-INFRINGEMENT. LICENSOR DOES NOT WARRANT THAT EXSIEM WILL BE ERROR-FREE, UNINTERRUPTED, OR THAT ALL SECURITY THREATS WILL BE DETECTED.
-
-──────────────────────────────────────────────────
-9. LIMITATION OF LIABILITY
-──────────────────────────────────────────────────
-TO THE MAXIMUM EXTENT PERMITTED BY LAW, LICENSOR'S TOTAL LIABILITY FOR ANY CLAIM ARISING OUT OF THIS AGREEMENT SHALL NOT EXCEED THE FEES PAID BY LICENSEE IN THE TWELVE (12) MONTHS PRECEDING THE CLAIM. IN NO EVENT SHALL LICENSOR BE LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES, INCLUDING LOSS OF PROFITS, DATA, OR BUSINESS OPPORTUNITIES.
-
-──────────────────────────────────────────────────
-10. TERMINATION (COMMERCIAL COMPONENTS)
-──────────────────────────────────────────────────
-Licensor may terminate Licensee's ExSIEM Cloud subscription and Enterprise feature entitlements immediately upon written notice if Licensee breaches any material term of Section 3. Upon such termination:
-• Licensee must cease use of ExSIEM Cloud and any proprietary Enterprise features.
-• Licensee must destroy or return all copies of proprietary Enterprise modules.
-• Licensor will provide Licensee's Customer Data held in ExSIEM Cloud in a standard exportable format for 30 days post-termination, after which data may be deleted.
-• Confidentiality obligations under Section 6 survive termination.
-
-Termination of commercial entitlements does NOT terminate or affect Licensee's rights in the open-source core under the GPLv2, which continue independently of these Terms (see GPLv2 §4).
-
-──────────────────────────────────────────────────
-11. GOVERNING LAW
-──────────────────────────────────────────────────
-This Agreement is governed by the laws of the jurisdiction in which Licensor is incorporated, without regard to conflict-of-law principles. Any dispute shall be resolved through binding arbitration or, where arbitration is not permitted, in the courts of Licensor's jurisdiction.
-
-──────────────────────────────────────────────────
-12. ENTIRE AGREEMENT & ORDER OF PRECEDENCE
-──────────────────────────────────────────────────
-For the open-source core, the GNU General Public License v2 (the LICENSE file) is the governing license and these Terms add no conditions to it. For ExSIEM Cloud and Enterprise components, these Terms together with the commercial license (LICENSE-COMMERCIAL) and any signed order form constitute the entire agreement and supersede prior negotiations regarding those components. If these Terms conflict with the GPLv2 as to the core, the GPLv2 controls.
+BECAUSE EXSIEM IS LICENSED FREE OF CHARGE, THERE IS NO WARRANTY FOR IT, TO THE
+EXTENT PERMITTED BY APPLICABLE LAW. EXSIEM IS PROVIDED "AS IS" WITHOUT WARRANTY
+OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. IT IS NOT
+WARRANTED TO BE ERROR-FREE, UNINTERRUPTED, OR TO DETECT ALL SECURITY THREATS.
+THE ENTIRE RISK AS TO QUALITY AND PERFORMANCE IS WITH YOU. (See GPLv2 §§11–12.)
 
 ──────────────────────────────────────────────────
 ACKNOWLEDGMENT
 ──────────────────────────────────────────────────
-By continuing, you acknowledge that:
-• You have read and understood this Licensing Notice.
-• Your use of the open-source core is governed by the GPLv2, which grants you the freedoms described in Section 1.
-• If you use ExSIEM Cloud or Enterprise features, you agree to comply with the additional commercial terms in Section 3.
-
-NOTE: This document has been drafted based on Licensor's requirements and should be reviewed by qualified legal counsel before deployment in a production environment.`;
+By continuing, you acknowledge that you have read this notice, that your use of
+ExSIEM is governed by the GPLv2 (which grants you the freedoms in Section 1),
+and that ExSIEM is provided without warranty as described in Section 3. This
+acknowledgment does not add any restriction beyond the GPLv2.`;
 
 interface EulaModalProps {
   open: boolean;
@@ -144,10 +91,10 @@ export function EulaModal({ open, onAccepted }: EulaModalProps) {
       >
         <DialogHeader>
           <DialogTitle className="text-xl font-bold text-cyan-400">
-            ExSIEM Terms of Use & Licensing Notice
+            ExSIEM — Free Software Notice
           </DialogTitle>
           <p className="text-sm text-gray-400 mt-1">
-            ExSIEM's core is free and open source (GPLv2). Please read this notice before proceeding. Scroll to the bottom to enable acceptance.
+            ExSIEM is free and open source (GPLv2). Please read this short notice before proceeding. Scroll to the bottom to enable acceptance.
           </p>
         </DialogHeader>
 
@@ -172,7 +119,7 @@ export function EulaModal({ open, onAccepted }: EulaModalProps) {
             htmlFor="eula-accept"
             className={`text-sm leading-snug ${hasScrolled ? "text-white cursor-pointer" : "text-gray-500 cursor-not-allowed"}`}
           >
-            I have read and understood the ExSIEM Terms of Use & Licensing Notice. I understand the core is licensed under the GPLv2, and I agree to the commercial terms (Section 3) if I use ExSIEM Cloud or Enterprise features.
+            I have read and understood this notice. I understand that ExSIEM is free software licensed under the GPLv2 and is provided without warranty.
           </label>
         </div>
 

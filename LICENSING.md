@@ -1,60 +1,50 @@
 # ExSIEM Licensing
 
-ExSIEM uses an **open-core** model — the same approach used by projects such as
-Wazuh: a fully open-source core, with a commercial layer (hosted service and
-enterprise add-ons) that funds development.
+**ExSIEM is 100% free and open source.** The entire product — everything in this
+repository — is licensed under the **GNU General Public License, version 2**
+(see [`LICENSE`](LICENSE)). This is the same licensing approach used by
+[Wazuh](https://wazuh.com): a fully open-source product, funded by optional paid
+services rather than by restricting the code.
 
-## TL;DR
+## Your rights (GPLv2)
 
-| Component | License | Cost | You may… |
-|-----------|---------|------|----------|
-| **ExSIEM core** (this repository) | **GPLv2** ([`LICENSE`](LICENSE)) | Free | Run, study, modify, and redistribute under the GPLv2 |
-| **ExSIEM Cloud** (hosted SaaS) | Commercial ([`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)) | Subscription | Use under your subscription terms |
-| **ExSIEM Enterprise** (optional add-on features/modules) | Commercial ([`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)) | Subscription | Use the features your subscription enables |
+At no charge, and **without needing anyone's approval**, you can:
 
-## The open-source core (GPLv2)
-
-Everything in this repository is the **ExSIEM core** and is licensed under the
-**GNU General Public License, version 2**. That means, at no charge and without
-needing our approval, you can:
-
-- **Run** ExSIEM for any purpose — including commercial use and self-hosting it
-  for your own organization or your clients;
+- **Run** ExSIEM for any purpose — including commercial use, self-hosting it for
+  your own organization, or running it for your clients;
 - **Study** the source code, which is public;
-- **Modify** it to fit your needs;
-- **Redistribute** it, including modified versions, provided you keep it under
-  the GPLv2 and make corresponding source available (the usual GPL "copyleft").
+- **Modify** ExSIEM and adapt it to your needs;
+- **Redistribute** it, including your modified versions, provided you keep them
+  under the GPLv2 and make corresponding source available (the usual GPL
+  "copyleft").
 
-The GPLv2's copyleft is deliberate: it keeps improvements to the core open and
-prevents anyone (including us) from turning the core into a closed fork.
+There are no "enterprise-only" code modules and no feature gating in the
+license. The GPLv2 applies uniformly to the whole repository.
 
-## The commercial layer
+## How the project is funded
 
-We fund ExSIEM's development the way open-core companies typically do — **not**
-by restricting the core, but by offering:
+Development is funded through **optional paid services**, not license
+restrictions:
 
 - **ExSIEM Cloud** — a fully managed, hosted deployment, so you don't have to
   run the infrastructure yourself; and
-- **ExSIEM Enterprise** — optional add-on features and support aimed at larger
-  deployments and MSSPs.
+- **Support subscriptions** — SLAs, professional services, and assistance.
 
-These are proprietary and are governed by [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md).
-They are not part of this repository, and the commercial terms never reduce your
-GPLv2 rights in the core.
+These are services offered *alongside* the open-source software. Buying them is
+entirely optional and changes nothing about the license of the code: ExSIEM
+itself remains GPLv2 for everyone.
 
 ## In-app notice
 
-On first use, the app shows a short **Terms of Use & Licensing Notice** that
-restates the above: the core is GPLv2, and the commercial terms apply only if
-you use ExSIEM Cloud or Enterprise features.
+On first use, the app shows a short notice restating that ExSIEM is free
+software under the GPLv2 and is provided without warranty. Accepting it is an
+acknowledgment of the no-warranty disclaimer — it does not add any restriction
+beyond the GPLv2.
 
 ## Contributing
 
-Contributions to the core are accepted under the GPLv2. Because we also ship a
-commercial layer, contributors additionally agree to a lightweight Contributor
-License Agreement so we can include contributions in both the open-source core
-and the commercial offerings. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Contributions are accepted under the **GPLv2** (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
-## Questions / commercial licensing
+## Questions
 
-`legal@stumpindustries.example` · <https://exsiem.example/enterprise>
+`legal@stumpindustries.example` · <https://exsiem.example>
