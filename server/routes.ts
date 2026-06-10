@@ -11448,12 +11448,22 @@ Be specific, actionable, and concise. Use security terminology.`;
       const totalPlaybooks = playbooks.length;
       const enabledPlaybooks = playbooks.filter((p: any) => p.isEnabled).length;
       const totalExecutions = executions.length;
-      const successfulExecutions = executions.filter((e: any) => e.status === "completed").length;
-      const failedExecutions = executions.filter((e: any) => e.status === "failed").length;
-      const runningExecutions = executions.filter((e: any) => e.status === "running").length;
-      const avgDurationMs = executions.length > 0
-        ? executions.reduce((sum: number, e: any) => sum + (e.duration || 0), 0) / executions.length
-        : 0;
+      // Single-pass over executions for all 4 counters + duration sum —
+      // was 4 separate filter().length + 1 reduce passes over the same
+      // array.
+      let successfulExecutions = 0;
+      let failedExecutions = 0;
+      let runningExecutions = 0;
+      let durationSum = 0;
+      for (const e of executions as any[]) {
+        switch (e.status) {
+          case "completed": successfulExecutions++; break;
+          case "failed":    failedExecutions++;    break;
+          case "running":   runningExecutions++;   break;
+        }
+        durationSum += e.duration || 0;
+      }
+      const avgDurationMs = totalExecutions > 0 ? durationSum / totalExecutions : 0;
       // Batch-fetch all steps for all playbooks in one query (N+1 → 1)
       const actionTypeCounts: Record<string, number> = {};
       if (playbooks.length > 0) {

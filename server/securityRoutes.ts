@@ -120,14 +120,24 @@ router.get('/audit-events/summary', isAuthenticated, requireAdmin, async (req: a
       since ? new Date(since as string) : new Date(Date.now() - 24 * 60 * 60 * 1000),
     );
 
-    const totalEvents = summary.reduce((acc, s) => acc + s.count, 0);
-    const criticalCount = summary.filter(s => s.severity === 'critical').reduce((acc, s) => acc + s.count, 0);
-    const highCount = summary.filter(s => s.severity === 'high').reduce((acc, s) => acc + s.count, 0);
-    const mediumCount = summary.filter(s => s.severity === 'medium').reduce((acc, s) => acc + s.count, 0);
-    const lowCount = summary.filter(s => s.severity === 'low').reduce((acc, s) => acc + s.count, 0);
-
-    const loginSuccesses = summary.filter(s => s.eventType === 'login_success').reduce((acc, s) => acc + s.count, 0);
-    const loginFailures = summary.filter(s => s.eventType === 'login_failure').reduce((acc, s) => acc + s.count, 0);
+    // Single-pass aggregation — the prior implementation ran 7 separate
+    // filter+reduce passes over the same `summary` array (1 total + 4
+    // severity tiers + 2 login event types). One for-loop computes all
+    // 7 counters in O(N) instead of O(7N).
+    let totalEvents = 0;
+    let criticalCount = 0, highCount = 0, mediumCount = 0, lowCount = 0;
+    let loginSuccesses = 0, loginFailures = 0;
+    for (const s of summary) {
+      totalEvents += s.count;
+      switch (s.severity) {
+        case 'critical': criticalCount += s.count; break;
+        case 'high':     highCount += s.count;     break;
+        case 'medium':   mediumCount += s.count;   break;
+        case 'low':      lowCount += s.count;      break;
+      }
+      if (s.eventType === 'login_success') loginSuccesses += s.count;
+      else if (s.eventType === 'login_failure') loginFailures += s.count;
+    }
 
     res.json({
       totalEvents,
