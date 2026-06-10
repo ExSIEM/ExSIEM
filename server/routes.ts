@@ -6246,9 +6246,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         ...artifacts.map((a: any) => ({ id: a.id, type: "artifact", timestamp: a.firstSeen, title: `Artifact: ${a.artifactType}`, detail: a.value, severity: a.isMalicious ? "high" : "low", isMalicious: a.isMalicious })),
       ];
 
-      // Sort by timestamp descending
-      events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-      res.json({ events, total: events.length });
+      // Decorate-sort-undecorate so each event's timestamp is parsed
+      // exactly once instead of 2× per comparator call inside an
+      // O(N log N) sort. For a 1000-event offense timeline that's 20k
+      // Date constructions → 1000.
+      const decorated = events.map(e => ({ e, _t: new Date(e.timestamp).getTime() }));
+      decorated.sort((a, b) => b._t - a._t);
+      const sortedEvents = decorated.map(d => d.e);
+      res.json({ events: sortedEvents, total: sortedEvents.length });
     } catch (error: any) {
       routeLog.error(`GET /api/offenses/:offenseId/timeline failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch timeline" });
@@ -11929,15 +11934,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       let mttrCount = 0;
       
       for (const offense of periodOffenses) {
-        if (offense.firstSeen && offense.createdAt) {
-          const detectTime = (new Date(offense.createdAt).getTime() - new Date(offense.firstSeen).getTime()) / 60000;
+        // Parse createdAt once per offense — it's used by both the MTTD
+        // (firstSeen → createdAt) and MTTR (createdAt → resolvedAt)
+        // computations below, so the prior code constructed it twice
+        // for every offense that had both timestamps.
+        const createdMs = offense.createdAt ? new Date(offense.createdAt).getTime() : NaN;
+        if (offense.firstSeen && !isNaN(createdMs)) {
+          const detectTime = (createdMs - new Date(offense.firstSeen).getTime()) / 60000;
           if (detectTime > 0 && detectTime < 10000) {
             totalMttdMinutes += detectTime;
             mttdCount++;
           }
         }
-        if (offense.createdAt && offense.resolvedAt) {
-          const respondTime = (new Date(offense.resolvedAt).getTime() - new Date(offense.createdAt).getTime()) / 60000;
+        if (!isNaN(createdMs) && offense.resolvedAt) {
+          const respondTime = (new Date(offense.resolvedAt).getTime() - createdMs) / 60000;
           if (respondTime > 0 && respondTime < 100000) {
             totalMttrMinutes += respondTime;
             mttrCount++;
