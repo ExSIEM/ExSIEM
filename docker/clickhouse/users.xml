@@ -1,7 +1,14 @@
 <clickhouse>
   <users>
     <exsiem>
-      <password_sha256_hex><!-- will be set by env var --></password_sha256_hex>
+      <!-- Authentication comes from the container entrypoint: the official
+           clickhouse-server image generates a users.d file for the user named
+           in CLICKHOUSE_USER with the password from CLICKHOUSE_PASSWORD.
+           Defining any password element here breaks startup: an empty
+           password_sha256_hex fails with "Password hash ... has length 0",
+           and a non-empty one conflicts with the entrypoint's <password>
+           ("More than one field of 'password', 'password_sha256_hex', ...").
+           This file only adds the network/profile/quota/database policy. -->
       <networks>
         <ip>::/0</ip>
       </networks>

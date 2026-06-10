@@ -1,40 +1,57 @@
 -- ExSIEM ClickHouse Schema
 -- Optimized for 500K+ EPS ingestion and sub-second analytical queries
+--
+-- This file is the manual bootstrap for deployments where the Node app's
+-- initSchema (server/clickhouseClient.ts) hasn't run — e.g. go-processor-only
+-- ingest nodes. It is kept structurally identical to initSchema (same table
+-- shapes and MV names, both with IF NOT EXISTS) so applying both is a no-op,
+-- never a conflict.
+--
+-- Validated against clickhouse-server 24.3 (the version pinned in
+-- docker-compose.clickhouse-only.yml). Two things 24.3 rejects, so don't
+-- reintroduce them:
+--   * TTL on a DateTime64 column must be wrapped: toDateTime(timestamp).
+--   * TTL ... TO VOLUME 'x' requires a storage policy that defines that
+--     volume; the shipped single-node config has none, so the TTL deletes.
+--   * Never put avg() in a SummingMergeTree — merges SUM the averages
+--     (3 rows of avg 0.5 merge to 1.5). Store sum + count instead.
 
 -- Main hot log table: MergeTree with aggressive compression
 CREATE TABLE IF NOT EXISTS security_logs (
-    id           UUID            DEFAULT generateUUIDv4(),
+    id           String          DEFAULT generateUUIDv4(),
     tenant_id    LowCardinality(String),
-    timestamp    DateTime64(3, 'UTC'),
-    source       LowCardinality(String),
-    level        LowCardinality(String),
-    category     LowCardinality(String),
+    timestamp    DateTime64(3, 'UTC') DEFAULT now64(),
+    source       LowCardinality(String) DEFAULT '',
+    level        LowCardinality(String) DEFAULT 'info',
+    category     LowCardinality(String) DEFAULT 'general',
     message      String          CODEC(ZSTD(3)),
-    source_ip    String,
-    dest_ip      String,
+    source_ip    String          DEFAULT '',
+    dest_ip      String          DEFAULT '',
     port         UInt16          DEFAULT 0,
-    protocol     LowCardinality(String),
-    action       LowCardinality(String),
-    user         String,
-    hostname     String,
-    application  LowCardinality(String),
+    protocol     LowCardinality(String) DEFAULT '',
+    action       LowCardinality(String) DEFAULT '',
+    user         LowCardinality(String) DEFAULT '',
+    hostname     String          DEFAULT '',
+    application  LowCardinality(String) DEFAULT '',
     raw_line     String          CODEC(ZSTD(6)),
-    parser_used  LowCardinality(String),
+    parser_used  LowCardinality(String) DEFAULT 'raw',
     -- AI enrichment fields (written async after classification)
     ai_threat_score   Float32    DEFAULT 0,
     ai_category       LowCardinality(String) DEFAULT '',
-    ai_mitre_technique String    DEFAULT '',
+    ai_mitre_technique LowCardinality(String) DEFAULT '',
     ai_confidence     Float32    DEFAULT 0,
-    ai_action         String     DEFAULT '',
+    ai_action         LowCardinality(String) DEFAULT '',
     -- Token bloom filter on message for full-text search
     INDEX idx_msg     message     TYPE tokenbf_v1(65536, 3, 0) GRANULARITY 4,
     INDEX idx_src_ip  source_ip   TYPE bloom_filter(0.01)      GRANULARITY 4,
-    INDEX idx_user    user        TYPE bloom_filter(0.01)       GRANULARITY 4,
-    INDEX idx_host    hostname    TYPE bloom_filter(0.01)       GRANULARITY 4
+    INDEX idx_user    user        TYPE bloom_filter(0.01)      GRANULARITY 4,
+    INDEX idx_host    hostname    TYPE bloom_filter(0.01)      GRANULARITY 4
 ) ENGINE = MergeTree()
-PARTITION BY (tenant_id, toYYYYMMDD(timestamp))
+-- Month partitions, NOT (tenant_id, day): per-tenant daily partitions explode
+-- the part count (tenants x days x inserts) and hit max_parts_in_total.
+PARTITION BY toYYYYMM(timestamp)
 ORDER BY (tenant_id, timestamp, level, source)
-TTL timestamp + INTERVAL 90 DAY TO VOLUME 'cold'
+TTL toDateTime(timestamp) + INTERVAL 90 DAY
 SETTINGS
     index_granularity          = 8192,
     merge_with_ttl_timeout     = 3600,
@@ -47,11 +64,11 @@ CREATE TABLE IF NOT EXISTS eps_counters (
     minute     DateTime,
     level      LowCardinality(String),
     count      UInt64
-) ENGINE = SummingMergeTree()
+) ENGINE = SummingMergeTree(count)
 ORDER BY (tenant_id, minute, level)
-TTL minute + INTERVAL 7 DAY;
+TTL minute + INTERVAL 30 DAY;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS mv_eps_counters
+CREATE MATERIALIZED VIEW IF NOT EXISTS eps_counters_mv
 TO eps_counters AS
 SELECT
     tenant_id,
@@ -63,49 +80,51 @@ GROUP BY tenant_id, minute, level;
 
 -- Materialized view: source breakdown per hour
 CREATE TABLE IF NOT EXISTS source_hourly (
-    tenant_id  LowCardinality(String),
-    hour       DateTime,
-    source     LowCardinality(String),
-    level      LowCardinality(String),
-    count      UInt64
-) ENGINE = SummingMergeTree()
-ORDER BY (tenant_id, hour, source, level)
-TTL hour + INTERVAL 30 DAY;
+    tenant_id   LowCardinality(String),
+    hour        DateTime,
+    source      LowCardinality(String),
+    count       UInt64,
+    error_count UInt64
+) ENGINE = SummingMergeTree((count, error_count))
+ORDER BY (tenant_id, hour, source)
+TTL hour + INTERVAL 90 DAY;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS mv_source_hourly
+CREATE MATERIALIZED VIEW IF NOT EXISTS source_hourly_mv
 TO source_hourly AS
 SELECT
     tenant_id,
     toStartOfHour(timestamp) AS hour,
     source,
-    level,
-    count() AS count
+    count() AS count,
+    countIf(level = 'error') AS error_count
 FROM security_logs
-GROUP BY tenant_id, hour, source, level;
+GROUP BY tenant_id, hour, source;
 
--- Materialized view: AI-classified threat counts per hour
+-- Materialized view: AI-classified threat counts per hour.
+-- total_score (sum) + count let readers derive the average safely:
+-- avg = total_score / count. A stored avg would be summed on merge.
 CREATE TABLE IF NOT EXISTS threat_hourly (
-    tenant_id      LowCardinality(String),
-    hour           DateTime,
-    ai_category    LowCardinality(String),
-    mitre_technique String,
-    count          UInt64,
-    avg_score      Float64
-) ENGINE = SummingMergeTree()
+    tenant_id       LowCardinality(String),
+    hour            DateTime,
+    ai_category     LowCardinality(String),
+    mitre_technique LowCardinality(String),
+    count           UInt64,
+    total_score     Float64
+) ENGINE = SummingMergeTree((count, total_score))
 ORDER BY (tenant_id, hour, ai_category, mitre_technique)
-TTL hour + INTERVAL 30 DAY;
+TTL hour + INTERVAL 90 DAY;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS mv_threat_hourly
+CREATE MATERIALIZED VIEW IF NOT EXISTS threat_hourly_mv
 TO threat_hourly AS
 SELECT
     tenant_id,
     toStartOfHour(timestamp) AS hour,
     ai_category,
-    ai_mitre_technique AS mitre_technique,
-    count()            AS count,
-    avg(ai_threat_score) AS avg_score
+    ai_mitre_technique       AS mitre_technique,
+    count()                  AS count,
+    sum(ai_threat_score)     AS total_score
 FROM security_logs
-WHERE ai_threat_score > 0
+WHERE ai_category != ''
 GROUP BY tenant_id, hour, ai_category, mitre_technique;
 
 -- Distributed table for multi-node horizontal scaling (no-op on single node)

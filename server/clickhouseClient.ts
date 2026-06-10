@@ -166,8 +166,17 @@ class ClickHouseService {
       params.sourceIp = opts.sourceIp;
     }
     if (opts.search) {
-      // Use token bloom filter index
-      conditions.push("hasToken(message, {search:String})");
+      // hasToken() throws BAD_ARGUMENTS when the needle contains whitespace
+      // or separator chars ("failed password", "action=blocked", IPs...), so
+      // never pass the raw search string to it. Split into alphanumeric
+      // tokens — each hasToken() still prunes granules via the tokenbf_v1
+      // index — and let position() enforce the exact substring match.
+      const tokens = (opts.search.match(/[A-Za-z0-9]+/g) ?? []).slice(0, 8);
+      tokens.forEach((tok, i) => {
+        conditions.push(`hasToken(message, {searchTok${i}:String})`);
+        params[`searchTok${i}`] = tok;
+      });
+      conditions.push("position(message, {search:String}) > 0");
       params.search = opts.search;
     }
 
@@ -371,7 +380,7 @@ class ClickHouseService {
           ) ENGINE = MergeTree()
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
-          TTL timestamp + INTERVAL 90 DAY
+          TTL toDateTime(timestamp) + INTERVAL 90 DAY
           SETTINGS index_granularity = 8192
         `,
       });
@@ -413,7 +422,7 @@ class ClickHouseService {
             source     LowCardinality(String),
             count      UInt64,
             error_count UInt64
-          ) ENGINE = SummingMergeTree(count, error_count)
+          ) ENGINE = SummingMergeTree((count, error_count))
           ORDER BY (tenant_id, hour, source)
           TTL hour + INTERVAL 90 DAY
         `,
@@ -444,7 +453,7 @@ class ClickHouseService {
             mitre_technique LowCardinality(String),
             count           UInt64,
             total_score     Float64
-          ) ENGINE = SummingMergeTree(count, total_score)
+          ) ENGINE = SummingMergeTree((count, total_score))
           ORDER BY (tenant_id, hour, ai_category, mitre_technique)
           TTL hour + INTERVAL 90 DAY
         `,
