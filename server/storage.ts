@@ -2647,21 +2647,27 @@ export class DatabaseStorage implements IStorage {
   async checkIpAccess(tenantId: string, ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }> {
     const rules = await db.select().from(ipAccessRules).where(and(eq(ipAccessRules.tenantId, tenantId), eq(ipAccessRules.isActive, true))).limit(1000);
 
-    const allowRules = rules.filter((r: any) => r.ruleType === 'allow');
-    const blockRules = rules.filter((r: any) => r.ruleType === 'block');
-
-    if (allowRules.length > 0) {
-      const matchedAllow = allowRules.find((r: any) => r.ipAddress === ipAddress);
-      if (!matchedAllow) {
-        return { allowed: false };
+    // Single pass over rules — was two `rules.filter()` then two `find()`
+    // calls (up to 4 traversals). Walk once and track all four bits of
+    // state needed for the allow/block decision below.
+    let hasAllowRules = false;
+    let matchedAllow: any = undefined;
+    let matchedBlock: any = undefined;
+    for (const r of rules as any[]) {
+      if (r.ruleType === 'allow') {
+        hasAllowRules = true;
+        if (!matchedAllow && r.ipAddress === ipAddress) matchedAllow = r;
+      } else if (r.ruleType === 'block') {
+        if (!matchedBlock && r.ipAddress === ipAddress) matchedBlock = r;
       }
     }
 
-    const matchedBlock = blockRules.find((r: any) => r.ipAddress === ipAddress);
+    if (hasAllowRules && !matchedAllow) {
+      return { allowed: false };
+    }
     if (matchedBlock) {
       return { allowed: false, rule: matchedBlock };
     }
-
     return { allowed: true };
   }
 
@@ -3621,8 +3627,15 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    const totalQueries = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0), 0);
-    const cacheHits = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0) - 1, 0); // Subtract 1 for initial query
+    // Single pass — was two reduce() calls over the same cacheData array
+    // (totalQueries = sum hitCount, cacheHits = sum (hitCount - 1)).
+    let totalQueries = 0;
+    let cacheHits = 0;
+    for (const item of cacheData as any[]) {
+      const h = item.hitCount || 0;
+      totalQueries += h;
+      cacheHits += h - 1; // Subtract 1 for initial query (was a cache miss)
+    }
     const cacheMisses = cacheData.length; // Each row represents an original query (cache miss)
     const hitRate = totalQueries > 0 ? (cacheHits / totalQueries) * 100 : 0;
     
@@ -4400,8 +4413,15 @@ export class MemStorage implements IStorage {
         )
       );
 
-    const totalQueries = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0), 0);
-    const cacheHits = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0) - 1, 0); // Subtract 1 for initial query
+    // Single pass — was two reduce() calls over the same cacheData array
+    // (totalQueries = sum hitCount, cacheHits = sum (hitCount - 1)).
+    let totalQueries = 0;
+    let cacheHits = 0;
+    for (const item of cacheData as any[]) {
+      const h = item.hitCount || 0;
+      totalQueries += h;
+      cacheHits += h - 1; // Subtract 1 for initial query (was a cache miss)
+    }
     const cacheMisses = cacheData.length; // Each row represents an original query (cache miss)
     const hitRate = totalQueries > 0 ? (cacheHits / totalQueries) * 100 : 0;
     
