@@ -252,8 +252,14 @@ router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async
       return 'store';
     }));
 
-    const accepted = results.filter(r => r === 'store').length;
-    const dropped  = results.filter(r => r === 'drop').length;
+    // Single-pass tally — was two filter().length passes over the same
+    // results array on the batch-ingest hot path (called per Bindplane
+    // / Fluentbit flush, can be hundreds of entries per request).
+    let accepted = 0, dropped = 0;
+    for (const r of results) {
+      if (r === 'store') accepted++;
+      else if (r === 'drop') dropped++;
+    }
     res.json({ success: true, accepted, dropped, total: logs.length });
   } catch (error: any) {
     log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
