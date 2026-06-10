@@ -732,10 +732,15 @@ function buildSearchSummary(query: string, result: any): string {
     return `Found ${count} results grouped by ${result.aggregation.groupBy}. Top: ${topStr}.`;
   }
 
-  // Analyze severity distribution
+  // Analyze severity distribution — single pass over rows for both
+  // counters instead of two filter().length calls.
   const rows = result.rows || [];
-  const errors = rows.filter((r: any) => r.level === "error" || r.severity === "critical").length;
-  const warnings = rows.filter((r: any) => r.level === "warn" || r.severity === "high").length;
+  let errors = 0;
+  let warnings = 0;
+  for (const r of rows as any[]) {
+    if (r.level === "error" || r.severity === "critical") errors++;
+    else if (r.level === "warn" || r.severity === "high") warnings++;
+  }
 
   let summary = `Found ${count} log entries.`;
   if (errors > 0) summary += ` ${errors} error-level events detected.`;
@@ -750,8 +755,14 @@ function buildSearchSummary(query: string, result: any): string {
 
 function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] } {
   const rows = result.rows || [];
-  const errors = rows.filter((r: any) => r.level === "error" || r.severity === "critical" || (r.threatScore && r.threatScore >= 7));
-  const warnings = rows.filter((r: any) => r.level === "warn" || r.severity === "high" || (r.threatScore && r.threatScore >= 5));
+  // Single-pass split into errors/warnings — was two full filter() scans
+  // over the same rows.
+  const errors: any[] = [];
+  const warnings: any[] = [];
+  for (const r of rows as any[]) {
+    if (r.level === "error" || r.severity === "critical" || (r.threatScore && r.threatScore >= 7)) errors.push(r);
+    else if (r.level === "warn" || r.severity === "high" || (r.threatScore && r.threatScore >= 5)) warnings.push(r);
+  }
 
   const riskLevel = errors.length >= 5 ? "critical" : errors.length > 0 ? "high" : warnings.length > 0 ? "medium" : "low";
 
