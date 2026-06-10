@@ -72,6 +72,9 @@ var (
 	reAuthOK = regexp.MustCompile(`\b(accept(ed)?|success(ful)?|authenticated|logged\s+in)\b`)
 	// Blocked action
 	reBlocked = regexp.MustCompile(`\b(block|blocked|deny|denied|reject|rejected|drop|dropped|forbid)\b`)
+	// Windows Event XML field extraction (hot path — must be compiled once, not per-line)
+	reWinEventID  = regexp.MustCompile(`<EventID>(\d+)</EventID>`)
+	reWinComputer = regexp.MustCompile(`<Computer>([^<]+)</Computer>`)
 )
 
 // ── Level Detection ──────────────────────────────────────────────────────────
@@ -433,11 +436,11 @@ func parseRaw(line string) *ParsedLog {
 func parseWindowsXML(line string) *ParsedLog {
 	// Extract EventID
 	eventID := ""
-	if m := regexp.MustCompile(`<EventID>(\d+)</EventID>`).FindStringSubmatch(line); m != nil {
+	if m := reWinEventID.FindStringSubmatch(line); m != nil {
 		eventID = m[1]
 	}
 	computer := ""
-	if m := regexp.MustCompile(`<Computer>([^<]+)</Computer>`).FindStringSubmatch(line); m != nil {
+	if m := reWinComputer.FindStringSubmatch(line); m != nil {
 		computer = m[1]
 	}
 	level := eventIDToLevel(eventID)
