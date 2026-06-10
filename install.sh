@@ -211,9 +211,17 @@ svc_reload() {
         systemctl reload "$1" 2>/dev/null && return 0
     fi
     # Fallbacks for environments without systemd (Docker, sandboxes, init).
-    # nginx supports an in-binary reload signal which doesn't need any init.
+    # nginx supports an in-binary reload signal which doesn't need any init —
+    # but `nginx -s reload` is a no-op (and fails) when no master is running.
+    # In no-systemd sandboxes the earlier `service nginx start` can flake, so
+    # start the master here if it isn't running rather than silently leaving
+    # the reverse proxy down.
     if [[ "$1" == "nginx" ]] && command -v nginx >/dev/null 2>&1; then
-        nginx -s reload 2>/dev/null && return 0
+        if pgrep -x nginx >/dev/null 2>&1; then
+            nginx -s reload 2>/dev/null && return 0
+        else
+            nginx 2>/dev/null && return 0
+        fi
     fi
     if command -v service >/dev/null 2>&1; then
         service "$1" reload 2>/dev/null && return 0
@@ -929,6 +937,16 @@ SQL
                 -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null
         fi
     fi
+
+    # Enable pg_trgm BEFORE the schema push. drizzle-kit creates GIN trigram
+    # indexes (gin_trgm_ops) during `drizzle-kit push`; if pg_trgm isn't present
+    # yet those index statements fail with 'operator class "gin_trgm_ops" does
+    # not exist' and the index is silently skipped. Create it here as the
+    # postgres superuser (always allowed) so it exists before init_database runs.
+    sudo -u postgres psql -d "${DB_NAME}" \
+        -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;" 2>/dev/null \
+        && print_success "pg_trgm extension enabled" \
+        || print_warning "Could not pre-create pg_trgm — will retry after schema push"
 
     # Write .pgpass so subsequent psql/pg_dump calls don't need -W
     # Format: hostname:port:database:username:password
@@ -2047,6 +2065,9 @@ EOF
     # event can write hundreds of MB / hour and one rotation/day means /var
     # could fill before logrotate next runs at 06:25. Use --state with a
     # dedicated state file so we don't trip the system-wide logrotate cron.
+    # /etc/cron.hourly may not exist on minimal images (no cron package), so
+    # create it before writing — otherwise the redirect fails with ENOENT.
+    mkdir -p /etc/cron.hourly
     cat > /etc/cron.hourly/exsiem-logrotate <<'EOF'
 #!/bin/sh
 # Hourly rotation pass for ExSIEM logs only. The system-wide cron.daily
