@@ -141,7 +141,9 @@ INSTALL_LOG="$INSTALLER_LOG_DIR/install.log"
 if [[ -z "${_SUPPRESS_LOG:-}" ]]; then
     mkdir -p "$INSTALLER_LOG_DIR" 2>/dev/null || true
     touch "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/exsiem-install.log"
-    chmod 644 "$INSTALL_LOG" 2>/dev/null || true
+    # 0600: the captured output includes the DATABASE_URL (with password) and
+    # the CLUSTER_KEY, so the install log must not be world-readable.
+    chmod 600 "$INSTALL_LOG" 2>/dev/null || true
     # Tee all stdout+stderr to the install log (strip ANSI colours in log file)
     exec > >(tee -a >(sed 's/\x1b\[[0-9;]*m//g' >> "$INSTALL_LOG")) 2>&1
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installer started (log: $INSTALL_LOG)"
@@ -254,12 +256,17 @@ check_ubuntu() {
 preflight_checks() {
     print_step "Pre-flight checks"
 
-    # Disk space
-    local free_gb
-    free_gb=$(df -BG / | awk 'NR==2 {gsub("G",""); print $4}')
+    # Disk space — check the filesystem that will actually hold INSTALL_DIR
+    # (overridable via --dir, and possibly a separate mount from /), walking
+    # up to the nearest existing ancestor since INSTALL_DIR may not exist yet.
+    local free_gb _disk_target="$INSTALL_DIR"
+    while [[ ! -d "$_disk_target" && "$_disk_target" != "/" ]]; do
+        _disk_target=$(dirname "$_disk_target")
+    done
+    free_gb=$(df -BG "$_disk_target" | awk 'NR==2 {gsub("G",""); print $4}')
     [[ "$free_gb" -ge "$MIN_DISK_GB" ]] || \
-        { print_error "Need ${MIN_DISK_GB}GB free disk (have ${free_gb}GB)."; exit 1; }
-    print_success "Disk: ${free_gb}GB free"
+        { print_error "Need ${MIN_DISK_GB}GB free disk on $_disk_target (have ${free_gb}GB)."; exit 1; }
+    print_success "Disk: ${free_gb}GB free on $_disk_target"
 
     # RAM
     local ram_mb
@@ -1126,7 +1133,7 @@ setup_application() {
 create_env_config() {
     print_step "Configuration"
 
-    local session_secret field_enc_key cpu_count db_pool_max install_id
+    local session_secret field_enc_key cpu_count db_pool_max install_id cold_master_key
 
     # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY,
     # EXSIEM_INSTALL_ID, and EXSIEM_COLD_MASTER_KEY from the existing .env so
@@ -1723,8 +1730,8 @@ stop() {
         [[ -n "\$_p" ]] && kill "\$_p" 2>/dev/null || true
         rm -f "\$MOCK_PIDFILE"
     fi
-    pkill -f "node.*dist/index.js" 2>/dev/null || true
-    pkill -f "node.*mock-ai-server.js" 2>/dev/null || true
+    pkill -u "${SERVICE_USER}" -f "node.*dist/index.js" 2>/dev/null || true
+    pkill -u "${SERVICE_USER}" -f "node.*mock-ai-server.js" 2>/dev/null || true
 }
 
 case "\$1" in
@@ -1941,8 +1948,15 @@ NGINX
 
     rm -f "$NGINX_ENABLED/exsiem" "$NGINX_ENABLED/default"
     ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/exsiem"
-    nginx -t 2>/dev/null || true
-    svc_reload nginx
+    # Validate before reloading — a bad config (e.g. a TLS cert/key mismatch
+    # only warned about earlier) makes nginx keep the old config on reload,
+    # so don't hide the error behind `|| true`. Surface it and skip the reload.
+    if nginx -t 2>/tmp/exsiem-nginx-test.log; then
+        svc_reload nginx
+    else
+        print_warning "nginx config test failed — not reloading. Output:"
+        cat /tmp/exsiem-nginx-test.log >&2 || true
+    fi
 
     # Verify Nginx is actually listening. In TLS mode we probe HTTPS too.
     local _nginx_ok=false
@@ -2024,7 +2038,7 @@ setup_log_rotation() {
     compress
     delaycompress
     notifempty
-    create 644 root root
+    create 600 root root
 }
 EOF
 

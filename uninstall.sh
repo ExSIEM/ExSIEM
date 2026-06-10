@@ -207,6 +207,12 @@ parse_uninstall_args() {
                 ;;
         esac
     done
+
+    # INSTALL_DIR may have been overridden by --dir, so recompute the derived
+    # backup root. BACKUP_DIR is set once at load time from the default
+    # INSTALL_DIR, so without this a `--dir /srv/exsiem` uninstall would still
+    # target /opt/exsiem-backups instead of /srv/exsiem-backups.
+    BACKUP_DIR="${INSTALL_DIR%/}-backups"
 }
 
 # Check if running as root
@@ -568,19 +574,48 @@ remove_application() {
         print_info "Application directory not found"
     fi
 
-    # Remove the exsiem-update helper installed by install.sh
-    if [[ -f /usr/local/bin/exsiem-update ]]; then
-        rm -f /usr/local/bin/exsiem-update
-        print_info "Removed /usr/local/bin/exsiem-update"
+    # Remove the helper binaries installed by install.sh (create_update_script
+    # writes both exsiem-update and exsiem-rollback to /usr/local/bin).
+    for helper in /usr/local/bin/exsiem-update /usr/local/bin/exsiem-rollback; do
+        if [[ -f "$helper" ]]; then
+            rm -f "$helper"
+            print_info "Removed $helper"
+        fi
+    done
+
+    # Remove cold-tier data directory created by create_systemd_service
+    # (/var/lib/exsiem/cold, owned by the service user). This holds tiered —
+    # possibly encrypted-at-rest — event data, so honour --keep-data.
+    if [[ -d /var/lib/exsiem ]]; then
+        if [[ "$KEEP_DATA" == true ]]; then
+            print_info "Keeping cold-tier data directory (/var/lib/exsiem) per --keep-data"
+        else
+            rm -rf /var/lib/exsiem
+            print_info "Removed /var/lib/exsiem"
+        fi
     fi
 
-    # Remove the backup directory and its cron script.
-    # Derived from INSTALL_DIR so --dir installs (and the install.sh defaults)
-    # both get cleaned up: /srv/exsiem-backup, /opt/exsiem-backup, etc.
+    # Remove installer-managed config dir (/etc/exsiem), which holds the TLS
+    # cert/key (configure_nginx) and any cold-master key referenced by .env.
+    # Leaving the private key behind is a security risk for a SIEM product.
+    if [[ -d /etc/exsiem ]]; then
+        rm -rf /etc/exsiem
+        print_info "Removed /etc/exsiem"
+    fi
+
+    # Remove the cron-managed nightly backup directory (singular -backup,
+    # root-owned DB dumps + .env copies). Honour --keep-backups like the
+    # runtime -backups dir does in remove_backups, otherwise a default
+    # uninstall (KEEP_BACKUPS=true) would silently destroy nightly dumps.
+    # Derived from INSTALL_DIR so --dir installs are cleaned correctly.
     local _backup_dir="${INSTALL_DIR%/}-backup"
     if [[ -d "$_backup_dir" ]]; then
-        rm -rf "$_backup_dir"
-        print_info "Removed $_backup_dir"
+        if [[ "$KEEP_BACKUPS" == true ]]; then
+            print_info "Keeping nightly backup directory ($_backup_dir) per --keep-backups"
+        else
+            rm -rf "$_backup_dir"
+            print_info "Removed $_backup_dir"
+        fi
     fi
 
     # Remove .pgpass credential file written by install.sh
@@ -754,10 +789,28 @@ remove_scheduled_tasks() {
         print_info "Removed crontab for user: $SERVICE_USER"
     fi
 
-    # ── Dedicated cron file (e.g. /etc/cron.d/exsiem) ────────────────────────────
-    if [[ -f /etc/cron.d/exsiem ]]; then
-        rm -f /etc/cron.d/exsiem
-        print_info "Removed /etc/cron.d/exsiem"
+    # ── Dedicated cron files (e.g. /etc/cron.d/exsiem, /etc/cron.d/exsiem-backup) ──
+    # The installer writes the nightly backup job to /etc/cron.d/exsiem-backup
+    # (setup_backup), so match any /etc/cron.d/exsiem* file rather than the bare
+    # name only — otherwise the backup cron survives and fails nightly once its
+    # script is gone.
+    for cronfile in /etc/cron.d/exsiem /etc/cron.d/exsiem-*; do
+        if [[ -f "$cronfile" ]]; then
+            rm -f "$cronfile"
+            print_info "Removed $cronfile"
+        fi
+    done
+
+    # ── Hourly logrotate driver installed by setup_log_rotation ───────────────────
+    # The installer creates /etc/cron.hourly/exsiem-logrotate plus its state file
+    # /var/lib/logrotate/exsiem.state. Remove both so it stops firing hourly.
+    if [[ -f /etc/cron.hourly/exsiem-logrotate ]]; then
+        rm -f /etc/cron.hourly/exsiem-logrotate
+        print_info "Removed /etc/cron.hourly/exsiem-logrotate"
+    fi
+    if [[ -f /var/lib/logrotate/exsiem.state ]]; then
+        rm -f /var/lib/logrotate/exsiem.state
+        print_info "Removed /var/lib/logrotate/exsiem.state"
     fi
 
     # ── /etc/crontab inline entries added by the installer ────────────────────────
@@ -778,13 +831,17 @@ remove_scheduled_tasks() {
     done
 
     # ── systemd timers named 'exsiem*' ────────────────────────────────────────────
+    # `systemctl list-timers` columns are: NEXT LEFT LAST PASSED UNIT ACTIVATES.
+    # Pull the UNIT field by its '*.timer' suffix rather than $1 (which is the
+    # NEXT timestamp), so we stop/disable/remove the actual unit name.
     while IFS= read -r timer; do
         [[ -z "$timer" ]] && continue
         systemctl stop    "$timer" 2>/dev/null
         systemctl disable "$timer" 2>/dev/null
         rm -f "/etc/systemd/system/$timer"
         print_info "Removed systemd timer: $timer"
-    done < <(systemctl list-timers --all 2>/dev/null | awk '/exsiem/{print $1}')
+    done < <(systemctl list-timers --all --no-legend 2>/dev/null \
+                | awk '{for (i=1;i<=NF;i++) if ($i ~ /exsiem.*\.timer$/) print $i}')
 
     systemctl daemon-reload 2>/dev/null
 
@@ -999,9 +1056,13 @@ remove_backups() {
             else
                 print_info "Backup files preserved"
             fi
-        elif [[ "$FORCE_REMOVE" == true ]]; then
+        else
+            # Non-interactive (--no-interactive or --force): --remove-backups
+            # was passed explicitly (KEEP_BACKUPS is false here), so honour it.
+            # Previously only --force removed them, so --remove-backups
+            # --no-interactive silently left backups behind.
             rm -rf "$BACKUP_DIR"
-            print_success "Backup files removed (forced)"
+            print_success "Backup files removed"
         fi
     else
         print_info "No backup directory found"
@@ -1055,7 +1116,16 @@ verify_removal() {
     # ── Cron entries ──────────────────────────────────────────────────────────────────
     check_removed "Cron entries in /etc/crontab" \
         "grep -q 'exsiem' /etc/crontab 2>/dev/null"
-    check_removed "Cron file /etc/cron.d/exsiem" "test -f /etc/cron.d/exsiem"
+    check_removed "Cron files /etc/cron.d/exsiem*" \
+        "ls /etc/cron.d/exsiem /etc/cron.d/exsiem-* 2>/dev/null | grep -q ."
+    check_removed "Hourly logrotate cron" "test -f /etc/cron.hourly/exsiem-logrotate"
+
+    # ── Installer-managed config / data dirs ────────────────────────────────────────
+    check_removed "Config dir (/etc/exsiem)" "test -d /etc/exsiem"
+    if [[ "$KEEP_DATA" == false ]]; then
+        check_removed "Cold-tier data (/var/lib/exsiem)" "test -d /var/lib/exsiem"
+    fi
+    check_removed "Helper bin (exsiem-rollback)" "test -f /usr/local/bin/exsiem-rollback"
 
     # ── Processes ───────────────────────────────────────────────────────────────────────
     # Only check for processes that have the install directory in their cmdline.
