@@ -1,6 +1,6 @@
 # Contributing to ExSIEM
 
-Thank you for your interest in contributing to ExSIEM! This guide will help you get started with contributing to our open source MSSP threat intelligence platform.
+Thank you for your interest in contributing to ExSIEM! This guide will help you get started with contributing to our open source MSSP AI SIEM intelligence platform.
 
 ## Table of Contents
 
