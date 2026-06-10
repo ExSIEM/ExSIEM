@@ -175,11 +175,18 @@ Provide:
     }
   }
 
-  // Rule-based fallback
+  // Rule-based fallback — single pass over evidence for both
+  // highRelevanceCount and the sum that drives avgRelevance, instead of
+  // a filter().length + a separate reduce() over the same array.
   const totalEvidence = evidence.length;
-  const highRelevanceCount = evidence.filter((e: any) => e.relevance >= 7).length;
-  const avgRelevance = evidence.length > 0
-    ? (evidence.reduce((s: number, e: any) => s + (e.relevance ?? 5), 0) / evidence.length).toFixed(1)
+  let highRelevanceCount = 0;
+  let relevanceSum = 0;
+  for (const e of evidence as any[]) {
+    if (e.relevance >= 7) highRelevanceCount++;
+    relevanceSum += e.relevance ?? 5;
+  }
+  const avgRelevance = totalEvidence > 0
+    ? (relevanceSum / totalEvidence).toFixed(1)
     : "N/A";
   const queryHits = queries.reduce((sum: number, q: any) => sum + (q.results?.length ?? 0), 0);
 

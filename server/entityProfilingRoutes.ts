@@ -344,23 +344,29 @@ router.get("/entity-profiling/stats", isAuthenticated, async (req: Request, res:
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const profiles = await storage.getEntityProfiles(tenantId);
 
+    // Single-pass tally — was 1 filter().length + 1 reduce() plus the
+    // existing for-loop, all over the same profiles array. Now one
+    // walk computes type buckets, risk-level buckets, AI-enriched
+    // count, and avg risk score together.
     const stats = {
       totalProfiles: profiles.length,
       byType: {} as Record<string, number>,
       byRiskLevel: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } as Record<string, number>,
       avgRiskScore: 0,
       profiledEntities: profiles.length,
-      aiEnrichedCount: profiles.filter(p => p.mlSummary).length,
+      aiEnrichedCount: 0,
     };
-
+    let riskScoreSum = 0;
     for (const profile of profiles) {
       stats.byType[profile.entityType] = (stats.byType[profile.entityType] || 0) + 1;
       if (profile.riskLevel && stats.byRiskLevel[profile.riskLevel] !== undefined) {
         stats.byRiskLevel[profile.riskLevel]++;
       }
+      if (profile.mlSummary) stats.aiEnrichedCount++;
+      riskScoreSum += profile.riskScore || 0;
     }
     stats.avgRiskScore = profiles.length > 0
-      ? Math.round(profiles.reduce((sum, p) => sum + (p.riskScore || 0), 0) / profiles.length)
+      ? Math.round(riskScoreSum / profiles.length)
       : 0;
 
     res.json(stats);
