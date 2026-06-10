@@ -21,7 +21,7 @@ import { alerts, tenants } from "@shared/schema";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
-import { sql, eq, and, gte, desc, count } from "drizzle-orm";
+import { sql, eq, and, gte, desc, count, inArray, notInArray } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
 
 const log = createChildLogger("deception");
@@ -476,21 +476,30 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
     log.warn(`Table creation skipped (may already exist): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
-  // Seed built-in traps per tenant (if none exist)
+  // Seed built-in traps per tenant (if none exist). N+1 → 2 queries:
+  // pull every tenant ID, then in one SELECT find which of those already
+  // have honeypots, set-subtract to find the unseeded tenants, and bulk-
+  // insert their traps in one statement. Prior loop made 2N round-trips
+  // (1 SELECT + 1 INSERT per tenant) on every engine boot.
   try {
     const allTenants = await db.select({ id: tenants.id }).from(tenants);
-    for (const tenant of allTenants) {
-      const existing = await db
-        .select({ id: honeypots.id })
+    if (allTenants.length > 0) {
+      const tenantIds: string[] = allTenants.map((t: { id: string }) => t.id);
+      const tenantsWithHoneypots = await db
+        .selectDistinct({ tenantId: honeypots.tenantId })
         .from(honeypots)
-        .where(eq(honeypots.tenantId, tenant.id))
-        .limit(1);
-
-      if (existing.length === 0) {
-        log.info(`Seeding built-in traps for tenant ${tenant.id}`);
-        await db.insert(honeypots).values(
-          BUILT_IN_TRAPS.map(trap => ({ tenantId: tenant.id, ...trap, createdBy: "system" }))
-        ).onConflictDoNothing();
+        .where(inArray(honeypots.tenantId, tenantIds));
+      const seeded = new Set<string>();
+      for (const r of tenantsWithHoneypots as Array<{ tenantId: string | null }>) {
+        if (r.tenantId) seeded.add(r.tenantId);
+      }
+      const toSeed = tenantIds.filter((id: string) => !seeded.has(id));
+      if (toSeed.length > 0) {
+        log.info(`Seeding built-in traps for ${toSeed.length} tenants`);
+        const rows = toSeed.flatMap((tenantId: string) =>
+          BUILT_IN_TRAPS.map(trap => ({ tenantId, ...trap, createdBy: "system" }))
+        );
+        await db.insert(honeypots).values(rows).onConflictDoNothing();
       }
     }
   } catch (err: any) {
