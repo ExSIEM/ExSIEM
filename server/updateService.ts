@@ -280,9 +280,14 @@ export async function triggerClusterUpdate(opts: {
 
   onProgress(`Found ${rows.length} online node(s).`);
 
-  // Separate manager from non-manager nodes
-  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager");
-  const managerNodes = rows.filter((r) => r.node_type === "manager");
+  // Separate manager from non-manager nodes — single pass instead of two
+  // sequential filter() scans over the same rows array.
+  const nonManagerNodes: typeof rows = [];
+  const managerNodes: typeof rows = [];
+  for (const r of rows) {
+    if (r.node_type === "manager") managerNodes.push(r);
+    else nonManagerNodes.push(r);
+  }
 
   const clusterKey = process.env.CLUSTER_KEY ?? "";
 

@@ -38,17 +38,25 @@ export async function sendThreatAlertEmail(
   }
 
   try {
-    const criticalInsights = insights.filter(i => i.severity === 'critical');
-    const highInsights = insights.filter(i => i.severity === 'high');
-    const mediumInsights = insights.filter(i => i.severity === 'medium');
-    const lowInsights = insights.filter(i => i.severity === 'low');
-
-    const totalThreatScore = insights.reduce((sum, insight) => 
-      sum + (parseFloat(insight.threatScore || '0')), 0
-    );
+    // Single pass over insights — was 4 filter() partitions + 2 reduce()
+    // sums = 6 traversals of the same array. Collapse to one for-loop.
+    const criticalInsights: typeof insights = [];
+    const highInsights: typeof insights = [];
+    const mediumInsights: typeof insights = [];
+    const lowInsights: typeof insights = [];
+    let totalThreatScore = 0;
+    let totalIOCs = 0;
+    for (const insight of insights) {
+      switch (insight.severity) {
+        case 'critical': criticalInsights.push(insight); break;
+        case 'high':     highInsights.push(insight);     break;
+        case 'medium':   mediumInsights.push(insight);   break;
+        case 'low':      lowInsights.push(insight);      break;
+      }
+      totalThreatScore += parseFloat(insight.threatScore || '0');
+      totalIOCs += insight.iocCount || 0;
+    }
     const avgThreatScore = insights.length > 0 ? (totalThreatScore / insights.length).toFixed(1) : '0';
-
-    const totalIOCs = insights.reduce((sum, insight) => sum + (insight.iocCount || 0), 0);
 
     const html = `
       <!DOCTYPE html>
