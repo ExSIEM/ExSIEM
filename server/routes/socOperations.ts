@@ -429,37 +429,44 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
       .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId)));
     if (!offense) return res.status(404).json({ error: "Offense not found" });
 
-    // Pull all related data
-    const linkedAlerts = await db.select().from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), eq(alerts.offenseId, offenseId)))
-      .limit(500);
-
-    // Extract entities from offense
+    // Pull all related data in parallel. The 3 fetches (linked alerts +
+    // BLADE anomalies for the entity IPs + IOC matches for those IPs) are
+    // independent of each other, so issuing them sequentially as before
+    // added 2 × (single-query RTT) of pure wait per report build for no
+    // reason. Promise.all halves the wall-clock for the incident report
+    // endpoint.
     const ips = new Set<string>();
     if (offense.source) ips.add(offense.source);
     const descIps = (offense.description || "").match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g);
     if (descIps) descIps.forEach((ip: any) => ips.add(ip));
+    const ipList = [...ips];
 
-    let relatedAnomalies: any[] = [];
-    let iocMatches: any[] = [];
+    const alertsPromise = db.select().from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), eq(alerts.offenseId, offenseId)))
+      .limit(500);
+    const anomaliesPromise: Promise<any[]> = ipList.length > 0
+      ? db.select().from(uebaAnomalies)
+          .where(and(
+            eq(uebaAnomalies.tenantId, tenantId),
+            inArray(uebaAnomalies.sourceIp, ipList),
+          ))
+          .limit(100)
+      : Promise.resolve([] as any[]);
+    const iocsPromise: Promise<any[]> = ipList.length > 0
+      ? db.select().from(iocEntries)
+          .where(and(
+            eq(iocEntries.tenantId, tenantId),
+            eq(iocEntries.isActive, true),
+            inArray(iocEntries.value, ipList),
+          ))
+          .limit(500)
+      : Promise.resolve([] as any[]);
 
-    if (ips.size > 0) {
-      const ipList = [...ips];
-      relatedAnomalies = await db.select().from(uebaAnomalies)
-        .where(and(
-          eq(uebaAnomalies.tenantId, tenantId),
-          inArray(uebaAnomalies.sourceIp, ipList),
-        ))
-        .limit(100);
-
-      iocMatches = await db.select().from(iocEntries)
-        .where(and(
-          eq(iocEntries.tenantId, tenantId),
-          eq(iocEntries.isActive, true),
-          inArray(iocEntries.value, ipList),
-        ))
-        .limit(500);
-    }
+    const [linkedAlerts, relatedAnomalies, iocMatches] = await Promise.all([
+      alertsPromise,
+      anomaliesPromise,
+      iocsPromise,
+    ]);
 
     const report = {
       reportType: "ExSIEM Incident Report",
