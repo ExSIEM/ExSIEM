@@ -2712,27 +2712,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Get offenses for this tenant
       const offenses = await storage.getOffenses(tenantId);
       
-      // Recent alerts = only active offenses (open, new, investigating)
-      const activeOffenses = offenses.filter((o: any) => 
-        o.status === 'open' || o.status === 'new' || o.status === 'investigating'
-      );
-      const recentAlerts = activeOffenses.length;
-      
-      // Calculate threat score based on ACTIVE offense severity only
-      let threatScore = 0;
-      if (activeOffenses.length > 0) {
-        const severityWeights: { [key: string]: number } = {
-          critical: 10,
-          high: 7,
-          medium: 4,
-          low: 1
-        };
-        const totalWeight = activeOffenses.reduce((sum: number, o: any) => {
-          const weight = severityWeights[o.severity?.toLowerCase()] || 2;
-          return sum + weight;
-        }, 0);
-        threatScore = Math.min(10, Math.round((totalWeight / Math.max(activeOffenses.length, 1)) * 10) / 10);
+      // Recent alerts = only active offenses (open, new, investigating).
+      // Single-pass over offenses computing both count and severity-weight
+      // sum together — was filter() then reduce(), two traversals.
+      const severityWeights: { [key: string]: number } = {
+        critical: 10,
+        high: 7,
+        medium: 4,
+        low: 1
+      };
+      let activeCount = 0;
+      let totalWeight = 0;
+      for (const o of offenses as any[]) {
+        if (o.status !== 'open' && o.status !== 'new' && o.status !== 'investigating') continue;
+        activeCount++;
+        totalWeight += severityWeights[o.severity?.toLowerCase()] || 2;
       }
+      const recentAlerts = activeCount;
+      const threatScore = activeCount > 0
+        ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
+        : 0;
       
       // System status - check database connectivity (if we got here, it's online)
       const systemStatus = 'online';

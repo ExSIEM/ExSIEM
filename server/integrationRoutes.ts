@@ -296,11 +296,16 @@ router.post('/broadcast', isAuthenticated, requireAdmin, async (req: Request, re
       data.providers
     );
 
+    // Single pass over results — was 1 some() + 2 filter().length scans
+    // over the same array. Tally sent/failed in one walk and derive
+    // success from sent > 0.
+    let sent = 0, failed = 0;
+    for (const r of results) (r.success ? sent++ : failed++);
     return res.json({
-      success: results.some(r => r.success),
+      success: sent > 0,
       results,
-      sent: results.filter(r => r.success).length,
-      failed: results.filter(r => !r.success).length,
+      sent,
+      failed,
     });
   } catch (error: any) {
     intRouteLog.error(`Error broadcasting notification: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
