@@ -5057,9 +5057,22 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       if (/incident|summary|offense|executive/.test(type)) {
         const offenses = await storage.getOffenses(tenantId);
-        rows = validRange
-          ? offenses.filter((o: any) => o.firstSeen && new Date(o.firstSeen) >= fromDt! && new Date(o.firstSeen) <= toDt!)
-          : offenses;
+        if (validRange) {
+          // Compare numeric timestamps once instead of building two Date
+          // objects per offense per filter evaluation. The prior
+          // `new Date(o.firstSeen) >= fromDt && new Date(o.firstSeen) <= toDt`
+          // constructed two Date objects per offense on an N-offense list.
+          const fromMs = fromDt!.getTime();
+          const toMs = toDt!.getTime();
+          rows = [];
+          for (const o of offenses as any[]) {
+            if (!o.firstSeen) continue;
+            const ms = new Date(o.firstSeen).getTime();
+            if (ms >= fromMs && ms <= toMs) rows.push(o);
+          }
+        } else {
+          rows = offenses;
+        }
         columns = ["id", "title", "severity", "status", "category", "riskScore", "assignedTo", "firstSeen", "lastUpdated", "resolvedAt"];
       } else if (/alert/.test(type)) {
         // storage has no list-alerts method — use a tenant-scoped raw query
