@@ -2761,14 +2761,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.json(cached);
       }
       const offenses = await storage.getOffenses(tenantId);
-      const active = offenses.filter((o: any) => ["open", "new", "investigating"].includes(o.status));
-      const criticalAlerts = active.filter((o: any) => o.severity === "critical").length;
-      const activeOffenses = active.length;
-
+      // Single-pass over offenses computing all three aggregates at once
+      // (active count, critical-active count, severity-weight sum) — the
+      // prior implementation did one filter then a second filter then a
+      // reduce, three passes for the same data.
       const severityWeights: Record<string, number> = { critical: 10, high: 7, medium: 4, low: 1 };
-      const threatScore = active.length === 0 ? 0 : Math.min(10,
-        Math.round((active.reduce((s: number, o: any) => s + (severityWeights[o.severity] || 2), 0)
-          / active.length) * 10) / 10
+      let activeOffenses = 0;
+      let criticalAlerts = 0;
+      let weightSum = 0;
+      for (const o of offenses as any[]) {
+        const st = o.status;
+        if (st !== "open" && st !== "new" && st !== "investigating") continue;
+        activeOffenses++;
+        if (o.severity === "critical") criticalAlerts++;
+        weightSum += severityWeights[o.severity] || 2;
+      }
+      const threatScore = activeOffenses === 0 ? 0 : Math.min(10,
+        Math.round((weightSum / activeOffenses) * 10) / 10
       );
 
       // System health: inverse of threat score, 100 = clean
@@ -2965,14 +2974,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
           else if (r.status === 'resolved' || r.status === 'closed') resolvedOffenses += n;
         }
       } catch {
-        // Fallback to the in-memory page if the aggregate query fails
-        severityDistribution.critical = offenses.filter((o: any) => o.severity === 'critical').length;
-        severityDistribution.high = offenses.filter((o: any) => o.severity === 'high').length;
-        severityDistribution.medium = offenses.filter((o: any) => o.severity === 'medium').length;
-        severityDistribution.low = offenses.filter((o: any) => o.severity === 'low').length;
+        // Fallback to the in-memory page if the aggregate query fails.
+        // Single-pass tally — the prior implementation ran 6 separate
+        // `.filter().length` passes over the same offenses array.
+        let critical = 0, high = 0, medium = 0, low = 0, open = 0, resolved = 0;
+        for (const o of offenses as any[]) {
+          switch (o.severity) {
+            case 'critical': critical++; break;
+            case 'high':     high++;     break;
+            case 'medium':   medium++;   break;
+            case 'low':      low++;      break;
+          }
+          if (o.status === 'open' || o.status === 'investigating') open++;
+          else if (o.status === 'resolved' || o.status === 'closed') resolved++;
+        }
+        severityDistribution.critical = critical;
+        severityDistribution.high = high;
+        severityDistribution.medium = medium;
+        severityDistribution.low = low;
         totalOffenses = offenses.length;
-        openOffenses = offenses.filter((o: any) => o.status === 'open' || o.status === 'investigating').length;
-        resolvedOffenses = offenses.filter((o: any) => o.status === 'resolved' || o.status === 'closed').length;
+        openOffenses = open;
+        resolvedOffenses = resolved;
       }
 
       // Count configured log ingestion sources
