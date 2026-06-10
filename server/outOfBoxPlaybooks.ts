@@ -7,7 +7,7 @@
  */
 
 import { soarPlaybooks, soarPlaybookSteps, tenants } from "@shared/schema";
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, inArray } from "drizzle-orm";
 
 interface SeedStep {
   name: string;
@@ -5368,11 +5368,23 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
         return { seeded: 0, skipped: 0 };
       }
 
-      for (const tenant of allTenants) {
-        const existing = await db.select().from(soarPlaybooks)
-          .where(eq(soarPlaybooks.tenantId, tenant.id));
+      // Pre-fetch all tenants that already have any playbooks in one
+      // DISTINCT query instead of running a per-tenant SELECT in the
+      // loop. The per-playbook INSERT loop below still has to stay
+      // sequential because each step batch needs the returned playbook.id,
+      // but at least the up-front N SELECTs collapse to 1.
+      const tenantIdList: string[] = (allTenants as Array<{ id: string }>).map(t => t.id);
+      const tenantsWithPlaybooks = await db
+        .selectDistinct({ tenantId: soarPlaybooks.tenantId })
+        .from(soarPlaybooks)
+        .where(inArray(soarPlaybooks.tenantId, tenantIdList));
+      const playbookSeededSet = new Set<string>();
+      for (const r of tenantsWithPlaybooks as Array<{ tenantId: string | null }>) {
+        if (r.tenantId) playbookSeededSet.add(r.tenantId);
+      }
 
-        if (existing.length > 0) {
+      for (const tenant of allTenants) {
+        if (playbookSeededSet.has(tenant.id)) {
           skipped += OUT_OF_BOX_PLAYBOOKS.length;
           continue;
         }

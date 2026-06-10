@@ -16,7 +16,7 @@
  */
 
 import { correlationRules, tenants } from "@shared/schema";
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, inArray } from "drizzle-orm";
 
 // ── Out-of-Box Correlation Rules ─────────────────────────────────────────────
 
@@ -28073,35 +28073,44 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         return { seeded: 0, skipped: 0 };
       }
 
-      for (const tenant of allTenants) {
-        const existing = await db.select().from(correlationRules)
-          .where(eq(correlationRules.tenantId, tenant.id));
+      // N+1 → 2 queries: one DISTINCT scan to find tenants that already
+      // have any correlation rule, set-subtract to compute the unseeded
+      // list, then one bulk INSERT with all rules × unseeded tenants.
+      // Previously: 2N round-trips (one SELECT then one INSERT per
+      // tenant) on every boot of the seeder.
+      const tenantIds: string[] = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
+      const tenantsWithRules = await db
+        .selectDistinct({ tenantId: correlationRules.tenantId })
+        .from(correlationRules)
+        .where(inArray(correlationRules.tenantId, tenantIds));
+      const seededSet = new Set<string>();
+      for (const r of tenantsWithRules as Array<{ tenantId: string | null }>) {
+        if (r.tenantId) seededSet.add(r.tenantId);
+      }
+      const toSeed = (allTenants as Array<{ id: string; name?: string }>).filter(t => !seededSet.has(t.id));
+      skipped = (tenantIds.length - toSeed.length) * OUT_OF_BOX_RULES.length;
 
-        if (existing.length > 0) {
-          skipped += OUT_OF_BOX_RULES.length;
-          continue;
-        }
-
-        // Batch insert all rules in one query
-        const ruleValues = OUT_OF_BOX_RULES.map(rule => ({
-          tenantId: tenant.id,
-          name: rule.name,
-          description: rule.description,
-          isEnabled: true,
-          ruleType: rule.ruleType,
-          conditions: rule.conditions,
-          ruleLogic: rule.ruleLogic,
-          timeWindowMinutes: rule.timeWindowMinutes,
-          outputSeverity: rule.outputSeverity,
-          outputCategory: rule.outputCategory,
-          alertTitle: rule.alertTitle,
-          mitreTactics: rule.mitreTactics,
-          mitreTechniqueIds: rule.mitreTechniqueIds,
-        }));
+      if (toSeed.length > 0) {
+        const ruleValues = toSeed.flatMap(tenant =>
+          OUT_OF_BOX_RULES.map(rule => ({
+            tenantId: tenant.id,
+            name: rule.name,
+            description: rule.description,
+            isEnabled: true,
+            ruleType: rule.ruleType,
+            conditions: rule.conditions,
+            ruleLogic: rule.ruleLogic,
+            timeWindowMinutes: rule.timeWindowMinutes,
+            outputSeverity: rule.outputSeverity,
+            outputCategory: rule.outputCategory,
+            alertTitle: rule.alertTitle,
+            mitreTactics: rule.mitreTactics,
+            mitreTechniqueIds: rule.mitreTechniqueIds,
+          }))
+        );
         await db.insert(correlationRules).values(ruleValues).onConflictDoNothing();
-        seeded += OUT_OF_BOX_RULES.length;
-
-        rulesLog.info(`[Seed] Seeded ${OUT_OF_BOX_RULES.length} correlation rules for tenant ${tenant.name}`);
+        seeded = ruleValues.length;
+        rulesLog.info(`[Seed] Seeded ${OUT_OF_BOX_RULES.length} correlation rules across ${toSeed.length} tenants`);
       }
     } finally {
       await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204669)`));
