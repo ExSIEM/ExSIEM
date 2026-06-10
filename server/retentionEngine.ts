@@ -20,7 +20,7 @@ import {
   retentionPolicies, securityLogs, alerts, aiInsights,
   loginEvents, uebaAnomalies, soarPlaybookExecutions, tenants,
 } from "@shared/schema";
-import { eq, and, sql, lte } from "drizzle-orm";
+import { eq, and, sql, lte, inArray } from "drizzle-orm";
 
 const BATCH_SIZE = 5000; // Delete in batches to avoid long locks
 
@@ -138,13 +138,24 @@ async function runRetentionEnforcement(): Promise<void> {
       .limit(1);
     const defaultRet = resolveRetention(defaultPolicy);
 
-    for (const tenant of allTenants) {
-      // Get retention policy for this tenant
-      const policies = await db.select().from(retentionPolicies)
-        .where(eq(retentionPolicies.tenantId, tenant.id))
-        .limit(1);
+    // Pre-fetch every tenant-specific policy in one query instead of
+    // SELECT-ing per tenant inside the loop. Drops the per-cycle round-
+    // trips from N to 1; the enforceRetentionForTenant call below is
+    // still per-tenant (it issues DELETE statements scoped to the row's
+    // tenant_id) but no longer waits on a sequential SELECT first.
+    const tenantIds = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
+    const tenantPolicyRows = tenantIds.length > 0
+      ? await db.select().from(retentionPolicies)
+          .where(inArray(retentionPolicies.tenantId, tenantIds))
+      : [];
+    const policyByTenant = new Map<string, typeof tenantPolicyRows[number]>();
+    for (const p of tenantPolicyRows as Array<{ tenantId: string | null }>) {
+      if (p.tenantId) policyByTenant.set(p.tenantId, p as any);
+    }
 
-      const ret = policies.length > 0 ? resolveRetention(policies[0]) : defaultRet;
+    for (const tenant of allTenants) {
+      const tenantPolicy = policyByTenant.get(tenant.id);
+      const ret = tenantPolicy ? resolveRetention(tenantPolicy) : defaultRet;
 
       const results = await enforceRetentionForTenant(tenant.id, ret);
 
