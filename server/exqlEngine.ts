@@ -2574,8 +2574,11 @@ export async function executeExQL(query: string, tenantId: string | null, offset
       // ── LOGS ──────────────────────────────────────────────────────────────
       case "logs": {
         const conditions: any[] = tenantId ? [eq(securityLogs.tenantId, tenantId)] : [];
-        // Exclude sentinel test timestamps (year >= 9000 means 9999-12-31 chaos-test values)
-        conditions.push(sql`EXTRACT(YEAR FROM ${securityLogs.timestamp}) < 9000`);
+        // Exclude sentinel test timestamps (year >= 9000 means 9999-12-31
+        // chaos-test values). Direct comparison instead of EXTRACT(YEAR ...)
+        // so the planner can use the (tenant_id, timestamp) composite index
+        // — see storage.ts:getSecurityLogs for the same fix rationale.
+        conditions.push(sql`${securityLogs.timestamp} < '9000-01-01'::timestamp`);
         if (parsed.timeRange?.start) conditions.push(gte(securityLogs.timestamp, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(securityLogs.timestamp, parsed.timeRange.end));
 

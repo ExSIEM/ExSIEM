@@ -1448,8 +1448,13 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getSecurityLogs(tenantId?: string, limit: number = 500): Promise<SecurityLog[]> {
-    // Exclude sentinel/test timestamps far in the future (year > 9000 covers 9999-12-31 test values)
-    const noSentinel = sql`EXTRACT(YEAR FROM ${securityLogs.timestamp}) < 9000`;
+    // Exclude sentinel/test timestamps far in the future (year > 9000 covers
+    // 9999-12-31 test values). Use a direct timestamp comparison instead of
+    // `EXTRACT(YEAR FROM timestamp) < 9000` — EXTRACT is a function applied
+    // per row that the planner can't push down to the (tenant_id, timestamp)
+    // composite index, so the prior form forced a full index scan even when
+    // tenantId narrowed the result set tightly.
+    const noSentinel = sql`${securityLogs.timestamp} < '9000-01-01'::timestamp`;
     if (tenantId) {
       return await db.select().from(securityLogs)
         .where(and(eq(securityLogs.tenantId, tenantId), noSentinel))
