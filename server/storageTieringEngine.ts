@@ -33,7 +33,7 @@ import {
   logStorageBuckets, logObjectReferences,
   type SecurityLog,
 } from "@shared/schema";
-import { eq, and, sql, lte, gte, lt } from "drizzle-orm";
+import { eq, and, sql, lte, gte, lt, inArray } from "drizzle-orm";
 import { createGzip } from "zlib";
 import { pipeline } from "stream/promises";
 import { Readable } from "stream";
@@ -548,10 +548,13 @@ async function readFromBucket(bucket: any, objectKey: string): Promise<Buffer> {
 
 // ── Get tenant tier config from retention policies ───────────────────────────
 
-async function getTierConfig(tenantId: string, defaultPolicy?: any): Promise<TierConfig> {
-  const [policy] = await db.select().from(retentionPolicies)
-    .where(eq(retentionPolicies.tenantId, tenantId))
-    .limit(1);
+async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPolicy?: any): Promise<TierConfig> {
+  // Caller can preload the per-tenant policy from a bulk fetch — see
+  // runTieringCycle. Falls back to a single-tenant SELECT if not provided.
+  const policy = preloadedPolicy
+    ?? (await db.select().from(retentionPolicies)
+          .where(eq(retentionPolicies.tenantId, tenantId))
+          .limit(1))[0];
 
   const effective = policy ?? defaultPolicy;
   if (effective) {
@@ -582,9 +585,23 @@ async function runTieringCycle(): Promise<void> {
     .where(eq(retentionPolicies.isDefault, true))
     .limit(1).catch(() => [undefined]);
 
+  // Pre-fetch every tenant-specific policy in one query — was a per-
+  // tenant SELECT inside getTierConfig, which compounded N+1 across the
+  // tiering cron. Now N → 1.
+  const _tenantIds = allTenants.map(t => t.id);
+  const _tenantPolicyRows = _tenantIds.length > 0
+    ? await db.select().from(retentionPolicies)
+        .where(inArray(retentionPolicies.tenantId, _tenantIds))
+        .catch(() => [])
+    : [];
+  const _policyByTenant = new Map<string, any>();
+  for (const p of _tenantPolicyRows as Array<{ tenantId: string | null }>) {
+    if (p.tenantId) _policyByTenant.set(p.tenantId, p);
+  }
+
   for (const tenant of allTenants) {
     try {
-      const config = await getTierConfig(tenant.id, _defaultTierPolicy);
+      const config = await getTierConfig(tenant.id, _defaultTierPolicy, _policyByTenant.get(tenant.id));
 
       // Hot → Warm (strip rawPayload, keep in PostgreSQL)
       const hotToWarm = await transitionHotToWarm(tenant.id, config);
