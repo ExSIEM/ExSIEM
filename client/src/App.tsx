@@ -6,7 +6,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/useAuth";
 import { WebSocketProvider } from "@/hooks/use-websocket";
-import { EulaModal } from "@/components/EulaModal";
+import { EulaModal, EULA_VERSION } from "@/components/EulaModal";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 // Critical-path pages — kept static (needed before auth resolves)
@@ -130,7 +130,7 @@ function SocRedirect() {
 
 function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
-  const userData = user as { id?: string; tenantId?: string; eulaAcceptedAt?: string | null } | undefined;
+  const userData = user as { id?: string; tenantId?: string; eulaAcceptedAt?: string | null; eulaVersion?: string | null } | undefined;
   const [eulaAccepted, setEulaAccepted] = useState<boolean | null>(null);
 
   const { data: licenseStatus, isLoading: licenseLoading } = useQuery<{
@@ -143,10 +143,12 @@ function Router() {
     retry: false,
   });
 
-  // Determine EULA state once user data resolves
+  // Determine EULA state once user data resolves. Re-prompt when the accepted
+  // version differs from the current one (the terms changed materially).
   useEffect(() => {
     if (userData !== undefined) {
-      setEulaAccepted(!!userData?.eulaAcceptedAt);
+      const accepted = !!userData?.eulaAcceptedAt && userData?.eulaVersion === EULA_VERSION;
+      setEulaAccepted(accepted);
     }
   }, [userData]);
 

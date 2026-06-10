@@ -282,7 +282,19 @@ Contributors will be:
 
 ## License
 
-By contributing to ExSIEM, you agree that your contributions will be licensed under the MIT License.
+ExSIEM follows an open-core model (see [LICENSING.md](LICENSING.md)): the core is
+licensed under the **GNU General Public License v2.0**, while ExSIEM Cloud and
+Enterprise add-ons are commercial.
+
+By submitting a contribution you agree that:
+
+- Your contribution to the open-source core is licensed under the **GPLv2**; and
+- Under a lightweight **Contributor License Agreement (CLA)**, you also grant
+  Stump Industries, LLC the right to include your contribution in ExSIEM's
+  commercially-licensed Cloud and Enterprise offerings.
+
+You represent that you have the right to make the contribution and that it does
+not infringe any third party's rights.
 
 ---
 
