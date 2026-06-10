@@ -831,18 +831,27 @@ export function registerSOCGamificationRoutes(app: Express): void {
         });
       }
 
-      const totalAlertsTriaged = rows.reduce((s: number, r: any) => s + (r.alertsTriaged ?? 0), 0);
-      const totalOffensesResolved = rows.reduce((s: number, r: any) => s + (r.offensesResolved ?? 0), 0);
-      const totalHunts = rows.reduce((s: number, r: any) => s + (r.threatHuntsCompleted ?? 0), 0);
-      const avgMttr = rows.length > 0
-        ? rows.reduce((s: number, r: any) => s + (r.meanTimeToResolve ?? 0), 0) / rows.length
-        : 0;
-      const avgFpRate = totalAlertsTriaged > 0
-        ? rows.reduce((s: number, r: any) => s + (r.falsePositives ?? 0), 0) / totalAlertsTriaged * 100
-        : 0;
-      const totalScore = rows.reduce((s: number, r: any) => s + (r.score ?? 0), 0);
-
-      const top = rows.reduce((best: any, r: any) => (r.score > best.score ? r : best), rows[0]);
+      // Single-pass aggregation over rows — the prior implementation ran
+      // 7 separate reduce() calls over the same array (6 sums + 1 max),
+      // each a full N-iteration scan. One walk computes all of them.
+      let totalAlertsTriaged = 0;
+      let totalOffensesResolved = 0;
+      let totalHunts = 0;
+      let sumMttr = 0;
+      let sumFp = 0;
+      let totalScore = 0;
+      let top: any = rows[0];
+      for (const r of rows as any[]) {
+        totalAlertsTriaged += r.alertsTriaged ?? 0;
+        totalOffensesResolved += r.offensesResolved ?? 0;
+        totalHunts += r.threatHuntsCompleted ?? 0;
+        sumMttr += r.meanTimeToResolve ?? 0;
+        sumFp += r.falsePositives ?? 0;
+        totalScore += r.score ?? 0;
+        if ((r.score ?? 0) > (top.score ?? 0)) top = r;
+      }
+      const avgMttr = rows.length > 0 ? sumMttr / rows.length : 0;
+      const avgFpRate = totalAlertsTriaged > 0 ? (sumFp / totalAlertsTriaged) * 100 : 0;
       const topDemoMatch = DEMO_ANALYSTS.find(a => (top.userId ?? "").includes(a.name.toLowerCase().replace(/\s+/g, "_")));
 
       // Look up real user name for top performer
