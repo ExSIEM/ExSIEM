@@ -1200,8 +1200,10 @@ EXSIEM_COLD_MASTER_KEY=${cold_master_key}
 # Set EXSIEM_REGISTRATION_URL to your webhook/CRM endpoint to receive install registrations.
 # Example: https://hooks.zapier.com/hooks/catch/XXXXX/YYYYY/
 EXSIEM_REGISTRATION_URL=
-# License key — obtain from https://exsiem.com/register or use your support key.
-# Air-gapped installations use an offline key issued by Arkus.
+# License key — leave blank for evaluation (dev-mode bypass is on by default,
+# see below). For production, paste a real EXS2-... license from
+# https://exsiem.com/register or your reseller. Air-gapped installs use an
+# offline key issued by Arkus.
 EXSIEM_LICENSE_KEY=
 # Evaluation mode — set to false (or delete this line) once you've activated a
 # real license. While true, every license check returns a fully-featured "dev"

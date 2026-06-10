@@ -1,8 +1,14 @@
 # ExSIEM — Open Source SIEM Platform
 
-> **[ALPHA — INTERNAL]** Support / developer key for full UI access: `EXSIEM-SUPPORT-ARKUS626`
-> Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
-> Remove this notice before public release.
+> **No license key needed for a fresh install.** `install.sh` writes
+> `EXSIEM_LICENSE_DEV_MODE=true` into the generated `.env`, which makes every
+> license check return a fully-featured `dev` tier without verification. The
+> system works immediately after install — just register your admin account at
+> `/register` and go. To go live with a real customer license, see
+> [§ Licensing](#licensing) below. (The `EXSIEM-SUPPORT-ARKUS626` key referenced
+> in earlier README drafts is **no longer accepted** — the license system was
+> refactored to Ed25519-signed tokens (`EXS2-…`) and no hardcoded support key
+> exists in the code any more.)
 
 **Version 2.1.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
