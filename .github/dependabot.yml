@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # Node application dependencies
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      # Batch low-risk dev/build tooling so it doesn't spam individual PRs
+      dev-tooling:
+        dependency-type: development
+        update-types: [minor, patch]
+    labels: [dependencies, javascript]
+
+  # Go ingest processor
+  - package-ecosystem: gomod
+    directory: "/go-processor"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, go]
+
+  # GitHub Actions used by the CI workflow
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    labels: [dependencies, ci]
