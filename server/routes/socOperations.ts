@@ -27,6 +27,7 @@ import { parseLogLine } from "../logParsers";
 import { gateLog } from "../logGate";
 import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
+import { roleAtLeast } from "../rbac";
 
 const router = Router();
 const log = createChildLogger("soc-api");
@@ -978,7 +979,7 @@ router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, a
   try {
     const user: any = req.user;
     // Only admin role can create secure backups
-    if (user?.role !== "admin" && user?.claims?.role !== "admin") {
+    if (!roleAtLeast(user?.role ?? user?.claims?.role, "admin")) {
       return res.status(403).json({ error: "Admin role required for secure backups" });
     }
 
@@ -1016,7 +1017,7 @@ router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, a
 router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
-    if (user?.role !== "admin" && user?.claims?.role !== "admin") {
+    if (!roleAtLeast(user?.role ?? user?.claims?.role, "admin")) {
       return res.status(403).json({ error: "Admin role required" });
     }
 
@@ -1046,7 +1047,7 @@ router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, a
 router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
-    if (user?.role !== "admin" && user?.claims?.role !== "admin") {
+    if (!roleAtLeast(user?.role ?? user?.claims?.role, "admin")) {
       return res.status(403).json({ error: "Admin role required" });
     }
 
@@ -1073,7 +1074,7 @@ router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, a
 router.delete("/backups/secure/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const user: any = req.user;
-    if (user?.role !== "admin" && user?.claims?.role !== "admin") {
+    if (!roleAtLeast(user?.role ?? user?.claims?.role, "admin")) {
       return res.status(403).json({ error: "Admin role required" });
     }
 

@@ -304,8 +304,8 @@ export default function RolesPage() {
     );
   });
 
-  // Check admin access
-  if (currentUser && (currentUser as any).role !== 'admin') {
+  // Check admin access (superadmin is a superset of admin)
+  if (currentUser && !['admin', 'superadmin'].includes((currentUser as any).role)) {
     return (
       <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
         <Card className="max-w-md w-full">

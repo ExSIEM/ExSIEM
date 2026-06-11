@@ -21,7 +21,7 @@ export type Role = "viewer" | "analyst" | "content_developer" | "admin" | "super
 const ROLE_ORDER: Role[] = ["viewer", "analyst", "content_developer", "admin", "superadmin"];
 
 /** Returns true if `userRole` meets or exceeds `minimumRole` */
-export function roleAtLeast(userRole: string | undefined, minimumRole: Role): boolean {
+export function roleAtLeast(userRole: string | null | undefined, minimumRole: Role): boolean {
   // Default unknown / undefined roles to analyst — the same baseline the
   // client-side useRole hook uses. We never default to viewer here because
   // a missing role from a legacy session predates the viewer enum.

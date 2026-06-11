@@ -94,7 +94,7 @@ export function setupLocalAuth(app: Express) {
       }
 
       // First-install admin-claim hardening: an unauthenticated /api/auth/register
-      // grants the FIRST account 'admin'. On internet-exposed installs this lets a
+      // grants the FIRST account superadmin. On internet-exposed installs this lets a
       // scanner race the operator and own the SIEM. Require the request to come
       // from a trusted network (loopback / RFC1918 / unique-local) unless the
       // operator explicitly opts in via EXSIEM_ALLOW_REMOTE_REGISTRATION=true.
@@ -131,7 +131,15 @@ export function setupLocalAuth(app: Express) {
           lastName: lastName || null,
           companyName: companyName || null,
           passwordHash,
-          role: 'admin',
+          // The bootstrap account is a superadmin (cross-tenant operator), not a
+          // tenant-scoped admin. This makes the MSSP workflow work out of the box:
+          // tenants the operator creates are visible in /api/tenants and they can
+          // assign users to any tenant. Registration is already locked to a
+          // trusted local-network operator (see hardening check above), so the
+          // first account is the legitimate owner of the install. superadmin is a
+          // strict superset of admin (see rbac.ts roleAtLeast), so no admin
+          // capability is lost.
+          role: 'superadmin',
         } as any);
       });
       if (!user) throw new Error('User creation failed');

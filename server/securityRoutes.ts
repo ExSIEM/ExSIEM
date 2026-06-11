@@ -3,7 +3,7 @@ import { createChildLogger } from "./logger";
 const secLog = createChildLogger("security-routes");
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation, createRateLimiter } from './security';
-import { requireAdmin } from './rbac';
+import { requireAdmin, roleAtLeast } from './rbac';
 
 // Tight rate limiter for security-mutation endpoints (session revoke, account unlock)
 const securityMutationLimiter = createRateLimiter(
@@ -175,7 +175,7 @@ router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const currentUser = await storage.getUser(req.user?.claims?.sub);
-    if (currentUser?.role !== 'admin') {
+    if (!roleAtLeast(currentUser?.role, 'admin')) {
       return res.status(403).json({ error: 'Admin access required' });
     }
 
@@ -203,7 +203,7 @@ router.post('/sessions/:sessionId/revoke', securityMutationLimiter, isAuthentica
     const currentUser = await storage.getUser(userId);
     let isOwned = userSessions.some(s => s.sessionId === sessionId);
 
-    if (!isOwned && currentUser?.role === 'admin') {
+    if (!isOwned && roleAtLeast(currentUser?.role, 'admin')) {
       // Admins can revoke sessions within their own tenant
       const tenantSessions = await storage.getSessionAuditByTenant(tenantId);
       isOwned = tenantSessions.some(s => s.sessionId === sessionId);
@@ -269,7 +269,7 @@ router.post('/sessions/revoke-all', securityMutationLimiter, isAuthenticated, as
 
 router.get('/lockouts', isAuthenticated, async (req: any, res) => {
   try {
-    if (req.user?.role !== 'admin') {
+    if (!roleAtLeast(req.user?.role, 'admin')) {
       return res.status(403).json({ error: 'Admin access required' });
     }
 
@@ -292,7 +292,7 @@ router.get('/lockouts', isAuthenticated, async (req: any, res) => {
 
 router.post('/lockouts/:userId/unlock', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
-    if (req.user?.role !== 'admin') {
+    if (!roleAtLeast(req.user?.role, 'admin')) {
       return res.status(403).json({ error: 'Admin access required' });
     }
 

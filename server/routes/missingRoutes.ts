@@ -14,7 +14,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
-import { requireAdmin } from "../rbac";
+import { requireAdmin, roleAtLeast } from "../rbac";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
 import { storage } from "../storage";
@@ -65,7 +65,7 @@ const aiAnalysisSchema = z.object({
 router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const callerRole = (req.user as any)?.claims?.role ?? (req.user as any)?.role;
-    if (callerRole !== 'admin') return res.status(403).json({ message: "Admin access required" });
+    if (!roleAtLeast(callerRole, 'admin')) return res.status(403).json({ message: "Admin access required" });
     const tenantId = (req as any).tenantId;
     const parsed = roleCreateSchema.safeParse(req.body);
     if (!parsed.success) {

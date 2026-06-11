@@ -15,6 +15,7 @@ import { batchLogWriter } from './batchLogWriter';
 import { aiResourceManager } from './aiResourceManager';
 import { storage } from './storage';
 import { z } from 'zod';
+import { roleAtLeast } from "./rbac";
 
 const router = Router();
 
@@ -25,7 +26,7 @@ router.use(enforceTenantIsolation);
 // Middleware: require admin role for destructive / cross-tenant operations
 function requireAdmin(req: any, res: any, next: any) {
   const role = req.user?.role ?? req.user?.claims?.role;
-  if (role !== 'admin') {
+  if (!roleAtLeast(role, 'admin')) {
     return res.status(403).json({ error: 'Admin access required' });
   }
   next();
