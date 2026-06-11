@@ -41,6 +41,10 @@ export default function SsoConfig() {
     queryKey: ["/api/auth/saml/metadata"],
     queryFn: async () => {
       const res = await fetch("/api/auth/saml/metadata", { credentials: "include" });
+      // 404 is the backend's intentional "SAML not configured" signal, not a
+      // failure — return "" so the UI shows the disabled state instead of
+      // throwing (which surfaced a console error on every /sso-config visit).
+      if (res.status === 404) return "";
       if (!res.ok) throw new Error(`${res.status}`);
       return res.text();
     },

@@ -527,10 +527,18 @@ update_system() {
     print_step "System packages"
     _wait_for_dpkg_lock
     apt-get update -qq || true
+    # Capture the real exit code instead of `|| true`-swallowing it, so an
+    # interrupted/killed upgrade (e.g. SIGTERM → 'Terminated', exit 143) is not
+    # followed by a misleading "[OK] System up to date" success message.
+    local _rc=0
     DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -q \
         -o Dpkg::Options::="--force-confdef" \
-        -o Dpkg::Options::="--force-confold" 2>/dev/null || true
-    print_success "System up to date"
+        -o Dpkg::Options::="--force-confold" || _rc=$?
+    if [[ $_rc -eq 0 ]]; then
+        print_success "System up to date"
+    else
+        print_warning "apt-get upgrade exited with code $_rc (interrupted or partial) — continuing, but the base system may not be fully up to date."
+    fi
 }
 
 # ── Node.js 22 ─────────────────────────────────────────────────────────────────

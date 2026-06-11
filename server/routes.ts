@@ -1484,6 +1484,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ["/api/auth/mfa/totp/validate",         "/api/auth/mfa-login-verify"],
       ["/api/audit-logs",                     "/api/audit-events"],
       ["/api/audit/get-siem-logs",            "/api/security-logs"],
+      // Canonical-looking SIEM paths the frontend/docs reference but that were
+      // never registered (audit ING-02/ING-03 → 404). Alias to the live
+      // handlers so both spellings return equivalent data.
+      ["/api/siem/security-logs",             "/api/security-logs"],
+      ["/api/siem/dashboard/overview",        "/api/siem/dashboard/summary"],
       ["/api/auth/ldap/sync",                 "/api/ldap/sync"],
       ["/api/auth/ldap/test",                 "/api/ldap/test"],
       ["/api/alerts",                         "/api/siem/alerts"],

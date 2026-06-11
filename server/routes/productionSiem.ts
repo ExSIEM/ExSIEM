@@ -504,6 +504,15 @@ router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, as
     const [source] = await db.select().from(logIngestionSources).where(whereClause).limit(1);
     if (!source) return res.status(404).json({ error: "Log source not found" });
 
+    // A disabled source must not accept test traffic either: the live webhook
+    // and ingest handlers reject disabled sources with 503, but this endpoint
+    // used to queue a synthetic event regardless — producing a real
+    // security_logs row (and downstream alert) for a source the operator had
+    // explicitly turned off, which corrupts the audit trail.
+    if (!source.isEnabled) {
+      return res.status(503).json({ success: false, message: "Log source is disabled" });
+    }
+
     // For cloud_api sources, do a real probe against the saved endpoint.
     if (source.sourceType === "cloud_api") {
       if (!source.apiEndpoint) {

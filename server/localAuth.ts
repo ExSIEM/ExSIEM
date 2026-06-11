@@ -11,6 +11,7 @@ import { eq, count, sql } from 'drizzle-orm';
 import { authLimiter as authRateLimiter } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
+import { seedDefaultRoles } from './seedDefaultRoles';
 import { scheduleRegistrationPing } from './registrationPing';
 
 const SALT_ROUNDS = 12;
@@ -139,7 +140,11 @@ export function setupLocalAuth(app: Express) {
       (req.session as any).loginAt = Date.now();
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
-      // Seed out-of-box correlation rules and SOAR playbooks for the new tenant
+      // Seed default RBAC roles, out-of-box correlation rules, and SOAR
+      // playbooks for the new tenant. Without the role seed, /api/roles returns
+      // [] on a fresh install (the demo roles are only created by the full
+      // integration seeder). user.tenantId === user.id for the bootstrap admin.
+      seedDefaultRoles((user as any).tenantId || user.id).catch((e: any) => authLog.warn(`Role seeding skipped: ${e?.message ?? String(e)}`));
       seedOutOfBoxRules().catch((e: any) => authLog.warn(`Rule seeding skipped: ${e?.message ?? String(e)}`));
       seedOutOfBoxPlaybooks().catch((e: any) => authLog.warn(`Playbook seeding skipped: ${e?.message ?? String(e)}`));
 
