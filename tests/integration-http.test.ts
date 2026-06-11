@@ -1,0 +1,152 @@
+/**
+ * ExSIEM HTTP Integration Test
+ *
+ * Boots the REAL built server (dist/index.js) as a child process against a live
+ * PostgreSQL, then exercises the end-to-end paths that unit/smoke tests can't:
+ * first-admin bootstrap, session auth, RBAC, tenant visibility, default-role
+ * seeding, and the SIEM route aliases. Tears the server down at the end.
+ *
+ * Prereqs (CI does these):
+ *   - DATABASE_URL points at a FRESH, schema'd database with no users yet
+ *     (run `drizzle-kit push` first; CREATE EXTENSION pg_trgm before that).
+ *   - `npm run build` has produced dist/index.js + dist/public.
+ *
+ * Run: npx tsx tests/integration-http.test.ts
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
+
+const PORT = Number(process.env.EXSIEM_TEST_PORT ?? 5099);
+const BASE = `http://127.0.0.1:${PORT}`;
+const ADMIN = { email: "integration@local.test", password: "IntegTest1234!", firstName: "Integration" };
+
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+function check(cond: boolean, name: string, detail = "") {
+  if (cond) { passed++; console.log(`  ✅ ${name}`); }
+  else { failed++; failures.push(name + (detail ? ` — ${detail}` : "")); console.log(`  ❌ ${name}${detail ? ` — ${detail}` : ""}`); }
+}
+
+let cookie = "";
+async function api(path: string, opts: { method?: string; body?: any; auth?: boolean } = {}) {
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined) headers["content-type"] = "application/json";
+  if (opts.auth && cookie) headers["cookie"] = cookie;
+  const res = await fetch(`${BASE}${path}`, {
+    method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const setCookie = (res.headers.getSetCookie?.() ?? []);
+  if (setCookie.length) cookie = setCookie.map((c) => c.split(";")[0]).join("; ");
+  let json: any = null;
+  const text = await res.text();
+  try { json = text ? JSON.parse(text) : null; } catch { json = text; }
+  return { status: res.status, json };
+}
+
+async function waitForHealth(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${BASE}/api/health`);
+      if (r.ok) return true;
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
+}
+
+async function main() {
+  if (!process.env.DATABASE_URL) {
+    console.error("DATABASE_URL must be set (a fresh, schema'd DB with no users).");
+    process.exit(2);
+  }
+
+  console.log("Booting dist/index.js …");
+  const server: ChildProcess = spawn("node", ["dist/index.js"], {
+    env: {
+      ...process.env,
+      NODE_ENV: "production",
+      PORT: String(PORT),
+      CLUSTER_WORKERS: "1",
+      WEB_CONCURRENCY: "1",
+      EXSIEM_OFFLINE: "true",
+      // dev-mode mirrors how install.sh configures .env (license gate open).
+      EXSIEM_LICENSE_DEV_MODE: "true",
+      // The session cookie is Secure in production; express-session then refuses
+      // to set it over plain HTTP. A real HTTP-only install sets COOKIE_SECURE
+      // =false (install.sh does this when no TLS cert is provided), so the test
+      // talks HTTP with the same setting — otherwise no session cookie is issued.
+      COOKIE_SECURE: "false",
+      SESSION_SECRET: process.env.SESSION_SECRET ?? crypto.randomBytes(24).toString("hex"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const tail: string[] = [];
+  const cap = (b: Buffer) => { tail.push(b.toString()); if (tail.length > 40) tail.shift(); };
+  server.stdout?.on("data", cap);
+  server.stderr?.on("data", cap);
+
+  const shutdown = () => { try { server.kill("SIGTERM"); } catch { /* ignore */ } };
+  process.on("exit", shutdown);
+
+  try {
+    const healthy = await waitForHealth(90_000);
+    if (!healthy) {
+      console.error("Server never became healthy. Last output:\n" + tail.join(""));
+      shutdown();
+      process.exit(1);
+    }
+    console.log("Server healthy. Running assertions:\n");
+
+    // 1. Health
+    const health = await api("/api/health");
+    check(health.status === 200, "GET /api/health → 200");
+
+    // 2. First-admin registration creates a SUPERADMIN (RBAC bootstrap fix)
+    const reg = await api("/api/auth/register", { body: ADMIN });
+    check(reg.status === 200, "POST /api/auth/register → 200", `got ${reg.status}`);
+    check(reg.json?.user?.role === "superadmin", "first admin role is superadmin", `got ${reg.json?.user?.role}`);
+
+    // 3. Login establishes a session
+    const login = await api("/api/auth/login", { body: { email: ADMIN.email, password: ADMIN.password } });
+    check(login.status === 200, "POST /api/auth/login → 200", `got ${login.status}`);
+    check(!!cookie, "login set a session cookie");
+
+    // 4. Default RBAC roles were seeded at registration (TEN-03)
+    const roles = await api("/api/roles", { auth: true });
+    const roleNames = Array.isArray(roles.json) ? roles.json.map((r: any) => r.name) : [];
+    check(roles.status === 200, "GET /api/roles → 200", `got ${roles.status}`);
+    for (const r of ["admin", "analyst", "viewer"]) {
+      check(roleNames.includes(r), `default role seeded: ${r}`, `have [${roleNames.join(",")}]`);
+    }
+
+    // 5. Superadmin sees tenants (TEN-01)
+    const tenants = await api("/api/tenants", { auth: true });
+    check(tenants.status === 200, "GET /api/tenants → 200 (authed)", `got ${tenants.status}`);
+    check(Array.isArray(tenants.json) && tenants.json.length >= 1, "superadmin sees ≥1 tenant");
+
+    // 6. SIEM security-logs alias resolves (ING-02) — not 404
+    const alias = await api("/api/siem/security-logs?limit=1", { auth: true });
+    check(alias.status !== 404, "GET /api/siem/security-logs alias is registered", `got ${alias.status}`);
+
+    // 7. Auth is enforced — no cookie → 401
+    const noAuth = await fetch(`${BASE}/api/tenants`);
+    check(noAuth.status === 401, "GET /api/tenants without auth → 401", `got ${noAuth.status}`);
+
+  } finally {
+    shutdown();
+  }
+
+  console.log(`\n═══════════════════════════════════════════════════`);
+  console.log(`  Integration: ${passed} passed, ${failed} failed`);
+  console.log(`═══════════════════════════════════════════════════`);
+  if (failed) { console.log("Failures:\n  - " + failures.join("\n  - ")); process.exit(1); }
+  console.log("✅ HTTP integration passed");
+  process.exit(0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

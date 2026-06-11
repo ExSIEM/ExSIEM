@@ -72,6 +72,43 @@ jobs:
       - name: Full install simulation (enterprise GPU scenario)
         run: npx tsx tests/full-install-simulation.ts
 
+  # ── Booted-server HTTP integration test ────────────────────────────────────
+  # Builds the REAL production artifact and drives it over HTTP: first-admin
+  # bootstrap (superadmin), session auth, default-role seeding, tenant
+  # visibility, the SIEM route aliases, and auth enforcement. This is the only
+  # job that exercises a running server end to end — and `npm run build` here
+  # also gates that the client + server bundles actually build.
+  http-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql://exsiem_it:exsiem_it_pw@localhost:5432/exsiem_it
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start the runner's preinstalled PostgreSQL and create a fresh DB
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_it LOGIN PASSWORD 'exsiem_it_pw';" \
+            -c "CREATE DATABASE exsiem_it OWNER exsiem_it;"
+      - run: npm ci
+      - name: Enable pg_trgm + apply schema
+        run: |
+          psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          npx drizzle-kit push --force
+      - name: Build the production artifact (client + server)
+        run: npm run build
+      - name: HTTP integration (boots dist/index.js, drives it over HTTP)
+        run: npx tsx tests/integration-http.test.ts
+
   # ── Go ingest processor ─────────────────────────────────────────────────────
   go-processor:
     runs-on: ubuntu-latest
