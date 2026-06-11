@@ -2,6 +2,120 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.2.0] - 2026-06-11
+
+### Production Hardening — every fix validated by actually running the stack
+
+This release closes out a full production-readiness pass: a live end-to-end
+install on Ubuntu 24.04, a live ClickHouse 24.3 bring-up with the shipped
+docker configs, a 2M-row ingest benchmark, an independent third-party
+install/UI/API audit, and — the piece that keeps it all true — a CI pipeline
+that re-runs these gates on every push.
+
+#### Continuous Integration (new)
+
+- **`.github/workflows/ci.yml`** — the repo previously had no CI at all; every
+  class of bug fixed below could regress silently. Five jobs now gate `main`
+  and PRs: TypeScript typecheck + all six DB-free test suites (~14k
+  assertions); the full-install simulation against a real PostgreSQL 16
+  service (pg_trgm → drizzle push → 240-event attack-scenario ingest);
+  go-processor vet/build/test; installer/uninstaller `bash -n` +
+  `shellcheck -S error`; and a ClickHouse 24.3 job that boots the shipped
+  docker configs and applies `clickhouse/001_init.sql` twice (startup-crash,
+  schema-validity, and idempotency guard).
+- **`tests/full-install-simulation.ts`** — failed on any real install: it
+  assumed a hardcoded "System" tenant existed, so IOC seeding silently
+  inserted 0 rows and Step 3 died on an FK violation. Now self-provisions its
+  tenant (idempotent) and passes end-to-end on a fresh database.
+
+#### ClickHouse stack (was non-functional as shipped)
+
+- `docker/clickhouse/users.xml` crash-looped the server (empty
+  `password_sha256_hex`); auth now comes from the compose env vars.
+- `TTL` on a `DateTime64` column is rejected by the pinned 24.3 image — in
+  BOTH `clickhouse/001_init.sql` and the app's `initSchema`, where the error
+  was swallowed as non-fatal (so `security_logs` silently never existed).
+  Fixed with `toDateTime(timestamp)`.
+- `SummingMergeTree(count, error_count)` multi-column syntax was invalid
+  (needs a tuple) in both schema definitions; `TO VOLUME 'cold'` referenced a
+  storage volume that doesn't exist; `avg()` in a SummingMergeTree produced
+  garbage after merges (averages get summed). All fixed; `001_init.sql` is now
+  structurally identical to `initSchema` (it had drifted into an incompatible
+  near-duplicate).
+- Log search threw `BAD_ARGUMENTS` for any real-world query ("failed
+  password", "action=blocked", IPs): `hasToken()` rejects needles with
+  separators. Searches are now tokenized for bloom-filter pruning with
+  `position()` enforcing the exact substring.
+- Validated on the fixed stack: 2,000,000 rows ingested at **162K rows/sec**
+  on a single writer connection with 0 drops; materialized-view counters match
+  raw exactly after merges; dashboard queries 3–85 ms warm on 2M rows.
+
+#### Installer / uninstaller (validated by two live end-to-end runs)
+
+- `pg_trgm` is now created **before** the schema push — trigram GIN indexes
+  were silently failing to build (`gin_trgm_ops does not exist`), leaving
+  substring search on seq-scans.
+- nginx reverse proxy was left down in no-systemd environments
+  (`nginx -s reload` is a no-op with no master running); `svc_reload` now
+  starts it. `nginx -t` failures are surfaced instead of swallowed.
+- `/etc/cron.hourly` is created before writing the logrotate driver (ENOENT on
+  minimal images); `apt-get upgrade` failures no longer print
+  `[OK] System up to date`; the install log is now 0600 (it captures the
+  DATABASE_URL password and CLUSTER_KEY); disk preflight checks the filesystem
+  that will actually hold `--dir`; DB admin commands run from `/` (kills the
+  `could not change directory` noise); `EXSIEM_ALLOW_UNSUPPORTED_OS=1` CI
+  escape hatch for the OS gate (loud warning, CONTRIBUTING-only).
+- Uninstaller: `--dir` now applies to the backup root (was computed before arg
+  parsing); removes the artifacts it previously orphaned
+  (`/etc/cron.d/exsiem-backup`, `/etc/cron.hourly/exsiem-logrotate`,
+  `/var/lib/exsiem` cold-tier data, `/etc/exsiem` TLS private key,
+  `exsiem-rollback`); honours `--keep-backups` for the nightly dump dir;
+  `--remove-backups --no-interactive` no longer silently keeps backups;
+  systemd-timer cleanup parses the UNIT column instead of the NEXT timestamp.
+
+#### Tenant / RBAC model (from the independent Ubuntu 24 audit)
+
+- 10 inline `role === 'admin'` checks locked superadmins OUT of security
+  config, SOC operations, secure backups, role creation, and the Roles page —
+  all normalized to the canonical `roleAtLeast(role, 'admin')` so superadmin
+  is a strict superset of admin.
+- The bootstrap account is now created as `superadmin`: tenants the operator
+  creates are visible in `/api/tenants`, and users can be assigned to any
+  tenant — the MSSP workflow works out of the box. (Registration was already
+  hardened to trusted-network-only.)
+- Default RBAC roles (admin/analyst/viewer) are seeded at first-admin
+  registration — `/api/roles` returned `[]` on every fresh install.
+
+#### API / UI consistency (audit findings ING-01/02/03, UI-01/02)
+
+- **Disabled-source integrity:** `POST /api/siem/log-sources/:id/test` queued
+  a synthetic event — creating a real `security_logs` row and an alert — for
+  sources the operator had disabled. Now rejected with 503 like live ingest.
+- `/api/siem/security-logs` and `/api/siem/dashboard/overview` were
+  referenced but never registered (404) — aliased to the live handlers.
+- The Radix Dialog accessibility warning fired on all 97 routes (~55 dialogs
+  lacked a `DialogDescription`); fixed centrally in the shared wrappers using
+  Radix's documented opt-out, preserving the screen-reader link on dialogs
+  that do have descriptions.
+- `/sso-config` no longer logs a console error when SAML is intentionally
+  not configured.
+
+#### go-processor
+
+- `parseWindowsXML` compiled two regexes per log line; hoisted to package
+  level: Sysmon path 14242 → 2974 ns/op (4.8×), 67 → 4 allocs/op, mixed-stream
+  ~19% faster. Added per-format benchmarks, routing regression tests, and an
+  env-gated ClickHouse integration throughput test.
+
+#### Documentation
+
+- All install instructions now point at the real `install.sh` (docs referenced
+  three scripts that don't exist: `deploy/ubuntu-install.sh`,
+  `deploy/backup.sh`, `scripts/quick-deploy.sh`) and the canonical repo URLs;
+  the fictional "automatic Let's Encrypt" flow was rewritten to the actual
+  `--tls-cert`/`--tls-key` bring-your-own-cert model; backup cron path
+  corrected to `/opt/exsiem-backup/backup.sh`.
+
 ## [2.1.0] - 2026-05-29
 
 ### Security & Stability Hardening

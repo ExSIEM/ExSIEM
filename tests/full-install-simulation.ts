@@ -572,6 +572,17 @@ async function main() {
     "╚══════════════════════════════════════════════════════════════════════╝" +
     C.reset + "\n");
 
+  // ── Step 0: Ensure simulation tenant exists ───────────────────────────────
+  // Every insert below carries TENANT_ID, which is a FK into tenants. On a
+  // fresh install no such tenant exists, so without this the IOC seeding
+  // silently inserts 0 rows (its catch swallows the FK error) and Step 3's
+  // first uploaded_files insert kills the run with an FK violation.
+  await db.insert(tenants).values({
+    id: TENANT_ID,
+    name: "Simulation System Tenant",
+    contactEmail: "simulation@exsiem.local",
+  } as any).onConflictDoNothing();
+
   // ── Step 1: Hardware profile ──────────────────────────────────────────────
   section("Step 1 — Hardware Profile (Enterprise GPU Simulation)");
 

@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── TypeScript: compile + all DB-free test suites ──────────────────────────
+  typecheck-and-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Smoke tests
+        run: npx tsx tests/smoke.test.ts
+      - name: Parser completeness
+        run: npx tsx tests/parser-completeness.test.ts
+      - name: Microsoft parsers
+        run: npx tsx tests/microsoft-parsers.test.ts
+      - name: EDR collectors (mock)
+        run: npx tsx tests/edr-collectors-mock.test.ts
+      - name: Hardware harness simulation
+        run: npx tsx tests/harness-hardware.test.ts
+      - name: UI ↔ API integration audit
+        run: npx tsx tests/ui-integration.test.ts
+
+  # ── Full install simulation against a real PostgreSQL ──────────────────────
+  db-simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: exsiem_ci
+          POSTGRES_PASSWORD: exsiem_ci_pw
+          POSTGRES_DB: exsiem_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U exsiem_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Enable pg_trgm before the schema push (same ordering as install.sh)
+        # drizzle-kit push creates GIN trigram indexes; without pg_trgm they
+        # fail with 'operator class "gin_trgm_ops" does not exist'. Trusted
+        # extension on PG13+, so the database owner can create it.
+        run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+      - name: Apply schema (same path the installer uses)
+        run: npx drizzle-kit push --force
+      - name: Full install simulation (enterprise GPU scenario)
+        run: npx tsx tests/full-install-simulation.ts
+
+  # ── Go ingest processor ─────────────────────────────────────────────────────
+  go-processor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: go-processor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go-processor/go.mod
+          cache-dependency-path: go-processor/go.sum
+      - run: go vet ./...
+      - run: go build ./...
+      - name: Tests (parser routing + bench compile; CH integration skips without DSN)
+        run: go test ./...
+
+  # ── Installer / uninstaller shell scripts ───────────────────────────────────
+  shell-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax
+        run: bash -n install.sh && bash -n uninstall.sh
+      - name: ShellCheck (severity=error)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y shellcheck -qq
+          shellcheck -S error install.sh uninstall.sh
+
+  # ── ClickHouse: shipped docker configs + schema must actually work ─────────
+  # Guards the exact failure class found in the 2.2.0 hardening pass: the
+  # users.d/config.d files crashing the server at startup, and 001_init.sql
+  # failing to apply on the pinned 24.3 image (TTL/SummingMergeTree syntax).
+  clickhouse-schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start ClickHouse 24.3 with the repo's docker configs (mirrors compose)
+        run: |
+          docker run -d --name ch \
+            -p 8123:8123 -p 9000:9000 \
+            -v "$PWD/docker/clickhouse/config.xml:/etc/clickhouse-server/config.d/exsiem.xml:ro" \
+            -v "$PWD/docker/clickhouse/users.xml:/etc/clickhouse-server/users.d/exsiem.xml:ro" \
+            -e CLICKHOUSE_DB=exsiem \
+            -e CLICKHOUSE_USER=exsiem \
+            -e CLICKHOUSE_PASSWORD=ci_test_pw \
+            -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            clickhouse/clickhouse-server:24.3-alpine
+      - name: Wait for ClickHouse to come up (fails fast if users.xml crashes it)
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8123/ping >/dev/null 2>&1; then
+              echo "ClickHouse is up after ${i}s"; exit 0
+            fi
+            if ! docker ps --filter name=ch --filter status=running -q | grep -q .; then
+              echo "::error::ClickHouse container exited during startup (bad users.d/config.d?)"
+              docker logs ch 2>&1 | tail -40
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "::error::ClickHouse did not respond within 60s"
+          docker logs ch 2>&1 | tail -40
+          exit 1
+      - name: Apply 001_init.sql as the exsiem user
+        run: |
+          docker exec -i ch clickhouse-client \
+            --user exsiem --password ci_test_pw --database exsiem --multiquery \
+            < clickhouse/001_init.sql
+      - name: Re-apply (idempotency) and verify all objects exist
+        run: |
+          docker exec -i ch clickhouse-client \
+            --user exsiem --password ci_test_pw --database exsiem --multiquery \
+            < clickhouse/001_init.sql
+          tables=$(docker exec ch clickhouse-client \
+            --user exsiem --password ci_test_pw --database exsiem \
+            -q "SHOW TABLES" | sort | tr '\n' ' ')
+          echo "tables: $tables"
+          for t in security_logs eps_counters eps_counters_mv source_hourly source_hourly_mv threat_hourly threat_hourly_mv; do
+            echo "$tables" | grep -qw "$t" || { echo "::error::missing table/view: $t"; exit 1; }
+          done
+          echo "All 7 ClickHouse objects present"
