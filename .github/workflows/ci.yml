@@ -37,22 +37,12 @@ jobs:
         run: npx tsx tests/ui-integration.test.ts
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
+  # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service
+  # container: CI run #1 failed on registry-1.docker.io pull timeouts before a
+  # single test step ran. The runner image ships postgres; no registry needed.
   db-simulation:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: exsiem_ci
-          POSTGRES_PASSWORD: exsiem_ci_pw
-          POSTGRES_DB: exsiem_ci
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U exsiem_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_ci
     steps:
@@ -61,6 +51,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Start the runner's preinstalled PostgreSQL and create the CI database
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_ci LOGIN PASSWORD 'exsiem_ci_pw';" \
+            -c "CREATE DATABASE exsiem_ci OWNER exsiem_ci;"
       - run: npm ci
       - name: Enable pg_trgm before the schema push (same ordering as install.sh)
         # drizzle-kit push creates GIN trigram indexes; without pg_trgm they
@@ -112,6 +112,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Pull ClickHouse image (with retries — Docker Hub flakes on runners)
+        run: |
+          for i in 1 2 3 4 5; do
+            docker pull clickhouse/clickhouse-server:24.3-alpine && exit 0
+            echo "pull attempt $i failed; retrying in 20s..."
+            sleep 20
+          done
+          echo "::error::could not pull clickhouse image after 5 attempts"
+          exit 1
       - name: Start ClickHouse 24.3 with the repo's docker configs (mirrors compose)
         run: |
           docker run -d --name ch \
