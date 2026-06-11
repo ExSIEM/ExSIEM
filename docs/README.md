@@ -128,8 +128,8 @@ The AI Load Balancer classifies models into a **GPU pool** (Ollama, vLLM, llamaf
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/your-org/exsiem.git
-cd exsiem
+git clone https://github.com/Arkus626/ExSIEM-fixed.git
+cd ExSIEM-fixed
 
 # 2. Copy and edit the environment file
 cp .env.example .env
@@ -154,7 +154,7 @@ docker run -d \
 ## Quickstart (Ubuntu 22.04 / 24.04)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/your-org/exsiem/main/deploy/ubuntu-install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 ```
 
 The install script:

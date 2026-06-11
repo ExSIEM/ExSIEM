@@ -45,16 +45,14 @@ Ubuntu 24.04.3 detected - Fully supported and tested!
 
 ### 1. Quick Deploy Script
 ```bash
-# Download and run the optimized deployment script
-wget https://raw.githubusercontent.com/your-repo/exsiem/main/scripts/quick-deploy.sh
-sudo bash quick-deploy.sh
+# Download and run the installer (install.sh is the canonical installer)
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 ```
 
 ### 2. Ubuntu Install Script
 ```bash
-# Direct Ubuntu installation script
-wget https://raw.githubusercontent.com/your-repo/exsiem/main/deploy/ubuntu-install.sh
-sudo bash ubuntu-install.sh
+# Direct Ubuntu installation script (lives at the repo root, not deploy/)
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 ```
 
 ### 3. Docker Deployment
@@ -153,8 +151,8 @@ The PostgreSQL database is fully compatible across Ubuntu versions. No special m
 ## Additional Resources
 
 - [DEPLOYMENT.md](./DEPLOYMENT.md) - Full deployment guide
-- [scripts/quick-deploy.sh](./scripts/quick-deploy.sh) - One-command deployment
-- [deploy/ubuntu-install.sh](./deploy/ubuntu-install.sh) - Ubuntu-specific installer
+- [install.sh](../install.sh) - The Ubuntu 24.04 installer (repo root)
+- [tools/validate-install.sh](../tools/validate-install.sh) - Post-install validator
 
 ## Getting Help
 

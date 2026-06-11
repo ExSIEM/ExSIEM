@@ -143,8 +143,8 @@ At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inb
 ## Ubuntu 24.04 — Automated Install
 
 ```bash
-# Download and run the install script as root
-curl -fsSL https://raw.githubusercontent.com/your-org/exsiem/main/deploy/ubuntu-install.sh | sudo bash
+# Download and run the install script as root (install.sh lives at the repo root)
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 ```
 
 The script performs the following steps automatically:
@@ -201,7 +201,7 @@ sudo chown exsiem:exsiem /opt/exsiem
 ### 3. Clone and Configure
 
 ```bash
-sudo -u exsiem git clone https://github.com/your-org/exsiem.git /opt/exsiem
+sudo -u exsiem git clone https://github.com/Arkus626/ExSIEM-fixed.git /opt/exsiem
 cd /opt/exsiem
 
 # Create .env file
@@ -446,9 +446,10 @@ docker stop exsiem && docker rm exsiem
 
 ### Automated Backups (Ubuntu)
 
-The install script creates a daily cron job:
+The install script creates a daily cron job at `/etc/cron.d/exsiem-backup`
+(the backup script itself is generated next to the install dir):
 ```
-0 2 * * * /opt/exsiem/deploy/backup.sh
+0 2 * * * root /opt/exsiem-backup/backup.sh
 ```
 
 Backups are stored in `/opt/exsiem-backup/` and retained for 14 days.

@@ -251,12 +251,20 @@ check_root() {
 
 # ── OS check ───────────────────────────────────────────────────────────────────
 check_ubuntu() {
-    command -v lsb_release &>/dev/null || { print_error "Ubuntu 24.04 LTS or newer required."; exit 1; }
+    # Escape hatch for CI / non-production images (e.g. testing the rest of the
+    # installer on a non-Ubuntu-24 base). Prints a loud warning and proceeds.
+    # NOT for production — documented only in CONTRIBUTING, not the install docs.
+    if [[ "${EXSIEM_ALLOW_UNSUPPORTED_OS:-}" == "1" ]]; then
+        print_warning "EXSIEM_ALLOW_UNSUPPORTED_OS=1 — skipping the Ubuntu 24.04 check."
+        print_warning "This is UNSUPPORTED: TimescaleDB/glibc/Node mismatches may break the install."
+        return 0
+    fi
+    command -v lsb_release &>/dev/null || { print_error "Ubuntu 24.04 LTS or newer required. (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"; exit 1; }
     local ver major
     ver=$(lsb_release -rs)
     major=${ver%.*}
     # 22.04 dropped: TimescaleDB / glibc / Node version mismatches caused too many install failures.
-    [[ $major -ge 24 ]] || { print_error "Ubuntu 24.04 LTS or newer required. Current: $ver"; exit 1; }
+    [[ $major -ge 24 ]] || { print_error "Ubuntu 24.04 LTS or newer required. Current: $ver  (set EXSIEM_ALLOW_UNSUPPORTED_OS=1 to override for CI)"; exit 1; }
     print_success "Ubuntu $ver"
 }
 
@@ -696,6 +704,10 @@ install_postgresql() {
 setup_database_node() {
     print_step "Database Node — PostgreSQL setup"
 
+    # See setup_database: run from / so `sudo -u postgres` doesn't log
+    # "could not change directory" noise for every SQL statement.
+    cd / 2>/dev/null || true
+
     # Install PostgreSQL + contrib + TimescaleDB if available
     DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
 
@@ -889,6 +901,12 @@ create_system_user() {
 # ── Database ───────────────────────────────────────────────────────────────────
 setup_database() {
     print_step "Database"
+
+    # Run from a world-readable CWD: `sudo -u postgres psql` inherits the
+    # caller's working directory, and if that's INSTALL_DIR (0750, service-user
+    # owned) or /root (0700), libpq logs "could not change directory to ...:
+    # Permission denied" before every statement. Harmless but alarming in logs.
+    cd / 2>/dev/null || true
 
     if ! wait_for_postgres; then
         print_error "PostgreSQL did not become ready within 30s — cannot configure database"

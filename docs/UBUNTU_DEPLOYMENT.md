@@ -142,14 +142,14 @@ All software is installed automatically by the deployment scripts:
 For MSSP production deployments on Ubuntu:
 
 ```bash
-# Download the deployment script
-curl -fsSL https://raw.githubusercontent.com/your-username/exsiem/main/scripts/quick-deploy.sh -o quick-deploy.sh
+# Download the installer (install.sh is the canonical installer; it lives at the repo root)
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh -o install.sh
 
-# Deploy with HTTPS and SSL certificate
-sudo bash quick-deploy.sh -d exsiem.yourdomain.com -e admin@yourdomain.com -p
+# Deploy with HTTPS (bring your own PEM cert + key — e.g. obtained via certbot)
+sudo bash install.sh --tls-cert /etc/ssl/exsiem/fullchain.pem --tls-key /etc/ssl/exsiem/privkey.pem --tls-server-name exsiem.yourdomain.com
 
 # Deploy for development/testing (HTTP only)
-sudo bash quick-deploy.sh
+sudo bash install.sh --yes
 ```
 
 ### What the Quick Deploy Script Does
@@ -228,8 +228,8 @@ sudo usermod -aG docker exsiem
 sudo su - exsiem
 
 # Clone repository
-git clone https://github.com/your-username/exsiem.git
-cd exsiem
+git clone https://github.com/Arkus626/ExSIEM-fixed.git
+cd ExSIEM-fixed
 
 # Copy environment template
 cp deploy/.env.production .env
@@ -324,13 +324,21 @@ docker inspect --format='{{json .State.Health}}' exsiem-app
 
 ## SSL/TLS Configuration
 
-### Automatic SSL with Let's Encrypt
+### SSL with Let's Encrypt
 
-The quick deployment script automatically configures SSL for production deployments:
+`install.sh` configures HTTPS from a PEM cert + key you provide (`--tls-cert` /
+`--tls-key`); it does not run certbot for you. Obtain a certificate first, then
+point the installer at it:
 
 ```bash
-# Deploy with automatic SSL
-sudo bash quick-deploy.sh -d your-domain.com -e admin@your-domain.com -p
+# 1) Obtain a cert with certbot (standalone, port 80 free)
+sudo certbot certonly --standalone -d your-domain.com -m admin@your-domain.com --agree-tos
+
+# 2) Install with HTTPS using that cert
+sudo bash install.sh \
+  --tls-cert /etc/letsencrypt/live/your-domain.com/fullchain.pem \
+  --tls-key  /etc/letsencrypt/live/your-domain.com/privkey.pem \
+  --tls-server-name your-domain.com
 ```
 
 ### Manual SSL Setup
@@ -648,6 +656,6 @@ For ongoing operation, see:
 ## Support
 
 For deployment support:
-- Check the [Issues](https://github.com/your-username/exsiem/issues) page
+- Check the [Issues](https://github.com/Arkus626/ExSIEM-fixed/issues) page
 - Review [troubleshooting](#troubleshooting) section above
 - Join the community discussions
