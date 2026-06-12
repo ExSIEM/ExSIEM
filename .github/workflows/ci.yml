@@ -113,6 +113,14 @@ jobs:
         run: npm run build
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
+      - name: Reset DB for E2E (the integration test already consumed first-user registration)
+        run: |
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='exsiem_it' AND pid<>pg_backend_pid();" \
+            -c "DROP DATABASE IF EXISTS exsiem_it;" \
+            -c "CREATE DATABASE exsiem_it OWNER exsiem_it;"
+          psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          npx drizzle-kit push --force
       - name: Full E2E feature exercise (mock AI, ~105 endpoints across all areas)
         run: npx tsx tests/e2e-full.ts
 
