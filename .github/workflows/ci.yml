@@ -109,6 +109,44 @@ jobs:
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
 
+  # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
+  # Validates the backup operators actually recover from (the nightly pg_dump
+  # install.sh schedules): seed a database, dump it, restore into a fresh one,
+  # and assert every table's row count matches so nothing is silently lost.
+  backup-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql://exsiem_dr:exsiem_dr_pw@localhost:5432/exsiem_src
+      TARGET_DATABASE_URL: postgresql://exsiem_dr:exsiem_dr_pw@localhost:5432/exsiem_tgt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start PostgreSQL and create source + target databases (same owner)
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_dr LOGIN PASSWORD 'exsiem_dr_pw';" \
+            -c "CREATE DATABASE exsiem_src OWNER exsiem_dr;" \
+            -c "CREATE DATABASE exsiem_tgt OWNER exsiem_dr;"
+      - run: npm ci
+      - name: Schema + pg_trgm on source, pg_trgm on target
+        run: |
+          psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          psql "$TARGET_DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          npx drizzle-kit push --force
+      - name: Seed the source database with real data
+        run: npx tsx tests/full-install-simulation.ts
+      - name: Backup -> restore -> verify parity
+        run: bash tests/backup-restore.sh
+
   # ── Go ingest processor ─────────────────────────────────────────────────────
   go-processor:
     runs-on: ubuntu-latest
