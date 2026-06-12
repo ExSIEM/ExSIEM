@@ -3,6 +3,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
 import { getVapidPublicKey } from "./webPushService";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import { createChildLogger } from "./logger";
 
 const pushLog = createChildLogger("push-routes");
@@ -41,6 +42,11 @@ export function registerPushRoutes(app: Express): void {
       const { endpoint, keys } = req.body;
       if (!endpoint || !keys?.p256dh || !keys?.auth) {
         return res.status(400).json({ message: "Invalid subscription object" });
+      }
+      // The endpoint is later POSTed to by the push service — validate it is a
+      // public URL so a user can't register an internal/metadata address (SSRF).
+      if (!(await isPublicFetchUrlSafe(endpoint))) {
+        return res.status(400).json({ message: "Invalid push endpoint" });
       }
 
       const tenantId = (req as any).tenantId || req.user?.claims?.tenantId || req.user?.tenantId || "";

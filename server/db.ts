@@ -105,6 +105,18 @@ if (isNeon) {
   });
 }
 
+// node-postgres emits 'error' on the Pool when an IDLE backend connection dies
+// (DB restart, failover, network reset). With no listener that surfaces as an
+// uncaughtException — and since every worker holds idle connections, a single
+// DB restart would crash the whole cluster. The pool already discards the
+// broken client; we just must not let the event go unhandled.
+pool.on?.("error", (err: any) => {
+  dbConnLog.error(`[DB] idle client error (recovered): ${err?.message ?? String(err)}`);
+});
+copyPool.on?.("error", (err: any) => {
+  dbConnLog.error(`[DB] idle COPY client error (recovered): ${err?.message ?? String(err)}`);
+});
+
 export { pool, db, copyPool };
 
 /**

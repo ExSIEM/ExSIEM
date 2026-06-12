@@ -48,11 +48,17 @@ function parseSyslogLine(raw: string) {
     if (pri < 0 || pri > 191) return null;
     const now = new Date();
     let year = now.getFullYear();
-    const parsedMonth = new Date(`${m[2]} ${year}`).getMonth();
-    if (parsedMonth === 11 && now.getMonth() === 0) year -= 1;
+    let d = new Date(`${m[2]} ${year}`);
+    // A localized/garbage month token (the regex only requires \w{3}) yields an
+    // Invalid Date, and .toISOString() on it throws — which would escape the
+    // Piscina worker and drop the entire coalesced batch. Fall back to now().
+    if (!isNaN(d.getTime()) && d.getMonth() === 11 && now.getMonth() === 0) {
+      year -= 1;
+      d = new Date(`${m[2]} ${year}`);
+    }
     return {
       pri, facility: Math.floor(pri / 8), severity: pri % 8,
-      ts: new Date(`${m[2]} ${year}`).toISOString(),
+      ts: isNaN(d.getTime()) ? now.toISOString() : d.toISOString(),
       hostname: m[3], appName: m[4], message: m[5], raw: text,
     };
   }

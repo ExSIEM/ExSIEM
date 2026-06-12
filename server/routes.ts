@@ -10455,7 +10455,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           // Compile once per condition, not once per log row.
           let condRegex: RegExp | null = null;
           if (op === "regex") {
-            try { condRegex = new RegExp(val, "i"); } catch { condRegex = null; }
+            // Guard against ReDoS — this runs against every matching log row.
+            try { condRegex = isSafeRegex(val) ? new RegExp(val, "i") : null; } catch { condRegex = null; }
           }
           matchingLogs = matchingLogs.filter((l: any) => {
             const raw = String(l[field] ?? "").toLowerCase();

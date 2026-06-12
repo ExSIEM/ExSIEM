@@ -2156,7 +2156,8 @@ router.post("/correlation-rules/:id/backtest", isAuthenticated, enforceTenantIso
       // constructions for the same constant pattern.
       let condRegex: RegExp | null = null;
       if (op === "regex") {
-        try { condRegex = new RegExp(val, "i"); } catch { condRegex = null; }
+        // Guard against ReDoS — this runs against every matching log row.
+        try { condRegex = isSafeRegex(val) ? new RegExp(val, "i") : null; } catch { condRegex = null; }
       }
       matchingLogs = matchingLogs.filter((l) => {
         const raw = String((l as any)[field] ?? "").toLowerCase();
@@ -5167,8 +5168,8 @@ router.post("/detection-rules/test-match", isAuthenticated, enforceTenantIsolati
           case "not_equals":    matched = fieldValue !== value; break;
           case "starts_with":   matched = fieldValue.toLowerCase().startsWith(value.toLowerCase()); break;
           case "ends_with":     matched = fieldValue.toLowerCase().endsWith(value.toLowerCase()); break;
-          case "regex":         matched = new RegExp(value, "i").test(fieldValue); break;
-          case "not_regex":     matched = !new RegExp(value, "i").test(fieldValue); break;
+          case "regex":         matched = isSafeRegex(value) && new RegExp(value, "i").test(fieldValue); break;
+          case "not_regex":     matched = isSafeRegex(value) && !new RegExp(value, "i").test(fieldValue); break;
           case "exists":        matched = fieldValue !== ""; break;
           case "not_exists":    matched = fieldValue === ""; break;
           default:              matched = fieldValue.toLowerCase().includes(value.toLowerCase());

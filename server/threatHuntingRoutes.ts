@@ -407,12 +407,15 @@ export function registerThreatHuntingRoutes(app: any) {
         .set(updates)
         .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
+      // Scope the read-back by tenant too — otherwise PATCHing another tenant's
+      // id (the UPDATE matches 0 rows) still returns their full record here.
       const updated = await db
         .select()
         .from(threatHunts)
-        .where(eq(threatHunts.id, id))
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)))
         .limit(1);
 
+      if (!updated[0]) return res.status(404).json({ error: "Threat hunt not found" });
       return res.json(updated[0]);
     } catch (err) {
       log.error(`PATCH /api/threat-hunts/:id failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
@@ -670,12 +673,15 @@ export function registerThreatHuntingRoutes(app: any) {
         })
         .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
 
+      // Scope the read-back by tenant too — otherwise PATCHing another tenant's
+      // id (the UPDATE matches 0 rows) still returns their full record here.
       const updated = await db
         .select()
         .from(threatHunts)
-        .where(eq(threatHunts.id, id))
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)))
         .limit(1);
 
+      if (!updated[0]) return res.status(404).json({ error: "Threat hunt not found" });
       return res.json(updated[0]);
     } catch (err) {
       log.error(`POST /api/threat-hunts/:id/conclude failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });

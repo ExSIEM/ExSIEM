@@ -11,6 +11,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomUUID } from "crypto";
+import { isSafeRegex } from "./customParserEngine";
 
 const log = createChildLogger("suppression-engine");
 
@@ -98,10 +99,18 @@ function compileCondition(cond: SuppressionCondition): SuppressionCondition {
   if (cond.operator === "contains" || cond.operator === "startsWith") {
     cond._lowerValue = cond.value.toLowerCase();
   } else if (cond.operator === "regex") {
-    try { cond._regex = new RegExp(cond.value, "i"); }
-    catch (err: any) {
-      log.warn(`Suppression rule has malformed regex "${cond.value}" — rule disabled: ${err?.message ?? String(err)}`);
+    // Reject ReDoS-prone patterns before compiling — this regex runs against
+    // every alert's fields on the ingest path, so catastrophic backtracking
+    // (e.g. "(a+)+$") would stall suppression for the whole tenant.
+    if (!isSafeRegex(cond.value)) {
+      log.warn(`Suppression rule regex "${cond.value}" rejected (unsafe/ReDoS-prone) — rule disabled`);
       cond._regex = null;
+    } else {
+      try { cond._regex = new RegExp(cond.value, "i"); }
+      catch (err: any) {
+        log.warn(`Suppression rule has malformed regex "${cond.value}" — rule disabled: ${err?.message ?? String(err)}`);
+        cond._regex = null;
+      }
     }
   }
   return cond;
@@ -135,6 +144,9 @@ export function shouldSuppress(
   for (const rule of suppressionRules) {
     if (!rule.isActive) continue;
     if (rule.expiresAt && rule.expiresAt < now) continue;
+    // A rule with zero conditions would make .every() return true and suppress
+    // EVERY alert for the tenant — skip it rather than blind their alerting.
+    if (!rule.conditions?.length) continue;
     // AND logic — every condition must match
     const allMatch = rule.conditions.every(cond => matchCondition(alert, cond));
     if (allMatch) return { suppressed: true, rule };

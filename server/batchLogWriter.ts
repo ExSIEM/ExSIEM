@@ -378,7 +378,10 @@ class BatchLogWriter {
       // Re-queue failed batch (best-effort, capped to prevent memory explosion)
       const requeued = Math.min(batch.length, lane.maxSize - lane.buffer.length);
       if (requeued > 0) {
-        lane.buffer.unshift(...batch.slice(0, requeued));
+        // concat, not unshift(...spread): lanes hold up to 800k entries and the
+        // spread form throws RangeError above ~65-125k args — inside this catch
+        // that would lose the whole batch precisely during a DB outage.
+        lane.buffer = batch.slice(0, requeued).concat(lane.buffer);
       }
       if (batch.length - requeued > 0) {
         this.stats.totalDropped += (batch.length - requeued);
