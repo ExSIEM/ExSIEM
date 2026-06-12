@@ -3928,8 +3928,11 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
     
     const updates = insertAiTaskAssignmentSchema.partial().omit({ tenantId: true } as any).parse(req.body);
-    const assignment = await aiModelProvider.updateTaskAssignment(id, updates);
-    
+    const assignment = await aiModelProvider.updateTaskAssignment(id, updates, tenantId);
+    if (!assignment) {
+      return res.status(404).json({ error: "Task assignment not found" });
+    }
+
     await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
       userId, tenantId,
       action: 'update_task_assignment',
@@ -3951,8 +3954,8 @@ router.delete("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolatio
     const tenantId = (req as any).tenantId;
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
     
-    await aiModelProvider.deleteTaskAssignment(id);
-    
+    await aiModelProvider.deleteTaskAssignment(id, tenantId);
+
     await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
       userId, tenantId,
       action: 'delete_task_assignment',

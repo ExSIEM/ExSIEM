@@ -4,6 +4,7 @@
 
 import type { Express, Request, Response } from "express";
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import {
   assessZeroTrust,
   getLatestAssessment,
@@ -29,6 +30,10 @@ function getTenantId(req: Request): string {
 // ── Route Registration ────────────────────────────────────────────────────────
 
 export function registerZeroTrustRoutes(app: Express): void {
+
+  // Tenant isolation for every route so req.tenantId is authoritative and
+  // cross-tenant query/body tenantId inputs are rejected (esp. POST /assess).
+  app.use("/api/zero-trust", isAuthenticated, enforceTenantIsolation);
 
   /**
    * GET /api/zero-trust/assessment

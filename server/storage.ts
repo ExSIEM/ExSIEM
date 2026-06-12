@@ -358,8 +358,8 @@ export interface IStorage {
   createAiTaskAssignment(assignment: InsertAiTaskAssignment): Promise<AiTaskAssignment>;
   getAiTaskAssignments(tenantId: string, taskType?: string): Promise<AiTaskAssignment[]>;
   getAiTaskAssignment(id: string): Promise<AiTaskAssignment | undefined>;
-  updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>): Promise<AiTaskAssignment>;
-  deleteAiTaskAssignment(id: string): Promise<void>;
+  updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>, tenantId?: string): Promise<AiTaskAssignment>;
+  deleteAiTaskAssignment(id: string, tenantId?: string): Promise<void>;
 
   // Ori.co GPU hosting operations
   getOriConfiguration(tenantId: string): Promise<any>;
@@ -2396,16 +2396,24 @@ export class DatabaseStorage implements IStorage {
     return result ?? null;
   }
 
-  async updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>): Promise<any> {
+  async updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>, tenantId?: string): Promise<any> {
+    // Scope by tenant when provided so a caller can't mutate another tenant's
+    // routing row by enumerating the id (defense in depth alongside the route).
+    const where = tenantId
+      ? and(eq(aiTaskAssignments.id, id), eq(aiTaskAssignments.tenantId, tenantId))
+      : eq(aiTaskAssignments.id, id);
     const [result] = await db.update(aiTaskAssignments)
       .set({ ...assignment, updatedAt: new Date() })
-      .where(eq(aiTaskAssignments.id, id))
+      .where(where)
       .returning();
     return result ?? null;
   }
 
-  async deleteAiTaskAssignment(id: string): Promise<void> {
-    await db.delete(aiTaskAssignments).where(eq(aiTaskAssignments.id, id));
+  async deleteAiTaskAssignment(id: string, tenantId?: string): Promise<void> {
+    const where = tenantId
+      ? and(eq(aiTaskAssignments.id, id), eq(aiTaskAssignments.tenantId, tenantId))
+      : eq(aiTaskAssignments.id, id);
+    await db.delete(aiTaskAssignments).where(where);
   }
   async searchIocs(): Promise<any[]> { return []; }
   async createAiQueryCache(): Promise<any> { return null; }

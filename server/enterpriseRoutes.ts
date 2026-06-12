@@ -158,7 +158,7 @@ router.get('/ai/budget', isAuthenticated, async (req, res) => {
 /**
  * Set Tenant Token Budget
  */
-router.post('/ai/budget', isAuthenticated, async (req, res) => {
+router.post('/ai/budget', requireAdmin, async (req, res) => {
   try {
     const schema = z.object({
       tokenLimit: z.number().positive(),
@@ -401,7 +401,7 @@ router.get('/ai-resource', isAuthenticated, async (req, res) => {
 });
 
 /** POST /api/enterprise/ai-resource/mode — set override mode */
-router.post('/ai-resource/mode', isAuthenticated, async (req, res) => {
+router.post('/ai-resource/mode', requireAdmin, async (req, res) => {
   const { mode } = req.body;
   const valid = ['auto', 'cpu_only', 'gpu_always', 'rule_based'];
   if (!valid.includes(mode)) {

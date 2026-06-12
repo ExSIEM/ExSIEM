@@ -6,6 +6,7 @@ import { randomUUID } from "crypto";
 import { db } from "./db";
 import { tenants, users } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { workerId } from "./cluster";
 import { requireAnalyst } from "./rbac";
 import { createChildLogger } from "./logger";
@@ -470,6 +471,11 @@ async function seedDemoAnalysts(tenantId: string): Promise<void> {
 export function registerSOCGamificationRoutes(app: Express): void {
   // Create tables once at startup on worker ≤1 only to avoid DDL race conditions
   if (workerId() <= 1) ensureTables().catch(() => {});
+
+  // Tenant isolation for every route. Without it req.tenantId is undefined, so
+  // metric reads/writes (and /analyst/:userId) operate on a shared null-tenant
+  // namespace — cross-tenant readable/writable by enumerating userId.
+  app.use("/api/soc-metrics", isAuthenticated, enforceTenantIsolation);
 
   // GET /api/soc-metrics/leaderboard
   app.get("/api/soc-metrics/leaderboard", isAuthenticated, async (req: any, res) => {

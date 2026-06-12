@@ -500,12 +500,12 @@ export class AIModelProvider {
     return storage.createAiTaskAssignment(assignment);
   }
 
-  async updateTaskAssignment(id: string, updates: Partial<AiTaskAssignment>): Promise<AiTaskAssignment> {
-    return storage.updateAiTaskAssignment(id, updates);
+  async updateTaskAssignment(id: string, updates: Partial<AiTaskAssignment>, tenantId?: string): Promise<AiTaskAssignment> {
+    return storage.updateAiTaskAssignment(id, updates, tenantId);
   }
 
-  async deleteTaskAssignment(id: string): Promise<void> {
-    return storage.deleteAiTaskAssignment(id);
+  async deleteTaskAssignment(id: string, tenantId?: string): Promise<void> {
+    return storage.deleteAiTaskAssignment(id, tenantId);
   }
 }
 

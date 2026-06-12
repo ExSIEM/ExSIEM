@@ -1570,7 +1570,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use('/api/integrations', apiLimiter, isAuthenticated, enforceTenantIsolation, integrationRoutes);
 
   // Enterprise Routes (Event Queue, AI Load Balancer, Observability)
-  app.use('/api/enterprise', apiLimiter, enterpriseRoutes);
+  app.use('/api/enterprise', apiLimiter, isAuthenticated, enforceTenantIsolation, enterpriseRoutes);
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
@@ -2017,6 +2017,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const callerId = req.user?.claims?.sub ?? req.user?.id;
       if ((id === callerId) && updateData.role && updateData.role !== 'admin') {
         return res.status(400).json({ message: "Cannot change your own admin role" });
+      }
+
+      // Privilege-escalation guard: a tenant admin must not be able to mint a
+      // superadmin (who bypasses tenant isolation everywhere) — that would turn
+      // a single-tenant admin into full cross-tenant access. Only an existing
+      // superadmin may grant the superadmin role.
+      if (updateData.role === 'superadmin' && currentUser?.role !== 'superadmin') {
+        return res.status(403).json({ message: "Only a superadmin can assign the superadmin role" });
       }
 
       const user = await storage.updateUser(id, updateData);
@@ -9956,7 +9964,17 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const { id } = req.params;
       const updateData = req.body;
-      
+
+      // Cross-tenant guard: updateSystemSecurity filters by id alone, so a tenant
+      // admin could otherwise patch another tenant's record by enumerating the id.
+      // Verify the row belongs to the caller's tenant (superadmin exempt).
+      if (!(req as any).isSuperAdmin) {
+        const own = await storage.getSystemSecurity((req as any).tenantId);
+        if (!own || own.id !== id) {
+          return res.status(404).json({ message: "System security record not found" });
+        }
+      }
+
       // Prevent modification of certain sensitive fields via this endpoint
       const allowedFields = ['maintenanceMode', 'maintenanceMessage', 'allowedOperations'];
       const filteredData = Object.keys(updateData)

@@ -8,6 +8,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { db } from "./db";
 import { tenants, users, offenses, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
@@ -291,6 +292,12 @@ export function registerThreatHuntingRoutes(app: any) {
   if (workerId() <= 1) {
     ensureTableExists().catch((err) => log.warn(`threat_hunts table init deferred to worker 1: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   }
+
+  // Tenant isolation for every route in this module. Without this, req.tenantId
+  // is undefined and all hunts collapse into a null-tenant namespace (handlers
+  // below read req.tenantId directly). Applied at the path prefix so no route
+  // can be added later that forgets it.
+  app.use(["/api/threat-hunts", "/api/threat-hunting"], isAuthenticated, enforceTenantIsolation);
 
   // GET /api/threat-hunts  (alias: /api/threat-hunting/hunts)
   app.get(["/api/threat-hunts", "/api/threat-hunting/hunts"], isAuthenticated, async (req: any, res: any) => {
