@@ -20,6 +20,7 @@ import { logIngestionSources } from "@shared/schema";
 import { eq, and, lte, sql, or, isNull } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 
 const log = createChildLogger("cloud-api-poller");
 
@@ -82,29 +83,11 @@ function getNestedValue(obj: any, path: string): any {
   }, obj);
 }
 
-export function isAllowedCloudApiUrl(urlStr: string): boolean {
-  let hostname: string;
-  try {
-    hostname = new URL(urlStr).hostname;
-  } catch {
-    return false;
-  }
-  const h = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname.toLowerCase();
-  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return false;
-  if (h === "169.254.169.254" || h === "metadata.google.internal") return false;
-  const privateRanges = [
-    /^10\.\d+\.\d+\.\d+$/,
-    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/,
-    /^169\.254\.\d+\.\d+$/,
-    /^127\.\d+\.\d+\.\d+$/,
-    /^0\.0\.0\.0$/,
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/,
-    /^::ffff:/i,
-    /^fc[0-9a-f]{2}:/i,
-    /^fe[89ab][0-9a-f]:/i,
-  ];
-  return !privateRanges.some(p => p.test(h));
+// SSRF guard — delegates to the shared, hardened validator (covers 127.0.0.0/8,
+// the fd00:: half of IPv6 ULA, ::ffff: mapped, metadata hostnames, and
+// DNS-resolved IPs, closing the literal-only bypasses of the old guard).
+export function isAllowedCloudApiUrl(urlStr: string): Promise<boolean> {
+  return isPublicFetchUrlSafe(urlStr);
 }
 
 export async function pollSourceById(sourceId: string, callerTenantId?: string): Promise<{ ingested: number; error?: string }> {
@@ -171,7 +154,7 @@ async function pollSource(source: any): Promise<void> {
     return;
   }
 
-  if (!isAllowedCloudApiUrl(endpoint)) {
+  if (!(await isAllowedCloudApiUrl(endpoint))) {
     log.warn("SSRF blocked: cloud API endpoint points to private/loopback address", { sourceId: source.id, name: source.name });
     await db.update(logIngestionSources)
       .set({ status: "error", errorMessage: "Endpoint URL not allowed (private/loopback addresses blocked)", updatedAt: new Date() })
@@ -377,7 +360,7 @@ export async function validateCloudApiEndpoint(config: {
 
   if (!apiEndpoint) return { ok: false, eventCount: 0, sample: [], error: "No endpoint URL provided" };
 
-  if (!isAllowedCloudApiUrl(apiEndpoint)) {
+  if (!(await isAllowedCloudApiUrl(apiEndpoint))) {
     return { ok: false, eventCount: 0, sample: [], error: "Endpoint URL is not allowed (private/loopback addresses blocked)" };
   }
 

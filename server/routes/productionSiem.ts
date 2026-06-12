@@ -3211,7 +3211,7 @@ router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, a
     let reachError = "";
 
     if (testUrl) {
-      if (!isAllowedCloudApiUrl(testUrl)) {
+      if (!(await isAllowedCloudApiUrl(testUrl))) {
         return res.status(400).json({ error: "Endpoint URL is not allowed (private/loopback/metadata addresses are blocked)" });
       }
       try {

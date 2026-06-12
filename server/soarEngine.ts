@@ -1,28 +1,14 @@
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { createHash } from "crypto";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 const slog = createChildLogger("soar");
 
-// SSRF guard for SOAR api_call and send_notification webhook URLs
-function isAllowedSoarUrl(raw: string): boolean {
-  let url: URL;
-  try { url = new URL(raw); } catch { return false; }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  const h = url.hostname.toLowerCase();
-  if (h === 'localhost' || h === '::1' || h.startsWith('[')) return false;
-  const privateRanges = [
-    /^10\.\d+\.\d+\.\d+$/,                              // RFC1918 10/8
-    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,             // RFC1918 172.16/12
-    /^192\.168\.\d+\.\d+$/,                              // RFC1918 192.168/16
-    /^169\.254\.\d+\.\d+$/,                              // link-local / AWS metadata
-    /^127\.\d+\.\d+\.\d+$/,                              // loopback 127.0.0.0/8
-    /^0\.0\.0\.0$/,                                      // wildcard
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // RFC6598 carrier-grade NAT 100.64/10
-    /^fc[0-9a-f][0-9a-f]:/i,                             // RFC4193 IPv6 ULA fc00::/7
-    /^fe[89ab][0-9a-f]:/i,                               // IPv6 link-local fe80::/10
-  ];
-  if (privateRanges.some(p => p.test(h))) return false;
-  return true;
+// SSRF guard for SOAR api_call and send_notification webhook URLs — delegates
+// to the shared, hardened validator (covers 127.0.0.0/8, IPv6 ULA/link-local,
+// ::ffff: mapped, metadata hostnames, and DNS-resolved IPs).
+function isAllowedSoarUrl(raw: string): Promise<boolean> {
+  return isPublicFetchUrlSafe(raw);
 }
 /**
  * ExSIEM SOAR Playbook Execution Engine v0.2.0
@@ -150,7 +136,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       case "send_notification": {
         const channel = config.channelType || "webhook";
         // SSRF guard applies to ALL channel types — Slack/Discord/Teams also accept user-supplied URLs
-        if (config.webhookUrl && !isAllowedSoarUrl(config.webhookUrl)) {
+        if (config.webhookUrl && !(await isAllowedSoarUrl(config.webhookUrl))) {
           output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
           break;
         }
@@ -206,7 +192,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       case "api_call": {
         const url = config.url;
         if (!url) throw new Error("No URL specified for API call");
-        if (!isAllowedSoarUrl(url)) throw new Error("API call URL is not allowed (private/loopback addresses blocked)");
+        if (!(await isAllowedSoarUrl(url))) throw new Error("API call URL is not allowed (private/loopback addresses blocked)");
         const method = (config.method || "GET").toUpperCase();
         // Sanitize header names/values to prevent header injection
         const safeHeaders: Record<string, string> = { "Content-Type": "application/json" };
@@ -346,7 +332,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const username = config.username || context.triggerData?.user;
         if (!username) throw new Error("No username specified for disable_user");
         if (config.apiUrl) {
-          if (!isAllowedSoarUrl(config.apiUrl)) throw new Error("disable_user API URL is not allowed");
+          if (!(await isAllowedSoarUrl(config.apiUrl))) throw new Error("disable_user API URL is not allowed");
           const resp = await fetch(config.apiUrl, {
             method: "POST",
             headers: {
