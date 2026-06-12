@@ -305,12 +305,14 @@ Thank you for helping make ExSIEM the best open source threat intelligence platf
 
 ## Releasing
 
-Releases are cut by the **Release** workflow (Actions tab → Release → Run
-workflow). It tags the tip of the branch you run it on (normally `main`) as
-`v<package.json version>` — or an explicit tag you pass — and publishes a
-GitHub Release with notes pulled from the matching `CHANGELOG.md` section.
-So the release steps are: update `CHANGELOG.md`, bump `package.json`
-`version`, merge to `main`, wait for CI to go green, run the workflow.
+Releasing is automatic: update `CHANGELOG.md`, bump the `version` in
+`package.json`, and push/merge to `main`. When CI completes successfully, the
+**Release** workflow tags that exact green commit as `v<version>` and
+publishes a GitHub Release with notes pulled from the matching `CHANGELOG.md`
+section. If a release for the current version already exists it does nothing,
+so ordinary pushes never re-release. It can also be run manually (Actions tab
+→ Release → Run workflow), optionally with an explicit tag. Nothing can get
+tagged that didn't pass all CI jobs.
 
 ## Branch protection
 

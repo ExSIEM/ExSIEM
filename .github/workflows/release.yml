@@ -1,13 +1,23 @@
 name: Release
 
-# Creates a git tag + GitHub Release for the version in package.json (or an
-# explicit tag), with notes extracted from the matching CHANGELOG.md section.
+# Cuts the release for the version in package.json — automatically, but only
+# from a green build:
 #
-# Why a workflow instead of `git push origin vX.Y.Z`: it makes releasing a
-# one-click, repeatable step (Actions tab → Release → Run workflow), it always
-# tags the tested tip of the branch it runs on, and it works for operators and
-# automation whose credentials can push branches but not tags.
+#   * Fires when the CI workflow completes successfully on the default branch
+#     (workflow_run). If a release for v<package.json version> doesn't exist
+#     yet, it tags that exact green commit and publishes a GitHub Release with
+#     notes extracted from the matching CHANGELOG.md section. If the release
+#     already exists, it no-ops — so ordinary pushes don't re-release.
+#   * Can also be run manually (Actions tab → Release → Run workflow), with an
+#     optional explicit tag.
+#
+# Net effect: "update CHANGELOG.md + bump package.json version + push to main"
+# IS the release process; nothing can get tagged that didn't pass all CI jobs.
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -24,10 +34,21 @@ concurrency:
 
 jobs:
   release:
+    # For workflow_run: only proceed off a successful CI run.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Resolve the commit to release (the green CI head, or current ref)
+        id: sha
+        run: |
+          SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Candidate commit: $SHA"
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.sha.outputs.sha }}
 
       - name: Resolve tag from input or package.json
         id: ver
@@ -41,18 +62,21 @@ jobs:
             *) echo "::error::Tag '$TAG' must look like v1.2.3"; exit 1 ;;
           esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Releasing $TAG at $GITHUB_SHA"
 
-      - name: Refuse to overwrite an existing release
+      - name: Skip if this version is already released
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "${{ steps.ver.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::Release ${{ steps.ver.outputs.tag }} already exists — bump package.json or pass a different tag."
-            exit 1
+            echo "::notice::Release ${{ steps.ver.outputs.tag }} already exists — nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Extract release notes from CHANGELOG.md
+        if: steps.gate.outputs.skip == 'false'
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
           VERSION="${TAG#v}"
@@ -69,12 +93,13 @@ jobs:
           echo "--- notes preview ---"; head -20 RELEASE_NOTES.md
 
       - name: Create tag + GitHub Release
+        if: steps.gate.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${{ steps.ver.outputs.tag }}" \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --target "${{ steps.sha.outputs.sha }}" \
             --title "ExSIEM ${{ steps.ver.outputs.tag }}" \
             --notes-file RELEASE_NOTES.md
-          echo "✅ Released ${{ steps.ver.outputs.tag }} at $GITHUB_SHA"
+          echo "✅ Released ${{ steps.ver.outputs.tag }} at ${{ steps.sha.outputs.sha }}"
