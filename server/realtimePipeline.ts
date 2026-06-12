@@ -468,15 +468,10 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
   return rule.conditions.every(cond => evaluateCondition(log, cond));
 }
 
-// ── Alert counter (sequential per tenant) ────────────────────────────────────
-const tenantAlertCounters = new Map<string, number>();
-
-function nextAlertNumber(tenantId: string): number {
-  const current = tenantAlertCounters.get(tenantId) || 0;
-  const next = current + 1;
-  tenantAlertCounters.set(tenantId, next);
-  return next;
-}
+// Alert numbers are assigned by the alerts.alert_number SERIAL sequence in the
+// DB (the INSERTs omit the column), so they are globally unique and monotonic
+// across cluster workers and restarts. A previous per-worker in-memory counter
+// produced duplicate, non-monotonic numbers and reset to 0 on restart.
 
 // ── Sub-second streaming correlator ─────────────────────────────────────────
 // Called synchronously for every log via batchLogWriter.onPreWrite().
@@ -702,19 +697,22 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       if (matchedIoc) {
         const hitIp = srcIp === matchedIoc.value ? srcIp : dstIp;
         pipelineStats.correlationMatches++;
-        // Fingerprint dedup: one IOC alert per IP per 5-minute window per tenant
-        const iocBucket = Math.floor(Date.now() / (5 * 60_000));
+        // Fingerprint dedup: one IOC alert per IP per 5-minute window per tenant.
+        // Bucket from the LOG's timestamp, not processing time — otherwise the
+        // streaming and batch paths (or two workers) processing the same event
+        // can straddle a window boundary and defeat the ON CONFLICT dedup.
+        const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
+        const iocBucket = Math.floor(iocTs / (5 * 60_000));
         const iocFingerprint = createHash("sha256")
           .update(`${tenantId}:ioc:${hitIp}:${iocBucket}`)
           .digest("hex").slice(0, 32);
         db.execute(sql`
           INSERT INTO alerts (
-            tenant_id, alert_number, title, description,
+            tenant_id, title, description,
             severity, status, category, threat_score,
             fingerprint, duplicate_count
           ) VALUES (
             ${tenantId},
-            ${nextAlertNumber(tenantId)},
             ${"IOC Match: " + hitIp},
             ${"IP " + hitIp + " matched a known threat indicator. " + (matchedIoc.description || "") + " Seen in log from " + ((log as any).source || "unknown") + " (" + (log.message?.substring(0, 120) || "") + ")."},
             ${matchedIoc.severity || "high"},
@@ -757,7 +755,10 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
  * Used with a UNIQUE index to deduplicate across cluster workers.
  */
 function alertFingerprint(rule: CompiledRule, log: BatchLogEntry): string {
-  const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
+  // Bucket from the log's timestamp, not processing time, so the same event
+  // always maps to the same fingerprint across workers/paths (see IOC dedup).
+  const ts = new Date((log as any).timestamp ?? Date.now()).getTime();
+  const bucket = Math.floor(ts / (5 * 60 * 1000));
   const key = `${rule.tenantId}:${rule.id}:${log.sourceIp ?? ""}:${bucket}`;
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
@@ -814,13 +815,12 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     // 5-minute window, just increment the duplicate_count and return — no new alert row.
     const result = await db.execute(sql`
       INSERT INTO alerts (
-        tenant_id, alert_number, title, description,
+        tenant_id, title, description,
         severity, category, status,
         correlation_rule_id, source_log_ids, threat_score,
         fingerprint, duplicate_count
       ) VALUES (
         ${tenantId},
-        ${nextAlertNumber(tenantId)},
         ${"Correlation: " + rule.name},
         ${"Rule \"" + rule.name + "\" triggered by log from " +
            (triggerLog.source || "unknown") + " (" +

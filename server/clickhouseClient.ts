@@ -86,8 +86,14 @@ class ClickHouseService {
         request_timeout: 30_000,
         compression: { request: true, response: true },
         clickhouse_settings: {
+          // Async inserts batch many small inserts server-side for throughput,
+          // but wait_for_async_insert MUST be 1: with 0 the server acks before
+          // the buffer is durably flushed, so insertLogs() resolves and the
+          // caller drops the source batch even if the flush later fails — silent
+          // loss of security evidence. 1 keeps the throughput win (still batched)
+          // while guaranteeing the awaited insert only resolves once persisted.
           async_insert: 1,
-          wait_for_async_insert: 0,
+          wait_for_async_insert: 1,
           async_insert_max_data_size: "10000000",
           async_insert_busy_timeout_ms: 200,
         },
