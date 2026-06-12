@@ -74,8 +74,10 @@ async function main() {
       CLUSTER_WORKERS: "1",
       WEB_CONCURRENCY: "1",
       EXSIEM_OFFLINE: "true",
-      // dev-mode mirrors how install.sh configures .env (license gate open).
-      EXSIEM_LICENSE_DEV_MODE: "true",
+      // Deliberately NO license key and NO EXSIEM_LICENSE_DEV_MODE: ExSIEM is
+      // GPLv2 free software with no feature gating, so a bare install must be
+      // fully functional. The assertions below would fail if a paywall were
+      // ever reintroduced — that is the point.
       // The session cookie is Secure in production; express-session then refuses
       // to set it over plain HTTP. A real HTTP-only install sets COOKIE_SECURE
       // =false (install.sh does this when no TLS cert is provided), so the test
@@ -115,6 +117,12 @@ async function main() {
     const login = await api("/api/auth/login", { body: { email: ADMIN.email, password: ADMIN.password } });
     check(login.status === 200, "POST /api/auth/login → 200", `got ${login.status}`);
     check(!!cookie, "login set a session cookie");
+
+    // No license is configured, yet the product is fully usable (GPLv2, no
+    // feature gating). Status reports "no key"; the core endpoints below 200.
+    const lic = await api("/api/license/status", { auth: true });
+    check(lic.status === 200, "GET /api/license/status → 200 (never gated)", `got ${lic.status}`);
+    check(lic.json?.valid === false, "no license key configured for this bare install", `valid=${lic.json?.valid}`);
 
     // 4. Default RBAC roles were seeded at registration (TEN-03)
     const roles = await api("/api/roles", { auth: true });

@@ -172,18 +172,14 @@ function Router() {
     );
   }
 
-  // Authenticated but no valid license — show license activation wall
-  if (licenseStatus && !licenseStatus.valid) {
-    return (
-      <Switch>
-        <Route path="/license" component={LicensePage} />
-        <Route component={LicensePage} />
-      </Switch>
-    );
-  }
+  // ExSIEM is GPLv2 free software (see LICENSING.md) — core features are never
+  // gated behind a license key. A key only carries optional ExSIEM Cloud /
+  // Support entitlements, which users can add later via the /license page; it
+  // is never required to use the product. So there is no license wall here.
 
-  // Show EULA modal if authenticated, licensed, but EULA not accepted yet
-  const showEula = isAuthenticated && eulaAccepted === false && licenseStatus?.valid !== false;
+  // Show the first-use notice (GPLv2 + no-warranty) once per current version,
+  // independent of license state — a free product must still surface its terms.
+  const showEula = isAuthenticated && eulaAccepted === false;
 
   return (
     <>

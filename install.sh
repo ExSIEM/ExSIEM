@@ -1251,17 +1251,11 @@ EXSIEM_COLD_MASTER_KEY=${cold_master_key}
 # Set EXSIEM_REGISTRATION_URL to your webhook/CRM endpoint to receive install registrations.
 # Example: https://hooks.zapier.com/hooks/catch/XXXXX/YYYYY/
 EXSIEM_REGISTRATION_URL=
-# License key — leave blank for evaluation (dev-mode bypass is on by default,
-# see below). For production, paste a real EXS2-... license from
-# https://exsiem.com/register or your reseller. Air-gapped installs use an
-# offline key issued by Arkus.
+# License key — OPTIONAL. ExSIEM is GPLv2 free software: every feature works
+# without a key, in production, forever. A key only carries optional ExSIEM
+# Cloud / Support entitlements and can be added any time on the /license page.
+# Leave blank for a fully-functional install.
 EXSIEM_LICENSE_KEY=
-# Evaluation mode — set to false (or delete this line) once you've activated a
-# real license. While true, every license check returns a fully-featured "dev"
-# tier without verification, so a fresh install works immediately without
-# pasting a key. The server logs a warning on every boot while this is set in
-# production. Replace with EXSIEM_LICENSE_KEY=EXS2-... when you go live.
-EXSIEM_LICENSE_DEV_MODE=true
 
 # ── Distributed cluster (unused in standalone) ────────────────────────────────
 # AI_ENDPOINTS=http://ai1:11434/v1,http://ai2:11434/v1
@@ -1365,12 +1359,10 @@ CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
+# License key — OPTIONAL (ExSIEM is GPLv2 free software; every feature works
+# without a key). A key only carries optional ExSIEM Cloud / Support
+# entitlements and can be added later on the /license page. Leave blank.
 EXSIEM_LICENSE_KEY=
-# Evaluation mode — set to false (or delete) once you've activated a real
-# license. While true, license checks return a fully-featured "dev" tier
-# without verification so fresh installs work immediately. Logs a warning
-# every boot in production. Replace with EXSIEM_LICENSE_KEY=EXS2-... to go live.
-EXSIEM_LICENSE_DEV_MODE=true
 EOF
 
             if [[ -n "$AI_ENDPOINTS" ]]; then
@@ -1430,12 +1422,10 @@ DB_POOL_MAX=${db_pool_max}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
+# License key — OPTIONAL (ExSIEM is GPLv2 free software; every feature works
+# without a key). A key only carries optional ExSIEM Cloud / Support
+# entitlements and can be added later on the /license page. Leave blank.
 EXSIEM_LICENSE_KEY=
-# Evaluation mode — set to false (or delete) once you've activated a real
-# license. While true, license checks return a fully-featured "dev" tier
-# without verification so fresh installs work immediately. Logs a warning
-# every boot in production. Replace with EXSIEM_LICENSE_KEY=EXS2-... to go live.
-EXSIEM_LICENSE_DEV_MODE=true
 EOF
             ;;
 
@@ -2578,11 +2568,10 @@ display_summary() {
     echo -e "${BOLD}  License${NC}"
     echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo -e "  Started in ${BOLD}evaluation mode${NC} — fully functional, no key required."
-    echo -e "  When you're ready to go live, in ${INSTALL_DIR}/.env:"
-    echo -e "    • set ${BOLD}EXSIEM_LICENSE_DEV_MODE=false${NC} (or delete the line)"
-    echo -e "    • set ${BOLD}EXSIEM_LICENSE_KEY=EXS2-…${NC} to your real license,"
-    echo -e "      or activate it via the License page in the UI."
+    echo -e "  ExSIEM is ${BOLD}GPLv2 free software${NC} — every feature is enabled,"
+    echo -e "  in production, with no license key required."
+    echo -e "  A key is optional and only carries ExSIEM Cloud / Support"
+    echo -e "  entitlements; add one any time via the License page in the UI."
     echo ""
 
     echo -e "${BOLD}Next steps:${NC}"
