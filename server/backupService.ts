@@ -227,8 +227,12 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
           const val = (record as any)[h];
           if (val === null || val === undefined) return '';
           const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
-          return str.includes(',') || str.includes('"') || str.includes('\n') 
-            ? `"${str.replace(/"/g, '""')}"` : str;
+          // Defang CSV formula injection: a cell starting with = + - @ (or a
+          // leading tab/CR) is run as a formula by Excel/Sheets. Log/alert
+          // fields are attacker-controlled, so prefix a tab before quoting.
+          const safe = /^[=+\-@\t\r]/.test(str) ? `\t${str}` : str;
+          return safe.includes(',') || safe.includes('"') || safe.includes('\n')
+            ? `"${safe.replace(/"/g, '""')}"` : safe;
         });
         csvRows.push(values.join(','));
       }

@@ -39,6 +39,32 @@ Severity: **CRITICAL** (data loss / auth bypass / RCE-class), **HIGH**,
 | Go | `PROCESSOR_WORKERS` parse error → 0 workers (silent zero-ingest) | `f4c2377` |
 | Go | RFC-3164 `AddDate(year,…)` → year-4050 timestamps | `f4c2377` |
 | CI | No top-level `permissions`; non-root Go image | `f4c2377` |
+| Secrets | Integration POST/PATCH/toggle echoed `apiKey`/`botToken` in clear (GET sanitized, mutations didn't) | re-scan |
+| Export | CSV formula injection in `backupService.ts` `exportTableData` (other CSV paths already defanged) | re-scan |
+| Info-leak | 3 endpoints returned raw `err.message` on 5xx (`routes.ts` dashboards/top, dashboards/distinct, reports/executive) | re-scan |
+
+A second `claude-fable-5` re-scan (frontend, AI/LLM, uploads/exports, error-leak/rate-limits) confirmed: client bundle has no leaked secrets; XSS sinks safe; auth is server-authoritative; rate-limiting comprehensive; login/register/MFA safe from user-enumeration; uploads (multer mem-storage, mime+ext whitelist, safe YAML, ReDoS-guarded regex), downloads (tenant-scoped, filename-sanitized), and backup encryption (AES-256-GCM + PBKDF2 600k) are sound.
+
+| AI keys | `aiModelProvider` SDK-client cache keyed on an 8-char key PREFIX — all Anthropic keys share `sk-ant-a`, so one tenant's authenticated client was served to every tenant (credential bleed). Now keyed on a SHA-256 of the full key. | re-scan |
+| Secrets | `/api/siem/integrations` GET/POST/PATCH (`productionSiem`) returned connector `config` secrets in clear, viewer-reachable — now masked. | re-scan |
+| Tenant iso | `huntWorkbenchRoutes` (`/api/hunts*`, incl. an ExQL-exec route) was missed by the earlier isolation pass — now applies `enforceTenantIsolation`. | re-scan |
+| Data loss | `ingestForwarder` deleted a tenant's whole forward buffer on any successful fresh-batch send, discarding the never-forwarded backlog — now only deletes when empty. | re-scan |
+
+### Re-scan #2 — additional OPEN items (newly found, not yet fixed)
+
+**HIGH** — cross-worker scheduling (same per-worker-state class as the WebSocket item):
+- `edrCollectors.ts:206-242` — create/enable runs on the request worker but the poller lives on the leader, so new/re-enabled collectors never poll until restart. Fix: leader-side periodic reconcile or primary IPC.
+- `reportScheduler.ts` (+ `routes.ts:13418/13457/13480`) — schedule create/update/delete run on the request worker, not the leader that owns the cron tasks → duplicated/stale/lost schedules. Make it leader-DB-driven.
+- `reportScheduler.ts:96-171` — scheduled/on-demand report execution is a STUB: updates `last_run_at` and logs "completed" but never calls `generateReport` or delivers anything.
+
+**MEDIUM:**
+- SSRF on two more sinks using the non-DNS guard: `federatedSearch.ts:20-33` (auto-fetches on a timer) and `dataExportRoutes.ts:27` (webhook/HEC). Route through `isPublicFetchUrlSafe`.
+- `logGate.ts:346-359` dedup map cap not enforced (only TTL sweep) → unbounded growth + O(n) scan per event at high unique-EPS.
+- `savedSearches.ts:321-327` cron parser only handles hourly — daily/weekly schedules silently never run; `:331-361` scheduler overlap double-runs.
+- `netflowCollector.ts:549-576` flows ingested before the lazy tenant lookup resolves are written with `tenant_id: null` (invisible to tenant queries).
+- AI prompt-injection / cost: `agenticAI.investigate` auto-executes the LLM-planned actions incl. `block_ip`/`run_playbook` (analyst-gated; plan sees only the analyst query, so bounded — but destructive actions should be opt-in/admin, not auto-run); `aiLoadBalancer` token budget only enforced when explicitly set (no default), and `aiAnalysisSampler` has no hard max rate cap.
+
+**LOW:** `rbac.ts:28,35,49` defaults unknown/missing role to `analyst` (fail-open) — default to `viewer`; `auth.ts:517` API-key tenant fallback to user UUID; CSV/error-leak siblings; `index.ts` shutdown doesn't call `wsManager.shutdown()`/`stopIngestForwarder()`.
 
 **Confirmed clean (no action):** SQL injection (parameterized + allowlisted
 identifiers throughout), command injection (`execFile`/allowlists), path

@@ -121,7 +121,9 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
       })
       .returning();
 
-    return res.status(201).json(connector);
+    // Strip secrets from the echoed config, same as the GET endpoints — a
+    // create/update response must not return apiKey/botToken/authHeader in clear.
+    return res.status(201).json({ ...connector, config: sanitizeConfig(connector.config as Record<string, any>, connector.provider) });
   } catch (error: any) {
     intRouteLog.error(`Error creating integration: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST / failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -163,7 +165,7 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
       ))
       .returning();
 
-    return res.json(updated);
+    return res.json({ ...updated, config: sanitizeConfig(updated.config as Record<string, any>, updated.provider) });
   } catch (error: any) {
     intRouteLog.error(`PATCH /:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to update integration' });
@@ -257,7 +259,7 @@ router.post('/:id/toggle', isAuthenticated, requireAdmin, async (req: Request, r
       .where(and(eq(integrationConnectors.id, id), eq(integrationConnectors.tenantId, tenantId)))
       .returning();
 
-    return res.json(updated);
+    return res.json({ ...updated, config: sanitizeConfig(updated.config as Record<string, any>, updated.provider) });
   } catch (error: any) {
     intRouteLog.error(`Error toggling integration: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST /:id/toggle failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

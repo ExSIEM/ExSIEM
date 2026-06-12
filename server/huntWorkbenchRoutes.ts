@@ -13,6 +13,7 @@
 import { sql, and, eq, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { db } from "./db";
 import { savedHunts, huntResults } from "@shared/schema";
 import { executeExQL } from "./exqlEngine";
@@ -119,6 +120,12 @@ export function startHuntScheduler() {
 export function registerHuntWorkbenchRoutes(app: any) {
   // Start the background scheduler
   startHuntScheduler();
+
+  // Tenant isolation for every route — these read req.tenantId directly and one
+  // executes a saved ExQL query, so without this req.tenantId is undefined and
+  // hunts collapse into a null-tenant namespace. (The earlier isolation pass
+  // covered threatHunting/socGamification/zeroTrust but missed this module.)
+  app.use("/api/hunts", isAuthenticated, enforceTenantIsolation);
 
   // ── GET /api/hunts — list all hunts for tenant ──────────────────────────────
   app.get("/api/hunts", isAuthenticated, async (req: any, res: any) => {

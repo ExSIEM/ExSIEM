@@ -3109,12 +3109,24 @@ router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolati
       tenantId
     });
     
-    res.status(201).json(connector);
+    res.status(201).json(maskConnectorSecrets(connector));
   } catch (error: any) {
     siemLog.error(`Error creating integration from provider: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create integration" });
   }
 });
+
+// Mask credential fields in an integration connector's config before it is
+// returned to a client. integrationConnectors.config is stored unencrypted and
+// these routes are reachable by any tenant user (incl. viewer), so secrets must
+// never be echoed in clear.
+function maskConnectorSecrets<T extends { config?: any }>(connector: T): T {
+  if (!connector?.config || typeof connector.config !== "object") return connector;
+  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials"];
+  const masked = { ...connector.config };
+  for (const f of SENSITIVE) if (masked[f]) masked[f] = "••••••••";
+  return { ...connector, config: masked };
+}
 
 router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -3126,7 +3138,7 @@ router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req:
       .where(eq(integrationConnectors.tenantId, tenantId))
       .orderBy(desc(integrationConnectors.createdAt))
       .limit(1000);
-    res.json(connectors);
+    res.json(connectors.map(maskConnectorSecrets));
   } catch (error: any) {
     siemLog.error(`Error fetching integrations: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch integrations" });
@@ -3285,7 +3297,7 @@ router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async
       tenantId
     });
     
-    res.json(connector);
+    res.json(maskConnectorSecrets(connector));
   } catch (error: any) {
     siemLog.error(`Error updating integration: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to update integration" });

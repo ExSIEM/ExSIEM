@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
+import { createHash } from 'crypto';
 import { createChildLogger } from "./logger";
 const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
@@ -131,7 +132,10 @@ export class AIModelProvider {
   }
 
   private createOpenAIClient(apiKey: string, baseURL: string): OpenAI {
-    const cacheKey = `${apiKey.substring(0, 8)}-${baseURL}`;
+    // Key the cache on a digest of the FULL key, not a prefix — OpenAI/Anthropic
+    // keys share long common prefixes (sk-, sk-ant-a…), so a prefix cache key
+    // would return one tenant's authenticated client to every other tenant.
+    const cacheKey = `${createHash('sha256').update(apiKey).digest('hex')}-${baseURL}`;
     const cached = openaiClientCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) return cached.client;
     const client = new OpenAI({ apiKey, baseURL });
@@ -140,7 +144,9 @@ export class AIModelProvider {
   }
 
   private createAnthropicClient(apiKey: string): Anthropic {
-    const cacheKey = apiKey.substring(0, 8);
+    // Digest of the full key — every Anthropic key starts with "sk-ant-a", so a
+    // prefix cache key collides across all tenants (credential bleed).
+    const cacheKey = createHash('sha256').update(apiKey).digest('hex');
     const cached = anthropicClientCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) return cached.client;
     const client = new Anthropic({ apiKey });

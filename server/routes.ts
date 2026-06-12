@@ -2850,7 +2850,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         rows: (rows as any).rows,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err?.message ?? String(err) });
+      routeLog.error(`GET /api/dashboards/top failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -2952,7 +2953,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         rows: out,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err?.message ?? String(err) });
+      routeLog.error(`GET /api/dashboards/distinct failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -13841,7 +13843,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.send(pdfBuffer);
     } catch (err: any) {
       routeLog.error(`POST /api/reports/executive failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-      res.status(500).json({ message: 'Failed to generate report', error: err?.message });
+      res.status(500).json({ message: 'Failed to generate report' });
     }
   });
 

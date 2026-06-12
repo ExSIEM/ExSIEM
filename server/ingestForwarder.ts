@@ -131,10 +131,12 @@ export async function forwardLogsToManager(
     currentEpsCounter += logs.length;
     epsForwardedCumulative += logs.length;
 
-    // If we had buffered logs for this tenant, clear them on success
-    if (logBufferByTenant.has(tenantId)) {
+    // Only drop the buffer entry when it is EMPTY. Forwarding a fresh batch
+    // successfully says nothing about the buffered backlog from earlier
+    // failures — deleting it here would discard never-forwarded logs that the
+    // retry interval would otherwise replay.
+    if ((logBufferByTenant.get(tenantId)?.length ?? 0) === 0) {
       logBufferByTenant.delete(tenantId);
-      fwdLog.info("Cleared log buffer after successful forward");
     }
 
     return { forwarded: logs.length };
