@@ -141,6 +141,98 @@ async function main() {
   check(((tableStillThere as any).rows?.length ?? (tableStillThere as any).length) > 0, "injection probe: table intact after malicious query", "");
   check(typeof r.success === "boolean", "injection probe: engine returned cleanly (no crash)", `err=${r.error ?? ""}`);
 
+  // ── COMPREHENSIVE COVERAGE: every source, operator, pipe command, aggregation
+  //    function, and field shortcut must parse + execute cleanly (success, no
+  //    error). 0 rows is fine — a parse/SQL error is a real ExQL bug. ──────────
+  async function runs(query: string, label?: string) {
+    const rr = await q(query);
+    check(rr.success === true && !rr.error, "runs: " + (label ?? query), `success=${rr.success} err=${rr.error ?? ""}`);
+  }
+
+  // Sources
+  for (const src of ["logs", "alerts", "offenses", "iocs", "assets", "users", "agents", "playbooks", "blade:anomalies", "blade:profiles", "blade:rules"]) {
+    await runs(`${src} last 7d | head 1`, `source:${src}`);
+  }
+
+  // Operators (all)
+  for (const op of [
+    "where port = 22", "where port != 22", "where port > 100", "where port < 9999",
+    "where port >= 22", "where port <= 9999", "where message contains blocked",
+    "where message not_contains zzzzz", "where user starts_with svc_",
+    "where message ends_with com", "where action is_null", "where action is_not_null",
+    "where port between 1 and 65535", 'where message regex "blocked"',
+    'where message not_regex "zzzzz"', "where source in (ssh,dns,web)",
+    "where level = error AND source = ssh", "where level = error OR level = warn",
+    "where NOT level = error",
+  ]) await runs(`* last 24h | ${op}`, `op:${op}`);
+
+  // Pipe commands (each with valid syntax)
+  for (const cmd of [
+    "count by source", "stats count by source", "sort timestamp desc", "head 3", "tail 3",
+    "limit 5", "sample 2", "timeline", "timechart span=1h count", "dedup source",
+    "table timestamp,source,level,message", "fields source level message", "fields - iocs",
+    "eval sev_up=upper(level)", "rename source as src", "top 3 source", "rare 3 source",
+    "fillnull value=none", "format json", "streamstats count(port) as running by source",
+    "eventstats avg(port) as avgport", "delta port", "accum port", "addtotals",
+    "transpose", "bin port span=100", "coalesce action level as act", "len message as mlen",
+    "multisort source desc, level asc", "multistats count, avg(port) by source",
+    "makeresults count=3", "ioclookup sourceIp", "lookup iocs on sourceIp",
+  ]) await runs(`firewall last 24h | ${cmd}`, `cmd:${cmd}`);
+
+  // Aggregation functions (stats fn(field) by group)
+  for (const fn of ["count", "avg(port)", "sum(port)", "min(port)", "max(port)", "stddev(port)",
+    "variance(port)", "range(port)", "values(action)", "list(action)", "first(message)",
+    "last(message)", "distinct(sourceIp)", "p50(port)", "p95(port)", "p99(port)",
+    "mean(port)", "mode(port)", "sumsq(port)"]) {
+    await runs(`firewall last 24h | stats ${fn} by source`, `agg:${fn}`);
+  }
+
+  // Field shortcuts
+  for (const sc of ["port:22", "net:10.0.0.0/8", "cidr:10.0.0.0/8", "cve:CVE-2024", "asn:AS209",
+    "hash:deadbeef", "hostname:web", "process:lsass.exe", "user:svc_backup", "error:", "warn:",
+    "blocked:", "denied:", "failed:", "high:", "low:"]) {
+    await runs(`${sc} last 24h | head 1`, `shortcut:${sc}`);
+  }
+
+  // Time modifiers
+  for (const t of ["last 1h", "last 24h", "last 7d", "last 30d", "last 90d", "this year", "last quarter", "last 15m"]) {
+    await runs(`firewall ${t} | head 1`, `time:${t}`);
+  }
+
+  // ── TRANSFORM CORRECTNESS: the key commands must produce the right OUTPUT,
+  //    not merely execute. ──────────────────────────────────────────────────
+  r = await q("firewall last 24h | eval up=upper(level) | head 1");
+  check(r.success && r.columns.includes("up") && r.rows?.[0]?.up === "INFO", "eval upper(level) → 'INFO' + new column", `up=${r.rows?.[0]?.up}`);
+
+  r = await q("firewall last 24h | rename source as src | head 1");
+  check(r.success && r.columns.includes("src") && r.rows?.[0]?.src === "firewall", "rename source as src → src column", `src=${r.rows?.[0]?.src}`);
+
+  r = await q("firewall last 24h | top 2 sourceIp");
+  check(r.success && r.rows.length === 2 && typeof r.rows[0]?.count === "number", "top 2 sourceIp → 2 ranked rows w/ count", `rows=${r.rows.length}`);
+
+  r = await q("firewall last 24h | stats avg(port) as ap by source");
+  // ports: 22,22,443,4444,8888 → avg 2763.8
+  check(r.success && Math.round((r.rows?.[0]?.ap ?? 0) as number) === 2764, "stats avg(port) → 2763.8", `ap=${r.rows?.[0]?.ap}`);
+
+  r = await q("ssh last 24h | stats distinct(sourceIp) as d by source");
+  check(r.success && Number(r.rows?.[0]?.d) === 5, "stats distinct(sourceIp) → 5", `d=${r.rows?.[0]?.d}`);
+
+  r = await q("firewall last 24h | sort port desc | head 1");
+  check(r.success && Number(r.rows?.[0]?.port) === 8888, "sort port desc → max first (8888)", `port=${r.rows?.[0]?.port}`);
+
+  r = await q("firewall last 24h | fields source port | head 1");
+  check(r.success && r.columns.length <= 3 && r.columns.includes("source") && r.columns.includes("port"), "fields source port → projects columns", `cols=${r.columns.join(",")}`);
+
+  r = await q("firewall last 24h | dedup action");
+  check(r.success && r.totalCount === 1, "dedup action → 1 (all 'block')", `count=${r.totalCount}`);
+
+  // ── LENIENCY (documented behavior): ExQL degrades gracefully — an unknown
+  //    pipe command / unknown where-field is ignored rather than crashing
+  //    (this is also why field injection is impossible: non-allowlisted fields
+  //    never reach SQL). It must not error or crash.
+  r = await q("firewall last 24h | boguscommand123 xyz");
+  check(r.success && !r.error, "leniency: unknown command ignored (no crash/error)", `err=${r.error ?? ""}`);
+
   console.log(`\n═══════════════════════════════════════════════════`);
   console.log(`  ExQL: ${pass} passed, ${fail} failed`);
   console.log(`═══════════════════════════════════════════════════`);
