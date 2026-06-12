@@ -189,7 +189,10 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
     // element ends up as a scalar string, multi-element as comma-separated
     // params, both producing malformed PG array literal errors. Build the
     // PG array literal ourselves and cast as text[].
-    const ipsLiteral = '{' + allIps.map(ip => `"${ip.replace(/"/g, '\\"')}"`).join(',') + '}';
+    // Escape backslash BEFORE quote (order matters) — IPs are auto-discovered
+    // from attacker-controlled logs, so a value containing \ , } or " must not
+    // produce a malformed array literal that aborts the whole tenant's scoring.
+    const ipsLiteral = '{' + allIps.map(ip => `"${ip.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',') + '}';
     const rows = await db.execute(sql`
       SELECT
         ip_addr,

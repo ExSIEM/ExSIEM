@@ -35,7 +35,11 @@ export function registerSamlStrategy() {
       callbackUrl: SAML_CALLBACK_URL,
       idpCert: SAML_CERT,
       ...(SAML_PRIVATE_KEY ? { privateKey: SAML_PRIVATE_KEY } : {}),
-      wantAssertionsSigned: false,
+      // Require the IdP to sign assertions. With this false the SP accepts
+      // unsigned/forged assertions — an SSO auth-bypass. isSamlEnabled() already
+      // mandates SAML_CERT (the IdP signing cert), so enabled deployments can
+      // always verify signatures.
+      wantAssertionsSigned: true,
       acceptedClockSkewMs: 5000,
     },
     async (profile: any, done: any) => {
@@ -91,7 +95,7 @@ export function getSamlMetadata(): string {
   // Return SP metadata XML
   return `<?xml version="1.0"?>
 <EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="${SAML_ISSUER}">
-  <SPSSODescriptor AuthnRequestsSigned="false" WantAssertionsSigned="false"
+  <SPSSODescriptor AuthnRequestsSigned="false" WantAssertionsSigned="true"
       protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
     <AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
         Location="${SAML_CALLBACK_URL}" index="1"/>

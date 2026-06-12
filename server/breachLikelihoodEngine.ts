@@ -100,9 +100,15 @@ interface RawFeatures {
   dataStagingCount: number;
   c2Count: number;
   totalAlerts1h: number;        // for confidence calculation
+  extractorErrors: number;      // # of feature queries that failed (DB issues)
 }
 
 async function extractFeatures(tenantId: string): Promise<RawFeatures> {
+  // Count feature-query failures. Previously each extractor swallowed its error
+  // and left the feature at 0, so a DB outage produced an all-zero vector and a
+  // confident "minimal risk" — an "all clear" during an actual outage. We now
+  // log each failure and feed the count into the confidence score.
+  let extractorErrors = 0;
   const now          = Date.now();
   const ago1h        = new Date(now - 1  * 60 * 60 * 1000);
   const ago2h        = new Date(now - 2  * 60 * 60 * 1000);
@@ -123,8 +129,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
         ),
       );
     criticalOffenseCount = Number(rows[0]?.cnt ?? 0);
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 2 & 3. Active attack chains: kill-chain score + dwell time ───────────
@@ -167,8 +174,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
         dwellTimeHours = (now - earliest.getTime()) / (60 * 60 * 1000);
       }
     }
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 4. Lateral movement velocity: unique target assets in last 4h ────────
@@ -192,8 +200,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
       if (Array.isArray(assets)) assets.forEach((a) => uniqueTargets.add(a));
     }
     lateralMovementTargets = uniqueTargets.size;
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 5. IOC match rate in last 1h ─────────────────────────────────────────
@@ -226,8 +235,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
     const iocHits = Number(iocRows[0]?.cnt ?? 0);
     totalAlerts1h  = Number(alertRows[0]?.cnt ?? 0);
     iocMatchRate   = totalAlerts1h > 0 ? clamp(iocHits / totalAlerts1h, 0, 1) : 0;
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 6. AI confidence avg on critical insights last 4h ────────────────────
@@ -248,8 +258,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
     const raw = parseFloat(rows[0]?.avgConf ?? "0");
     // aiInsights.confidence is a decimal 0–100 (per schema precision/scale)
     aiConfidenceAvg = clamp(isNaN(raw) ? 0 : raw / 100, 0, 1);
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 7. Escalation rate last 1h ───────────────────────────────────────────
@@ -279,8 +290,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
     const escalated = Number(escalatedRows[0]?.cnt ?? 0);
     const total     = Number(allRows[0]?.cnt ?? 0);
     escalationRate  = total > 0 ? clamp(escalated / total, 0, 1) : 0;
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 8. Defense evasion alerts last 2h ────────────────────────────────────
@@ -299,8 +311,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
         ),
       );
     defenseEvasionCount = Number(rows[0]?.cnt ?? 0);
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 9. Data staging / exfil indicators last 2h ───────────────────────────
@@ -317,8 +330,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
         ),
       );
     dataStagingCount = Number(rows[0]?.cnt ?? 0);
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   // ── 10. C2 communication indicators last 2h ──────────────────────────────
@@ -335,8 +349,9 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
         ),
       );
     c2Count = Number(rows[0]?.cnt ?? 0);
-  } catch {
-    /* non-fatal */
+  } catch (err) {
+    extractorErrors++;
+    log.warn(`breach feature extraction failed: ${(err as any)?.message ?? String(err)}`);
   }
 
   return {
@@ -352,6 +367,7 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
     dataStagingCount,
     c2Count,
     totalAlerts1h,
+    extractorErrors,
   };
 }
 
@@ -533,6 +549,12 @@ function estimateBreachWindow(
 }
 
 function computeConfidenceScore(f: RawFeatures): number {
+  // If feature extraction hit DB errors, the vector is incomplete — a low/zero
+  // risk reading is not trustworthy, so cap confidence so consumers don't read
+  // it as a reliable "all clear". (riskLevel itself is data-driven; confidence
+  // is the signal that the data was degraded.)
+  if (f.extractorErrors > 0) return clamp(0.2 - f.extractorErrors * 0.05, 0, 0.2);
+
   // Confidence rises with the volume of observed signals.
   let dataPoints = 0;
   if (f.criticalOffenseCount > 0) dataPoints += 2;

@@ -9,6 +9,21 @@ const MAX_BUFFER = 50_000;
 const logBufferByTenant = new Map<string, any[]>();
 let retryInterval: NodeJS.Timeout | null = null;
 let heartbeatInterval: NodeJS.Timeout | null = null;
+
+// Re-buffer logs whose forward to the manager failed, prepending them ahead of
+// anything that arrived during the attempt. Clamps available room to >= 0 so a
+// full buffer drops (and logs) the overflow instead of silently discarding the
+// entire retry batch via a negative slice length; uses concat rather than
+// unshift(...spread) to avoid a stack overflow on large batches.
+function requeueFailed(tid: string, toRetry: any[]): void {
+  const existing = logBufferByTenant.get(tid) ?? [];
+  const room = Math.max(0, MAX_BUFFER - existing.length);
+  const keep = toRetry.slice(0, room);
+  if (keep.length < toRetry.length) {
+    fwdLog.warn(`Forward buffer full for tenant ${tid}: dropped ${toRetry.length - keep.length} logs`);
+  }
+  logBufferByTenant.set(tid, keep.concat(existing));
+}
 let currentNodeId: string | null = null;
 // Per-node secret returned by /api/cluster/nodes/register. Required by
 // /api/cluster/logs/forward and /api/cluster/nodes/heartbeat — the manager
@@ -150,10 +165,11 @@ export async function forwardLogsToManager(
           const toRetry = tenantBuf.splice(0);
           forwardLogsToManager(toRetry, tid).then(result => {
             if (result.error) {
-              // Put them back if still failing
-              const existing = logBufferByTenant.get(tid) ?? [];
-              existing.unshift(...toRetry.slice(0, MAX_BUFFER - existing.length));
-              logBufferByTenant.set(tid, existing);
+              // Put them back if still failing. Clamp room to >= 0 (a negative
+              // slice length silently dropped EVERY retried log when the buffer
+              // had refilled) and prepend via concat, not unshift(...spread),
+              // which stack-overflows at ~100k elements.
+              requeueFailed(tid, toRetry);
             } else {
               if (result.forwarded > 0 && (logBufferByTenant.get(tid)?.length ?? 0) === 0) {
                 logBufferByTenant.delete(tid);
@@ -165,9 +181,7 @@ export async function forwardLogsToManager(
             }
           }).catch(e => {
             fwdLog.error(`Retry forwarding error: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
-            const existing = logBufferByTenant.get(tid) ?? [];
-            existing.unshift(...toRetry.slice(0, MAX_BUFFER - existing.length));
-            logBufferByTenant.set(tid, existing);
+            requeueFailed(tid, toRetry);
           });
         }
       }, 30_000);
