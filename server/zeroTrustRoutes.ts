@@ -9,6 +9,7 @@ import {
   assessZeroTrust,
   getLatestAssessment,
   getAllAssessments,
+  ensureTableExists,
   type AssessmentResult,
   type Gap,
   type Improvement,
@@ -30,6 +31,11 @@ function getTenantId(req: Request): string {
 // ── Route Registration ────────────────────────────────────────────────────────
 
 export function registerZeroTrustRoutes(app: Express): void {
+
+  // Create the assessments table at boot — it lives in zeroTrustEngine.ts (not
+  // shared/schema.ts), so drizzle-kit push doesn't create it and it otherwise
+  // only appears when the staggered weekly scheduler first runs.
+  ensureTableExists().catch((e) => log.warn(`zero-trust table init failed: ${e?.message ?? String(e)}`));
 
   // Tenant isolation for every route so req.tenantId is authoritative and
   // cross-tenant query/body tenantId inputs are rejected (esp. POST /assess).

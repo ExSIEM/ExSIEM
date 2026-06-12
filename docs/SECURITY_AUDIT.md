@@ -50,6 +50,40 @@ A second `claude-fable-5` re-scan (frontend, AI/LLM, uploads/exports, error-leak
 | Tenant iso | `huntWorkbenchRoutes` (`/api/hunts*`, incl. an ExQL-exec route) was missed by the earlier isolation pass — now applies `enforceTenantIsolation`. | re-scan |
 | Data loss | `ingestForwarder` deleted a tenant's whole forward buffer on any successful fresh-batch send, discarding the never-forwarded backlog — now only deletes when empty. | re-scan |
 
+### Full E2E feature run (boots the server + mock AI, drives ~105 endpoints)
+
+Fixed (all surfaced by `tests/e2e-full.ts`, now 105/105 green):
+- `dbOptimize.ts`: 13 `ALTER DATABASE CURRENT_DATABASE() SET …` statements were
+  invalid SQL (a function can't name the database) and silently failed, so NONE
+  of the DB performance tuning ever applied. Now resolves and quotes the real
+  database name, logs skips. Also removed the DB-wide `synchronous_commit=off`
+  (kept COPY-pool-scoped — see HIGH #11), the non-per-database `wal_buffers` /
+  `checkpoint_completion_target`, two indexes on non-existent columns
+  (`alerts.rule_id`→`correlation_rule_id`, `log_ingestion_sources.is_active`→
+  `is_enabled`), and a stale index on the non-existent `deception_tokens` table.
+- `supplyChainRoutes` / `zeroTrustRoutes` / `threatIntelHub`: feature tables
+  defined in service files (not `shared/schema.ts`) were created only by a
+  staggered, leader-only background start ~4–40s after boot, so the endpoints
+  500'd until then (and `drizzle-kit push` never made them). Now created at
+  route registration / self-healed in the data accessor.
+- `routes.ts` `GET /api/tenants/:id`: superadmin exemption checked a
+  never-set `req.user.isSystemAdmin` → superadmins got 403 on every tenant.
+  Now uses `req.isSuperAdmin`.
+- `edrCollectors.ts`: a raw-SQL INSERT interpolated `${data.platform}` without
+  `?? null`; an undefined value made drizzle emit a malformed VALUES list
+  (doubled comma → syntax error). All interpolations now null-safe.
+- `savedSearches.ts`: `createSavedSearch` didn't default `isEnabled` /
+  `alertOnResults`, so a partial payload hit a NOT NULL violation (500). Now
+  defaulted.
+
+Known-minor (self-healing, not user-facing) — left as backlog:
+- Transient startup deadlock between concurrent `DROP INDEX CONCURRENTLY` /
+  `CREATE INDEX CONCURRENTLY` on `security_logs` in `optimizeDatabase`; the
+  failed op retries on the next boot. Fix: serialize index DDL or leader-gate it.
+- `attack_chains` is created lazily by the staggered analyzer; `getActiveChains`
+  already returns `[]` until then, so the GET is graceful (only a logged PG
+  notice + a missing index until the analyzer's first cycle).
+
 ### Re-scan #2 — additional OPEN items (newly found, not yet fixed)
 
 **HIGH** — cross-worker scheduling (same per-worker-state class as the WebSocket item):

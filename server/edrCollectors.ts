@@ -194,10 +194,10 @@ export async function createCollector(data: Omit<EdrCollector, "id" | "createdAt
     INSERT INTO edr_collectors
       (tenant_id, name, platform, base_url, client_id, client_secret, api_token, extra_config, enabled, poll_interval)
     VALUES
-      (${data.tenantId}, ${data.name}, ${data.platform},
+      (${data.tenantId ?? null}, ${data.name ?? null}, ${data.platform ?? null},
        ${data.baseUrl ?? null}, ${data.clientId ?? null}, ${encSecret},
        ${encToken}, ${JSON.stringify(data.extraConfig ?? {})}::jsonb,
-       ${data.enabled}, ${data.pollInterval ?? 120})
+       ${data.enabled ?? false}, ${data.pollInterval ?? 120})
     RETURNING *
   `) as unknown as Record<string, unknown>[];
   const list = Array.isArray(rows) ? rows : (rows as any).rows ?? [];

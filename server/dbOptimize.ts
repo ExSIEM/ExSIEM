@@ -97,7 +97,7 @@ const CRITICAL_INDEXES = [
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS poll_credentials jsonb`,
   // Device IP/CIDR metadata for shared syslog listeners (added when port uniqueness was removed)
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS source_ip text`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_active = true`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_enabled = true`,
 
   // Lean indexes for ExQL log list query pattern: no INCLUDE clause.
   // The old covering versions (idx_security_logs_cover_list, idx_security_logs_tenant_cat_ts)
@@ -148,10 +148,10 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_login_events_user ON login_events (user_id, created_at DESC)`,
 
   // alerts — by rule_id for false-positive rate tracking (backtest endpoint)
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_rule_created ON alerts (rule_id, created_at DESC) WHERE rule_id IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_rule_created ON alerts (correlation_rule_id, created_at DESC) WHERE correlation_rule_id IS NOT NULL`,
 
-  // deception_tokens — queried by tenant + active status
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deception_tokens_tenant ON deception_tokens (tenant_id, is_active)`,
+  // (Removed a stale index on the non-existent table "deception_tokens" — the
+  // deception engine uses the honeypots/deception_events tables.)
 
   // soar_playbook_executions — by playbook_id for audit history
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_soar_exec_playbook ON soar_playbook_executions (playbook_id, created_at DESC)`,
@@ -206,23 +206,24 @@ const STRUCTURED_GIN_INDEXES = [
 // These configure the connected role/database for optimal SIEM query performance.
 const PG_PERF_SETTINGS = [
   // Allow in-memory sorts for ExQL aggregations up to 256 MB before spilling to disk
-  `ALTER DATABASE CURRENT_DATABASE() SET work_mem = '${process.env.PG_WORK_MEM ?? "64MB"}'`,
+  `SET work_mem = '${process.env.PG_WORK_MEM ?? "64MB"}'`,
   // Improve planner accuracy for large tables
-  `ALTER DATABASE CURRENT_DATABASE() SET default_statistics_target = 200`,
+  `SET default_statistics_target = 200`,
   // SSD hint: random I/O is nearly as cheap as sequential (reduces planner's seq-scan preference)
-  `ALTER DATABASE CURRENT_DATABASE() SET random_page_cost = 1.2`,
-  // Larger WAL buffers absorb write bursts; especially valuable at high EPS
-  `ALTER DATABASE CURRENT_DATABASE() SET wal_buffers = '${process.env.PG_WAL_BUFFERS ?? "64MB"}'`,
-  // Spread checkpoints smoothly (reduces I/O spikes during checkpoint)
-  `ALTER DATABASE CURRENT_DATABASE() SET checkpoint_completion_target = 0.9`,
-  `ALTER DATABASE CURRENT_DATABASE() SET effective_cache_size = '${process.env.PG_EFFECTIVE_CACHE ?? "8GB"}'`,
-  `ALTER DATABASE CURRENT_DATABASE() SET max_parallel_workers_per_gather = 4`,
-  `ALTER DATABASE CURRENT_DATABASE() SET max_parallel_workers = 8`,
-  `ALTER DATABASE CURRENT_DATABASE() SET parallel_tuple_cost = 0.01`,
-  `ALTER DATABASE CURRENT_DATABASE() SET parallel_setup_cost = 100`,
-  `ALTER DATABASE CURRENT_DATABASE() SET enable_partitionwise_aggregate = on`,
-  `ALTER DATABASE CURRENT_DATABASE() SET jit = on`,
-  `ALTER DATABASE CURRENT_DATABASE() SET synchronous_commit = 'off'`,
+  `SET random_page_cost = 1.2`,
+  // NOTE: wal_buffers and checkpoint_completion_target are cluster-wide
+  // (postmaster/SIGHUP) settings — they can't be set per-database via
+  // ALTER DATABASE, so they belong in postgresql.conf (install.sh tunes them).
+  `SET effective_cache_size = '${process.env.PG_EFFECTIVE_CACHE ?? "8GB"}'`,
+  `SET max_parallel_workers_per_gather = 4`,
+  `SET max_parallel_workers = 8`,
+  `SET parallel_tuple_cost = 0.01`,
+  `SET parallel_setup_cost = 100`,
+  `SET enable_partitionwise_aggregate = on`,
+  `SET jit = on`,
+  // NOTE: synchronous_commit is deliberately NOT set database-wide — that would
+  // risk losing committed alerts/audit/lockout rows on a crash. It is scoped to
+  // the high-throughput COPY ingest pool only (see db.ts copyPool options).
 ];
 
 // Old covering indexes that carried 'message' in their INCLUDE clause (217-219 MB each).
@@ -300,11 +301,30 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     dlog.info(`Applied ${applied} database optimizations (${errors} skipped)`);
   }
 
-  // Apply PostgreSQL performance settings (fail silently — may require superuser)
-  for (const stmt of PG_PERF_SETTINGS) {
-    try {
-      await db.execute(sql.raw(stmt));
-    } catch { /* requires superuser or not supported on managed DB */ }
+  // Apply database-level performance settings. These are persistent
+  // (ALTER DATABASE), applied to the actual current database — the previous
+  // `ALTER DATABASE CURRENT_DATABASE() …` is invalid SQL (a function can't name
+  // the database) and silently failed on every setting, so none of this tuning
+  // ever took effect. Resolve and quote the real db name.
+  try {
+    const dbres: any = await db.execute(sql`SELECT current_database() AS db`);
+    const dbName = (dbres?.rows?.[0]?.db ?? dbres?.[0]?.db) as string | undefined;
+    if (dbName) {
+      const ident = '"' + dbName.replace(/"/g, '""') + '"';
+      for (const setting of PG_PERF_SETTINGS) {
+        try {
+          await db.execute(sql.raw(`ALTER DATABASE ${ident} ${setting}`));
+          applied++;
+        } catch (e: any) {
+          // Managed DBs (RDS/Neon) reject some ALTER DATABASE settings without
+          // superuser — non-fatal, but log so it's not silently lost.
+          errors++;
+          dlog.warn(`perf setting skipped (${setting.slice(0, 40)}): ${e?.message ?? String(e)}`);
+        }
+      }
+    }
+  } catch (e: any) {
+    dlog.warn(`could not resolve current_database for perf tuning: ${e?.message ?? String(e)}`);
   }
 
   return { applied, errors };

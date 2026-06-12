@@ -2379,7 +2379,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // `current` is a convenience alias for the caller's own tenant.
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
       const callerTenantId = (req as any).tenantId;
-      if (id !== callerTenantId && !(req as any).user?.isSystemAdmin) {
+      // Superadmins (isSuperAdmin set by enforceTenantIsolation) may read any
+      // tenant; a tenant-scoped caller only their own. The previous check used
+      // req.user.isSystemAdmin, which is never set, so superadmins got 403.
+      if (id !== callerTenantId && !(req as any).isSuperAdmin) {
         return res.status(403).json({ message: "Access denied" });
       }
       const tenant = await storage.getTenantById(id);

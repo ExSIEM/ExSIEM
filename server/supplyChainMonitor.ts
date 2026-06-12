@@ -85,7 +85,7 @@ export const supplyChainAllowlist = pgTable("supply_chain_allowlist", {
 
 // ── DB Initialization ─────────────────────────────────────────────────────────
 
-async function ensureTablesExist(): Promise<void> {
+export async function ensureTablesExist(): Promise<void> {
   try {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS supply_chain_risks (

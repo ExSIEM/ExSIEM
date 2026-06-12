@@ -363,6 +363,7 @@ async function seedDefaultsIfEmpty(tenantId: string): Promise<void> {
 }
 
 export async function getFeeds(tenantId: string): Promise<ThreatFeed[]> {
+  await ensureTable(); // table lives here, not shared/schema.ts — self-heal if the staggered hub hasn't started yet
   await seedDefaultsIfEmpty(tenantId);
   const rows = await db.select().from(threatIntelFeeds)
     .where(eq(threatIntelFeeds.tenantId, tenantId))

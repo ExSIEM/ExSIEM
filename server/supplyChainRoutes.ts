@@ -13,6 +13,7 @@ import {
   getSupplyChainRisks,
   supplyChainRisks,
   supplyChainAllowlist,
+  ensureTablesExist,
 } from "./supplyChainMonitor";
 import { createChildLogger } from "./logger";
 
@@ -31,6 +32,13 @@ function getTenantId(req: Request): string {
 // ── Route Registration ────────────────────────────────────────────────────────
 
 export function registerSupplyChainRoutes(app: Express): void {
+
+  // Create the feature tables now, at boot (registration runs before listen on
+  // every worker). These tables are defined in supplyChainMonitor.ts, not in
+  // shared/schema.ts, so drizzle-kit push doesn't create them; previously they
+  // only appeared when the staggered, leader-only monitor started ~40s after
+  // boot, so these endpoints 500'd until then (and forever on a non-leader).
+  ensureTablesExist().catch((e) => log.warn(`supply-chain table init failed: ${e?.message ?? String(e)}`));
 
   /**
    * GET /api/supply-chain/risks

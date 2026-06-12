@@ -57,7 +57,7 @@ export type ZeroTrustAssessment = typeof zeroTrustAssessments.$inferSelect;
 
 // ── DB Initialization ─────────────────────────────────────────────────────────
 
-async function ensureTableExists(): Promise<void> {
+export async function ensureTableExists(): Promise<void> {
   try {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS zero_trust_assessments (
