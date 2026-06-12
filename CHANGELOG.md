@@ -56,8 +56,11 @@ that re-runs these gates on every push.
 
 #### Security
 
-- Fixed the d3-color ReDoS advisory (GHSA-36jr-mh4h-2g58) via npm override —
-  `npm audit` now reports 0 vulnerabilities.
+- Fixed the d3-color ReDoS advisory (GHSA-36jr-mh4h-2g58) via npm override.
+  The remaining `npm audit` advisories are transitive and not reachable in
+  practice (a `thrift` recursion DoS only via our own cold-storage parquet, a
+  `uuid` bounds check the `@google-cloud/storage` chain never triggers, and
+  dev/build-only `esbuild`/`vite`); tracked in `docs/SECURITY_AUDIT.md`.
 - Added `SECURITY.md` (private-disclosure policy), Dependabot (npm, gomod,
   github-actions), and CodeQL static analysis on push/PR + weekly schedule.
 - **`tests/full-install-simulation.ts`** — failed on any real install: it
