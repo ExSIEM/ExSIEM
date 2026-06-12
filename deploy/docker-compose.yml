@@ -10,8 +10,8 @@ services:
     restart: unless-stopped
     environment:
       - NODE_ENV=production
-      - DATABASE_URL=postgresql://exsiem:${DB_PASSWORD}@postgres:5432/exsiem_db
-      - SESSION_SECRET=${SESSION_SECRET}
+      - DATABASE_URL=postgresql://exsiem:${DB_PASSWORD:?set DB_PASSWORD in .env}@postgres:5432/exsiem_db
+      - SESSION_SECRET=${SESSION_SECRET:?set SESSION_SECRET in .env (openssl rand -base64 64)}
       - PORT=5000
       - HOST=0.0.0.0
       # Cluster & Performance
@@ -63,7 +63,7 @@ services:
     environment:
       - POSTGRES_DB=exsiem_db
       - POSTGRES_USER=exsiem
-      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:?set DB_PASSWORD in .env}
       - PGDATA=/var/lib/postgresql/data/pgdata
     command: >
       postgres
@@ -93,7 +93,7 @@ services:
     image: redis:7-alpine
     container_name: exsiem-redis
     restart: unless-stopped
-    command: redis-server --requirepass ${REDIS_PASSWORD}
+    command: redis-server --requirepass ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     volumes:
       - redis_data:/data
     networks:

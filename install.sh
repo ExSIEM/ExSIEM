@@ -740,23 +740,38 @@ setup_database_node() {
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
 
-    # Terminate existing connections and clean up
-    sudo -u postgres psql -c \
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${DB_USER}';" \
-        2>/dev/null || true
-    sudo -u postgres psql -c "DROP DATABASE IF EXISTS ${DB_NAME};" 2>/dev/null || true
-    sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
+    # Check if the database already exists (reinstall vs fresh-install path).
+    # A dedicated DB node must NEVER lose its data to a re-run/upgrade/retry, so
+    # — like the standalone setup_database() path — preserve data on reinstall
+    # and only rotate the password. (Previously this path unconditionally
+    # dropped the database and role on every invocation.)
+    local _db_exists=false
+    if sudo -u postgres psql -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw "${DB_NAME}"; then
+        _db_exists=true
+    fi
 
-    # Create user + database
-    sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
+    if [[ "$_db_exists" == true ]]; then
+        print_status "Database '${DB_NAME}' already exists — preserving all data, updating credentials only"
+        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+    else
+        # Fresh install — terminate any live connections, clean up partial state
+        sudo -u postgres psql -c \
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${DB_USER}';" \
+            2>/dev/null || true
+        sudo -u postgres psql -c "DROP DATABASE IF EXISTS ${DB_NAME};" 2>/dev/null || true
+        sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
+
+        # Create user + database
+        sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
 CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
 CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
 GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 ALTER USER ${DB_USER} CREATEDB;
 SQL
-    sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+    fi
 
-    # PostgreSQL 15+ schema grant
+    # PostgreSQL 15+ schema grant (idempotent — both paths)
     local pg_server_ver
     pg_server_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
     if [[ "${pg_server_ver:-0}" -ge 150000 ]]; then

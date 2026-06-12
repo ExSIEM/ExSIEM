@@ -88,7 +88,9 @@ func NewBatchWriter(dsn string, flushSize int, flushTimeoutMs int) (*BatchWriter
 		flushTimeout: time.Duration(flushTimeoutMs) * time.Millisecond,
 		lastFlush:    time.Now(),
 	}
-	w.resetTimer()
+	w.mu.Lock()
+	w.resetTimerLocked()
+	w.mu.Unlock()
 	return w, nil
 }
 
@@ -122,9 +124,11 @@ func (w *BatchWriter) Flush() {
 	}
 	rows := w.batch
 	w.batch = make([]LogRow, 0, w.flushSize)
+	// Re-arm the flush timer while still holding the lock — w.timer must only be
+	// touched under w.mu (Flush runs concurrently from N worker goroutines, the
+	// AfterFunc goroutine, and Close).
+	w.resetTimerLocked()
 	w.mu.Unlock()
-
-	w.resetTimer()
 
 	if err := w.insertBatch(rows); err != nil {
 		fmt.Printf("[clickhouse-writer] insert error (dropped %d rows): %v\n", len(rows), err)
@@ -133,7 +137,9 @@ func (w *BatchWriter) Flush() {
 	}
 	w.inserted.Add(int64(len(rows)))
 	w.flushes.Add(1)
+	w.mu.Lock()
 	w.lastFlush = time.Now()
+	w.mu.Unlock()
 }
 
 func (w *BatchWriter) insertBatch(rows []LogRow) error {
@@ -165,7 +171,8 @@ func (w *BatchWriter) insertBatch(rows []LogRow) error {
 	return batch.Send()
 }
 
-func (w *BatchWriter) resetTimer() {
+// resetTimerLocked re-arms the flush timer. Caller MUST hold w.mu.
+func (w *BatchWriter) resetTimerLocked() {
 	if w.timer != nil {
 		w.timer.Stop()
 	}
@@ -184,9 +191,11 @@ func (w *BatchWriter) Stats() map[string]int64 {
 
 func (w *BatchWriter) Close() error {
 	w.Flush()
+	w.mu.Lock()
 	if w.timer != nil {
 		w.timer.Stop()
 	}
+	w.mu.Unlock()
 	return w.conn.Close()
 }
 
