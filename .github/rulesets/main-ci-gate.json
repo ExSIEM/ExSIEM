@@ -1,0 +1,32 @@
+{
+  "name": "main-ci-gate",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["~DEFAULT_BRANCH"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "typecheck-and-tests" },
+          { "context": "db-simulation" },
+          { "context": "http-integration" },
+          { "context": "backup-restore" },
+          { "context": "go-processor" },
+          { "context": "shell-scripts" },
+          { "context": "clickhouse-schema" }
+        ]
+      }
+    }
+  ],
+  "bypass_actors": []
+}

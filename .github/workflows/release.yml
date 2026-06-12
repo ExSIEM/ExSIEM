@@ -1,0 +1,80 @@
+name: Release
+
+# Creates a git tag + GitHub Release for the version in package.json (or an
+# explicit tag), with notes extracted from the matching CHANGELOG.md section.
+#
+# Why a workflow instead of `git push origin vX.Y.Z`: it makes releasing a
+# one-click, repeatable step (Actions tab → Release → Run workflow), it always
+# tags the tested tip of the branch it runs on, and it works for operators and
+# automation whose credentials can push branches but not tags.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to create (default: v<version from package.json>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write # create tag + release
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve tag from input or package.json
+        id: ver
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::Tag '$TAG' must look like v1.2.3"; exit 1 ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG at $GITHUB_SHA"
+
+      - name: Refuse to overwrite an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.ver.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release ${{ steps.ver.outputs.tag }} already exists — bump package.json or pass a different tag."
+            exit 1
+          fi
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          VERSION="${TAG#v}"
+          # Grab the "## [X.Y.Z]" section: from its heading to the next "## [".
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > RELEASE_NOTES.md
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "No CHANGELOG section found for $VERSION — using a stub." | tee RELEASE_NOTES.md
+            echo "See CHANGELOG.md for details." >> RELEASE_NOTES.md
+          fi
+          echo "--- notes preview ---"; head -20 RELEASE_NOTES.md
+
+      - name: Create tag + GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.ver.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "ExSIEM ${{ steps.ver.outputs.tag }}" \
+            --notes-file RELEASE_NOTES.md
+          echo "✅ Released ${{ steps.ver.outputs.tag }} at $GITHUB_SHA"

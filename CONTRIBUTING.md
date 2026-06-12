@@ -302,3 +302,19 @@ make the contribution and that it does not infringe any third party's rights.
 ---
 
 Thank you for helping make ExSIEM the best open source threat intelligence platform for MSSPs!
+
+## Releasing
+
+Releases are cut by the **Release** workflow (Actions tab → Release → Run
+workflow). It tags the tip of the branch you run it on (normally `main`) as
+`v<package.json version>` — or an explicit tag you pass — and publishes a
+GitHub Release with notes pulled from the matching `CHANGELOG.md` section.
+So the release steps are: update `CHANGELOG.md`, bump `package.json`
+`version`, merge to `main`, wait for CI to go green, run the workflow.
+
+## Branch protection
+
+`.github/rulesets/main-ci-gate.json` is an importable ruleset requiring all
+seven CI jobs to pass (and the branch to be up to date) before changes land on
+the default branch, with no PR requirement. A repo admin applies it once via
+**Settings → Rules → Rulesets → Import a ruleset** and selecting that file.
