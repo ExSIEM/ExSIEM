@@ -3122,7 +3122,7 @@ router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolati
 // never be echoed in clear.
 function maskConnectorSecrets<T extends { config?: any }>(connector: T): T {
   if (!connector?.config || typeof connector.config !== "object") return connector;
-  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials"];
+  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials", "webhookUrl", "token"];
   const masked = { ...connector.config };
   for (const f of SENSITIVE) if (masked[f]) masked[f] = "••••••••";
   return { ...connector, config: masked };
@@ -3191,7 +3191,7 @@ router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req
       tenantId
     });
     
-    res.status(201).json(connector);
+    res.status(201).json(maskConnectorSecrets(connector));
   } catch (error: any) {
     siemLog.error(`Error creating integration: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create integration" });

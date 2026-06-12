@@ -455,7 +455,7 @@ router.get('/providers/available', isAuthenticated, async (req: Request, res: Re
 });
 
 function sanitizeConfig(config: Record<string, any>, provider: string): Record<string, any> {
-  const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret'];
+  const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'webhookUrl', 'token'];
   const sanitized = { ...config };
   
   for (const field of sensitiveFields) {

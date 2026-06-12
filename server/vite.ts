@@ -84,7 +84,12 @@ export function serveStatic(app: Express) {
     const ae = Array.isArray(req.headers["accept-encoding"]) ? req.headers["accept-encoding"].join(",") : (req.headers["accept-encoding"] || "");
     if (/\bgzip\b/.test(ae)) {
       const gzPath = path.resolve(distPath, (req.path as string).replace(/^\//, "") + ".gz");
-      if (fs.existsSync(gzPath)) {
+      // Containment guard: a raw client can send literal `../` segments in the
+      // path, and path.resolve would let gzPath escape distPath. express.static
+      // blocks the actual read, but the fs.existsSync below is otherwise a
+      // file-existence oracle for arbitrary `*.gz` paths — keep it inside dist.
+      const contained = gzPath === distPath || gzPath.startsWith(distPath + path.sep);
+      if (contained && fs.existsSync(gzPath)) {
         // v12 QA bug: when we rewrite req.url to *.gz, express.static derives
         // the Content-Type from the new extension and emits
         // `Content-Type: application/gzip`. Browsers refuse to execute JS

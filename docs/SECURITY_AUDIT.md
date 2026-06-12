@@ -84,6 +84,53 @@ Known-minor (self-healing, not user-facing) — left as backlog:
   already returns `[]` until then, so the GET is graceful (only a logged PG
   notice + a missing index until the analyzer's first cycle).
 
+### Attacker-perspective scan (external surface, auth/session, secret exposure)
+
+Fixed this pass:
+- **Credential-leaking API responses (HIGH — lateral credential theft):** EDR
+  collector create/get/update returned decrypted `clientSecret`/`apiToken`;
+  `GET/POST/PATCH /api/notification-channels` returned Slack/Discord/Telegram
+  tokens, SMTP passwords and secret-bearing webhook URLs (read path had no admin
+  gate — any tenant user); `POST /api/siem/integrations` and
+  `GET /api/data-export/webhooks` (HMAC signing secret) leaked too. All now
+  masked before responding (and before caching); the channel PATCH rejects the
+  masked placeholder so a round-trip can't overwrite the real secret;
+  `webhookUrl`/`token` added to the connector maskers.
+- **Cluster/update/license endpoints had NO rate limiting** (registered before
+  the global `/api` limiter) — `apiLimiter` added to `register`/`heartbeat`/
+  `logs/forward`/`system/update`/`license/activate`.
+- **Heartbeat node-secret bypass** — the legacy `body.nodeId` fallback let any
+  `CLUSTER_KEY` holder overwrite any node's row without the per-node secret;
+  now the secret is mandatory (mirrors `logs/forward`).
+- **SAML session fixation** — the callback now regenerates the session on login
+  (mirrors native/OIDC).
+- **X-Forwarded-For spoofing (direct-exposure misconfig):** `trust proxy` is now
+  env-configurable (`TRUSTED_PROXY_HOPS`, default 1 for the nginx install) and
+  the rate-limiter loopback exemption keys on the unspoofable TCP socket peer,
+  not `req.ip`, so `X-Forwarded-For: 127.0.0.1` can't disable the limiter.
+- **Unauth Fluent Bit → LLM cost/DoS:** the raw 10 MB body is now truncated to
+  32 KB before the model call (matching the authenticated ingest ceiling).
+- **change-password** now revokes the user's other sessions (so it actually
+  evicts a hijacked session), keeping the caller logged in.
+- **`vite.ts` static serve:** added a `distPath` containment check before the
+  `existsSync`/static delegation — closes a `*.gz` file-existence oracle from
+  crafted `../` paths.
+- **`full-setup.sh`:** removed the committed `FreshInstall2024!` DB password
+  (now reads `DATABASE_URL`).
+
+Verified clean: no real committed secrets (only placeholders/canaries/test
+creds); no unguarded path-traversal sink; `CLUSTER_KEY` timing-safe + fails
+closed when unset; SQL injection none (ExQL allowlist + parameterized); body
+limits 10 MB; session cookie flags, bcrypt-12, AES-256-GCM, API-key hashing,
+and SAML signing all sound.
+
+Remaining (lower priority, noted): TOTP replay within the ~90s window (needs
+code interception); MFA has no per-account failure throttle (IP-bounded only);
+cluster node `ip_address` not validated against private ranges (SSRF needs
+CLUSTER_KEY + an admin-triggered update); `productionSiem` integration-test
+returns the raw fetch error (non-secret host/port info disclosure);
+`deploy/.env.production` is tracked-but-gitignored (placeholders only).
+
 ### Re-scan #2 — additional OPEN items (newly found, not yet fixed)
 
 **HIGH** — cross-worker scheduling (same per-worker-state class as the WebSocket item):

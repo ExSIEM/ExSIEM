@@ -7,6 +7,7 @@ import * as path from "path";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
+import { apiLimiter } from "./security";
 import { roleAtLeast } from "./rbac";
 import { createChildLogger } from "./logger";
 
@@ -456,7 +457,7 @@ export function registerUpdateRoutes(app: Express): void {
 
   // ── POST /api/system/update ────────────────────────────────────────────────
   // Auth: isAuthenticated OR valid x-cluster-key
-  app.post("/api/system/update", async (req: any, res) => {
+  app.post("/api/system/update", apiLimiter, async (req: any, res) => {
     // Auth check: cluster key OR session
     const clusterKey = process.env.CLUSTER_KEY;
     const providedKey = req.headers["x-cluster-key"] as string | undefined;

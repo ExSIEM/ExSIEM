@@ -1,6 +1,7 @@
 import { Express, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 import { isAuthenticated } from "./auth";
+import { apiLimiter } from "./security";
 import { getActiveLicense, activateLicense } from "./licenseService";
 import { storage } from "./storage";
 
@@ -35,7 +36,7 @@ export function registerLicenseRoutes(app: Express): void {
   // This resolves the v8 chicken-and-egg where the activate endpoint
   // required a session but registration would itself need a valid license
   // in some deployment configurations.
-  app.post("/api/license/activate", async (req: Request, res: Response, next) => {
+  app.post("/api/license/activate", apiLimiter, async (req: Request, res: Response, next) => {
     try {
       const users = await storage.getAllUsers?.();
       const isFirstInstall = !users || users.length === 0;

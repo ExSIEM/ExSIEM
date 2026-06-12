@@ -177,8 +177,11 @@ export function registerDataExportRoutes(
   app.get("/api/data-export/webhooks", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
+      // Explicit column list — never return the HMAC signing `secret` (a holder
+      // could forge valid X-ExSIEM-Signature headers for the export feed).
       const rows = await db.execute(
-        sql`SELECT * FROM data_export_webhooks WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`,
+        sql`SELECT id, tenant_id, name, url, format, events, enabled, created_at
+            FROM data_export_webhooks WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`,
       );
       res.json({ webhooks: rows.rows });
     } catch (err: unknown) {

@@ -38,8 +38,11 @@ export const authLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req: Request) => {
-    const ip = req.ip || (req.socket as any)?.remoteAddress || '';
-    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    // Key the loopback exemption on the real TCP peer, NOT req.ip — req.ip can
+    // be an X-Forwarded-For value, so a directly-exposed install could be sent
+    // `X-Forwarded-For: 127.0.0.1` to disable the limiter entirely.
+    const peer = (req.socket as any)?.remoteAddress || '';
+    return peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
   },
   keyGenerator: (req: Request) => req.ip || 'unknown',
   validate: { keyGeneratorIpFallback: false }
@@ -59,8 +62,9 @@ export const apiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req: Request) => {
-    const ip = req.ip || (req.socket as any)?.remoteAddress || '';
-    if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') return true;
+    // Loopback exemption keyed on the real TCP peer, not the spoofable req.ip.
+    const peer = (req.socket as any)?.remoteAddress || '';
+    if (peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1') return true;
     // Auth-check is a passive read — skip rate limiting so heavy test runs don't cause
     // 429 that freeze the browser on Loading. Brute-force protection remains on /login.
     if (req.method === 'GET' && (req.path === '/api/auth/user' || req.path === '/api/auth/me')) return true;

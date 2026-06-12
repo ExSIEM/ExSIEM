@@ -810,6 +810,14 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
       logContent = logData.toString();
     }
 
+    // Cap the text fed to the LLM. This endpoint is reachable with only an agent
+    // UUID (a URL bearer token that can leak via logs/proxies), and the body can
+    // be up to 10 MB — uncapped it is a direct LLM cost/DoS amplifier (×3 models)
+    // and an oversized prompt-injection channel. Match the authenticated ingest
+    // path's per-call ceiling.
+    const MAX_AI_CHARS = 32_000;
+    if (logContent.length > MAX_AI_CHARS) logContent = logContent.slice(0, MAX_AI_CHARS);
+
     // Get active AI models scoped to this tenant — without the tenantId
     // filter we'd silently use another tenant's API key for this tenant's logs.
     const aiModels = await storage.getAiModels(tenant.id);
@@ -5299,6 +5307,21 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Notification Channels API
+  // Mask credential fields in a channel's config (Slack/Discord/Telegram tokens,
+  // the secret-bearing webhookUrl, SMTP password, custom-webhook auth header)
+  // before any response — these were previously returned in clear to any tenant
+  // user. webhookUrl is masked in full because the token is embedded in it.
+  function maskChannelSecrets(ch: any): any {
+    if (!ch || typeof ch !== 'object') return ch;
+    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "token", "secret", "webhookUrl", "smtpPassword", "credentials"];
+    const maskObj = (o: any) => {
+      if (!o || typeof o !== 'object') return o;
+      const m = { ...o };
+      for (const f of SENSITIVE) if (m[f] != null && m[f] !== '') m[f] = "••••••••";
+      return m;
+    };
+    return { ...ch, config: maskObj(ch.config), ...(ch.configuration !== undefined ? { configuration: maskObj(ch.configuration) } : {}) };
+  }
   app.get('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -5308,8 +5331,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (cachedChannels) return res.json(cachedChannels);
 
       const channels = await storage.getNotificationChannels(tenantId ?? undefined);
-      // Map field names to what the frontend expects
-      const enriched = channels.map((ch: any) => ({
+      // Map field names to what the frontend expects, then mask secrets (also
+      // before caching, so the cache never holds plaintext credentials).
+      const enriched = channels.map((ch: any) => maskChannelSecrets({
         ...ch,
         configuration: ch.config || ch.configuration || {},
         testStatus: ch.testStatus || null,
@@ -5338,7 +5362,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const channelData = _channelDataParsed.data;
       const channel = await storage.createNotificationChannel(channelData);
       CacheService.getInstance().delete('query', `notif-channels:${(req as any).tenantId ?? user?.tenantId}`);
-      res.json(channel);
+      res.json(maskChannelSecrets(channel));
     } catch (error: any) {
       routeLog.error(`Error creating notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create notification channel" });
@@ -5354,11 +5378,23 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       // Client sends 'configuration', DB column is 'config'
       const { configuration, ...patchRest } = req.body;
-      const patchBody = { ...patchRest, ...(configuration !== undefined && { config: configuration }) };
+      // Drop masked placeholders so a "••••••••" the client got from a GET isn't
+      // written back over the real secret; merge with the existing config so
+      // unchanged secret fields are preserved.
+      let mergedConfig = configuration;
+      if (configuration && typeof configuration === 'object') {
+        const existingCfg = ((existing as any).config) || {};
+        mergedConfig = { ...existingCfg };
+        for (const [k, v] of Object.entries(configuration)) {
+          if (v === '••••••••' || v === '***hidden***') continue; // keep existing real value
+          mergedConfig[k] = v;
+        }
+      }
+      const patchBody = { ...patchRest, ...(configuration !== undefined && { config: mergedConfig }) };
       const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(patchBody);
       const channel = await storage.updateNotificationChannel(id, updateData);
       CacheService.getInstance().delete('query', `notif-channels:${tenantId}`);
-      res.json(channel);
+      res.json(maskChannelSecrets(channel));
     } catch (error: any) {
       routeLog.error(`Error updating notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update notification channel" });
@@ -8743,13 +8779,22 @@ Be specific, actionable, and concise. Use security terminology.`;
         routeLog.error(`SAML authentication failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         return res.redirect("/?error=saml_failed");
       }
-      req.logIn(user, (loginErr: any) => {
-        if (loginErr) {
-          routeLog.error(`SAML session login failed: ${loginErr?.message ?? String(loginErr)}`, { stack: loginErr?.stack });
+      // Regenerate the session on login to prevent session fixation — a
+      // pre-auth session id must not survive authentication (mirrors the
+      // native and OIDC login flows).
+      req.session.regenerate((regenErr: any) => {
+        if (regenErr) {
+          routeLog.error(`SAML session regenerate failed: ${regenErr?.message ?? String(regenErr)}`, { stack: regenErr?.stack });
           return res.redirect("/?error=saml_session");
         }
-        auditLog(SecurityEvents.LOGIN_SUCCESS, { method: "saml", userId: user.id }, req);
-        res.redirect("/");
+        req.logIn(user, (loginErr: any) => {
+          if (loginErr) {
+            routeLog.error(`SAML session login failed: ${loginErr?.message ?? String(loginErr)}`, { stack: loginErr?.stack });
+            return res.redirect("/?error=saml_session");
+          }
+          auditLog(SecurityEvents.LOGIN_SUCCESS, { method: "saml", userId: user.id }, req);
+          res.redirect("/");
+        });
       });
     })(req, res, next);
   });
@@ -13604,7 +13649,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           enabled:      body.enabled !== false,
           pollInterval: Number(body.pollInterval ?? 120),
         });
-        res.status(201).json(collector);
+        res.status(201).json({ ...collector, clientSecret: collector.clientSecret ? "***" : null, apiToken: collector.apiToken ? "***" : null });
       } catch (err: any) {
         routeLog.error(`POST /api/edr-collectors failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(400).json({ message: "Failed to create EDR collector" });
@@ -13619,7 +13664,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         if (!collector || collector.tenantId !== tenantId) {
           return res.status(404).json({ message: "Collector not found" });
         }
-        return res.json(collector);
+        return res.json({ ...collector, clientSecret: collector.clientSecret ? "***" : null, apiToken: collector.apiToken ? "***" : null });
       } catch (err: any) {
         routeLog.error(`GET /api/edr-collectors/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         return res.status(500).json({ message: "Internal server error" });
@@ -13650,7 +13695,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           pollInterval: body.pollInterval !== undefined ? Number(body.pollInterval) : undefined,
         });
         if (!updated) return res.status(404).json({ message: "Collector not found after update" });
-        res.json(updated);
+        res.json({ ...updated, clientSecret: updated.clientSecret ? "***" : null, apiToken: updated.apiToken ? "***" : null });
       } catch (err: any) {
         routeLog.error(`PUT /api/edr-collectors/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(400).json({ message: "Failed to update EDR collector" });

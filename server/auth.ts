@@ -191,7 +191,13 @@ async function upsertUser(
 }
 
 export async function setupAuth(app: Express) {
-  app.set("trust proxy", 1);
+  // Number of trusted reverse-proxy hops in front of the app. Default 1 (the
+  // documented nginx install). An operator who exposes the Node port directly
+  // (no proxy) MUST set TRUSTED_PROXY_HOPS=0 so req.ip is the real socket peer
+  // and X-Forwarded-For can't be spoofed to bypass the registration trusted-IP
+  // gate or per-IP rate limits.
+  const _hops = Number.parseInt(process.env.TRUSTED_PROXY_HOPS ?? "1", 10);
+  app.set("trust proxy", Number.isFinite(_hops) && _hops >= 0 ? _hops : 1);
   app.use(getSession());
   app.use(passport.initialize());
   app.use(passport.session());

@@ -3,6 +3,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { apiLimiter } from "./security";
 import { createChildLogger } from "./logger";
 import { randomUUID, timingSafeEqual } from "crypto";
 
@@ -69,7 +70,7 @@ function checkClusterKey(req: any, res: any): boolean {
 
 export function registerNodeRegistryRoutes(app: Express): void {
   // POST /api/cluster/nodes/register
-  app.post("/api/cluster/nodes/register", async (req: any, res) => {
+  app.post("/api/cluster/nodes/register", apiLimiter, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
@@ -201,37 +202,32 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // so a node can only update its own metrics. Previously any node holding
   // the shared CLUSTER_KEY could pump fake EPS / heartbeat values for any
   // other node by setting the nodeId field in the body.
-  app.post("/api/cluster/nodes/heartbeat", async (req: any, res) => {
+  app.post("/api/cluster/nodes/heartbeat", apiLimiter, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 
       const headerNodeId = (req.headers['x-node-id'] as string | undefined)?.trim();
       const headerSecret = (req.headers['x-node-secret'] as string | undefined)?.trim();
-      // Legacy fallback: if no headers, accept body.nodeId but only update the
-      // metadata of that node — never escalate trust. Logging downstream can
-      // flag this if needed. (Existing forwarders may not yet send headers.)
-      const { nodeId: bodyNodeId, epsCurrent, epsForwardedTotal } = req.body as {
-        nodeId?: string;
+      const { epsCurrent, epsForwardedTotal } = req.body as {
         epsCurrent?: number;
         epsForwardedTotal?: number;
       };
-      const nodeId = headerNodeId || bodyNodeId;
-      if (!nodeId) {
-        return res.status(400).json({ error: "nodeId is required (header x-node-id preferred)" });
+      // Require the per-node secret — CLUSTER_KEY alone must not let a caller
+      // write to an arbitrary node row. (A previous legacy fallback accepted
+      // body.nodeId with no secret, letting any key holder overwrite any node's
+      // status/EPS by id.) Mirror /logs/forward which already mandates this.
+      if (!headerNodeId || !headerSecret) {
+        return res.status(401).json({ error: "x-node-id and x-node-secret headers are required" });
       }
-
-      if (headerNodeId && headerSecret) {
-        // Strict mode: verify per-node secret before writing.
-        const r = await db.execute(sql`SELECT node_secret FROM cluster_nodes WHERE id = ${headerNodeId} LIMIT 1`);
-        const node = (r.rows as any[])[0];
-        if (!node || !node.node_secret) {
-          return res.status(401).json({ error: "Unknown node" });
-        }
-        const a = Buffer.from(headerSecret);
-        const b = Buffer.from(node.node_secret);
-        if (a.length !== b.length || !timingSafeEqual(a, b)) {
-          return res.status(401).json({ error: "Invalid node secret" });
-        }
+      const r = await db.execute(sql`SELECT node_secret FROM cluster_nodes WHERE id = ${headerNodeId} LIMIT 1`);
+      const node = (r.rows as any[])[0];
+      if (!node || !node.node_secret) {
+        return res.status(401).json({ error: "Unknown node" });
+      }
+      const a = Buffer.from(headerSecret);
+      const b = Buffer.from(node.node_secret);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        return res.status(401).json({ error: "Invalid node secret" });
       }
 
       await db.execute(sql`
@@ -241,7 +237,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
           eps_current = ${epsCurrent ?? 0},
           logs_forwarded_total = ${epsForwardedTotal ?? 0},
           status = 'online'
-        WHERE id = ${nodeId}
+        WHERE id = ${headerNodeId}
       `);
 
       return res.json({ ok: true });
@@ -352,7 +348,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // forwarding). The forwarded logs are written with the *registered* node's
   // tenantId — the body's tenantId is ignored to prevent any node holding
   // the shared CLUSTER_KEY from writing to another tenant.
-  app.post("/api/cluster/logs/forward", async (req: any, res) => {
+  app.post("/api/cluster/logs/forward", apiLimiter, async (req: any, res) => {
     try {
       if (!checkClusterKey(req, res)) return;
 

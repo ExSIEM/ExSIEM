@@ -374,6 +374,21 @@ export function setupLocalAuth(app: Express) {
       const newHash = await hashPassword(newPassword);
       await storage.updateUser(userId, { passwordHash: newHash } as any);
 
+      // Revoke the user's OTHER sessions so "change your password" actually
+      // evicts an attacker who has a hijacked/old session. Keep the caller's
+      // current session (sid) so they stay logged in. Covers both native
+      // (nativeUserId) and passport (OIDC/SAML) session shapes.
+      try {
+        const currentSid = req.sessionID;
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sid <> ${currentSid}
+            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+        `);
+      } catch (revokeErr: any) {
+        authLog.warn(`Could not revoke other sessions on password change: ${revokeErr?.message ?? String(revokeErr)}`);
+      }
+
       authLog.info('Password changed', { userId });
       res.json({ success: true, message: 'Password changed successfully' });
     } catch (error: any) {

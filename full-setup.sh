@@ -7,7 +7,9 @@ BASE="http://localhost:5000"
 JAR="/tmp/exsiem-setup-cookies.txt"
 TENANT_ID="f39a98cd-69e7-485f-ad9a-f93ecd6ac2fb"
 ADMIN_EMAIL="testadmin@exsiem.local"
-ADMIN_PASS="TestPass123!"
+ADMIN_PASS="${ADMIN_PASS:-TestPass123!}"   # local demo only; override via env
+# DB connection — read from env; never commit a real password.
+PG_URL="${DATABASE_URL:-postgresql://exsiem@localhost:5432/exsiem_db}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
 ok()   { echo -e "  ${GREEN}✓${NC} $*"; }
@@ -51,21 +53,21 @@ PW_HASH=$(python3 -c "import bcrypt; print(bcrypt.hashpw(b'Analyst123!', bcrypt.
           node -e "const b=require('bcrypt'); b.hash('Analyst123!',12).then(h=>console.log(h))" 2>/dev/null)
 
 # Create analyst user directly in DB (registration is closed, admin API creates users)
-ANALYST_ID=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+ANALYST_ID=$(psql "$PG_URL" -t -A -c \
   "INSERT INTO users (email, first_name, last_name, password_hash, role, tenant_id)
    VALUES ('analyst@exsiem.local', 'Jane', 'Analyst', '$PW_HASH', 'analyst', '$TENANT_ID')
    ON CONFLICT (email) DO UPDATE SET password_hash='$PW_HASH', role='analyst', first_name='Jane'
    RETURNING id;" 2>/dev/null | grep -o '[0-9a-f-]\{36\}')
 ok "Analyst user: analyst@exsiem.local (id: $ANALYST_ID)"
 
-SOC_ID=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+SOC_ID=$(psql "$PG_URL" -t -A -c \
   "INSERT INTO users (email, first_name, last_name, password_hash, role, tenant_id)
    VALUES ('soc@exsiem.local', 'Bob', 'SOC', '$PW_HASH', 'admin', '$TENANT_ID')
    ON CONFLICT (email) DO UPDATE SET password_hash='$PW_HASH', role='admin', first_name='Bob'
    RETURNING id;" 2>/dev/null | grep -o '[0-9a-f-]\{36\}')
 ok "SOC Admin user: soc@exsiem.local (id: $SOC_ID)"
 
-USER_COUNT=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+USER_COUNT=$(psql "$PG_URL" -t -A -c \
   "SELECT COUNT(*) FROM users WHERE tenant_id='$TENANT_ID';" 2>/dev/null | tr -d ' \n')
 ok "Total users in tenant: $USER_COUNT"
 
@@ -178,11 +180,11 @@ sleep 8
 # ─────────────────────────────────────────────────────────────────────────────
 step "6" "Verify Logs Ingested & Log Sources Active"
 # ─────────────────────────────────────────────────────────────────────────────
-LOG_COUNT=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+LOG_COUNT=$(psql "$PG_URL" -t -A -c \
   "SELECT COUNT(*) FROM security_logs WHERE tenant_id='$TENANT_ID';" 2>/dev/null | tr -d ' \n')
 ok "Total security logs in DB: $LOG_COUNT"
 
-RECENT=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+RECENT=$(psql "$PG_URL" -t -A -c \
   "SELECT COUNT(*) FROM security_logs WHERE tenant_id='$TENANT_ID' AND created_at > NOW() - INTERVAL '2 minutes';" 2>/dev/null | tr -d ' \n')
 ok "Logs ingested in last 2 minutes: $RECENT"
 
@@ -203,7 +205,7 @@ RULE_COUNT=$(api_get "/api/siem/correlation-rules" | python3 -c "import json,sys
 ok "Total correlation rules: $RULE_COUNT"
 
 # Check which rules have matches
-RULES_WITH_MATCHES=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+RULES_WITH_MATCHES=$(psql "$PG_URL" -t -A -c \
   "SELECT name, rule_logic->>'matchCount' as matches
    FROM correlation_rules
    WHERE tenant_id='$TENANT_ID'
@@ -215,11 +217,11 @@ echo "$RULES_WITH_MATCHES"
 # ─────────────────────────────────────────────────────────────────────────────
 step "8" "Check Alerts & Offenses Generated"
 # ─────────────────────────────────────────────────────────────────────────────
-ALERT_COUNT=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+ALERT_COUNT=$(psql "$PG_URL" -t -A -c \
   "SELECT COUNT(*) FROM alerts WHERE tenant_id='$TENANT_ID';" 2>/dev/null | tr -d ' \n')
 ok "Total alerts: $ALERT_COUNT"
 
-RECENT_ALERTS=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -c \
+RECENT_ALERTS=$(psql "$PG_URL" -c \
   "SELECT severity, title, created_at::date
    FROM alerts
    WHERE tenant_id='$TENANT_ID'
@@ -228,18 +230,18 @@ RECENT_ALERTS=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsie
 echo "$RECENT_ALERTS" | sed 's/^/  /'
 
 # Check offenses
-OFFENSE_COUNT=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+OFFENSE_COUNT=$(psql "$PG_URL" -t -A -c \
   "SELECT COUNT(*) FROM offenses WHERE tenant_id='$TENANT_ID';" 2>/dev/null | tr -d ' \n')
 ok "Total offenses: $OFFENSE_COUNT"
 
 # Create an offense from the recent alerts if none exist
 if [ "$OFFENSE_COUNT" -eq "0" ]; then
   info "No offenses yet — creating one from recent alerts..."
-  ALERT_IDS=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+  ALERT_IDS=$(psql "$PG_URL" -t -A -c \
     "SELECT id FROM alerts WHERE tenant_id='$TENANT_ID' ORDER BY created_at DESC LIMIT 5;" 2>/dev/null | \
     tr -d ' \n' | head -c 200)
 
-  OFFENSE=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+  OFFENSE=$(psql "$PG_URL" -t -A -c \
     "INSERT INTO offenses (title, description, severity, status, category, source, risk_score, tenant_id, created_by)
      VALUES (
        'SSH Brute Force + Lateral Movement — Critical Incident',
@@ -256,13 +258,13 @@ if [ "$OFFENSE_COUNT" -eq "0" ]; then
   OFFENSE_COUNT=1
 fi
 
-OFFENSE_DETAILS=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -c \
+OFFENSE_DETAILS=$(psql "$PG_URL" -c \
   "SELECT id, title, severity, status, risk_score, created_at::date
    FROM offenses WHERE tenant_id='$TENANT_ID' ORDER BY created_at DESC LIMIT 5;" 2>/dev/null)
 echo "$OFFENSE_DETAILS" | sed 's/^/  /'
 
 # Get first offense ID for SOAR
-OFFENSE_ID=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+OFFENSE_ID=$(psql "$PG_URL" -t -A -c \
   "SELECT id FROM offenses WHERE tenant_id='$TENANT_ID' ORDER BY created_at DESC LIMIT 1;" 2>/dev/null | grep -o '[0-9a-f-]\{36\}')
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -315,7 +317,7 @@ if [ -n "$CHAN_ID" ]; then
   ok "Notification channel created: SOAR Platform Webhook (id: $CHAN_ID)"
 else
   # Create directly in DB
-  CHAN_ID=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+  CHAN_ID=$(psql "$PG_URL" -t -A -c \
     "INSERT INTO notification_channels (name, type, config, is_enabled, tenant_id, created_by)
      VALUES (
        'SOAR Platform Webhook',
@@ -352,14 +354,14 @@ if [ -n "$PB_ID" ]; then
   ok "SOAR playbook created: id=$PB_ID"
 
   # Add playbook steps directly via DB (valid actionTypes: send_notification, block_ip, enrich_ioc, create_ticket)
-  psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -c \
+  psql "$PG_URL" -c \
     "INSERT INTO soar_playbook_steps (playbook_id, step_order, name, description, action_type, action_config, on_failure, timeout_seconds) VALUES
      ('$PB_ID', 1, 'Create Incident Ticket',   'Open tracking ticket in ticketing system',      'create_ticket',      '{\"system\":\"jira\",\"project\":\"SOC\",\"priority\":\"High\"}'::jsonb,                                                         'continue', 30),
      ('$PB_ID', 2, 'Enrich IOC Intelligence',  'Look up IP reputation and threat intel',        'enrich_ioc',         '{\"sources\":[\"internal\",\"threatfeed\"],\"fields\":[\"sourceIp\",\"destIp\"]}'::jsonb,                                        'continue', 45),
      ('$PB_ID', 3, 'Update Offense Status',    'Mark offense as under investigation',           'update_offense',     '{\"status\":\"investigating\",\"assignee\":\"soc-team\"}'::jsonb,                                                              'continue', 15),
      ('$PB_ID', 4, 'Notify External SOAR',     'Send payload to external SOAR webhook',         'send_notification',  '{\"url\":\"https://hooks.example.com/soar\",\"method\":\"POST\",\"headers\":{\"Content-Type\":\"application/json\"}}'::jsonb,  'continue', 30)
     ON CONFLICT DO NOTHING;" 2>/dev/null || true
-  STEP_COUNT=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+  STEP_COUNT=$(psql "$PG_URL" -t -A -c \
     "SELECT COUNT(*) FROM soar_playbook_steps WHERE playbook_id='$PB_ID';" 2>/dev/null | tr -d ' \n')
   ok "Playbook steps created: $STEP_COUNT"
 else
@@ -372,7 +374,7 @@ step "11" "Send Offense to SOAR (Webhook)"
 if [ -n "$OFFENSE_ID" ]; then
   info "Sending offense $OFFENSE_ID to SOAR via webhook..."
 
-  OFFENSE_DATA=$(psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -t -A -c \
+  OFFENSE_DATA=$(psql "$PG_URL" -t -A -c \
     "SELECT row_to_json(o) FROM offenses o WHERE id='$OFFENSE_ID';" 2>/dev/null | head -1)
 
   # Send offense directly to SOAR webhook
@@ -417,7 +419,7 @@ fi
 step "13" "Final Status Summary"
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
-psql "postgresql://exsiem:FreshInstall2024!@localhost:5432/exsiem_db" -c \
+psql "$PG_URL" -c \
   "SELECT
      (SELECT COUNT(*) FROM users WHERE tenant_id='$TENANT_ID') as users,
      (SELECT COUNT(*) FROM log_ingestion_sources WHERE tenant_id='$TENANT_ID') as log_sources,
