@@ -2,7 +2,7 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
-## [2.2.0] - 2026-06-11
+## [2.2.0] - 2026-06-12
 
 ### Production Hardening — every fix validated by actually running the stack
 
@@ -15,14 +15,51 @@ that re-runs these gates on every push.
 #### Continuous Integration (new)
 
 - **`.github/workflows/ci.yml`** — the repo previously had no CI at all; every
-  class of bug fixed below could regress silently. Five jobs now gate `main`
+  class of bug fixed below could regress silently. Seven jobs now gate `main`
   and PRs: TypeScript typecheck + all six DB-free test suites (~14k
   assertions); the full-install simulation against a real PostgreSQL 16
-  service (pg_trgm → drizzle push → 240-event attack-scenario ingest);
-  go-processor vet/build/test; installer/uninstaller `bash -n` +
+  service (pg_trgm → drizzle push → 240-event attack-scenario ingest); a
+  booted-server HTTP integration test (builds the production bundle, boots
+  `dist/index.js` against PostgreSQL with **no license key and no bypass
+  flags**, and drives register → login → RBAC → tenants over real HTTP); a
+  disaster-recovery job (seed → `pg_dump` → restore into a fresh database →
+  per-table row-count parity, validating the nightly backup `install.sh`
+  schedules); go-processor vet/build/test; installer/uninstaller `bash -n` +
   `shellcheck -S error`; and a ClickHouse 24.3 job that boots the shipped
   docker configs and applies `clickhouse/001_init.sql` twice (startup-crash,
   schema-validity, and idempotency guard).
+
+#### Licensing — paywall removed, runtime now matches the GPLv2 docs
+
+- LICENSING.md promises "100% free and open source … no feature gating", but
+  the runtime contradicted it: every core `/api/*` endpoint returned
+  `402 no_license` and the SPA replaced itself with a license-activation wall
+  unless a signed key or `EXSIEM_LICENSE_DEV_MODE=true` was present — and the
+  installer masked this by writing dev-mode into every generated `.env` while
+  telling operators to buy a key "to go live". Any from-source or Docker run
+  without the flag was bricked at the first request.
+- `licenseGate` middleware is now a documented pass-through that never blocks;
+  the frontend license wall is removed (the app renders normally regardless of
+  license state); `install.sh` no longer writes `EXSIEM_LICENSE_DEV_MODE` or
+  "go live" guidance, and its post-install summary describes licensing
+  accurately. The first-use GPLv2 notice now shows independent of license
+  state.
+- A license key is now exactly what the docs say: **optional** ExSIEM Cloud /
+  Support entitlements via `/api/license/*` and the License page — never a
+  feature unlock. The HTTP integration CI job boots with no key and asserts
+  core functionality, permanently guarding against paywall reintroduction.
+- The `EXSIEM_LICENSE_DEV_MODE` flag itself is gone: with nothing to bypass,
+  it only made `/api/license/status` report a fictitious always-valid "dev"
+  tier (and logged a scary "license check bypassed" warning every production
+  boot). Status now always reports the real key state; stale flag entries in
+  existing `.env` files are ignored.
+
+#### Security
+
+- Fixed the d3-color ReDoS advisory (GHSA-36jr-mh4h-2g58) via npm override —
+  `npm audit` now reports 0 vulnerabilities.
+- Added `SECURITY.md` (private-disclosure policy), Dependabot (npm, gomod,
+  github-actions), and CodeQL static analysis on push/PR + weekly schedule.
 - **`tests/full-install-simulation.ts`** — failed on any real install: it
   assumed a hardcoded "System" tenant existed, so IOC seeding silently
   inserted 0 rows and Step 3 died on an FK violation. Now self-provisions its

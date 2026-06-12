@@ -3,7 +3,6 @@ import { createChildLogger } from "./logger";
 import { db } from "./db";
 import { systemSettings } from "../shared/schema";
 import { eq } from "drizzle-orm";
-import { workerId } from "./cluster";
 
 const log = createChildLogger("license");
 
@@ -65,56 +64,18 @@ export interface LicenseStatus {
   features?: string[];
   maxTenants?: number;
   maxEps?: number;
-  source?: "env" | "db" | "dev-mode";
+  source?: "env" | "db";
 }
 
 let _cache: { status: LicenseStatus; at: number } | null = null;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
-// ── Dev-mode bypass ──────────────────────────────────────────────────────────
-// Allows local development and CI to run without a license. Off by default in
-// production. Set EXSIEM_LICENSE_DEV_MODE=true to enable.
-// In NODE_ENV!=="production" the default is ON so test workflows aren't blocked.
-function isDevModeEnabled(): boolean {
-  const v = (process.env.EXSIEM_LICENSE_DEV_MODE ?? "").toLowerCase();
-  if (v === "true" || v === "1" || v === "yes") return true;
-  if (v === "false" || v === "0" || v === "no") return false;
-  return process.env.NODE_ENV !== "production";
-}
-
-function devModeStatus(): LicenseStatus {
-  return {
-    valid: true,
-    type: "dev",
-    company: "Development / Test Install",
-    expiresAt: null,
-    features: ["*"],
-    source: "dev-mode",
-  };
-}
-
-let _devModeLogged = false;
-function maybeLogDevMode(): void {
-  if (_devModeLogged) return;
-  _devModeLogged = true;
-  // Gate to worker 1 (or single-process mode) so the cluster doesn't
-  // print the same warning four times on every startup. The flag above
-  // is process-local; without this gate each of N workers would hit it.
-  if (workerId() > 1) return;
-  if (process.env.NODE_ENV === "production") {
-    const warning =
-      "License check bypassed: EXSIEM_LICENSE_DEV_MODE=true in a production build. " +
-      "This grants full features without verification. Unset for real deployments.";
-    log.warn(warning);
-    // Also write to stderr so journalctl -u exsiem surfaces this — the
-    // winston console transport is error-only, so warn-level messages
-    // would otherwise only appear in /var/log/exsiem/ExSIEM.log and
-    // operators reviewing systemd journal would miss it.
-    try { process.stderr.write(`[license] WARNING: ${warning}\n`); } catch { /* no tty */ }
-  } else {
-    log.info("License check bypassed (dev mode). Set EXSIEM_LICENSE_DEV_MODE=false to enforce.");
-  }
-}
+// NOTE: the old EXSIEM_LICENSE_DEV_MODE bypass was removed when feature gating
+// was removed (see LICENSING.md — GPLv2, no gating). Nothing blocks on license
+// state any more, so a bypass has nothing to bypass; it only made
+// /api/license/status report a fictitious "dev" tier instead of the truth.
+// Status now always reflects the actual configured key (or its absence), and
+// stale EXSIEM_LICENSE_DEV_MODE entries in old .env files are simply ignored.
 
 // ── Verification ─────────────────────────────────────────────────────────────
 export function validateKey(key: string): LicenseStatus {
@@ -219,14 +180,6 @@ function verifyLegacyHmac(rest: string): LicenseStatus {
 
 export async function getActiveLicense(): Promise<LicenseStatus> {
   if (_cache && Date.now() - _cache.at < CACHE_TTL_MS) return _cache.status;
-
-  // Dev-mode bypass — checked before env/DB so test installs don't need a key.
-  if (isDevModeEnabled()) {
-    maybeLogDevMode();
-    const status = devModeStatus();
-    _cache = { status, at: Date.now() };
-    return status;
-  }
 
   // Priority 1: env var (Docker / air-gapped installs set this at deploy time)
   const envKey = process.env.EXSIEM_LICENSE_KEY?.trim();

@@ -74,10 +74,10 @@ async function main() {
       CLUSTER_WORKERS: "1",
       WEB_CONCURRENCY: "1",
       EXSIEM_OFFLINE: "true",
-      // Deliberately NO license key and NO EXSIEM_LICENSE_DEV_MODE: ExSIEM is
-      // GPLv2 free software with no feature gating, so a bare install must be
-      // fully functional. The assertions below would fail if a paywall were
-      // ever reintroduced — that is the point.
+      // Deliberately NO license key (and no bypass flags exist any more):
+      // ExSIEM is GPLv2 free software with no feature gating, so a bare
+      // install must be fully functional. The assertions below would fail if
+      // a paywall were ever reintroduced — that is the point.
       // The session cookie is Secure in production; express-session then refuses
       // to set it over plain HTTP. A real HTTP-only install sets COOKIE_SECURE
       // =false (install.sh does this when no TLS cert is provided), so the test

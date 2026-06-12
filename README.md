@@ -1,18 +1,27 @@
 # ExSIEM — Open Source SIEM Platform
 
-> **No license key needed for a fresh install.** `install.sh` writes
-> `EXSIEM_LICENSE_DEV_MODE=true` into the generated `.env`, which makes every
-> license check return a fully-featured `dev` tier without verification. The
-> system works immediately after install — just register your admin account at
-> `/register` and go. To go live with a real customer license, see
-> [§ Licensing](#licensing) below. (The `EXSIEM-SUPPORT-ARKUS626` key referenced
-> in earlier README drafts is **no longer accepted** — the license system was
-> refactored to Ed25519-signed tokens (`EXS2-…`) and no hardcoded support key
-> exists in the code any more.)
+> **No license key needed — ever.** ExSIEM is GPLv2 free software with no
+> feature gating: every feature works in production on a bare install, from
+> source, Docker, or `install.sh`. Register your admin account at `/register`
+> and go. A license key is **optional** and only carries ExSIEM Cloud /
+> Support entitlements — see [§ Licensing](#licensing) below. (The
+> `EXSIEM-SUPPORT-ARKUS626` key referenced in earlier README drafts is **no
+> longer accepted** — the license system was refactored to Ed25519-signed
+> tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1.0** | Free & Open Source (GPLv2) | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.2.0 (GA)** | Free & Open Source (GPLv2) | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.1.0) — Performance & correctness sweep (~40 PRs):** Parser pipeline median throughput nearly tripled — 28.5 → 10.3 µs/call (~35 k → ~97 k EPS/core) via the raw-line fast-path (skips the 1000-gate dispatch for clearly-unstructured lines, 40-50× win on noisy ingest) and the parseJSON generic-only fast-path (skips the 300-deep vendor chain when keys are all generic-log fields, 50× win on flat JSON). BLADE engine: `buildBaseline` rewritten as a single-pass O(n) routine — 30-88× faster at the operating range (n=100-10 000). Single shared baseline fetch replacing 3× `SELECT *` per cycle. 9 O(N×K) `logs.filter(l => l.user === user)` anti-patterns in detector loops collapsed to O(1) `byUser` Map lookups. 3 dead-code BLADE baselines (`failedAuthRate`, `errorRate`, `blockedRate`) wired with proper per-day/hour distributions instead of single-element arrays the z-score guard would always reject. ExQL: cached `ilike`/regex compilation on `Filter` (was rebuilt per row across million-row scans) — plus a follow-up correctness fix for field-vs-field comparisons. 7 `Math.min/max(...arr)` and `push(...arr)` spread sites switched to single-pass loops / `concat` — these stack-overflow at ~100 k elements which a busy SIEM hits routinely. N+1 seeder loops in deception engine, out-of-box rules, out-of-box playbooks, retention engine, and storage tiering engine collapsed to 2-query batch patterns (each was 2N round-trips at engine boot — on a 1000-tenant install, 2000 → 2). ~15 multi-pass `.filter(...).filter(...).reduce()` aggregations across `routes.ts`, `securityRoutes`, `socOperations`, `entityProfilingRoutes`, `emailService`, `soarEngine` collapsed to single-pass for-loops. 14 detection-engineering fields (`eventId`, `processName`, `commandLine`, `parentProcess`, `httpStatus`, `httpMethod`, `requestUrl`, `userAgent`, `fileName`, `filePath`, `targetUser`, `mitreTechniqueId`, `outcome`, `logonType`) now surfaced uniformly across all ~150 vendor parsers via a centralised post-parse extractor — correlation rules, BLADE, and ExQL can pivot on them without per-parser plumbing. Six vendor field-capture gaps closed (CrowdStrike `SHA256String` → `iocs[]`, Slack `_failed` actions → warn, Jira Cloud `remoteAddress` → `sourceIp`, OpenVPN distinctive on-wire syntax recognised, Zscaler ZIA uppercase NSS keys, Elastic ECS network flows). Smoke 13 632/13 632, parser-completeness 191/191, Microsoft 80/80, EDR mocks 116/116. See [CHANGELOG.md](CHANGELOG.md#210---2026-05-29) for the full list.
+> **Latest (2.2.0) — Production GA:** the runtime now matches the license. The
+> 402 license gate and the SPA license wall are gone — core features are never
+> gated, and a booted-server CI test boots `dist/index.js` with **no key and no
+> bypass flags** and proves register → login → RBAC → tenants all work (a
+> permanent regression guard against any future paywall). New disaster-recovery
+> CI job: pg_dump → restore → per-table row-count parity on a seeded database.
+> Security: d3-color ReDoS fixed (0 `npm audit` vulnerabilities), `SECURITY.md`,
+> Dependabot, and CodeQL added. CI grew 0 → 7 jobs this cycle. See
+> [CHANGELOG.md](CHANGELOG.md#220---2026-06-12).
+
+> **2.1.0 — Performance & correctness sweep (~40 PRs):** Parser pipeline median throughput nearly tripled — 28.5 → 10.3 µs/call (~35 k → ~97 k EPS/core) via the raw-line fast-path (skips the 1000-gate dispatch for clearly-unstructured lines, 40-50× win on noisy ingest) and the parseJSON generic-only fast-path (skips the 300-deep vendor chain when keys are all generic-log fields, 50× win on flat JSON). BLADE engine: `buildBaseline` rewritten as a single-pass O(n) routine — 30-88× faster at the operating range (n=100-10 000). Single shared baseline fetch replacing 3× `SELECT *` per cycle. 9 O(N×K) `logs.filter(l => l.user === user)` anti-patterns in detector loops collapsed to O(1) `byUser` Map lookups. 3 dead-code BLADE baselines (`failedAuthRate`, `errorRate`, `blockedRate`) wired with proper per-day/hour distributions instead of single-element arrays the z-score guard would always reject. ExQL: cached `ilike`/regex compilation on `Filter` (was rebuilt per row across million-row scans) — plus a follow-up correctness fix for field-vs-field comparisons. 7 `Math.min/max(...arr)` and `push(...arr)` spread sites switched to single-pass loops / `concat` — these stack-overflow at ~100 k elements which a busy SIEM hits routinely. N+1 seeder loops in deception engine, out-of-box rules, out-of-box playbooks, retention engine, and storage tiering engine collapsed to 2-query batch patterns (each was 2N round-trips at engine boot — on a 1000-tenant install, 2000 → 2). ~15 multi-pass `.filter(...).filter(...).reduce()` aggregations across `routes.ts`, `securityRoutes`, `socOperations`, `entityProfilingRoutes`, `emailService`, `soarEngine` collapsed to single-pass for-loops. 14 detection-engineering fields (`eventId`, `processName`, `commandLine`, `parentProcess`, `httpStatus`, `httpMethod`, `requestUrl`, `userAgent`, `fileName`, `filePath`, `targetUser`, `mitreTechniqueId`, `outcome`, `logonType`) now surfaced uniformly across all ~150 vendor parsers via a centralised post-parse extractor — correlation rules, BLADE, and ExQL can pivot on them without per-parser plumbing. Six vendor field-capture gaps closed (CrowdStrike `SHA256String` → `iocs[]`, Slack `_failed` actions → warn, Jira Cloud `remoteAddress` → `sourceIp`, OpenVPN distinctive on-wire syntax recognised, Zscaler ZIA uppercase NSS keys, Elastic ECS network flows). Smoke 13 632/13 632, parser-completeness 191/191, Microsoft 80/80, EDR mocks 116/116. See [CHANGELOG.md](CHANGELOG.md#210---2026-05-29) for the full list.
 
 ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM — run, modify, and redistribute it freely, with optional managed hosting and support available for teams that want them (see [§ License](#license)). It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
@@ -183,36 +192,30 @@ and is the **only** way to mint valid licenses. Two formats:
   `EXSIEM_LICENSE_LEGACY_SECRET` is set in the environment; the previous
   in-source default secret has been removed.
 
-#### Fresh installs start in evaluation mode
+#### No feature gating — a key is never required
 
-For testing and trial deployments, every install written by `install.sh`
-includes this line in `/opt/exsiem/.env`:
+ExSIEM is GPLv2 free software: **every feature works without a license key,
+in production, forever.** There is no evaluation mode, no trial clock, and no
+paywall — the license middleware is a documented pass-through and the UI never
+blocks on license state. The from-scratch install → use → uninstall cycle
+works straight through with no activation step, and CI proves it on every
+push (the HTTP integration job boots the production bundle with no key and no
+bypass flags and exercises the core API).
 
-```ini
-EXSIEM_LICENSE_DEV_MODE=true
-```
+#### What a key is for
 
-While that's set, every license check returns a fully-featured `dev` tier
-without verification — the system works immediately, no key required. The
-server logs a warning each boot in `NODE_ENV=production` so you can't miss
-it during ops review.
-
-The from-scratch install → use → uninstall test cycle works straight through
-without manual license activation. `uninstall.sh` drops the entire database,
-so license state goes with everything else.
-
-#### Going live
-
-Edit `/opt/exsiem/.env`:
+A license key only carries **optional ExSIEM Cloud / Support entitlements**
+(support tier, hosted services). If you have one, add it any time:
 
 ```ini
-EXSIEM_LICENSE_DEV_MODE=false        # or delete the line
-EXSIEM_LICENSE_KEY=EXS2-eyJ0eXBlIj…  # paste your real license
+# /opt/exsiem/.env
+EXSIEM_LICENSE_KEY=EXS2-eyJ0eXBlIj…
 ```
 
-…or leave `EXSIEM_LICENSE_KEY` empty and activate via the **License** page
-in the UI. Activated keys are persisted in `system_settings.license_key` and
-override the env value. Restart with `systemctl restart exsiem`.
+…or activate it via the **License** page in the UI. Activated keys are
+persisted in `system_settings.license_key` and override the env value.
+Restart with `systemctl restart exsiem`. Removing a key removes nothing but
+the entitlement metadata — the product keeps working identically.
 
 The default in production builds (NODE_ENV=production, var unset) is
 **dev-mode OFF**, so a deployment that doesn't write the `.env` still gates
