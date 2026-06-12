@@ -7,6 +7,13 @@
 
 set -e
 
+# Secrets (.env, .pgpass, cold-master key, install log) are written by this
+# script and only chmod'd to 600 afterward, leaving a brief world-readable
+# window on a multi-user host. Default everything we create to owner-only; the
+# few files that must be broader (cron/init scripts, log dirs) are explicitly
+# chmod'd later, which overrides this umask.
+umask 077
+
 # Run all apt-get / dpkg operations non-interactively so package installs never
 # block on a debconf prompt (e.g. PostgreSQL, keyboard/tzdata config) during an
 # automated/headless install. Exported once so every apt call inherits it.

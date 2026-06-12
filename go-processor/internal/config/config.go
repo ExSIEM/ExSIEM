@@ -28,10 +28,13 @@ func Load() *Config {
 	if brokers == "" {
 		brokers = "localhost:9092"
 	}
-	workerCount, _ := strconv.Atoi(getEnvDefault("PROCESSOR_WORKERS", "8"))
-	batchSize, _   := strconv.Atoi(getEnvDefault("PROCESSOR_BATCH_SIZE", "5000"))
-	batchFlushMs, _ := strconv.Atoi(getEnvDefault("PROCESSOR_BATCH_FLUSH_MS", "100"))
-	aiBatchSize, _ := strconv.Atoi(getEnvDefault("AI_BATCH_SIZE", "200"))
+	// Clamp to sane minimums. A discarded parse error previously let a malformed
+	// PROCESSOR_WORKERS (e.g. "eight", "0", "-1") yield 0 workers — main.go then
+	// starts no consumers, the processor reports healthy, and ingests nothing.
+	workerCount := atoiClamp(getEnvDefault("PROCESSOR_WORKERS", "8"), 1)
+	batchSize := atoiClamp(getEnvDefault("PROCESSOR_BATCH_SIZE", "5000"), 1)
+	batchFlushMs := atoiClamp(getEnvDefault("PROCESSOR_BATCH_FLUSH_MS", "100"), 1)
+	aiBatchSize := atoiClamp(getEnvDefault("AI_BATCH_SIZE", "200"), 1)
 	aiSampleRate, _ := strconv.ParseFloat(getEnvDefault("AI_SAMPLE_RATE", "0.05"), 64)
 
 	return &Config{
@@ -50,6 +53,16 @@ func Load() *Config {
 		AISampleRate:   aiSampleRate,
 		LogLevel:       getEnvDefault("LOG_LEVEL", "info"),
 	}
+}
+
+// atoiClamp parses s as an int and returns it, or min if it is unparseable or
+// below min. Prevents a malformed env var from disabling the processor.
+func atoiClamp(s string, min int) int {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < min {
+		return min
+	}
+	return n
 }
 
 func getEnvDefault(key, def string) string {

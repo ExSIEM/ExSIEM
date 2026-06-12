@@ -199,7 +199,12 @@ func parseSyslog3164(line string) *ParsedLog {
 	if ts.IsZero() {
 		ts = time.Now().UTC()
 	} else {
-		ts = ts.AddDate(time.Now().Year(), 0, 0)
+		// RFC-3164 syslog carries no year, so time.Parse yields year 0000.
+		// AddDate(Year(),..) is wrong — its first arg is a year *delta*, which
+		// pushed every timestamp ~2000 years into the future. Stamp the current
+		// year explicitly instead.
+		now := time.Now().UTC()
+		ts = time.Date(now.Year(), ts.Month(), ts.Day(), ts.Hour(), ts.Minute(), ts.Second(), ts.Nanosecond(), time.UTC)
 	}
 	return &ParsedLog{
 		Timestamp:   ts,

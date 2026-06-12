@@ -14,9 +14,13 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 # ── Minimal runtime image ──────────────────────────────────────────────────
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates wget
+RUN apk add --no-cache ca-certificates wget \
+    && addgroup -S exsiem && adduser -S -G exsiem exsiem
 
 COPY --from=builder /exsiem-processor /exsiem-processor
+
+# Run as a non-root user — a processor RCE shouldn't land as root in-container.
+USER exsiem
 
 EXPOSE 8090
 
