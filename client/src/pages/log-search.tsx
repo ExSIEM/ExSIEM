@@ -62,6 +62,12 @@ interface SearchResult {
   };
   executionTime: number;
   query: string;
+  /** How the query was resolved: typed ExQL, AI-translated, or a learned cache hit. */
+  queryOrigin?: "heuristic" | "ai" | "learned-cache";
+  /** True when the AI's first attempt was invalid and it self-corrected. */
+  aiCorrected?: boolean;
+  /** Non-fatal warnings (unknown command / field the engine ignored). */
+  warnings?: string[];
 }
 
 const querySuggestions = [
@@ -633,6 +639,42 @@ export default function LogSearchPage() {
           {/* Search Results */}
           {searchResults && (
             <div className="space-y-6">
+              {/* How the query was resolved — show the ExQL the engine actually
+                  ran when the AI (or a learned cache hit) translated the input. */}
+              {(searchResults.queryOrigin === "ai" || searchResults.queryOrigin === "learned-cache") && (
+                <div className="rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 px-4 py-3" data-testid="ai-query-banner">
+                  <div className="flex items-start gap-2">
+                    <Brain className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <div className="text-sm">
+                      <span className="text-gray-700 dark:text-gray-300">
+                        {searchResults.queryOrigin === "learned-cache"
+                          ? "Matched a previously learned search — ran ExQL:"
+                          : "AI interpreted your search as ExQL:"}
+                      </span>{" "}
+                      <code className="font-mono text-blue-800 dark:text-blue-300 break-all">{searchResults.query}</code>
+                      {searchResults.aiCorrected && (
+                        <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300">self-corrected</Badge>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Non-fatal validation warnings — unknown command/field the
+                  engine ignored (so the analyst knows a typo did nothing). */}
+              {searchResults.warnings && searchResults.warnings.length > 0 && (
+                <div className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3" data-testid="exql-warnings">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <div className="text-sm space-y-1">
+                      {searchResults.warnings.map((w, i) => (
+                        <div key={i} className="text-amber-800 dark:text-amber-300">{w}</div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* AI Analysis Summary */}
               <Card>
                 <CardHeader>

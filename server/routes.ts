@@ -535,17 +535,22 @@ async function performAiLogSearch(query: string, filters: {
   const tenantId = filters.tenantId || null;
 
   // Step 1: Resolve the query to ExQL.
-  // If the input already looks like ExQL, run it directly. Otherwise it's
-  // natural language — when a tenant AI model is configured, ask the grounded
-  // generator to translate it (validated + self-corrected). Fall back to the
-  // fast heuristic translator if the AI is unavailable or can't produce a valid
-  // query, so search always works.
+  //  - Input that already looks like ExQL runs as-is — the NL heuristic below
+  //    would otherwise rewrite valid pipes (e.g. drop "| tabel source"),
+  //    mangling typed queries and hiding validation warnings.
+  //  - Natural language goes to the grounded AI generator when a tenant model
+  //    is configured (validated + self-corrected), and falls back to the fast
+  //    heuristic translator if the AI is unavailable or can't produce a valid
+  //    query — so search always works.
   let exqlQuery: string;
   let aiGenerated: ExqlGenResult | null = null;
-  if (tenantId && !looksLikeExQL(query)) {
+  const isExQL = looksLikeExQL(query);
+  if (!isExQL && tenantId) {
     try { aiGenerated = await generateExQL(query, tenantId); } catch { /* fall back */ }
   }
-  if (aiGenerated) {
+  if (isExQL) {
+    exqlQuery = query.trim();
+  } else if (aiGenerated) {
     exqlQuery = aiGenerated.exql;
   } else {
     exqlQuery = translateNaturalLanguageToExQL(query, filters);

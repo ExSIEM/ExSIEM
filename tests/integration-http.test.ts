@@ -145,6 +145,16 @@ async function main() {
     const noAuth = await fetch(`${BASE}/api/tenants`);
     check(noAuth.status === 401, "GET /api/tenants without auth → 401", `got ${noAuth.status}`);
 
+    // 8. AI log search returns the query-resolution metadata the UI renders,
+    //    and surfaces validation warnings for an unknown command (did-you-mean).
+    const aiSearch = await api("/api/logs/ai-search", {
+      method: "POST", auth: true, body: { query: "firewall | tabel source" },
+    });
+    check(aiSearch.status === 200, "POST /api/logs/ai-search → 200", `got ${aiSearch.status}`);
+    check(typeof aiSearch.json?.queryOrigin === "string", "ai-search response has queryOrigin", `got ${aiSearch.json?.queryOrigin}`);
+    check(Array.isArray(aiSearch.json?.warnings) && aiSearch.json.warnings.some((w: string) => /tabel/.test(w) && /table/.test(w)),
+      "ai-search surfaces 'tabel' → did-you-mean 'table' warning", JSON.stringify(aiSearch.json?.warnings));
+
   } finally {
     shutdown();
   }
