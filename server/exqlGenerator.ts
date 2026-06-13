@@ -83,6 +83,54 @@ export async function recordSuccessfulGeneration(nl: string, exql: string, rowCo
   } catch (e: any) { log.warn(`recordSuccessfulGeneration failed: ${e?.message ?? String(e)}`); }
 }
 
+export interface LearnedQuery {
+  id: string;
+  naturalQuery: string;
+  exql: string;
+  uses: number;
+  rowCount: number;
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+/** List a tenant's learned NL→ExQL pairs, most-used first (for the admin view). */
+export async function listLearnedQueries(tenantId: string, limit = 200): Promise<LearnedQuery[]> {
+  if (!tenantId) return [];
+  await ensureExqlLearningTable();
+  try {
+    const res: any = await db.execute(sql`
+      SELECT id, natural_query, exql, uses, row_count, created_at, last_used_at
+      FROM exql_learned_queries WHERE tenant_id = ${tenantId}
+      ORDER BY uses DESC, last_used_at DESC LIMIT ${Math.min(Math.max(limit, 1), 500)}`);
+    return (res.rows ?? []).map((r: any) => ({
+      id: r.id, naturalQuery: r.natural_query, exql: r.exql,
+      uses: Number(r.uses), rowCount: Number(r.row_count),
+      createdAt: r.created_at, lastUsedAt: r.last_used_at,
+    }));
+  } catch (e: any) { log.warn(`listLearnedQueries failed: ${e?.message ?? String(e)}`); return []; }
+}
+
+/** Delete one learned pair — tenant-scoped so a tenant can only prune its own. */
+export async function deleteLearnedQuery(id: string, tenantId: string): Promise<boolean> {
+  if (!id || !tenantId) return false;
+  await ensureExqlLearningTable();
+  try {
+    const res: any = await db.execute(sql`
+      DELETE FROM exql_learned_queries WHERE id = ${id} AND tenant_id = ${tenantId}`);
+    return (res.rowCount ?? 0) > 0;
+  } catch (e: any) { log.warn(`deleteLearnedQuery failed: ${e?.message ?? String(e)}`); return false; }
+}
+
+/** Clear all learned pairs for a tenant. Returns the number removed. */
+export async function clearLearnedQueries(tenantId: string): Promise<number> {
+  if (!tenantId) return 0;
+  await ensureExqlLearningTable();
+  try {
+    const res: any = await db.execute(sql`DELETE FROM exql_learned_queries WHERE tenant_id = ${tenantId}`);
+    return res.rowCount ?? 0;
+  } catch (e: any) { log.warn(`clearLearnedQueries failed: ${e?.message ?? String(e)}`); return 0; }
+}
+
 function _buildSystemPrompt(learned: Learned[]): string {
   const examples = (EXQL_SYNTAX_HELP.examples as any[]).slice(0, 30)
     .map((e) => `# ${e.description}\n${e.query}`).join("\n");

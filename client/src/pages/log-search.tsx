@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
-import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2 } from "lucide-react";
+import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
@@ -68,6 +68,16 @@ interface SearchResult {
   aiCorrected?: boolean;
   /** Non-fatal warnings (unknown command / field the engine ignored). */
   warnings?: string[];
+}
+
+interface LearnedSearch {
+  id: string;
+  naturalQuery: string;
+  exql: string;
+  uses: number;
+  rowCount: number;
+  createdAt: string;
+  lastUsedAt: string;
 }
 
 const querySuggestions = [
@@ -190,6 +200,31 @@ export default function LogSearchPage() {
         variant: "destructive",
       });
     },
+  });
+
+  // Learned NL→ExQL searches the AI generator has saved for this tenant —
+  // shown so analysts can review and prune what the system has learned.
+  const { data: learnedData } = useQuery<{ learned: LearnedSearch[] }>({
+    queryKey: ["/api/exql/learned"],
+  });
+  const learnedSearches = learnedData?.learned ?? [];
+
+  const deleteLearnedMutation = useMutation({
+    mutationFn: async (id: string) => apiJson(`/api/exql/learned/${id}`, "DELETE"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/exql/learned"] });
+      toast({ title: "Removed", description: "Learned search deleted." });
+    },
+    onError: (error: any) => toast({ title: "Delete failed", description: error?.message || "Operation failed", variant: "destructive" }),
+  });
+
+  const clearLearnedMutation = useMutation({
+    mutationFn: async () => apiJson("/api/exql/learned", "DELETE"),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/exql/learned"] });
+      toast({ title: "Cleared", description: `Removed ${data?.removed ?? 0} learned searches.` });
+    },
+    onError: (error: any) => toast({ title: "Clear failed", description: error?.message || "Operation failed", variant: "destructive" }),
   });
 
   const createOffenseMutation = useMutation({
@@ -635,6 +670,64 @@ export default function LogSearchPage() {
               </div>
             </CardContent>
           </Card>
+
+          {/* Learned searches — what the AI generator has saved for this tenant */}
+          {learnedSearches.length > 0 && (
+            <Card data-testid="learned-searches">
+              <CardHeader>
+                <CardTitle className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <Sparkles className="h-5 w-5" />
+                    Learned Searches
+                    <Badge variant="secondary">{learnedSearches.length}</Badge>
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-red-600 hover:text-red-700"
+                    onClick={() => clearLearnedMutation.mutate()}
+                    disabled={clearLearnedMutation.isPending}
+                    data-testid="clear-learned"
+                  >
+                    <Trash2 className="h-4 w-4 mr-1" /> Clear all
+                  </Button>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Natural-language searches the AI has translated to ExQL for your team.
+                  Click one to reuse it, or remove ones that translated poorly.
+                </p>
+                {learnedSearches.map((ls) => (
+                  <div key={ls.id} className="flex items-start justify-between gap-3 rounded-md border p-2 text-sm" data-testid="learned-row">
+                    <button
+                      type="button"
+                      className="text-left flex-1 min-w-0 hover:underline"
+                      onClick={() => setSearchQuery(ls.naturalQuery)}
+                      title="Reuse this search"
+                    >
+                      <div className="font-medium text-gray-800 dark:text-gray-200 truncate">{ls.naturalQuery}</div>
+                      <code className="font-mono text-xs text-blue-700 dark:text-blue-300 break-all">{ls.exql}</code>
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge variant="outline" className="text-xs" title="Times used">{ls.uses}×</Badge>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-red-600 hover:text-red-700"
+                        onClick={() => deleteLearnedMutation.mutate(ls.id)}
+                        disabled={deleteLearnedMutation.isPending}
+                        data-testid="delete-learned"
+                        aria-label="Delete learned search"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
 
           {/* Search Results */}
           {searchResults && (

@@ -13,7 +13,7 @@ import http from "http";
 import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { validateExQL, executeExQL } from "../server/exqlEngine";
-import { generateExQL, looksLikeExQL, recordSuccessfulGeneration, ensureExqlLearningTable } from "../server/exqlGenerator";
+import { generateExQL, looksLikeExQL, recordSuccessfulGeneration, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries } from "../server/exqlGenerator";
 import { randomUUID } from "crypto";
 
 const TENANT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -112,6 +112,26 @@ async function main() {
   // 8. learning persisted in DB
   const cnt: any = await db.execute(sql`SELECT count(*)::int AS n FROM exql_learned_queries WHERE tenant_id = ${TENANT}`);
   check(((cnt.rows?.[0]?.n) ?? 0) >= 1, "learning: pair persisted to exql_learned_queries", `n=${cnt.rows?.[0]?.n}`);
+
+  // 9. management — list the learned pairs
+  let list = await listLearnedQueries(TENANT);
+  check(list.length >= 1 && list.some(l => l.exql.includes("count by user")) && list[0].uses >= 1,
+    "manage: listLearnedQueries returns the pair", JSON.stringify(list.map(l => l.naturalQuery)));
+
+  // 10. management — tenant scoping: a different tenant cannot delete this pair
+  const id = list[0].id;
+  const wrongTenant = await deleteLearnedQuery(id, "ffffffff-0000-0000-0000-000000000000");
+  check(wrongTenant === false, "manage: cross-tenant delete is refused");
+  check((await listLearnedQueries(TENANT)).length === list.length, "manage: pair still present after cross-tenant delete");
+
+  // 11. management — delete one pair (tenant-scoped)
+  const del = await deleteLearnedQuery(id, TENANT);
+  check(del === true && !(await listLearnedQueries(TENANT)).some(l => l.id === id), "manage: deleteLearnedQuery removes the pair");
+
+  // 12. management — clear all for the tenant
+  await recordSuccessfulGeneration("dns queries today", "dns last 24h | count by source", 1, TENANT);
+  const removed = await clearLearnedQueries(TENANT);
+  check(removed >= 1 && (await listLearnedQueries(TENANT)).length === 0, "manage: clearLearnedQueries wipes the tenant store", `removed=${removed}`);
 
   try { mock.close(); } catch {}
   console.log(`\n═══════════════════════════════════════════════════`);

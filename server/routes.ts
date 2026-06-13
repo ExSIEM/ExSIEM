@@ -36,7 +36,7 @@ import { getPipelineStats } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL } from './exqlEngine';
-import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, type ExqlGenResult } from './exqlGenerator';
+import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { clickhouse } from './clickhouseClient';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
@@ -5335,6 +5335,47 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`AI log search error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to perform AI log search" });
+    }
+  });
+
+  // ── Learned-query management ──
+  // Transparency + control over what the AI ExQL generator has learned for a
+  // tenant: inspect the NL→ExQL pairs, prune bad ones, or wipe the lot. All
+  // tenant-scoped via enforceTenantIsolation so a tenant only sees/edits its own.
+  app.get("/api/exql/learned", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.json({ learned: [] }); // superadmin (no tenant) has no learned store
+      const learned = await listLearnedQueries(tenantId);
+      res.json({ learned });
+    } catch (error: any) {
+      routeLog.error(`List learned queries error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list learned queries" });
+    }
+  });
+
+  app.delete("/api/exql/learned/:id", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "A tenant context is required" });
+      const ok = await deleteLearnedQuery(req.params.id, tenantId);
+      if (!ok) return res.status(404).json({ message: "Learned query not found" });
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error(`Delete learned query error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete learned query" });
+    }
+  });
+
+  app.delete("/api/exql/learned", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "A tenant context is required" });
+      const removed = await clearLearnedQueries(tenantId);
+      res.json({ success: true, removed });
+    } catch (error: any) {
+      routeLog.error(`Clear learned queries error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to clear learned queries" });
     }
   });
 

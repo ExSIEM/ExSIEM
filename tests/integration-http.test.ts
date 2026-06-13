@@ -155,6 +155,13 @@ async function main() {
     check(Array.isArray(aiSearch.json?.warnings) && aiSearch.json.warnings.some((w: string) => /tabel/.test(w) && /table/.test(w)),
       "ai-search surfaces 'tabel' → did-you-mean 'table' warning", JSON.stringify(aiSearch.json?.warnings));
 
+    // 9. Learned-query management endpoints are registered and tenant-scoped.
+    const learned = await api("/api/exql/learned", { auth: true });
+    check(learned.status === 200 && Array.isArray(learned.json?.learned), "GET /api/exql/learned → 200 {learned:[]}", `got ${learned.status}`);
+    const clear = await api("/api/exql/learned", { method: "DELETE", auth: true });
+    // superadmin has no tenant → 400 (nothing to clear); a tenant user would get {success:true}
+    check(clear.status === 200 || clear.status === 400, "DELETE /api/exql/learned is registered", `got ${clear.status}`);
+
   } finally {
     shutdown();
   }
