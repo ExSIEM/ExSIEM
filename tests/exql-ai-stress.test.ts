@@ -215,6 +215,25 @@ async function main() {
   check((await deleteLearnedQuery(randomUUID(), "")) === false, "security: empty tenantId cannot delete");
   check((await clearLearnedQueries("")) === 0, "security: empty tenantId cannot clear");
 
+  // ── M. per-tenant cap — the store is pruned to the most valuable N ──
+  await clearLearnedQueries(T1);
+  process.env.EXSIEM_LEARNED_QUERIES_CAP = "5";
+  // 5 "important" pairs, each recorded twice so uses=2.
+  for (let i = 0; i < 5; i++) {
+    await recordSuccessfulGeneration(`important query ${i}`, `logs last 24h | head ${100 + i}`, 1, T1);
+    await recordSuccessfulGeneration(`important query ${i}`, `logs last 24h | head ${100 + i}`, 1, T1);
+  }
+  // 12 low-value fillers (uses=1) — each new insert past the cap triggers a prune.
+  for (let i = 0; i < 12; i++) await recordSuccessfulGeneration(`filler query ${i}`, `logs last 24h | head ${200 + i}`, 1, T1);
+  const afterCap = await listLearnedQueries(T1);
+  check(afterCap.length === 5, "prune: store capped at per-tenant limit (5)", `got ${afterCap.length}`);
+  check(afterCap.every(r => r.exql.includes("head 10") && r.uses === 2) || afterCap.every(r => r.naturalQuery.startsWith("important")),
+    "prune: the high-use 'important' pairs survived, fillers evicted", JSON.stringify(afterCap.map(r => `${r.naturalQuery}(${r.uses})`)));
+  // a repeat-use bump on an existing pair must NOT prune (table didn't grow)
+  await recordSuccessfulGeneration("important query 0", "logs last 24h | head 100", 1, T1);
+  check((await listLearnedQueries(T1)).length === 5, "prune: repeat-use bump does not shrink the store");
+  delete process.env.EXSIEM_LEARNED_QUERIES_CAP;
+
   // cleanup
   for (const t of [T1, T2, T_NOMODEL]) await clearLearnedQueries(t).catch(() => {});
   try { mock.close(); } catch {}

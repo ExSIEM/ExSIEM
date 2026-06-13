@@ -17,6 +17,17 @@ import { createChildLogger } from "./logger";
 
 const log = createChildLogger("exql-gen");
 
+// Cap the learned store per tenant. The ON CONFLICT (tenant_id, exql) index
+// already dedups, so growth is bounded by the number of *distinct* queries a
+// tenant runs — but over a long-lived tenant that can still accumulate. After
+// inserting a brand-new pair we prune back to the most valuable N (by use count,
+// then recency), so the few-shot retrieval stays relevant and the table stays
+// small. Updates (repeat uses) don't grow the table and skip the prune.
+function _perTenantCap(): number {
+  const n = parseInt(process.env.EXSIEM_LEARNED_QUERIES_CAP ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : 200;
+}
+
 let _tableReady = false;
 export async function ensureExqlLearningTable(): Promise<void> {
   if (_tableReady) return;
@@ -74,13 +85,30 @@ export async function recordSuccessfulGeneration(nl: string, exql: string, rowCo
   if (!nl || !exql || !tenantId) return;
   try {
     await ensureExqlLearningTable();
-    await db.execute(sql`
+    // `xmax = 0` is true only when this row was freshly INSERTed (not an
+    // ON CONFLICT UPDATE) — use it to prune only when the table actually grew.
+    const res: any = await db.execute(sql`
       INSERT INTO exql_learned_queries (tenant_id, natural_query, exql, keywords, row_count)
       VALUES (${tenantId}, ${nl.slice(0, 500)}, ${exql.slice(0, 1000)}, ${_pgTextArray(_keywords(nl))}::text[], ${rowCount})
       ON CONFLICT (tenant_id, exql) DO UPDATE
         SET uses = exql_learned_queries.uses + 1, last_used_at = NOW(),
-            row_count = ${rowCount}, natural_query = ${nl.slice(0, 500)}`);
+            row_count = ${rowCount}, natural_query = ${nl.slice(0, 500)}
+      RETURNING (xmax = 0) AS inserted`);
+    if (res.rows?.[0]?.inserted) await _pruneTenant(tenantId);
   } catch (e: any) { log.warn(`recordSuccessfulGeneration failed: ${e?.message ?? String(e)}`); }
+}
+
+// Keep only the most valuable pairs for a tenant (highest use count, then most
+// recently used), up to the per-tenant cap. Returns how many were pruned.
+async function _pruneTenant(tenantId: string): Promise<number> {
+  try {
+    const res: any = await db.execute(sql`
+      DELETE FROM exql_learned_queries
+      WHERE tenant_id = ${tenantId} AND id NOT IN (
+        SELECT id FROM exql_learned_queries WHERE tenant_id = ${tenantId}
+        ORDER BY uses DESC, last_used_at DESC LIMIT ${_perTenantCap()})`);
+    return res.rowCount ?? 0;
+  } catch (e: any) { log.warn(`_pruneTenant failed: ${e?.message ?? String(e)}`); return 0; }
 }
 
 export interface LearnedQuery {
