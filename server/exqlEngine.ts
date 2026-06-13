@@ -6651,7 +6651,7 @@ export function validateExQL(query: string): ExQLValidation {
     }
     // Validate the field referenced by a `where` clause.
     if (cmd === "where") {
-      const m = seg.match(/where\s+([A-Za-z_][\w.]*)/i);
+      const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
       if (m) {
         const raw = m[1];
         const norm = normalizeField(raw);

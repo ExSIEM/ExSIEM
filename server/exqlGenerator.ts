@@ -160,9 +160,16 @@ ${examples}${learnedBlock}`;
 }
 
 function _clean(s: string): string {
-  return s.replace(/```[a-z]*\s*|\s*```/gi, "")
-    .replace(/^\s*(exql|query)\s*[:=]\s*/i, "")
-    .trim().split("\n").map((l) => l.trim()).filter(Boolean)[0] ?? "";
+  // Strip code fences, then split into candidate lines. Models sometimes wrap
+  // the query in prose ("Sure! Here is your query:\n<exql>\nHope that helps!"),
+  // so don't blindly take the first line — prefer the first line that actually
+  // looks like ExQL, and only fall back to the first non-empty line.
+  const lines = s.replace(/```[a-z]*\s*|\s*```/gi, "")
+    .split("\n")
+    .map((l) => l.trim().replace(/^\s*(exql|query)\s*[:=]\s*/i, "").trim())
+    .filter(Boolean);
+  if (!lines.length) return "";
+  return lines.find((l) => looksLikeExQL(l)) ?? lines[0];
 }
 
 export interface ExqlGenResult {

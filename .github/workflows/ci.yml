@@ -127,6 +127,8 @@ jobs:
         run: npx tsx tests/exql-search.test.ts
       - name: AI-ExQL generation + active learning (mock model, validation, self-correction)
         run: npx tsx tests/exql-ai.test.ts
+      - name: AI-ExQL adversarial/stress (injection, concurrency, tenant isolation, malformed LLM)
+        run: npx tsx tests/exql-ai-stress.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
