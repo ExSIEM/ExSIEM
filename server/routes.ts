@@ -36,6 +36,7 @@ import { getPipelineStats } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL } from './exqlEngine';
+import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, type ExqlGenResult } from './exqlGenerator';
 import { clickhouse } from './clickhouseClient';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
@@ -533,11 +534,31 @@ async function performAiLogSearch(query: string, filters: {
   // null = superadmin (no tenant filter); empty string falls back to null too
   const tenantId = filters.tenantId || null;
 
-  // Step 1: Translate natural language → ExQL query
-  const exqlQuery = translateNaturalLanguageToExQL(query, filters);
+  // Step 1: Resolve the query to ExQL.
+  // If the input already looks like ExQL, run it directly. Otherwise it's
+  // natural language — when a tenant AI model is configured, ask the grounded
+  // generator to translate it (validated + self-corrected). Fall back to the
+  // fast heuristic translator if the AI is unavailable or can't produce a valid
+  // query, so search always works.
+  let exqlQuery: string;
+  let aiGenerated: ExqlGenResult | null = null;
+  if (tenantId && !looksLikeExQL(query)) {
+    try { aiGenerated = await generateExQL(query, tenantId); } catch { /* fall back */ }
+  }
+  if (aiGenerated) {
+    exqlQuery = aiGenerated.exql;
+  } else {
+    exqlQuery = translateNaturalLanguageToExQL(query, filters);
+  }
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
   const result = await executeExQL(exqlQuery, tenantId ?? null);
+
+  // Step 2b: Active learning — persist a successful AI translation so future
+  // searches in this tenant get it as a few-shot example (and as an exact cache).
+  if (aiGenerated && tenantId && result.success && result.totalCount > 0) {
+    void recordSuccessfulGeneration(query, exqlQuery, result.totalCount, tenantId);
+  }
 
   // Step 3: Build AI summary (works without LLM — keyword-based fallback)
   const aiSummary = buildSearchSummary(query, result);
@@ -555,6 +576,11 @@ async function performAiLogSearch(query: string, filters: {
     rows: result.rows.slice(0, 200),
     resultCount: result.totalCount,
     exqlQuery: exqlQuery,
+    // How the query was resolved + any validation warnings, so the UI can show
+    // "AI interpreted your search as: <exql>" and surface ignored typos.
+    queryOrigin: aiGenerated ? aiGenerated.origin : "heuristic",
+    aiCorrected: aiGenerated?.corrected ?? false,
+    warnings: result.warnings ?? [],
   };
 }
 
@@ -1422,6 +1448,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Ensure schema columns referenced by handlers below exist on upgraded installs.
   await ensureAlertsMetadataColumn();
   await ensureAgentsUniqueConstraint();
+  ensureExqlLearningTable().catch(() => {}); // AI-ExQL active-learning store
   await ensureIocUniqueConstraint();
 
   // Health check routes (before any middleware)

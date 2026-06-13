@@ -112,6 +112,14 @@ export interface ExQLResult {
   timechart?: { buckets: Array<{ _bucket: string | null; count: number; [key: string]: any }> };
   format?: "table" | "json" | "csv";
   error?: string;
+  /**
+   * Non-fatal validation warnings — e.g. an unknown pipe command or an
+   * unrecognized field in a `where` clause that ExQL ignored (it degrades
+   * gracefully rather than erroring). Surfacing these lets the UI tell an
+   * analyst their typo'd term did nothing, instead of silently returning
+   * unfiltered results. Empty/undefined means the query was fully understood.
+   */
+  warnings?: string[];
   fanout?: { enabled: boolean; pgRows: number; chRows: number };
   /**
    * Cross-tier query plan — surfaces which tiers were inspected, why,
@@ -2548,6 +2556,18 @@ const _CACHEABLE_SOURCES = new Set(["alerts", "offenses", "anomalies", "iocs", "
 // ── Query Executor ───────────────────────────────────────────────────────────
 
 export async function executeExQL(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
+  const res = await _executeExQLCore(query, tenantId, offset);
+  // Surface non-fatal validation warnings (unknown command / where-field that
+  // the engine ignored) on every successful result, regardless of which source
+  // path built it.
+  if (res.success) {
+    const v = validateExQL(query);
+    if (v.warnings.length) res.warnings = v.warnings;
+  }
+  return res;
+}
+
+async function _executeExQLCore(query: string, tenantId: string | null, offset = 0): Promise<ExQLResult> {
   const t0 = Date.now();
 
   if (!query || query.trim().length === 0 || query.length > 4000) {
@@ -6538,6 +6558,112 @@ async function executeTimechart(
     columns: rows.length > 0 ? Object.keys(rows[0]) : ["_bucket", ...(byField ? [byField] : []), "count"],
     timechart: { buckets: rows },
   };
+}
+
+// ── Validation ───────────────────────────────────────────────────────────────
+
+// Every pipe command the engine understands (the PipeType union + parser
+// aliases). A command not in this set is silently ignored at execution time —
+// validateExQL surfaces that as a warning instead.
+const KNOWN_PIPE_COMMANDS = new Set([
+  "where", "top", "rare", "count", "sort", "head", "tail", "timeline", "stats",
+  "enrich", "dedup", "table", "eval", "search", "rename", "sample", "fillnull",
+  "fields", "extract", "timechart", "format", "streamstats", "eventstats",
+  "mvexpand", "rex", "delta", "accum", "addtotals", "transpose", "ioclookup",
+  "bin", "replace", "coalesce", "concatv", "split", "urldecode", "base64decode",
+  "len", "risk", "lookup", "transaction", "sequence", "makeresults", "multisort",
+  "multistats", "join", "limit",
+]);
+
+// Damerau optimal-string-alignment distance — counts a transposition (e.g.
+// "tabel"↔"table") as 1, so suggestions match the likely typo.
+function _levenshtein(a: string, b: string): number {
+  const m = a.length, n = b.length;
+  if (!m) return n; if (!n) return m;
+  const d: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) d[i][0] = i;
+  for (let j = 0; j <= n; j++) d[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1); // transposition
+      }
+    }
+  }
+  return d[m][n];
+}
+
+/** Closest candidate within an edit distance of 2 (for "did you mean"). */
+function _closest(word: string, candidates: Iterable<string>): string | null {
+  let best: string | null = null, bestD = 3;
+  for (const c of candidates) {
+    const d = _levenshtein(word.toLowerCase(), c.toLowerCase());
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  return best;
+}
+
+function _splitPipesSafe(query: string): string[] {
+  const segments: string[] = [];
+  let seg = "", inQ: string | null = null;
+  for (let i = 0; i < query.length; i++) {
+    const c = query[i];
+    if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
+    else if (inQ && c === inQ && query[i - 1] !== "\\") { inQ = null; seg += c; }
+    else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
+    else seg += c;
+  }
+  const tail = seg.trim(); if (tail) segments.push(tail);
+  return segments;
+}
+
+export interface ExQLValidation {
+  valid: boolean;
+  warnings: string[];
+  unknownCommands: string[];
+  unknownFields: string[];
+}
+
+/**
+ * Statically check an ExQL query for unknown pipe commands and unknown fields
+ * in `where` clauses — the things the engine would otherwise silently ignore.
+ * Returns warnings with "did you mean …" suggestions. Used to surface typos to
+ * analysts and to validate AI-generated ExQL before executing it.
+ */
+export function validateExQL(query: string): ExQLValidation {
+  const warnings: string[] = [];
+  const unknownCommands: string[] = [];
+  const unknownFields: string[] = [];
+  if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields };
+
+  const segments = _splitPipesSafe(query.trim());
+  const pipeSegs = query.trim().startsWith("|") ? segments : segments.slice(1);
+  for (const seg of pipeSegs) {
+    const cmd = seg.trim().split(/\s+/)[0]?.toLowerCase();
+    if (!cmd) continue;
+    if (!KNOWN_PIPE_COMMANDS.has(cmd)) {
+      unknownCommands.push(cmd);
+      const sug = _closest(cmd, KNOWN_PIPE_COMMANDS);
+      warnings.push(`Unknown command "${cmd}" was ignored${sug ? ` — did you mean "${sug}"?` : ""}.`);
+      continue;
+    }
+    // Validate the field referenced by a `where` clause.
+    if (cmd === "where") {
+      const m = seg.match(/where\s+([A-Za-z_][\w.]*)/i);
+      if (m) {
+        const raw = m[1];
+        const norm = normalizeField(raw);
+        if (!ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
+          unknownFields.push(raw);
+          const sug = _closest(raw, ALLOWED_EXQL_FIELDS);
+          warnings.push(`Unknown field "${raw}" in where — the filter was ignored (returns unfiltered results)${sug ? `; did you mean "${sug}"?` : ""}.`);
+        }
+      }
+    }
+  }
+  return { valid: unknownCommands.length === 0 && unknownFields.length === 0, warnings, unknownCommands, unknownFields };
 }
 
 // ── Syntax Help ──────────────────────────────────────────────────────────────
