@@ -2412,8 +2412,9 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "username", "severity", "hostname", "status",
   // offense / alert fields
   "title", "riskScore", "assignedTo", "description",
-  // UEBA / BLADE profile where-field (engine handles `where riskLevel=...`)
-  "riskLevel",
+  // UEBA / BLADE profile + anomaly fields (engine handles `where riskLevel=...`,
+  // and these are groupable via `count by` against the anomalies/profiles tables)
+  "riskLevel", "anomalyType", "anomalyCategory", "anomalyCount",
   // IOC / alert fields
   "type", "threatLevel", "value", "confidence", "isActive",
   // asset fields
@@ -2460,6 +2461,10 @@ const FIELD_TO_DB_COL: Record<string, string> = {
   sourceAgentId:      "source_agent_id",
   sourceAgentType:    "source_agent_type",
   riskScore:          "risk_score",
+  riskLevel:          "risk_level",
+  anomalyType:        "anomaly_type",
+  anomalyCategory:    "anomaly_category",
+  anomalyCount:       "anomaly_count",
   assignedTo:         "assigned_to",
   threatLevel:        "threat_level",
   isActive:           "is_active",
