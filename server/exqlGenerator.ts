@@ -171,7 +171,7 @@ function _buildSystemPrompt(learned: Learned[]): string {
   return `You translate a security analyst's natural-language request into ONE valid ExQL query.
 
 ExQL is a pipe language: <source> [filters] [last <N><unit>] | <command> | <command> ...
-Sources: logs (default), alerts, offenses, iocs, assets, users, agents.
+Sources: logs (default), alerts, offenses, iocs, assets, users, agents, blade:anomalies (UEBA behavioral anomalies), blade:profiles (UEBA entity risk profiles).
 Operators: ${ops}
 Commands: where <field> <op> <value>; count by <field>; stats <fn>(<field>) by <group>; sort <field> [asc|desc]; head/tail/limit N; top N <field>; rare N <field>; dedup <field>; table f1,f2; fields f1 f2; eval new=expr; rename a as b; timechart span=1h count; timeline.
 Aggregation fns: count, avg, sum, min, max, stddev, distinct, p95.
@@ -267,6 +267,7 @@ export function looksLikeExQL(query: string): boolean {
   if (/\b(where|count by|stats|sort|dedup|top \d|rare \d|timechart|timeline)\b/i.test(q)) return true;
   if (/\b\w+\s*(=|!=|>=|<=|>|<)\s*\S/.test(q)) return true;
   if (/\b(port|net|cidr|cve|hash|asn|process|hostname|user):\S/i.test(q)) return true;
-  if (/^(logs?|alerts?|offenses?|iocs?|assets?|users?|agents?|firewall|ssh|dns|auth|web|endpoint|api)\b/i.test(q)) return true;
+  if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
+  if (/^(logs?|alerts?|offenses?|iocs?|assets?|users?|agents?|anomalies|profiles|firewall|ssh|dns|auth|web|endpoint|api)\b/i.test(q)) return true;
   return false;
 }

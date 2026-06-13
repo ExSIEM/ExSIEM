@@ -234,6 +234,20 @@ async function main() {
   check((await listLearnedQueries(T1)).length === 5, "prune: repeat-use bump does not shrink the store");
   delete process.env.EXSIEM_LEARNED_QUERIES_CAP;
 
+  // ── N. BLADE / UEBA source coverage (the ai-search endpoint also serves UEBA) ──
+  // Documented blade: queries whose where-fields the engine actually handles
+  // must validate clean — riskLevel was previously a false-positive.
+  for (const q of [
+    "blade:profiles | where riskLevel = critical | sort riskScore desc | head 10",
+    "blade:profiles | where riskScore >= 80 | table username,riskScore,riskLevel,anomalyCount",
+    "blade:anomalies severity=high last 24h | count by anomalyType",
+    "blade:anomalies entity=\"admin\" | sort severity desc",
+  ]) check(validateExQL(q).valid, `BLADE: documented query validates clean — ${q.slice(0, 42)}…`, JSON.stringify(validateExQL(q).unknownFields));
+  // looksLikeExQL recognizes blade: sources so typed UEBA queries run as-is
+  check(looksLikeExQL("blade:anomalies severity=high") && looksLikeExQL("blade:profiles") , "BLADE: looksLikeExQL recognizes blade: sources");
+  // where on a field the engine does NOT map for anomalies is correctly flagged
+  check(!validateExQL("blade:anomalies | where mitreTactic = Discovery").valid, "BLADE: unmapped where-field still flagged (engine ignores it)");
+
   // cleanup
   for (const t of [T1, T2, T_NOMODEL]) await clearLearnedQueries(t).catch(() => {});
   try { mock.close(); } catch {}

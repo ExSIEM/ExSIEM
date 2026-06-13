@@ -2412,6 +2412,8 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "username", "severity", "hostname", "status",
   // offense / alert fields
   "title", "riskScore", "assignedTo", "description",
+  // UEBA / BLADE profile where-field (engine handles `where riskLevel=...`)
+  "riskLevel",
   // IOC / alert fields
   "type", "threatLevel", "value", "confidence", "isActive",
   // asset fields
