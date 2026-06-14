@@ -139,6 +139,8 @@ jobs:
         run: npx tsx tests/ai-local-preference.test.ts
       - name: "AI domain lock (cybersecurity-only directive on every call)"
         run: npx tsx tests/ai-domain-lock.test.ts
+      - name: "Per-user AI model ACL (granular allowlist enforcement)"
+        run: npx tsx tests/ai-model-acl.test.ts
       - name: "AI tenant lock (no cross-tenant model use)"
         run: npx tsx tests/ai-tenant-lock.test.ts
 

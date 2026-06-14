@@ -212,7 +212,7 @@ export interface ExqlGenResult {
  * model is configured or it couldn't produce a valid query — the caller then
  * falls back to the heuristic translator.
  */
-export async function generateExQL(nl: string, tenantId: string): Promise<ExqlGenResult | null> {
+export async function generateExQL(nl: string, tenantId: string, userId?: string | null): Promise<ExqlGenResult | null> {
   if (!nl || !nl.trim() || !tenantId) return null;
   const learned = await _retrieveLearned(nl, tenantId);
 
@@ -227,7 +227,7 @@ export async function generateExQL(nl: string, tenantId: string): Promise<ExqlGe
   try {
     resp = await aiModelProvider.chat(
       [{ role: "system", content: sys }, { role: "user", content: nl }],
-      { tenantId, taskType: "log_search", temperature: 0.1, maxTokens: 200 });
+      { tenantId, userId, taskType: "log_search", temperature: 0.1, maxTokens: 200 });
   } catch (e: any) { log.warn(`generateExQL chat failed: ${e?.message ?? String(e)}`); return null; }
   if (!resp?.content) return null;
 
@@ -244,7 +244,7 @@ export async function generateExQL(nl: string, tenantId: string): Promise<ExqlGe
         { role: "user", content: nl },
         { role: "assistant", content: exql },
         { role: "user", content: `That query was invalid: ${v.warnings.join(" ")} Output a corrected ExQL query using only documented commands and fields.` },
-      ], { tenantId, taskType: "log_search", temperature: 0, maxTokens: 200 });
+      ], { tenantId, userId, taskType: "log_search", temperature: 0, maxTokens: 200 });
       if (fix?.content) { exql = _clean(fix.content); v = validateExQL(exql); }
     } catch (e: any) { log.warn(`generateExQL self-correct failed: ${e?.message ?? String(e)}`); }
   }

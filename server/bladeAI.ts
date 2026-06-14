@@ -94,7 +94,7 @@ Respond with ONLY a JSON object, no prose, no markdown:
 }
 
 /** AI triage: threat vs false-positive scoring + explanation + recommendations. */
-export async function triageAnomaly(anomaly: AnomalyInput, tenantId: string): Promise<AnomalyTriage | null> {
+export async function triageAnomaly(anomaly: AnomalyInput, tenantId: string, userId?: string | null): Promise<AnomalyTriage | null> {
   if (!anomaly?.anomalyType || !tenantId) return null;
   const fb = await retrieveFeedback(anomaly.anomalyType, tenantId);
   const sys = buildTriagePrompt(fb);
@@ -107,7 +107,7 @@ export async function triageAnomaly(anomaly: AnomalyInput, tenantId: string): Pr
   try {
     resp = await aiModelProvider.chat(
       [{ role: "system", content: sys }, { role: "user", content: userMsg }],
-      { tenantId, taskType: "anomaly_detection", temperature: 0.1, maxTokens: 400 });
+      { tenantId, userId, taskType: "anomaly_detection", temperature: 0.1, maxTokens: 400 });
   } catch (e: any) { log.warn(`triage chat failed: ${e?.message ?? String(e)}`); return null; }
   if (!resp?.content) return null;
   const p = parseJsonish(resp.content);

@@ -391,6 +391,23 @@ export const aiTaskAssignments = pgTable("ai_task_assignments", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
+// Per-user AI model allowlist (granular access control). A user with one or more
+// rows here may use ONLY the listed models; a user with no rows inherits their
+// tenant's full model set (default-allow, backward compatible). Enforced at the
+// model-selection chokepoint (aiModelProvider).
+export const aiModelUserAccess = pgTable("ai_model_user_access", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_ai_model_user_access_user").on(table.userId),
+  uniqueIndex("idx_ai_model_user_access_uniq").on(table.userId, table.modelId),
+]);
+export const insertAiModelUserAccessSchema = createInsertSchema(aiModelUserAccess).omit({ id: true, createdAt: true });
+export type AiModelUserAccess = typeof aiModelUserAccess.$inferSelect;
+
 // Ori.co GPU hosting configurations per tenant
 export const oriConfigurations = pgTable("ori_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

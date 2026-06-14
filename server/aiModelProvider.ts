@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 import { createChildLogger } from "./logger";
 const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
+import { getAllowedModelIds } from './aiModelAcl';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
 import { tierIndex } from './aiHarnessProfiler';
 
@@ -205,7 +206,7 @@ export class AIModelProvider {
   async getClientForTask(
     tenantId: string,
     taskType: AiTaskType,
-    options?: { threatScore?: number }
+    options?: { threatScore?: number; userId?: string | null }
   ): Promise<AIClientConfig | null> {
     try {
       const actualTask = taskType.startsWith('threat_analysis')
@@ -213,6 +214,7 @@ export class AIModelProvider {
         : taskType;
 
       const assignments = await storage.getAiTaskAssignments(tenantId, actualTask);
+      const allowed = await getAllowedModelIds(options?.userId);
 
       if (assignments.length > 0) {
         const assignment = assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))[0];
@@ -223,7 +225,10 @@ export class AIModelProvider {
         // if an assignment somehow references its id. This guarantees a tenant's
         // AI traffic never flows to a different tenant's endpoint/key.
         const modelTenantOk = model && (model.tenantId == null || model.tenantId === tenantId);
-        if (model && modelTenantOk && model.isEnabled && this.hasUsableCredentials(model)) {
+        // Per-user allowlist: a restricted user can't use a model outside their
+        // grant, even if it's assigned to the task — fall through to fallback.
+        const modelUserOk = !allowed || (model != null && allowed.has(model.id));
+        if (model && modelTenantOk && modelUserOk && model.isEnabled && this.hasUsableCredentials(model)) {
           return {
             client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
             model: model.name,
@@ -236,17 +241,21 @@ export class AIModelProvider {
         }
       }
 
-      return this.getFallbackClient(tenantId);
+      return this.getFallbackClient(tenantId, options?.userId);
     } catch (error) {
       aiLog.error(`Error getting AI client for task: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-      return this.getFallbackClient(tenantId);
+      return this.getFallbackClient(tenantId, options?.userId);
     }
   }
 
-  async getFallbackClient(tenantId?: string): Promise<AIClientConfig | null> {
+  async getFallbackClient(tenantId?: string, userId?: string | null): Promise<AIClientConfig | null> {
     try {
       const models = await storage.getAiModels(tenantId);
-      const enabledModels = models.filter(m => m.isEnabled && this.hasUsableCredentials(m));
+      let enabledModels = models.filter(m => m.isEnabled && this.hasUsableCredentials(m));
+      // Per-user model allowlist (granular access control): if this user is
+      // restricted, narrow to their allowed models. No ACL → unrestricted.
+      const allowed = await getAllowedModelIds(userId);
+      if (allowed) enabledModels = enabledModels.filter(m => allowed.has(m.id));
       // Auto-select a local model when one is installed: local runtimes (Ollama,
       // LM Studio, vLLM, llamafile, …) are auto-discovered at startup, and are
       // free, private, and offline-capable — so prefer them over remote/cloud
@@ -366,17 +375,19 @@ export class AIModelProvider {
       taskType?: AiTaskType;
       threatScore?: number;
       maxTokens?: number;
-      temperature?: number
+      temperature?: number;
+      userId?: string | null;   // for per-user model access control
     }
   ): Promise<{ content: string; modelUsed: string } | null> {
     let config: AIClientConfig | null = null;
 
     if (options?.tenantId && options?.taskType) {
       config = await this.getClientForTask(options.tenantId, options.taskType, {
-        threatScore: options.threatScore
+        threatScore: options.threatScore,
+        userId: options.userId,
       });
     } else {
-      config = await this.getFallbackClient(options?.tenantId);
+      config = await this.getFallbackClient(options?.tenantId, options?.userId);
     }
 
     if (!config) {

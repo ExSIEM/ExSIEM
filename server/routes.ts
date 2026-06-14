@@ -38,6 +38,7 @@ import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL } from './exqlEngine';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
+import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { clickhouse } from './clickhouseClient';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
@@ -530,6 +531,7 @@ async function performAiLogSearch(query: string, filters: {
   endDate?: string;
   logLevel?: string;
   tenantId?: string | null;
+  userId?: string | null;
 }) {
   const startTime = Date.now();
   // null = superadmin (no tenant filter); empty string falls back to null too
@@ -547,7 +549,7 @@ async function performAiLogSearch(query: string, filters: {
   let aiGenerated: ExqlGenResult | null = null;
   const isExQL = looksLikeExQL(query);
   if (!isExQL && tenantId) {
-    try { aiGenerated = await generateExQL(query, tenantId); } catch { /* fall back */ }
+    try { aiGenerated = await generateExQL(query, tenantId, filters.userId); } catch { /* fall back */ }
   }
   if (isExQL) {
     exqlQuery = query.trim();
@@ -2087,6 +2089,53 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`Error updating user: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update user" });
+    }
+  });
+
+  // ── Per-user AI model access (granular allowlist) ──
+  // GET returns the user's allowed model ids + the models available to grant
+  // (tenant-visible). Empty allowlist = unrestricted (inherits tenant models).
+  app.get("/api/users/:id/model-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      const target = await storage.getUser(req.params.id);
+      if (!target) return res.status(404).json({ message: "User not found" });
+      if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
+      const allowedModelIds = await listUserModelAccess(req.params.id);
+      const available = await aiModelProvider.getAvailableModels((target.tenantId as string) || (req as any).tenantId || "");
+      res.json({
+        restricted: allowedModelIds.length > 0,
+        allowedModelIds,
+        availableModels: available.map((m: any) => ({ id: m.id, name: m.displayName || m.name, modelType: m.modelType })),
+      });
+    } catch (error: any) {
+      routeLog.error(`Get model access error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch model access" });
+    }
+  });
+
+  // PUT replaces the allowlist. modelIds must be visible to the target's tenant
+  // (own or platform-wide) — no granting another tenant's private model. Empty
+  // array clears the restriction.
+  app.put("/api/users/:id/model-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      const target = await storage.getUser(req.params.id);
+      if (!target) return res.status(404).json({ message: "User not found" });
+      if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
+      const modelIds: string[] = Array.isArray(req.body?.modelIds) ? req.body.modelIds.map(String) : [];
+      const visible = await aiModelProvider.getAvailableModels((target.tenantId as string) || (req as any).tenantId || "");
+      const visibleIds = new Set(visible.map((m: any) => m.id));
+      const invalid = modelIds.filter((id) => !visibleIds.has(id));
+      if (invalid.length) return res.status(400).json({ message: "Some models are not available to this tenant", invalid });
+      await setUserModelAccess(req.params.id, (target.tenantId as string) ?? null, modelIds);
+      auditLog(SecurityEvents.AI_CONFIG_CHANGE, { userId: req.params.id, action: "set_model_access", modelCount: modelIds.length }, req);
+      res.json({ success: true, restricted: modelIds.length > 0, allowedModelIds: modelIds });
+    } catch (error: any) {
+      routeLog.error(`Set model access error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to set model access" });
     }
   });
 
@@ -5340,6 +5389,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         endDate:   validatedEndDate,
         logLevel,
         tenantId: (req as any).tenantId, // Use enforced tenant ID
+        userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL
       });
 
       res.json(searchResult);
@@ -12481,7 +12531,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const anomaly = await loadAnomalyForTenant(req, res);
       if (!anomaly) return;
-      const triage = await triageAnomaly(anomaly, (req as any).tenantId);
+      const triage = await triageAnomaly(anomaly, (req as any).tenantId, (req as any).user?.id ?? (req as any).user?.claims?.sub);
       if (!triage) return res.status(200).json({ available: false, message: "No AI model is assigned to the anomaly_detection task, or it could not score this anomaly." });
       res.json({ available: true, triage });
     } catch (error: any) {

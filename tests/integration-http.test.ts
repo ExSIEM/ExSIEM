@@ -247,6 +247,24 @@ async function main() {
     });
     check(escalate.status === 403, "RBAC: admin CANNOT create a superadmin (escalation blocked)", `got ${escalate.status}`);
 
+    // 13. Per-user AI model access (granular allowlist) management API.
+    const analystId = mkAnalyst.json?.id;
+    if (analystId) {
+      const ma = await api(`/api/users/${analystId}/model-access`, { auth: true });
+      check(ma.status === 200 && Array.isArray(ma.json?.availableModels) && Array.isArray(ma.json?.allowedModelIds),
+        "RBAC: GET /api/users/:id/model-access returns allowlist + available models", `got ${ma.status}`);
+      const grantIds = (ma.json?.availableModels ?? []).slice(0, 1).map((m: any) => m.id);
+      const putRes = await api(`/api/users/${analystId}/model-access`, { method: "PUT", auth: true, body: { modelIds: grantIds } });
+      check(putRes.status === 200 && putRes.json?.restricted === (grantIds.length > 0),
+        "RBAC: PUT sets the per-user model allowlist", `got ${putRes.status} restricted=${putRes.json?.restricted}`);
+      const ma2 = await api(`/api/users/${analystId}/model-access`, { auth: true });
+      check(JSON.stringify((ma2.json?.allowedModelIds ?? []).sort()) === JSON.stringify([...grantIds].sort()),
+        "RBAC: per-user allowlist persisted", JSON.stringify(ma2.json?.allowedModelIds));
+      // granting a bogus model id is rejected
+      const bad = await api(`/api/users/${analystId}/model-access`, { method: "PUT", auth: true, body: { modelIds: ["00000000-0000-0000-0000-000000000000"] } });
+      check(bad.status === 400, "RBAC: cannot grant a model not visible to the tenant", `got ${bad.status}`);
+    }
+
   } finally {
     shutdown();
   }
