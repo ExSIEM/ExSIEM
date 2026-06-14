@@ -52,6 +52,11 @@ export function registerSupportRoutes(app: Express): void {
         return res.status(401).json({ message: "Not authenticated" });
       }
 
+      const userRole = (req.user as any)?.role ?? (req.user as any)?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) {
+        return res.status(403).json({ message: "Admin role required" });
+      }
+
       const { companyName } = req.body;
 
       // Save companyName on the user record if provided

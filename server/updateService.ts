@@ -281,14 +281,29 @@ export async function triggerClusterUpdate(opts: {
 
   onProgress(`Found ${rows.length} online node(s).`);
 
-  // Separate manager from non-manager nodes — single pass instead of two
-  // sequential filter() scans over the same rows array.
-  const nonManagerNodes: typeof rows = [];
-  const managerNodes: typeof rows = [];
-  for (const r of rows) {
-    if (r.node_type === "manager") managerNodes.push(r);
-    else nonManagerNodes.push(r);
+  // SSRF guard: only allow numeric IPv4/IPv6, reject private/loopback/metadata ranges
+  function isSafeClusterIp(ip: string): boolean {
+    const h = ip.toLowerCase();
+    if (h === "metadata.google.internal") return false;
+    if (/^::ffff:/i.test(h)) return false;
+    if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false;
+    const BLOCKED = [
+      /^127\./, /^10\./, /^192\.168\./,
+      /^172\.(1[6-9]|2\d|3[01])\./,
+      /^169\.254\./,
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+      /^0\.0\.0\.0$/,
+      /^::1$/, /^fc[0-9a-f]{2}:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
+    ];
+    if (BLOCKED.some((r) => r.test(h))) return false;
+    const isIPv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip);
+    const isIPv6 = /^[\da-fA-F:]+$/.test(ip) || /^\[[\da-fA-F:]+\]$/.test(ip);
+    return isIPv4 || isIPv6;
   }
+
+  // Separate manager from non-manager nodes
+  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager" && isSafeClusterIp(r.ip_address));
+  const managerNodes = rows.filter((r) => r.node_type === "manager" && isSafeClusterIp(r.ip_address));
 
   const clusterKey = process.env.CLUSTER_KEY ?? "";
 
@@ -467,11 +482,7 @@ export function registerUpdateRoutes(app: Express): void {
       timingSafeEqual(Buffer.from(providedKey), Buffer.from(clusterKey));
 
     if (!hasValidClusterKey) {
-      // Fall through to session auth. A valid session is necessary but not
-      // sufficient — system update spawns a privileged update script that
-      // can rebuild the dist bundle, restart workers, and exec out-of-band
-      // commands. Pre-this-fix any authenticated user (including a viewer)
-      // could trigger it with a single POST. Restrict to admin+.
+      // Fall through to session auth — require admin or superadmin role
       const isAuth = await new Promise<boolean>((resolve) => {
         isAuthenticated(req, res, () => resolve(true));
       });
@@ -479,9 +490,9 @@ export function registerUpdateRoutes(app: Express): void {
         // isAuthenticated already sent the response
         return;
       }
-      const role = (req as any).user?.role ?? (req as any).user?.claims?.role;
-      if (!roleAtLeast(role, "admin")) {
-        return res.status(403).json({ error: "Admin access required to trigger system updates" });
+      const userRole = req.user?.role ?? req.user?.claims?.role;
+      if (!["admin", "superadmin"].includes(userRole)) {
+        return res.status(403).json({ error: "Admin role required to trigger system update" });
       }
     }
 

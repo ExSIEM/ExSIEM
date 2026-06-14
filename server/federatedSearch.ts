@@ -12,7 +12,7 @@ import { workerId } from "./cluster";
 import { createRateLimiter } from "./security";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
-import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash } from "crypto";
+import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash, timingSafeEqual } from "crypto";
 
 const fedLog = createChildLogger("federated");
 
@@ -435,9 +435,13 @@ export function registerExternalFederatedEndpoint(app: import("express").Express
           .from(federatedInstances)
           .where(eq(federatedInstances.isActive, true));
 
-        const matched = allInstances.find(
-          (inst: FederatedInstance) => decryptApiKey(inst.apiKey) === apiKey,
-        );
+        const matched = allInstances.find((inst: FederatedInstance) => {
+          try {
+            const plain = decryptApiKey(inst.apiKey);
+            return plain.length === apiKey.length &&
+              timingSafeEqual(Buffer.from(plain), Buffer.from(apiKey));
+          } catch { return false; }
+        });
 
         if (!matched) {
           return res.status(403).json({ error: "Invalid API key" });

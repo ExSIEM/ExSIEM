@@ -207,8 +207,8 @@ export async function createSecureBackup(
     const BACKUP_ROW_CAP = 100_000;
     const truncatedTables: string[] = [];
 
-    // Tables whose rows are NOT scoped to a tenant
-    const globalTables = new Set(["users", "tenants", "roles", "apiKeys"]);
+    // All tables are scoped to the requesting tenant — never dump cross-tenant data
+    const globalTables = new Set<string>();
 
     const tablesToExport = [
       // Auth & tenancy (CONTAINS SENSITIVE DATA — encrypted)

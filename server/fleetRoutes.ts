@@ -131,7 +131,19 @@ export function registerFleetRoutes(app: Express): void {
       const safeNodes = onlineNodes.filter(node => {
         const port = Number(node.port);
         if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
-        if (node.ip_address === "169.254.169.254" || node.ip_address === "metadata.google.internal") return false;
+        const ip = node.ip_address?.toLowerCase() ?? "";
+        if (ip === "metadata.google.internal") return false;
+        if (/^::ffff:/i.test(ip)) return false;
+        if (/^\d+$/.test(ip) || /^0x[0-9a-f]+$/i.test(ip)) return false;
+        const BLOCKED = [
+          /^127\./, /^10\./, /^192\.168\./,
+          /^172\.(1[6-9]|2\d|3[01])\./,
+          /^169\.254\./,
+          /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+          /^0\.0\.0\.0$/,
+          /^::1$/, /^fc[0-9a-f]{2}:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
+        ];
+        if (BLOCKED.some((r) => r.test(ip))) return false;
         const isIPv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(node.ip_address);
         const isIPv6 = /^[\da-fA-F:]+$/.test(node.ip_address) || /^\[[\da-fA-F:]+\]$/.test(node.ip_address);
         return isIPv4 || isIPv6;

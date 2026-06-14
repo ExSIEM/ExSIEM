@@ -22,6 +22,7 @@ const SAML_EMAIL_CLAIM = process.env.SAML_EMAIL_CLAIM || "email";
 const SAML_FIRSTNAME_CLAIM = process.env.SAML_FIRSTNAME_CLAIM || "firstName";
 const SAML_LASTNAME_CLAIM = process.env.SAML_LASTNAME_CLAIM || "lastName";
 const SAML_ROLE_CLAIM = process.env.SAML_ROLE_CLAIM || "role";
+const SAML_DEFAULT_TENANT_ID = process.env.SAML_DEFAULT_TENANT_ID || "";
 
 export function isSamlEnabled(): boolean { return SAML_ENABLED && !!SAML_ENTRY_POINT && !!SAML_CERT; }
 
@@ -35,10 +36,6 @@ export function registerSamlStrategy() {
       callbackUrl: SAML_CALLBACK_URL,
       idpCert: SAML_CERT,
       ...(SAML_PRIVATE_KEY ? { privateKey: SAML_PRIVATE_KEY } : {}),
-      // Require the IdP to sign assertions. With this false the SP accepts
-      // unsigned/forged assertions — an SSO auth-bypass. isSamlEnabled() already
-      // mandates SAML_CERT (the IdP signing cert), so enabled deployments can
-      // always verify signatures.
       wantAssertionsSigned: true,
       acceptedClockSkewMs: 5000,
     },
@@ -53,17 +50,21 @@ export function registerSamlStrategy() {
         if (existing.length > 0) {
           userId = existing[0].id;
         } else {
-          const roleMap: Record<string, string> = { admin: "admin", analyst: "analyst", viewer: "viewer" };
+          // Role from SAML assertion is never trusted to grant admin — JIT provisioned users always start as analyst.
+          // Promote to admin via the in-app admin UI after first login.
           const samlRole = profile[SAML_ROLE_CLAIM] || "analyst";
-          const role = roleMap[samlRole] || "analyst";
+          const SAFE_ROLES = new Set(["analyst", "content_developer"]);
+          const role = SAFE_ROLES.has(samlRole) ? samlRole : "analyst";
           const id = randomUUID();
+          const tenantId = SAML_DEFAULT_TENANT_ID || undefined;
           await db.insert(users).values({
             id,
             email,
             firstName: profile[SAML_FIRSTNAME_CLAIM] || email.split("@")[0],
             lastName: profile[SAML_LASTNAME_CLAIM] || "",
-            role: role as "admin" | "analyst" | "viewer",
-          });
+            role: role as "analyst" | "content_developer",
+            ...(tenantId ? { tenantId } : {}),
+          } as any);
           userId = id;
         }
         const user = await db.select().from(users).where(eq(users.id, userId)).limit(1);

@@ -106,7 +106,19 @@ interface NodeDescriptor {
 // target the cloud metadata endpoint.
 function isValidNodeAddress(ip: string, port: number): boolean {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
-  if (ip === "169.254.169.254" || ip === "metadata.google.internal") return false;
+  const h = (ip ?? "").toLowerCase();
+  if (h === "metadata.google.internal") return false;
+  if (/^::ffff:/i.test(h)) return false;
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false;
+  const BLOCKED = [
+    /^127\./, /^10\./, /^192\.168\./,
+    /^172\.(1[6-9]|2\d|3[01])\./,
+    /^169\.254\./,
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+    /^0\.0\.0\.0$/,
+    /^::1$/, /^fc[0-9a-f]{2}:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
+  ];
+  if (BLOCKED.some((r) => r.test(h))) return false;
   // Require numeric IPv4 or IPv6 — block arbitrary hostnames
   const isIPv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip);
   const isIPv6 = /^[\da-fA-F:]+$/.test(ip) || /^\[[\da-fA-F:]+\]$/.test(ip);

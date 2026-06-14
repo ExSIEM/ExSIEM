@@ -583,7 +583,10 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
         if (epUrl.protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS");
         const h = epUrl.hostname.toLowerCase();
         if (h === "localhost" || h === "::1" || h.endsWith(".local") || h.endsWith(".internal") ||
-            /^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h)) {
+            /^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h) ||
+            /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) ||
+            /^::ffff:/i.test(h) ||
+            /^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) {
           throw new Error("COMMUNITY_ENDPOINT must be a public host");
         }
         const controller = new AbortController();
