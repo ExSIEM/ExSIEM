@@ -218,7 +218,12 @@ export class AIModelProvider {
         const assignment = assignments.sort((a, b) => (a.priority || 999) - (b.priority || 999))[0];
         const model = await storage.getAiModel(assignment.modelId);
 
-        if (model && model.isEnabled && this.hasUsableCredentials(model)) {
+        // Tenant lock: only use a model the tenant actually owns or a platform-
+        // wide (null-tenant) model — never another tenant's private model, even
+        // if an assignment somehow references its id. This guarantees a tenant's
+        // AI traffic never flows to a different tenant's endpoint/key.
+        const modelTenantOk = model && (model.tenantId == null || model.tenantId === tenantId);
+        if (model && modelTenantOk && model.isEnabled && this.hasUsableCredentials(model)) {
           return {
             client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
             model: model.name,

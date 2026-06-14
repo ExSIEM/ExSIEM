@@ -3913,6 +3913,13 @@ router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asy
       tenantId
     });
 
+    // Tenant lock: refuse to bind a task to a model this tenant cannot see
+    // (only its own models or platform-wide ones) — no cross-tenant binding.
+    const visibleModels = await aiModelProvider.getAvailableModels(validatedData.tenantId as string);
+    if (!visibleModels.some((m: any) => m.id === validatedData.modelId)) {
+      return res.status(403).json({ error: "Model not available to this tenant" });
+    }
+
     const assignment = await aiModelProvider.createTaskAssignment(validatedData as any);
 
     await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
