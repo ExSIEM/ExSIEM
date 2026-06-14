@@ -22,13 +22,13 @@ const SALT_ROUNDS = 12;
 const _totpUsed = new Map<string, number>();
 const TOTP_REPLAY_TTL_MS = 90_000;
 
-function isTotpReplayed(userId: string, code: string): boolean {
+export function isTotpReplayed(userId: string, code: string): boolean {
   const key = `${userId}:${code}`;
   const exp = _totpUsed.get(key);
   return exp !== undefined && Date.now() < exp;
 }
 
-function markTotpUsed(userId: string, code: string): void {
+export function markTotpUsed(userId: string, code: string): void {
   const key = `${userId}:${code}`;
   _totpUsed.set(key, Date.now() + TOTP_REPLAY_TTL_MS);
   // Evict expired entries to bound memory (one entry ≈ 60 bytes, 10k cap ≈ 600KB)

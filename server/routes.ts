@@ -8,7 +8,7 @@ import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
-import { setupLocalAuth, hashPassword, verifyPassword } from "./localAuth";
+import { setupLocalAuth, hashPassword, verifyPassword, isTotpReplayed, markTotpUsed } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, assertTenantAccess, getEffectiveTenantId } from "./security";
@@ -8723,9 +8723,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
 
       const delta = totp.validate({ token: code, window: 1 });
-      if (delta === null) {
+      if (delta === null || isTotpReplayed(userId, code)) {
         return res.status(400).json({ message: "Invalid verification code" });
       }
+      markTotpUsed(userId, code);
 
       const plainCodes = Array.from({ length: 8 }, () =>
         randomBytes(8).toString('hex').toUpperCase()
@@ -8775,9 +8776,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
 
       const delta = totp.validate({ token: code, window: 1 });
-      if (delta === null) {
+      if (delta === null || isTotpReplayed(userId, code)) {
         return res.status(400).json({ message: "Invalid verification code" });
       }
+      markTotpUsed(userId, code);
 
       await storage.updateUser(userId, {
         mfaEnabled: false,
