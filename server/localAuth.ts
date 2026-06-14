@@ -16,6 +16,28 @@ import { scheduleRegistrationPing } from './registrationPing';
 
 const SALT_ROUNDS = 12;
 
+// TOTP replay prevention: track used codes for 90 seconds (3 × 30s windows).
+// Key: `${userId}:${code}`, value: expiry timestamp.
+// Without this, a valid code can be replayed for the entire valid window (~90s).
+const _totpUsed = new Map<string, number>();
+const TOTP_REPLAY_TTL_MS = 90_000;
+
+function isTotpReplayed(userId: string, code: string): boolean {
+  const key = `${userId}:${code}`;
+  const exp = _totpUsed.get(key);
+  return exp !== undefined && Date.now() < exp;
+}
+
+function markTotpUsed(userId: string, code: string): void {
+  const key = `${userId}:${code}`;
+  _totpUsed.set(key, Date.now() + TOTP_REPLAY_TTL_MS);
+  // Evict expired entries to bound memory (one entry ≈ 60 bytes, 10k cap ≈ 600KB)
+  if (_totpUsed.size > 10_000) {
+    const now = Date.now();
+    for (const [k, exp] of _totpUsed) { if (now >= exp) _totpUsed.delete(k); }
+  }
+}
+
 // Pre-computed dummy hash used to run bcrypt.compare() even when user not found,
 // preventing timing-based email enumeration attacks. Derived at module load
 // so the cost factor always matches SALT_ROUNDS — a hardcoded literal at a
@@ -287,7 +309,14 @@ export function setupLocalAuth(app: Express) {
         secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
       });
 
-      const delta = totp.validate({ token: code.replace(/\s/g, ''), window: 1 });
+      const cleanCode = code.replace(/\s/g, '');
+      const delta = totp.validate({ token: cleanCode, window: 1 });
+
+      // Reject replayed TOTP codes — a valid code stays valid for ~90s (window:1)
+      // so without this check it could be used multiple times within one login session.
+      if (delta !== null && isTotpReplayed(user.id, cleanCode)) {
+        return done(null, false, { message: 'TOTP code already used' });
+      }
 
       let backupCodeUsed = false;
       if (delta === null) {
@@ -315,6 +344,9 @@ export function setupLocalAuth(app: Express) {
           return res.status(401).json({ message: 'Invalid verification code' });
         }
       }
+
+      // Mark TOTP code as consumed so it cannot be replayed within the 90s window
+      if (!backupCodeUsed) markTotpUsed(user.id, cleanCode);
 
       // Regenerate session ID on login to prevent session fixation attacks
       await new Promise<void>((resolve, reject) =>
