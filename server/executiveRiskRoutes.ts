@@ -1,7 +1,7 @@
 import { sql, eq, gte, and, count, avg } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, securityLogs, correlationRules } from "@shared/schema";
-import { isAuthenticated } from "./auth";
+import { isAuthenticated, enforceTenantIsolation } from "./auth";
 import type { Express, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 
@@ -199,15 +199,10 @@ function buildRecommendations(riskScore: number, criticalCount: number, mttd: nu
   return recs;
 }
 
-// ─── Route registration ───────────────────────────────────────────────────────
+// ─── Shared calculation function (called directly by both routes) ─────────────
 
-export function registerExecutiveRiskRoutes(app: Express): void {
-
-  // GET /api/executive/risk-summary
-  app.get("/api/executive/risk-summary", isAuthenticated, async (req: Request, res: Response) => {
-    try {
-      const user = (req as any).user;
-      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
+async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
+      const now = new Date();
 
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
@@ -347,7 +342,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
         }
       }
 
-      const summary: RiskSummary = {
+      return {
         overallRiskScore: riskScore,
         riskTrend,
         riskTrendPercent,
@@ -362,7 +357,17 @@ export function registerExecutiveRiskRoutes(app: Express): void {
         complianceStatus: buildComplianceStatus(riskScore),
         recommendations: buildRecommendations(riskScore, criticalAlerts, meanTimeToDetect),
       };
+}
 
+// ─── Route registration ───────────────────────────────────────────────────────
+
+export function registerExecutiveRiskRoutes(app: Express): void {
+
+  // GET /api/executive/risk-summary
+  app.get("/api/executive/risk-summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+    try {
+      const tenantId: string = (req as any).tenantId;
+      const summary = await buildRiskSummary(tenantId);
       res.json(summary);
     } catch (err: any) {
       execLog.error(`GET /api/executive/risk-summary failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -371,26 +376,11 @@ export function registerExecutiveRiskRoutes(app: Express): void {
   });
 
   // GET /api/executive/report — plain-text board-deck paragraph
-  app.get("/api/executive/report", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/executive/report", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const user = (req as any).user;
-      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
-
-      // Fetch the risk summary by re-using the calculation logic
-      const summaryRes = await fetch(
-        `http://localhost:${process.env.PORT ?? 5000}/api/executive/risk-summary`,
-        {
-          headers: {
-            cookie: (req as any).headers.cookie ?? "",
-          },
-          signal: AbortSignal.timeout(30_000),
-        }
-      );
-
-      let summary: Partial<RiskSummary> = {};
-      if (summaryRes.ok) {
-        summary = await summaryRes.json();
-      }
+      const tenantId: string = (req as any).tenantId;
+      // Call the shared calculation directly (no HTTP self-fetch needed)
+      const summary: Partial<RiskSummary> = await buildRiskSummary(tenantId).catch(() => ({}))
 
       const grade = summary.securityPostureGrade ?? "C";
       const riskScore = summary.overallRiskScore ?? 0;

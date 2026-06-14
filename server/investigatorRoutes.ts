@@ -31,10 +31,10 @@ export function registerInvestigatorRoutes(
   app.post("/api/investigate/alert/:alertId", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { alertId } = req.params;
     const tenantId = (req as any).tenantId;
-    if (_running.has(`alert:${alertId}`)) {
+    if (_running.has(`alert:${tenantId}:${alertId}`)) {
       return res.status(409).json({ error: "Investigation already in progress for this alert" });
     }
-    _running.add(`alert:${alertId}`);
+    _running.add(`alert:${tenantId}:${alertId}`);
     try {
       log.info("Autonomous investigation triggered", { type: "alert", alertId, tenantId });
       const report = await investigateAlert(alertId, tenantId);
@@ -43,7 +43,7 @@ export function registerInvestigatorRoutes(
       log.error(`Alert investigation failed for alert ${alertId}: ${err.message ?? String(err)}`, { stack: err.stack });
       res.status(500).json({ error: "Investigation failed" });
     } finally {
-      _running.delete(`alert:${alertId}`);
+      _running.delete(`alert:${tenantId}:${alertId}`);
     }
   });
 
@@ -51,10 +51,10 @@ export function registerInvestigatorRoutes(
   app.post("/api/investigate/offense/:offenseId", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { offenseId } = req.params;
     const tenantId = (req as any).tenantId;
-    if (_running.has(`offense:${offenseId}`)) {
+    if (_running.has(`offense:${tenantId}:${offenseId}`)) {
       return res.status(409).json({ error: "Investigation already in progress for this offense" });
     }
-    _running.add(`offense:${offenseId}`);
+    _running.add(`offense:${tenantId}:${offenseId}`);
     try {
       log.info("Autonomous investigation triggered", { type: "offense", offenseId, tenantId });
       const report = await investigateOffense(offenseId, tenantId);
@@ -63,7 +63,7 @@ export function registerInvestigatorRoutes(
       log.error(`Offense investigation failed for offense ${offenseId}: ${err.message ?? String(err)}`, { stack: err.stack });
       res.status(500).json({ error: "Investigation failed" });
     } finally {
-      _running.delete(`offense:${offenseId}`);
+      _running.delete(`offense:${tenantId}:${offenseId}`);
     }
   });
 

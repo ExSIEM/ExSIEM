@@ -286,7 +286,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
       await db
         .update(savedHunts)
         .set({ lastRunAt: new Date(), lastRunCount: resultCount })
-        .where(eq(savedHunts.id, id));
+        .where(and(eq(savedHunts.id, id), eq(savedHunts.tenantId, tenantId)));
 
       return res.json({ resultCount, results, durationMs, triggered, error });
     } catch (err) {

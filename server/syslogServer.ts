@@ -551,8 +551,10 @@ export function startSyslogServer(): void {
 
     socket.on("data", (chunk) => {
       buf += chunk.toString("utf8");
-      if (buf.length > TCP_BUF_MAX_BYTES) {
-        syslogDropStats.oversizedMessages++;
+      // Guard against slow-loris attacks: if a client sends data without newlines
+      // the buffer would grow without bound for up to socket.setTimeout duration.
+      if (buf.length > MAX_MSG_BYTES * 4) {
+        sysLog.warn(`[Syslog] TCP buffer overflow from ${clientIp} — closing connection`);
         socket.destroy();
         return;
       }

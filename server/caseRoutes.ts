@@ -371,14 +371,14 @@ export function registerCaseRoutes(app: any) {
       const activities = await db
         .select()
         .from(caseActivities)
-        .where(eq(caseActivities.caseId, id))
+        .where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId)))
         .orderBy(desc(caseActivities.createdAt))
         .limit(200);
 
       const evidence = await db
         .select()
         .from(caseEvidence)
-        .where(eq(caseEvidence.caseId, id))
+        .where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, tenantId)))
         .orderBy(desc(caseEvidence.createdAt))
         .limit(200);
 
@@ -501,7 +501,7 @@ export function registerCaseRoutes(app: any) {
       const activities = await db
         .select()
         .from(caseActivities)
-        .where(eq(caseActivities.caseId, id))
+        .where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId)))
         .orderBy(desc(caseActivities.createdAt));
 
       res.status(201).json(activities[0]);
@@ -521,7 +521,7 @@ export function registerCaseRoutes(app: any) {
       const activities = await db
         .select()
         .from(caseActivities)
-        .where(eq(caseActivities.caseId, id))
+        .where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, c.tenantId)))
         .orderBy(desc(caseActivities.createdAt))
         .limit(500);
 
@@ -591,7 +591,7 @@ export function registerCaseRoutes(app: any) {
       const evidence = await db
         .select()
         .from(caseEvidence)
-        .where(eq(caseEvidence.caseId, id))
+        .where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, c.tenantId)))
         .orderBy(desc(caseEvidence.createdAt))
         .limit(500);
 

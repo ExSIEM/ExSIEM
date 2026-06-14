@@ -30,7 +30,7 @@ import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping, aiInsights as aiInsightsTable } from "@shared/schema";
-import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
+import { eq, and, desc, sql, inArray, or, isNotNull } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
@@ -54,7 +54,7 @@ function isAllowedWebhookTarget(raw: string): boolean {
     /^::1$|^fe[89ab][0-9a-f]:/i,  // IPv6 loopback + link-local
     /^fc[0-9a-f]{2}:/i,           // IPv6 ULA fc00::/7
     /^fd[0-9a-f]{2}:/i,           // IPv6 ULA fd00::/8
-    /^::ffff:/i,                   // IPv6-mapped IPv4 — must check inner address separately
+    /^::ffff:/i,  // IPv6-mapped IPv4 (any form — dotted-quad ::ffff:192.168.1.1 or hex ::ffff:c0a8:0101)
   ];
   if (privateRanges.some(p => p.test(h))) return false;
   // Decimal/hex/octal notation for 127.0.0.1 (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
@@ -282,7 +282,7 @@ async function refreshIocCache(): Promise<void> {
 async function refreshCorrelationRules(): Promise<void> {
   try {
     const rules = await db.select().from(correlationRules)
-      .where(eq(correlationRules.isEnabled, true));
+      .where(and(eq(correlationRules.isEnabled, true), isNotNull(correlationRules.tenantId)));
 
     // Build the new array locally, THEN swap the reference in one assignment.
     // The previous code wrote `compiledRules = rules.map(...)` which is also

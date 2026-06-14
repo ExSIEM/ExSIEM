@@ -125,9 +125,12 @@ function matchCondition(
   const val = String(raw);
   switch (cond.operator) {
     case "equals":     return val === cond.value;
-    case "contains":   return val.toLowerCase().includes(cond._lowerValue ?? cond.value.toLowerCase());
-    case "startsWith": return val.toLowerCase().startsWith(cond._lowerValue ?? cond.value.toLowerCase());
-    case "regex":      return cond._regex ? cond._regex.test(val) : false;
+    case "contains":   return val.toLowerCase().includes(cond.value.toLowerCase());
+    case "startsWith": return val.toLowerCase().startsWith(cond.value.toLowerCase());
+    case "regex": {
+      if (!cond.value || !isSafeRegex(cond.value)) return false;
+      try { return new RegExp(cond.value, "i").test(val); } catch { return false; }
+    }
     default: return false;
   }
 }
