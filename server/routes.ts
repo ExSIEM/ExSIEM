@@ -10716,7 +10716,9 @@ Be specific, actionable, and concise. Use security terminology.`;
             if (op === "equals") return raw === val;
             if (op === "contains") return raw.includes(val);
             if (op === "startsWith") return raw.startsWith(val);
-            if (op === "regex") return condRegex ? condRegex.test(raw) : false;
+            if (op === "regex") {
+              try { return isSafeRegex(val) && new RegExp(val, "i").test(raw); } catch { return false; }
+            }
             return true;
           });
         }
