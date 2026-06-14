@@ -478,7 +478,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   app.use("/api/soc-metrics", isAuthenticated, enforceTenantIsolation);
 
   // GET /api/soc-metrics/leaderboard
-  app.get("/api/soc-metrics/leaderboard", isAuthenticated, async (req: any, res) => {
+  app.get("/api/soc-metrics/leaderboard", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
 
       const tenantId = (req as any).tenantId;
@@ -579,7 +579,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // GET /api/soc-metrics/analyst/:userId
-  app.get("/api/soc-metrics/analyst/:userId", isAuthenticated, async (req: any, res) => {
+  app.get("/api/soc-metrics/analyst/:userId", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
 
@@ -616,7 +616,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // GET /api/soc-metrics/me
-  app.get("/api/soc-metrics/me", isAuthenticated, async (req: any, res) => {
+  app.get("/api/soc-metrics/me", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
@@ -656,7 +656,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // GET /api/soc-metrics/achievements
-  app.get("/api/soc-metrics/achievements", isAuthenticated, async (_req, res) => {
+  app.get("/api/soc-metrics/achievements", isAuthenticated, enforceTenantIsolation, async (_req, res) => {
     try {
       res.json(ALL_ACHIEVEMENTS);
     } catch (err: any) {
@@ -666,7 +666,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // GET /api/soc-metrics/achievements/earned
-  app.get("/api/soc-metrics/achievements/earned", isAuthenticated, async (req: any, res) => {
+  app.get("/api/soc-metrics/achievements/earned", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
 
@@ -684,7 +684,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // POST /api/soc-metrics/record — record an analyst action
-  app.post("/api/soc-metrics/record", isAuthenticated, requireAnalyst, async (req: any, res) => {
+  app.post("/api/soc-metrics/record", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;
@@ -800,7 +800,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // GET /api/soc-metrics/team-summary
-  app.get("/api/soc-metrics/team-summary", isAuthenticated, async (req: any, res) => {
+  app.get("/api/soc-metrics/team-summary", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
 

@@ -2,6 +2,7 @@ import type { Express, Request, Response } from "express";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { getVapidPublicKey } from "./webPushService";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import { createChildLogger } from "./logger";
@@ -37,7 +38,7 @@ export function registerPushRoutes(app: Express): void {
     res.json({ publicKey: key });
   });
 
-  app.post("/api/push/subscribe", isAuthenticated, async (req: any, res: Response) => {
+  app.post("/api/push/subscribe", isAuthenticated, enforceTenantIsolation, async (req: any, res: Response) => {
     try {
       const { endpoint, keys } = req.body;
       if (!endpoint || !keys?.p256dh || !keys?.auth) {
@@ -49,7 +50,8 @@ export function registerPushRoutes(app: Express): void {
         return res.status(400).json({ message: "Invalid push endpoint" });
       }
 
-      const tenantId = (req as any).tenantId || req.user?.claims?.tenantId || req.user?.tenantId || "";
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
       const userId = req.user?.claims?.sub;
 
       await db.execute(sql`

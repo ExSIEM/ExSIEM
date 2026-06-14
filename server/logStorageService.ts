@@ -270,9 +270,12 @@ export class LogStorageService {
     
     const key = await (this.storage as any).getLogEncryptionKeyById(header.keyId);
     if (!key) {
-      throw new Error(`Encryption key ${header.keyId} not found`);
+      throw new Error(`Encryption key not found`);
     }
-    
+    if (key.tenantId !== tenantId) {
+      throw new Error(`Encryption key access denied`);
+    }
+
     const dek = this.decryptDek(key.encryptedKey);
     
     return this.decrypt({
@@ -586,6 +589,9 @@ export class LogStorageService {
 
   /** Public surface for storageTieringEngine to write pre-serialized blobs */
   async putRawObject(bucket: LogStorageBucket, objectKey: string, data: Buffer): Promise<void> {
+    if (!objectKey || objectKey.includes("..") || objectKey.startsWith("/")) {
+      throw new Error("Invalid objectKey");
+    }
     return this.writeToBucket(bucket, objectKey, data);
   }
 

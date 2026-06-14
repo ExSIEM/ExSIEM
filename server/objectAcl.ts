@@ -97,8 +97,11 @@ function createObjectAccessGroup(
     //   return new GroupMemberAccessGroup(group.id);
     // case "SUBSCRIBER":
     //   return new SubscriberAccessGroup(group.id);
+    // Unknown group types deny access (fail-closed) until the type is implemented
     default:
-      throw new Error(`Unknown access group type: ${group.type}`);
+      return new class extends BaseObjectAccessGroup {
+        async hasMember(_userId: string) { return false; }
+      }(group.type, group.id);
   }
 }
 

@@ -526,11 +526,11 @@ async function updateSmartScores(): Promise<number> {
         distinctTacticCount: allTactics.size,
       });
 
-      // Update offense with SmartScore
+      // Update offense with SmartScore — scope by both id and tenantId to prevent cross-tenant writes
       await db.update(offenses).set({
         riskScore: score,
         lastUpdated: new Date(),
-      }).where(eq(offenses.id, offense.id));
+      }).where(and(eq(offenses.id, offense.id), eq(offenses.tenantId, (offense as any).tenantId)));
 
       scored++;
     }

@@ -1017,6 +1017,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   app.get("/api/breach-assessments/:id", isAuthenticated, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
       const [row] = await db
         .select()
         .from(breachAssessments)
@@ -1112,7 +1113,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
         mitigationFactors: exposure.mitigationFactors,
         aiNarrative: exposure.aiNarrative,
         updatedAt: new Date(),
-      }).where(eq(breachAssessments.id, req.params.id));
+      }).where(and(eq(breachAssessments.id, req.params.id), eq(breachAssessments.tenantId, tenantId)));
 
       res.json(exposure);
     } catch (err: any) {

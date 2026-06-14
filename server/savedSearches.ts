@@ -122,8 +122,11 @@ export async function listSavedSearches(tenantId: string): Promise<SavedSearch[]
   return rows.map(rowToSearch);
 }
 
-export async function getSavedSearch(id: string): Promise<SavedSearch | null> {
-  const [row] = await db.select().from(savedSearchesTable).where(eq(savedSearchesTable.id, id)).limit(1);
+export async function getSavedSearch(id: string, tenantId?: string): Promise<SavedSearch | null> {
+  const where = tenantId
+    ? and(eq(savedSearchesTable.id, id), eq(savedSearchesTable.tenantId, tenantId))
+    : eq(savedSearchesTable.id, id);
+  const [row] = await db.select().from(savedSearchesTable).where(where).limit(1);
   return row ? rowToSearch(row) : null;
 }
 
@@ -184,68 +187,8 @@ export function getRunHistory(searchId: string): RunResult[] {
 
 // ── Execute a Saved Search ───────────────────────────────────────────────────
 
-/**
- * Read the cached result of a saved search without re-executing.
- *
- * Returns null if the search doesn't exist; returns
- * `{ cached: false }` when no run has happened yet so the caller
- * knows to either trigger a live run or display "not yet computed".
- *
- * This is the dashboard-pinned-search read path — sub-10ms even for
- * queries that would take 500ms to re-execute live.
- */
-export interface CachedResult {
-  searchId: string;
-  searchName: string;
-  query: string;
-  cached: boolean;
-  cachedAt: Date | null;
-  rows: any[];
-  totalCount: number | null;
-  /** True if this run captured the full result set (totalCount <= cap). */
-  complete: boolean;
-}
-export async function getSavedSearchCachedResult(
-  id: string,
-  tenantId?: string,
-): Promise<CachedResult | null> {
-  await ensureCacheColumns();
-  const search = await getSavedSearch(id);
-  if (!search) return null;
-  if (tenantId && search.tenantId !== tenantId) return null; // tenant scoping
-  const row = await db.select({
-    cachedRows: (savedSearchesTable as any).cachedRows,
-    cachedTotalCount: (savedSearchesTable as any).cachedTotalCount,
-    cachedAt: (savedSearchesTable as any).cachedAt,
-  }).from(savedSearchesTable).where(eq(savedSearchesTable.id, id)).limit(1);
-  const r = row[0];
-  if (!r || !r.cachedAt) {
-    return {
-      searchId: id,
-      searchName: search.name,
-      query: search.query,
-      cached: false,
-      cachedAt: null,
-      rows: [],
-      totalCount: null,
-      complete: false,
-    };
-  }
-  const rows = Array.isArray(r.cachedRows) ? r.cachedRows as any[] : [];
-  return {
-    searchId: id,
-    searchName: search.name,
-    query: search.query,
-    cached: true,
-    cachedAt: r.cachedAt as Date,
-    rows,
-    totalCount: r.cachedTotalCount ?? null,
-    complete: (r.cachedTotalCount ?? 0) <= rows.length,
-  };
-}
-
-export async function runSavedSearch(id: string): Promise<RunResult | null> {
-  const search = await getSavedSearch(id);
+export async function runSavedSearch(id: string, tenantId?: string): Promise<RunResult | null> {
+  const search = await getSavedSearch(id, tenantId);
   if (!search) return null;
 
   const t0 = Date.now();

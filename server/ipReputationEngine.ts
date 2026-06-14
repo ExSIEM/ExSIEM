@@ -83,7 +83,7 @@ function isValidIpForGeo(ip: string): boolean {
 }
 
 async function fetchGeoIp(ip: string): Promise<GeoData | null> {
-  if (!isValidIpForGeo(ip)) return null;
+  if (!isValidIpForGeo(ip) || isPrivateIp(ip)) return null;
   const cached = geoCache.get(ip);
   if (cached && Date.now() - cached.ts < GEO_CACHE_TTL_MS) return cached.data;
 
