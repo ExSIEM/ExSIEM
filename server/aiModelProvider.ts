@@ -223,7 +223,21 @@ export class AIModelProvider {
     try {
       const models = await storage.getAiModels(tenantId);
       const enabledModels = models.filter(m => m.isEnabled && this.hasUsableCredentials(m));
-      enabledModels.sort((a, b) => (a.priority || 999) - (b.priority || 999));
+      // Auto-select a local model when one is installed: local runtimes (Ollama,
+      // LM Studio, vLLM, llamafile, …) are auto-discovered at startup, and are
+      // free, private, and offline-capable — so prefer them over remote/cloud
+      // models in the default fallback. Explicit per-task assignments still take
+      // precedence (getClientForTask checks those first). Override with
+      // EXSIEM_PREFER_LOCAL_AI=false to fall back strictly by priority.
+      const preferLocal = process.env.EXSIEM_PREFER_LOCAL_AI !== "false";
+      enabledModels.sort((a, b) => {
+        if (preferLocal) {
+          const aLocal = LOCAL_MODEL_TYPES.has(a.modelType) ? 0 : 1;
+          const bLocal = LOCAL_MODEL_TYPES.has(b.modelType) ? 0 : 1;
+          if (aLocal !== bLocal) return aLocal - bLocal;
+        }
+        return (a.priority || 999) - (b.priority || 999);
+      });
 
       if (enabledModels.length > 0) {
         const model = enabledModels[0];
