@@ -633,35 +633,28 @@ export async function scanForSupplyChainRisks(tenantId: string): Promise<{
   let risksFound = 0;
 
   if (dedupedRisks.length > 0) {
-    // Batch insert all alerts in one query, get IDs back
-    const alertIds: (string | null)[] = [];
-    for (const risk of dedupedRisks) {
-      const alertId = await createAlertForRisk(tenantId, risk);
-      alertIds.push(alertId);
-    }
+    // Create alerts in parallel (one per risk) then batch-insert supply_chain_risks
+    const alertIds = await Promise.all(dedupedRisks.map(risk => createAlertForRisk(tenantId, risk)));
 
     try {
-      for (let i = 0; i < dedupedRisks.length; i++) {
-        const risk = dedupedRisks[i];
-        const riskId = randomUUID();
-        await db.execute(sql`
-          INSERT INTO supply_chain_risks (
-            id, tenant_id, risk_type, severity, title, description,
-            affected_component, evidence, ioc_matches, status,
-            detected_at, alert_id, created_at, updated_at
-          ) VALUES (
-            ${riskId}, ${tenantId}, ${risk.riskType}, ${risk.severity},
-            ${risk.title}, ${risk.description}, ${risk.affectedComponent},
-            ${JSON.stringify(risk.evidence)}::jsonb,
-            ${JSON.stringify(risk.iocMatches)}::jsonb,
-            'active', NOW(), ${alertIds[i]}, NOW(), NOW()
-          )
-        `);
-        risksFound++;
-        log.info(`Supply chain risk detected: ${risk.title}`, {
-          tenantId, riskType: risk.riskType, severity: risk.severity, component: risk.affectedComponent,
-        });
-      }
+      await db.insert(supplyChainRisks).values(
+        dedupedRisks.map((risk, i) => ({
+          id: randomUUID(),
+          tenantId,
+          riskType: risk.riskType as any,
+          severity: risk.severity as any,
+          title: risk.title,
+          description: risk.description,
+          affectedComponent: risk.affectedComponent,
+          evidence: risk.evidence as any,
+          iocMatches: risk.iocMatches as any,
+          status: "active" as const,
+          detectedAt: new Date(),
+          alertId: alertIds[i],
+        }))
+      );
+      risksFound = dedupedRisks.length;
+      log.info(`Supply chain: batch-inserted ${risksFound} risks`, { tenantId });
     } catch (err: any) {
       log.warn(`Supply chain risk batch insert failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     }

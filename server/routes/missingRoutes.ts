@@ -807,15 +807,15 @@ router.get("/security/login-events", isAuthenticated, enforceTenantIsolation, as
 router.get("/entity-profiling/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const [totalCount] = await db.select({ n: count() }).from(entityProfiles).where(eq(entityProfiles.tenantId, tenantId));
-    const [criticalCount] = await db.select({ n: count() }).from(entityProfiles)
-      .where(and(eq(entityProfiles.tenantId, tenantId), eq(entityProfiles.riskLevel, 'critical')));
-    const [highCount] = await db.select({ n: count() }).from(entityProfiles)
-      .where(and(eq(entityProfiles.tenantId, tenantId), eq(entityProfiles.riskLevel, 'high')));
+    const [stats] = await db.select({
+      total: count(),
+      critical: sql<number>`SUM(CASE WHEN ${entityProfiles.riskLevel} = 'critical' THEN 1 ELSE 0 END)::int`,
+      high: sql<number>`SUM(CASE WHEN ${entityProfiles.riskLevel} = 'high' THEN 1 ELSE 0 END)::int`,
+    }).from(entityProfiles).where(eq(entityProfiles.tenantId, tenantId));
     res.json({
-      total: Number(totalCount?.n || 0),
-      critical: Number(criticalCount?.n || 0),
-      high: Number(highCount?.n || 0),
+      total: Number(stats?.total || 0),
+      critical: Number(stats?.critical || 0),
+      high: Number(stats?.high || 0),
     });
   } catch {
     res.json({ total: 0, critical: 0, high: 0 });

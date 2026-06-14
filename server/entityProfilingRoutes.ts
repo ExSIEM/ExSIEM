@@ -5,6 +5,8 @@ import { Router, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 const entityLog = createChildLogger("entity");
 import { storage } from "./storage";
+import { db } from "./db";
+import { entitySightings } from "@shared/schema";
 import { z } from "zod";
 
 const router = Router();
@@ -312,16 +314,19 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
           results.profilesCreated++;
         }
 
-        for (const source of data.sources) {
-          sightingsToInsert.push({
-            entityProfileId: profile.id,
-            tenantId,
-            sourceType: source.sourceType,
-            sourceId: source.sourceId,
-            context: source.context,
-            confidence: source.confidence,
-            severity: source.severity,
-          });
+        if (data.sources.length > 0) {
+          await db.insert(entitySightings).values(
+            data.sources.map((source: any) => ({
+              entityProfileId: profile.id,
+              tenantId,
+              sourceType: source.sourceType,
+              sourceId: source.sourceId,
+              context: source.context,
+              confidence: source.confidence,
+              severity: source.severity,
+            }))
+          );
+          results.sightingsAdded += data.sources.length;
         }
       }
 
