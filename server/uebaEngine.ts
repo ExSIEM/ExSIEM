@@ -1427,20 +1427,12 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
       if (toWrite.length > 0) {
         try {
-          // Step 4a: Batch upsert all profiles needed this cycle (1 query)
           const uniqueUsernames = [...new Set(toWrite.map(a => a.entityId))];
-          await db.insert(uebaUserProfiles)
-            .values(uniqueUsernames.map(username => ({
-              tenantId,
-              username,
-              riskScore: 0,
-              riskLevel: "low",
-            } as any)))
-            .onConflictDoNothing();
 
-          // Step 4b–4c: Fetch profiles + recent anomalies under a per-tenant advisory
-          // lock so concurrent cluster workers don't both see an empty dupSet and
-          // both insert the same anomalies (SELECT-then-INSERT TOCTOU race).
+          // Steps 4a–4c all run inside the advisory lock so that profile upsert,
+          // profile fetch, and anomaly dedup check are atomic — preventing a
+          // concurrent worker from inserting anomalies between the upsert and the
+          // dupSet build (TOCTOU race).
           const tenantLockKey = parseInt(
             createHash("sha256").update(`ueba:anomaly:${tenantId}`).digest("hex").slice(0, 15), 16
           ) % 9007199254740991;
@@ -1453,6 +1445,17 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           await db.transaction(async (tx: any) => {
             await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
 
+            // Step 4a: Upsert profiles inside the lock
+            await tx.insert(uebaUserProfiles)
+              .values(uniqueUsernames.map(username => ({
+                tenantId,
+                username,
+                riskScore: 0,
+                riskLevel: "low",
+              } as any)))
+              .onConflictDoNothing();
+
+            // Steps 4b–4c: Fetch profiles and build anomaly dedup set
             existingProfiles = await tx.select().from(uebaUserProfiles)
               .where(and(
                 eq(uebaUserProfiles.tenantId, tenantId),

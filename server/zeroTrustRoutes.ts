@@ -3,8 +3,7 @@
 // registerZeroTrustRoutes(app);
 
 import type { Express, Request, Response } from "express";
-import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { isAuthenticated, enforceTenantIsolation } from "./auth";
 import {
   assessZeroTrust,
   getLatestAssessment,
@@ -45,7 +44,7 @@ export function registerZeroTrustRoutes(app: Express): void {
    * GET /api/zero-trust/assessment
    * Get the latest assessment. If none exists, auto-runs one.
    */
-  app.get(["/api/zero-trust/assessment", "/api/zero-trust/policies"], isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/zero-trust/assessment", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
 
@@ -68,7 +67,7 @@ export function registerZeroTrustRoutes(app: Express): void {
    * POST /api/zero-trust/assess
    * Trigger a fresh assessment.
    */
-  app.post("/api/zero-trust/assess", isAuthenticated, async (req: Request, res: Response) => {
+  app.post("/api/zero-trust/assess", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
@@ -87,7 +86,7 @@ export function registerZeroTrustRoutes(app: Express): void {
    * GET /api/zero-trust/history
    * All historical assessments for the tenant (up to 52 weeks).
    */
-  app.get("/api/zero-trust/history", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/zero-trust/history", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const history = await getAllAssessments(tenantId);
@@ -103,7 +102,7 @@ export function registerZeroTrustRoutes(app: Express): void {
    * Returns just the gaps array from the latest assessment, sorted by impact.
    * Useful for the Gaps & Recommendations panel.
    */
-  app.get("/api/zero-trust/gaps", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/zero-trust/gaps", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const assessment = await getLatestAssessment(tenantId);
@@ -129,7 +128,7 @@ export function registerZeroTrustRoutes(app: Express): void {
    * Returns improvement actions sorted by estimated score gain (descending).
    * This is the improvement roadmap.
    */
-  app.get("/api/zero-trust/roadmap", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/zero-trust/roadmap", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const assessment = await getLatestAssessment(tenantId);

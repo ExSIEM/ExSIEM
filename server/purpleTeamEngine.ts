@@ -21,7 +21,7 @@ import { batchLogWriter } from "./batchLogWriter";
 import { db } from "./db";
 import { alerts, correlationRules } from "@shared/schema";
 import { createChildLogger } from "./logger";
-import { eq, gte, and, count, sql } from "drizzle-orm";
+import { eq, gte, lte, and, count, sql } from "drizzle-orm";
 
 const log = createChildLogger("purple-team");
 
@@ -925,6 +925,7 @@ async function runSingleScenario(
           and(
             eq(alerts.tenantId, tenantId),
             gte(alerts.createdAt, injectedAt),
+            lte(alerts.createdAt, windowEnd),
           )
         )
         .limit(50);

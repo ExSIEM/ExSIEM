@@ -98,19 +98,13 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
       { name: 'integration_connectors', table: integrationConnectors },
     ];
     
-    // Tables whose rows are NOT scoped to a tenant (global/shared tables)
-    const globalTables = new Set(["users", "tenants"]);
-
     for (const { name, table } of tablesToExport) {
       try {
-        const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
-        const records = isTenanted
-          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP)
-          : await db.select().from(table).limit(BACKUP_ROW_CAP);
-        if (records.length >= BACKUP_ROW_CAP) {
-          backupLog.warn(`Backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
-          truncatedTables.push(name);
-        }
+        // Always scope by tenantId — including the users table — so a tenant
+        // admin backup never contains data belonging to other tenants.
+        const records = (table as any).tenantId !== undefined
+          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(10000)
+          : [];
 
         // SECURITY: Redact sensitive authentication fields from the legacy
         // unencrypted backup. For full fidelity (including hashes for restore),

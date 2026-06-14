@@ -346,6 +346,18 @@ async function persistChain(chain: CausalityChain, tenantId: string): Promise<st
     // the nodes/edges transaction rolled back.
     let pathId: string | null = null;
     await db.transaction(async (tx: typeof db) => {
+      // Advisory lock on (tenantId, chainName) hash prevents concurrent workers
+      // from inserting duplicate chains between the outer dedup check and this insert.
+      const chainName = `Chain: ${chain.rootCause.title}`;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId || ""} || ':' || ${chainName}))`);
+      const recentDup = await tx.select({ id: attackPaths.id }).from(attackPaths)
+        .where(and(
+          eq(attackPaths.tenantId, tenantId),
+          eq(attackPaths.name, chainName),
+          sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
+        )).limit(1);
+      if (recentDup.length > 0) return; // concurrent worker beat us to it
+
       const [path] = await tx.insert(attackPaths).values({
         name: `Chain: ${chain.rootCause.title}`,
         description: `${chain.events.length} correlated events across ${chain.attackZone.length} entities. Kill chain: ${chain.killChainPhases.join(" → ")}. Root cause: ${chain.rootCause.title} at ${chain.rootCause.timestamp.toISOString()}.`,

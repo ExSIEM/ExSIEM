@@ -211,7 +211,8 @@ const BUILT_IN_TRAPS: TrapTemplate[] = [
 
 // ── In-memory route registry ──────────────────────────────────────────────────
 // Maps path → handler wrapper so we can deregister later.
-const activeRoutes = new Map<string, { honeypotId: string; tenantId: string }>();
+// Keyed by path → array so multiple tenants can each have a honeypot at the same path
+const activeRoutes = new Map<string, Array<{ honeypotId: string; tenantId: string }>>();
 
 // ── Attacker fingerprint ──────────────────────────────────────────────────────
 
@@ -249,11 +250,12 @@ async function handleTrapTriggered(
   res: Response,
   honeypot: Honeypot,
   isTest = false,
+  skipResponse = false,
 ): Promise<void> {
-  const sourceIp =
-    (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
-    req.socket?.remoteAddress ||
-    "unknown";
+  // Use req.ip which respects the app's 'trust proxy' setting, falling back
+  // to the direct socket address. Do NOT trust the raw X-Forwarded-For header
+  // directly — it can be spoofed by attackers to plant a false source IP.
+  const sourceIp = req.ip || req.socket?.remoteAddress || "unknown";
 
   const userAgent = (req.headers["user-agent"] as string) || "";
   const fingerprint = fingerprintAttacker(sourceIp, userAgent);
@@ -348,47 +350,65 @@ async function handleTrapTriggered(
   }
 
   // 5. Send trap response to attacker (outside of error guard — must always respond)
-  sendTrapResponse(res, honeypot);
+  // skipResponse is set by the multi-tenant route handler, which sends the response itself.
+  if (!skipResponse) {
+    sendTrapResponse(res, honeypot);
+  }
 }
 
 // ── Route registration ────────────────────────────────────────────────────────
 
 function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
   if (!honeypot.path || !honeypot.isActive) return;
-  if (activeRoutes.has(honeypot.path)) return; // already registered
 
-  activeRoutes.set(honeypot.path, {
-    honeypotId: honeypot.id,
-    tenantId: honeypot.tenantId,
-  });
+  const meta = { honeypotId: honeypot.id, tenantId: honeypot.tenantId };
 
-  // Register for ALL HTTP methods
+  if (activeRoutes.has(honeypot.path)) {
+    // Path already has an Express handler — just add this tenant's honeypot to the list
+    activeRoutes.get(honeypot.path)!.push(meta);
+    log.info(`Added tenant trap for existing path: ${honeypot.path} (${honeypot.name})`);
+    return;
+  }
+
+  activeRoutes.set(honeypot.path, [meta]);
+
+  // Register once for ALL HTTP methods; each hit fires events for every tenant's honeypot at this path
   app.all(honeypot.path, async (req: Request, res: Response) => {
-    const meta = activeRoutes.get(req.path);
-    if (!meta) {
+    const metas = activeRoutes.get(req.path);
+    if (!metas || metas.length === 0) {
       res.status(404).json({ message: "Not found" });
       return;
     }
 
-    // Re-fetch to get latest config (isActive may have changed)
-    let hp: Honeypot | undefined;
+    // Re-fetch all active honeypots for this path (isActive may have changed)
+    const honeypotIds = metas.map(m => m.honeypotId);
+    let activeHps: Honeypot[] = [];
     try {
       const rows = await db
         .select()
         .from(honeypots)
-        .where(and(eq(honeypots.id, meta.honeypotId), eq(honeypots.isActive, true)))
-        .limit(1);
-      hp = rows[0];
+        .where(and(
+          honeypotIds.length === 1
+            ? eq(honeypots.id, honeypotIds[0])
+            : sql`${honeypots.id} = ANY(ARRAY[${sql.join(honeypotIds.map(id => sql`${id}`), sql`, `)}]::text[])`,
+          eq(honeypots.isActive, true),
+        ));
+      activeHps = rows;
     } catch {
       // Silently fall through
     }
 
-    if (!hp) {
+    if (activeHps.length === 0) {
       res.status(404).json({ message: "Not found" });
       return;
     }
 
-    await handleTrapTriggered(req, res, hp);
+    // Fire events for all tenants' honeypots in parallel (skipResponse=true so each
+    // handler records the event without touching res), then send a single response.
+    Promise.allSettled(activeHps.map(hp => handleTrapTriggered(req, res, hp, false, true)))
+      .catch(() => {});
+    // Send the actual HTTP response using the first honeypot's config
+    sendTrapResponse(res, activeHps[0]);
   });
 
   log.info(`Registered trap: ${honeypot.path} (${honeypot.name})`);
@@ -568,7 +588,12 @@ export async function deactivateHoneypot(id: string, tenantId?: string): Promise
     .returning();
 
   if (hp?.path) {
-    activeRoutes.delete(hp.path);
+    const remaining = (activeRoutes.get(hp.path) ?? []).filter(m => m.honeypotId !== hp.id);
+    if (remaining.length === 0) {
+      activeRoutes.delete(hp.path);
+    } else {
+      activeRoutes.set(hp.path, remaining);
+    }
     log.info(`Deactivated trap: ${hp.path}`);
   }
 }
