@@ -37,6 +37,7 @@ import { parseLogFile } from './logParsers';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL } from './exqlEngine';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
+import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
 import { clickhouse } from './clickhouseClient';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
@@ -1454,6 +1455,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   await ensureAlertsMetadataColumn();
   await ensureAgentsUniqueConstraint();
   ensureExqlLearningTable().catch(() => {}); // AI-ExQL active-learning store
+  ensureBladeAITable().catch(() => {});      // BLADE AI triage / feedback store
   await ensureIocUniqueConstraint();
 
   // Health check routes (before any middleware)
@@ -12449,6 +12451,58 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error updating UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update anomaly" });
+    }
+  });
+
+  // ── BLADE AI: triage / explanation / active learning / detector tuning ──
+  // All powered by the model assigned to the "anomaly_detection" task (AI Tasks
+  // settings page). Degrade gracefully when no model is configured.
+  const loadAnomalyForTenant = async (req: any, res: any): Promise<AnomalyInput | null> => {
+    const [row] = await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
+    if (!row) { res.status(404).json({ message: "Anomaly not found" }); return null; }
+    if (!assertTenantAccess(req, res, (row as any).tenantId, "Anomaly")) return null;
+    return {
+      id: (row as any).id, anomalyType: (row as any).anomalyType, severity: (row as any).severity,
+      description: (row as any).description, baselineDeviation: (row as any).baselineDeviation,
+      evidenceData: (row as any).evidenceData,
+    };
+  };
+
+  app.post("/api/ueba/anomalies/:id/triage", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const anomaly = await loadAnomalyForTenant(req, res);
+      if (!anomaly) return;
+      const triage = await triageAnomaly(anomaly, (req as any).tenantId);
+      if (!triage) return res.status(200).json({ available: false, message: "No AI model is assigned to the anomaly_detection task, or it could not score this anomaly." });
+      res.json({ available: true, triage });
+    } catch (error: any) {
+      routeLog.error(`Anomaly triage error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to triage anomaly" });
+    }
+  });
+
+  app.post("/api/ueba/anomalies/:id/feedback", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const verdict = req.body?.verdict;
+      if (!["confirmed", "false_positive"].includes(verdict)) return res.status(400).json({ message: "verdict must be 'confirmed' or 'false_positive'" });
+      const anomaly = await loadAnomalyForTenant(req, res);
+      if (!anomaly) return;
+      await recordAnomalyFeedback(anomaly, verdict, (req as any).tenantId);
+      await storage.updateUebaAnomaly(req.params.id, { status: verdict } as any);
+      res.json({ success: true, learned: true });
+    } catch (error: any) {
+      routeLog.error(`Anomaly feedback error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to record feedback" });
+    }
+  });
+
+  app.get("/api/ueba/detector-tuning", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const suggestions = await suggestDetectorTuning((req as any).tenantId);
+      res.json({ suggestions });
+    } catch (error: any) {
+      routeLog.error(`Detector tuning error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to compute detector tuning" });
     }
   });
 
