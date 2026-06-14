@@ -510,21 +510,6 @@ export async function executePlaybook(
     return { executionId: pending.id, status: "waiting_approval", stepsCompleted: 0, stepsFailed: 0, totalSteps: steps.length, duration: 0, log: [] };
   }
 
-  // Enforce per-playbook concurrent execution limit. Schema defines
-  // maxConcurrentExecutions (default 1) — without this check a burst of alerts
-  // could spawn unbounded parallel executions and DoS the engine.
-  const maxConcurrent = (playbook as any).maxConcurrentExecutions ?? 1;
-  if (maxConcurrent > 0) {
-    const concurrentRes: any = await db.execute(sql`
-      SELECT COUNT(*)::int AS running FROM soar_playbook_executions
-      WHERE playbook_id = ${playbookId} AND status = 'running'
-    `).catch(() => ({ rows: [{ running: 0 }] }));
-    const runningCount = Number(concurrentRes?.rows?.[0]?.running ?? 0);
-    if (runningCount >= maxConcurrent) {
-      throw new Error(`Concurrent execution limit reached (${maxConcurrent}) for this playbook`);
-    }
-  }
-
   // Create execution record — or, when resuming an approved waiting_approval
   // execution, reuse that same record so the analyst's approved item proceeds
   // to running→completed in place (instead of spawning a parallel execution).
@@ -537,19 +522,44 @@ export async function executePlaybook(
     if (!resumed) throw new Error("Execution record not found for resume");
     execution = resumed;
   } else {
-    const [created] = await db.insert(soarPlaybookExecutions).values({
-      playbookId,
-      triggeredBy,
-      triggerSource,
-      triggerEntityId,
-      triggerEntityType,
-      status: "running",
-      startedAt: new Date(),
-      totalSteps: steps.length,
-      inputData: inputData || {},
-      tenantId: playbook.tenantId,
-    }).returning();
-    execution = created;
+    // Atomically enforce the per-playbook concurrent execution limit and insert the
+    // execution row inside a single transaction with an advisory lock. Without the
+    // lock, two concurrent callers both see runningCount=0, both pass the guard, and
+    // both insert — violating the limit. pg_advisory_xact_lock serialises per
+    // playbook and releases automatically when the transaction commits.
+    const maxConcurrent = (playbook as any).maxConcurrentExecutions ?? 1;
+    const lockKey = parseInt(
+      createHash("sha256").update(`soar:concurrent:${playbookId}`).digest("hex").slice(0, 15), 16
+    ) % 9007199254740991;
+    let created: typeof soarPlaybookExecutions.$inferSelect | null = null;
+    await db.transaction(async (tx: any) => {
+      if (maxConcurrent > 0) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
+        const countRes = await tx.execute(sql`
+          SELECT COUNT(*)::int AS running FROM soar_playbook_executions
+          WHERE playbook_id = ${playbookId} AND status = 'running'
+        `);
+        const runningCount = Number(countRes.rows?.[0]?.running ?? 0);
+        if (runningCount >= maxConcurrent) {
+          throw new Error(`Concurrent execution limit reached (${maxConcurrent}) for this playbook`);
+        }
+      }
+      const [row] = await tx.insert(soarPlaybookExecutions).values({
+        playbookId,
+        triggeredBy,
+        triggerSource,
+        triggerEntityId,
+        triggerEntityType,
+        status: "running",
+        startedAt: new Date(),
+        totalSteps: steps.length,
+        inputData: inputData || {},
+        tenantId: playbook.tenantId,
+      }).returning();
+      created = row;
+    });
+    if (!created) throw new Error("Failed to create execution record");
+    execution = created!;
   }
 
   const executionLog: StepResult[] = [];
@@ -766,15 +776,22 @@ export async function checkPlaybookTriggers(
         if (!titleMatch) continue;
       }
 
-      // Check cooldown
-      if (playbook.lastExecutedAt && playbook.cooldownMinutes) {
-        const cooldownMs = playbook.cooldownMinutes * 60 * 1000;
-        if (Date.now() - playbook.lastExecutedAt.getTime() < cooldownMs) continue;
+      // Skip playbooks that require manual approval in auto-trigger paths
+      if (playbook.requiresApproval) {
+        slog.info("Skipping auto-trigger for approval-required playbook", { playbookId: playbook.id, name: playbook.name });
+        continue;
       }
 
-      // Dedup guard: use an advisory lock to prevent two cluster workers from both
-      // executing the same playbook for the same entity in the same 5-minute window.
-      // pg_try_advisory_xact_lock is transaction-scoped so the lock releases on commit.
+      // Dedup + cooldown guard: use an advisory lock to prevent two cluster workers
+      // from both executing the same playbook for the same entity in the same
+      // 5-minute window. Unlike the previous approach, we also insert the execution
+      // row inside the transaction so it exists before the lock releases — without
+      // this, another worker could acquire the lock between commit and the INSERT
+      // in executePlaybook and see no recent row, triggering a duplicate execution.
+      // Cooldown is re-read from the DB (not the cached playbook.lastExecutedAt)
+      // so a burst of alerts processed in the same scheduler tick can't all pass
+      // a stale "last run" check.
+      let dedupExecutionId: string | null = null;
       if (entity.id) {
         const bucket = Math.floor(Date.now() / (5 * 60_000));
         const dedupKey = `soar:${playbook.id}:${entity.id}:${bucket}`;
@@ -782,10 +799,21 @@ export async function checkPlaybookTriggers(
           createHash("sha256").update(dedupKey).digest("hex").slice(0, 15), 16
         ) % 9007199254740991;
 
-        let claimed = false;
         await db.transaction(async (tx: any) => {
           const lockRes = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(${lockInt})`);
           if (!(lockRes as any).rows?.[0]?.pg_try_advisory_xact_lock) return; // another worker holds it
+
+          // Re-check cooldown from DB to handle burst triggers within same tick
+          if (playbook.cooldownMinutes) {
+            const coolRes = await tx.execute(sql`
+              SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
+              WHERE playbook_id = ${playbook.id} AND status IN ('running', 'completed')
+            `);
+            const lastExec = coolRes.rows?.[0]?.last_exec;
+            if (lastExec && (Date.now() - new Date(lastExec as string).getTime()) < playbook.cooldownMinutes * 60_000) {
+              return; // Still in cooldown
+            }
+          }
 
           const recent = await tx.execute(sql`
             SELECT id FROM soar_playbook_executions
@@ -795,19 +823,29 @@ export async function checkPlaybookTriggers(
               AND created_at          >= NOW() - INTERVAL '5 minutes'
             LIMIT 1
           `);
-          if (((recent as any).rows ?? []).length === 0) claimed = true;
+          if (((recent as any).rows ?? []).length > 0) return; // duplicate in window
+
+          // Insert the execution row inside the transaction so it's visible to other
+          // workers the moment this transaction commits (before the lock releases).
+          const [newExec] = await tx.insert(soarPlaybookExecutions).values({
+            playbookId: playbook.id,
+            triggeredBy: null,
+            triggerSource: triggerType,
+            triggerEntityId: entity.id,
+            triggerEntityType: entityType,
+            status: "running",
+            startedAt: new Date(),
+            totalSteps: 0,
+            inputData: entity || {},
+            tenantId: playbook.tenantId,
+          }).returning({ id: soarPlaybookExecutions.id });
+          if (newExec) dedupExecutionId = newExec.id;
         }).catch(() => { /* lock contention — another worker claimed it */ });
 
-        if (!claimed) continue;
+        if (!dedupExecutionId) continue;
       }
 
-      // Skip playbooks that require manual approval in auto-trigger paths
-      if (playbook.requiresApproval) {
-        slog.info("Skipping auto-trigger for approval-required playbook", { playbookId: playbook.id, name: playbook.name });
-        continue;
-      }
-
-      // Execute playbook asynchronously
+      // Execute playbook asynchronously, resuming the row we pre-inserted above
       executePlaybook(
         playbook.id,
         null,
@@ -815,6 +853,7 @@ export async function checkPlaybookTriggers(
         entity.id,
         entityType,
         entity,
+        dedupExecutionId ?? undefined,
       ).catch(err => slog.error(`Playbook ${playbook.name} execution failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
     }
   } catch (err: any) {

@@ -365,6 +365,31 @@ function safeRegex(pattern: string): RegExp | undefined {
 // Kept as an empty stub so any future hot-path optimisation can reference it.
 const ruleCounters = new Map<string, { windowStart: number }>();
 
+// Per-group last-fired tracking for grouped rules. The DB last_triggered column
+// is global to the rule row, so when rule.groupByField is set it would suppress
+// all groups after the first one fires within the time window. This in-memory map
+// tracks per-group cooldowns so host A firing doesn't suppress host B.
+// Map key: `${ruleId}:${groupValue}`, value: timestamp of last fire.
+// Entries expire after rule.timeWindowMs; the map is bounded to 10k entries.
+const groupLastFired = new Map<string, number>();
+const GROUP_LAST_FIRED_MAX = 10_000;
+
+function isGroupOnCooldown(ruleId: string, groupValue: string, windowMs: number): boolean {
+  const key = `${ruleId}:${groupValue}`;
+  const lastFired = groupLastFired.get(key);
+  return lastFired !== undefined && Date.now() - lastFired < windowMs;
+}
+
+function markGroupFired(ruleId: string, groupValue: string): void {
+  const key = `${ruleId}:${groupValue}`;
+  if (groupLastFired.size >= GROUP_LAST_FIRED_MAX) {
+    // Evict the oldest entry to bound memory usage
+    const oldest = groupLastFired.keys().next().value;
+    if (oldest) groupLastFired.delete(oldest);
+  }
+  groupLastFired.set(key, Date.now());
+}
+
 // DB-backed threshold check — atomic across all cluster workers.
 // Supports optional groupBy: counts matching events only from the same source/host
 // as the triggering log, so "5 failed logins from same host" works correctly.
@@ -372,17 +397,30 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
   const tenantId = log.tenantId || "";
   const windowStart = new Date(Date.now() - rule.timeWindowMs);
 
-  // Build the base pattern clause from the first condition
+  // Build the base pattern clause from the first condition, using the condition's
+  // actual field (not always "message"). Unknown fields fall back to "message".
   const firstCond = rule.conditions[0];
+  const condColMap: Record<string, string> = {
+    source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
+    user: "user_field", category: "category", level: "level", message: "message",
+  };
+  const condCol = firstCond?.field ? (condColMap[firstCond.field] ?? "message") : "message";
   const patternClause = firstCond?.regex
-    ? sql`AND message ~* ${firstCond.regex.source}`
-    : sql`AND message ILIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'}`;
+    ? sql`AND ${sql.raw(condCol)} ~* ${firstCond.regex.source}`
+    : sql`AND ${sql.raw(condCol)} ILIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'}`;
 
   // If groupBy is set, restrict the count to events from the same source/host value
   let groupByClause = sql``;
+  let groupVal = "";
   if (rule.groupByField) {
-    const groupVal = String((log as any)[rule.groupByField] ?? "");
+    groupVal = String((log as any)[rule.groupByField] ?? "");
     if (groupVal) {
+      // Short-circuit per-group cooldown before hitting the DB.
+      // The rule's DB-level last_triggered is global to the rule; grouped rules
+      // would suppress all groups once any group fired. The in-memory per-group
+      // map lets each group have its own cooldown window.
+      if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
+
       // Map camelCase field names to DB column names — only whitelisted fields allowed
       const colMap: Record<string, string> = {
         source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
@@ -406,13 +444,21 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
   // Use a transaction with SELECT FOR UPDATE to serialize concurrent workers on
   // the same rule row, preventing MVCC snapshot races where multiple workers
   // all see last_triggered IS NULL before any commit fires the update.
+  // For grouped rules the DB lock is still used for global trigger_count bookkeeping;
+  // per-group cooldown is handled by groupLastFired above.
   let fired = false;
   await db.transaction(async (tx: typeof db) => {
+    // For non-grouped rules, lock the row and enforce cooldown via DB last_triggered.
+    // For grouped rules, skip the global last_triggered check (per-group map handles it).
+    const cooldownClause = rule.groupByField
+      ? sql`1=1`
+      : sql`(last_triggered IS NULL OR last_triggered < ${windowStart})`;
+
     // Lock the rule row — other workers block here until this tx commits
     const lockResult = await tx.execute(sql`
       SELECT id FROM correlation_rules
        WHERE id = ${rule.id}
-         AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+         AND ${cooldownClause}
        FOR UPDATE SKIP LOCKED
     `);
     if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
@@ -432,6 +478,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
 
   if (fired) {
     pipelineStats.alertsCreated++;
+    if (rule.groupByField && groupVal) markGroupFired(rule.id, groupVal);
     await createAlertFromRule(rule, log);
   }
 }

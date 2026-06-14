@@ -605,9 +605,13 @@ function createSocket(port: number, label: string, retryDelayMs = 0): dgram.Sock
     const senderIp = rinfo.address;
     if (msg.length < 2) return;
 
-    // Lazy-load first tenant (fire-and-forget; subsequent calls are cached)
+    // Drop flows received before the tenant ID has resolved — writing with
+    // tenantId=null would make them invisible to all tenant-scoped queries.
+    // getFirstTenantId() is idempotent and caches its result, so once it
+    // resolves the next packet will succeed.
     if (!firstTenantId) {
       getFirstTenantId().catch(() => {});
+      return;
     }
 
     try {

@@ -567,7 +567,22 @@ async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPol
 
 // ── Main Tiering Cycle ───────────────────────────────────────────────────────
 
+let tieringCycleRunning = false;
+
 async function runTieringCycle(): Promise<void> {
+  if (tieringCycleRunning) {
+    tlog.warn("Tiering cycle already in-flight, skipping overlap");
+    return;
+  }
+  tieringCycleRunning = true;
+  try {
+    await _runTieringCycleInner();
+  } finally {
+    tieringCycleRunning = false;
+  }
+}
+
+async function _runTieringCycleInner(): Promise<void> {
   let allTenants: { id: string }[] = [];
   try {
     allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);

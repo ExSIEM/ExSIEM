@@ -319,44 +319,71 @@ export async function runSavedSearch(id: string): Promise<RunResult | null> {
 // ── Scheduler ────────────────────────────────────────────────────────────────
 
 function parseCronMinutes(cron: string): number | null {
-  const match = cron.match(/^\*\/(\d+)\s/);
-  if (match) return parseInt(match[1]);
-  const atMinute = cron.match(/^(\d+)\s\*/);
-  if (atMinute) return 60;
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return null;
+  const [minute, hour, dom, month, dow] = parts;
+
+  // */N * * * * — every N minutes
+  const everyN = minute.match(/^\*\/(\d+)$/);
+  if (everyN && hour === "*" && dom === "*" && month === "*" && dow === "*") {
+    return parseInt(everyN[1], 10);
+  }
+  // N * * * * — hourly (at a specific minute)
+  if (/^\d+$/.test(minute) && hour === "*" && dom === "*" && month === "*" && dow === "*") {
+    return 60;
+  }
+  // N N * * * — daily (specific hour:minute, any day)
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && dom === "*" && month === "*" && dow === "*") {
+    return 1440;
+  }
+  // N N * * N — weekly (specific day of week)
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && dom === "*" && month === "*" && /^\d+$/.test(dow)) {
+    return 10080;
+  }
   return null;
 }
 
 let schedulerTimer: NodeJS.Timeout | null = null;
+let schedulerRunning = false;
 
 async function schedulerCycle(): Promise<void> {
-  const now = Date.now();
-  // Load all enabled scheduled searches from DB each cycle
-  let searches: SavedSearch[] = [];
-  try {
-    const rows = await db.select().from(savedSearchesTable)
-      .where(and(eq(savedSearchesTable.isEnabled, true), sql`${savedSearchesTable.schedule} IS NOT NULL`))
-      .limit(1000);
-    searches = rows.map(rowToSearch);
-  } catch (err: any) {
-    log.error(`Scheduler failed to load searches: ${err?.message ?? String(err)}${err?.cause?.message ? ` | cause: ${err.cause.message}` : ''}`, { stack: err?.stack });
+  if (schedulerRunning) {
+    log.warn("Scheduler cycle already in-flight, skipping overlap");
     return;
   }
+  schedulerRunning = true;
+  try {
+    const now = Date.now();
+    // Load all enabled scheduled searches from DB each cycle
+    let searches: SavedSearch[] = [];
+    try {
+      const rows = await db.select().from(savedSearchesTable)
+        .where(and(eq(savedSearchesTable.isEnabled, true), sql`${savedSearchesTable.schedule} IS NOT NULL`))
+        .limit(1000);
+      searches = rows.map(rowToSearch);
+    } catch (err: any) {
+      log.error(`Scheduler failed to load searches: ${err?.message ?? String(err)}${err?.cause?.message ? ` | cause: ${err.cause.message}` : ''}`, { stack: err?.stack });
+      return;
+    }
 
-  for (const search of searches) {
-    if (!search.schedule) continue;
-    const intervalMinutes = parseCronMinutes(search.schedule);
-    if (!intervalMinutes) continue;
+    for (const search of searches) {
+      if (!search.schedule) continue;
+      const intervalMinutes = parseCronMinutes(search.schedule);
+      if (!intervalMinutes) continue;
 
-    const lastRun = search.lastRunAt?.getTime() || 0;
-    const intervalMs = intervalMinutes * 60000;
+      const lastRun = search.lastRunAt?.getTime() || 0;
+      const intervalMs = intervalMinutes * 60000;
 
-    if (now - lastRun >= intervalMs) {
-      try {
-        await runSavedSearch(search.id);
-      } catch (err: any) {
-        log.error(`Scheduled search failed: ${err?.message ?? String(err)}`, { stack: err?.stack, id: search.id, name: search.name });
+      if (now - lastRun >= intervalMs) {
+        try {
+          await runSavedSearch(search.id);
+        } catch (err: any) {
+          log.error(`Scheduled search failed: ${err?.message ?? String(err)}`, { stack: err?.stack, id: search.id, name: search.name });
+        }
       }
     }
+  } finally {
+    schedulerRunning = false;
   }
 }
 

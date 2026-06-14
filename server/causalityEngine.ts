@@ -341,30 +341,36 @@ async function collectEvents(tenantId: string): Promise<ChainEvent[]> {
 
 async function persistChain(chain: CausalityChain, tenantId: string): Promise<string | null> {
   try {
-    // Create attack path
-    const [path] = await db.insert(attackPaths).values({
-      name: `Chain: ${chain.rootCause.title}`,
-      description: `${chain.events.length} correlated events across ${chain.attackZone.length} entities. Kill chain: ${chain.killChainPhases.join(" → ")}. Root cause: ${chain.rootCause.title} at ${chain.rootCause.timestamp.toISOString()}.`,
-      attackType: chain.killChainPhases.includes("Lateral Movement") ? "lateral_movement" :
-                  chain.killChainPhases.includes("Exfiltration") ? "data_exfiltration" :
-                  chain.killChainPhases.includes("Credential Access") ? "credential_theft" : "apt",
-      severity: chain.severity,
-      confidence: chain.confidence,
-      startTime: chain.startTime,
-      endTime: chain.endTime,
-      isActive: true,
-      totalNodes: chain.attackZone.length,
-      totalEdges: chain.events.length - 1,
-      affectedAssets: [...chain.affectedEntities.ips, ...chain.affectedEntities.hosts],
-      killChainPhases: chain.killChainPhases,
-      tenantId,
-      generatedBy: "causality_engine",
-      lastAnalyzedAt: new Date(),
-    } as any).returning();
-
-    if (!path) return null;
-
+    // All three writes (path, nodes, edges) must succeed or fail together.
+    // Inserting the path outside the transaction left an orphan path row whenever
+    // the nodes/edges transaction rolled back.
+    let pathId: string | null = null;
     await db.transaction(async (tx: typeof db) => {
+      const [path] = await tx.insert(attackPaths).values({
+        name: `Chain: ${chain.rootCause.title}`,
+        description: `${chain.events.length} correlated events across ${chain.attackZone.length} entities. Kill chain: ${chain.killChainPhases.join(" → ")}. Root cause: ${chain.rootCause.title} at ${chain.rootCause.timestamp.toISOString()}.`,
+        attackType: chain.killChainPhases.includes("Lateral Movement") ? "lateral_movement" :
+                    chain.killChainPhases.includes("Exfiltration") ? "data_exfiltration" :
+                    chain.killChainPhases.includes("Credential Access") ? "credential_theft" : "apt",
+        severity: chain.severity,
+        confidence: chain.confidence,
+        startTime: chain.startTime,
+        endTime: chain.endTime,
+        isActive: true,
+        totalNodes: chain.attackZone.length,
+        totalEdges: chain.events.length - 1,
+        affectedAssets: [...chain.affectedEntities.ips, ...chain.affectedEntities.hosts],
+        killChainPhases: chain.killChainPhases,
+        tenantId,
+        generatedBy: "causality_engine",
+        lastAnalyzedAt: new Date(),
+      } as any).returning();
+
+      if (!path) return;
+      pathId = path.id;
+
+      {
+        const path = { id: pathId };  // shadow outer to keep remaining code unchanged
       // Build all node objects (MED-4: use indexOf to handle colon-containing values)
       const nodeData = chain.attackZone.map((entity, posX) => {
         const colonIdx = entity.indexOf(":");
@@ -435,15 +441,18 @@ async function persistChain(chain: CausalityChain, tenantId: string): Promise<st
       if (edgeData.length > 0) {
         await tx.insert(attackPathEdges).values(edgeData);
       }
+      } // end inner block (path shadow)
     });
 
+    if (!pathId) return null;
+
     log.info("Chain persisted", {
-      chainId: path.id, events: chain.events.length,
+      chainId: pathId, events: chain.events.length,
       entities: chain.attackZone.length, phases: chain.killChainPhases.length,
       severity: chain.severity, confidence: chain.confidence,
     });
 
-    return path.id;
+    return pathId;
   } catch (err: any) {
     log.error(`Failed to persist chain: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
     return null;

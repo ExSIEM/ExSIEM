@@ -37,6 +37,7 @@
  *   - More data sources = more detector coverage
  */
 
+import { createHash } from "crypto";
 import { db } from "./db";
 import {
   uebaUserProfiles, uebaAnomalies, securityLogs, tenants, alerts,
@@ -1437,28 +1438,41 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             } as any)))
             .onConflictDoNothing();
 
-          // Step 4b: Fetch all relevant profiles in one query
-          const existingProfiles = await db.select().from(uebaUserProfiles)
-            .where(and(
-              eq(uebaUserProfiles.tenantId, tenantId),
-              inArray(uebaUserProfiles.username, uniqueUsernames),
-            ));
-          const profileMap = new Map<string, typeof existingProfiles[0]>();
-          for (const p of existingProfiles) profileMap.set(p.username, p);
+          // Step 4b–4c: Fetch profiles + recent anomalies under a per-tenant advisory
+          // lock so concurrent cluster workers don't both see an empty dupSet and
+          // both insert the same anomalies (SELECT-then-INSERT TOCTOU race).
+          const tenantLockKey = parseInt(
+            createHash("sha256").update(`ueba:anomaly:${tenantId}`).digest("hex").slice(0, 15), 16
+          ) % 9007199254740991;
 
-          // Step 4c: Batch dedup — fetch existing anomalies in this window for these profiles
-          const profileIds = existingProfiles.map((p: typeof existingProfiles[0]) => p.id);
-          const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
-          const recentAnomalies = profileIds.length > 0
-            ? await db.select({ profileId: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType })
-                .from(uebaAnomalies)
-                .where(and(
-                  eq(uebaAnomalies.tenantId, tenantId),
-                  inArray(uebaAnomalies.userProfileId, profileIds),
-                  gte(uebaAnomalies.detectedAt as any, cycleStart),
-                ))
-            : [];
-          const dupSet = new Set(recentAnomalies.map((r: { profileId: string | null; type: string | null }) => `${r.profileId}:${r.type}`));
+          let existingProfiles: any[] = [];
+          let dupSet = new Set<string>();
+          let profileMap = new Map<string, any>();
+          let profileIds: string[] = [];
+
+          await db.transaction(async (tx: any) => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
+
+            existingProfiles = await tx.select().from(uebaUserProfiles)
+              .where(and(
+                eq(uebaUserProfiles.tenantId, tenantId),
+                inArray(uebaUserProfiles.username, uniqueUsernames),
+              ));
+            for (const p of existingProfiles) profileMap.set(p.username, p);
+
+            profileIds = existingProfiles.map((p: any) => p.id);
+            const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
+            const recentAnomalies = profileIds.length > 0
+              ? await tx.select({ profileId: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType })
+                  .from(uebaAnomalies)
+                  .where(and(
+                    eq(uebaAnomalies.tenantId, tenantId),
+                    inArray(uebaAnomalies.userProfileId, profileIds),
+                    gte(uebaAnomalies.detectedAt as any, cycleStart),
+                  ))
+              : [];
+            dupSet = new Set(recentAnomalies.map((r: any) => `${r.profileId}:${r.type}`));
+          });
 
           // Step 4d: Build and filter anomaly rows, accumulate risk deltas
           const anomalyRows: any[] = [];
@@ -1525,17 +1539,27 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             );
           }
 
-          // Step 4f: Apply risk score updates in parallel (one per affected profile)
-          await Promise.all([...riskDeltas.values()].map(({ profileId, delta, profile }) => {
-            const newRisk = Math.min(100, (profile.riskScore || 0) + delta);
-            const riskLevel = newRisk >= 80 ? "critical" : newRisk >= 60 ? "high" : newRisk >= 30 ? "medium" : "low";
-            return db.update(uebaUserProfiles).set({
-              riskScore: newRisk,
-              riskLevel,
-              lastAnomalyAt: new Date(),
-              anomalyCount30Days: sql`COALESCE(anomaly_count_30_days, 0) + 1`,
-              updatedAt: new Date(),
-            }).where(and(eq(uebaUserProfiles.id, profileId), eq(uebaUserProfiles.tenantId, tenantId)));
+          // Step 4f: Apply risk score updates in parallel using atomic SQL arithmetic.
+          // Using SET risk_score = LEAST(100, COALESCE(risk_score, 0) + delta) avoids
+          // the non-atomic read-modify-write race: TypeScript would compute a stale
+          // value from the pre-advisory-lock SELECT; concurrent writers would both
+          // base their writes on the same stale riskScore and last-write-wins loses
+          // one delta. The SQL expression reads the live column value at write time.
+          await Promise.all([...riskDeltas.values()].map(({ profileId, delta }) => {
+            return db.execute(sql`
+              UPDATE ueba_user_profiles SET
+                risk_score = LEAST(100, COALESCE(risk_score, 0) + ${delta}),
+                risk_level = CASE
+                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 80 THEN 'critical'
+                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 60 THEN 'high'
+                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 30 THEN 'medium'
+                  ELSE 'low'
+                END,
+                last_anomaly_at = NOW(),
+                anomaly_count_30_days = COALESCE(anomaly_count_30_days, 0) + 1,
+                updated_at = NOW()
+              WHERE id = ${profileId} AND tenant_id = ${tenantId}
+            `);
           }));
         } catch (err: any) {
           log.error(`Failed to write UEBA anomalies batch: ${err?.message ?? String(err)}`, { stack: err?.stack });

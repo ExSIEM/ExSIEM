@@ -9,6 +9,7 @@ import cron from "node-cron";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { generateReport } from "./reportGenerator";
 
 const log = createChildLogger("report-scheduler");
 
@@ -98,19 +99,24 @@ export function scheduleReport(sched: any): void {
     async () => {
       log.info("Running scheduled report", { id, name: sched.name });
       try {
-        const reportData = {
-          generatedAt: new Date().toISOString(),
-          reportType: sched.report_type,
-          tenantId: sched.tenant_id,
-          framework: sched.framework ?? null,
-          message: `Scheduled report: ${sched.name}`,
-        };
+        // Resolve the tenant name for the PDF header
+        const tenantRow = await db.execute(
+          sql`SELECT name FROM tenants WHERE id = ${sched.tenant_id} LIMIT 1`
+        );
+        const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? sched.tenant_id;
+
+        const pdfBuffer = await generateReport({
+          tenantId:   sched.tenant_id,
+          tenantName,
+          periodDays: sched.report_type === "weekly" ? 7 : 30,
+          generatedBy: `scheduler:${sched.name}`,
+        });
 
         await db.execute(
           sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${sched.tenant_id}`
         );
 
-        log.info("Scheduled report completed", { id, name: sched.name, reportData });
+        log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length });
       } catch (err: any) {
         log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
       }
@@ -150,19 +156,24 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
     }
 
     const sched = rows[0];
-    const reportData = {
-      generatedAt: new Date().toISOString(),
-      reportType: sched.report_type,
-      tenantId: sched.tenant_id,
-      framework: sched.framework ?? null,
-      message: `On-demand report: ${sched.name}`,
-    };
+
+    const tenantRow = await db.execute(
+      sql`SELECT name FROM tenants WHERE id = ${tenantId} LIMIT 1`
+    );
+    const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? tenantId;
+
+    const pdfBuffer = await generateReport({
+      tenantId,
+      tenantName,
+      periodDays: sched.report_type === "weekly" ? 7 : 30,
+      generatedBy: `on-demand:${sched.name}`,
+    });
 
     await db.execute(
       sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${tenantId}`
     );
 
-    log.info("On-demand report completed", { id, name: sched.name, reportData });
+    log.info("On-demand report completed", { id, name: sched.name, bytes: pdfBuffer.length });
     return { success: true, message: "Report executed successfully" };
   } catch (err: any) {
     log.error(`On-demand report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
