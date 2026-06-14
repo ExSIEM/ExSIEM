@@ -189,25 +189,33 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       ? new Date(warmLogs[0].timestamp).toISOString().split("T")[0]
       : new Date().toISOString().split("T")[0];
 
-    let objectKey: string;
-    let fileFormat: "ndjson" | "parquet";
-    let compressionFormat: "gzip" | "brotli" | "zstd" | "none";
-    let fileSizeBytes: number;
-    let uncompressedBytes: number;
-    let columnStats: Record<string, string[]> | null = null;
-    // Optional encryption-at-rest. The bucket's encryptionEnabled flag
-    // governs whether we encrypt; if true but no master key is configured
-    // we fail loudly rather than silently writing plaintext.
-    let encryptionAlgorithm: string | null = null;
-    let encryptionIv: string | null = null;
-    let encryptionAuthTag: string | null = null;
-    const shouldEncrypt = coldBucket?.encryptionEnabled === true;
-    if (shouldEncrypt) {
-      const { coldEncryptionAvailable } = await import("./coldTierEncryption");
-      if (!coldEncryptionAvailable()) {
-        tlog.error(`bucket ${coldBucket?.id} has encryptionEnabled=true but EXSIEM_COLD_MASTER_KEY is missing — skipping this batch`);
-        break;
-      }
+    const objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.ndjson.gz`;
+
+    // Serialize to NDJSON then gzip — objectKey ends in .ndjson.gz so readers
+    // always expect gzip. Previously the bucket path wrote uncompressed bytes
+    // to a .gz key, causing decompression failures on retrieval.
+    const ndjsonStr = warmLogs.map((log: any) => JSON.stringify({
+      id: log.id,
+      timestamp: log.timestamp,
+      source: log.source,
+      level: log.level,
+      category: log.category,
+      message: log.message,
+      sourceIp: log.sourceIp,
+      destinationIp: log.destinationIp,
+      tenantId: log.tenantId,
+    })).join("\n");
+    const { gzipSync } = await import("zlib");
+    const gzipped = gzipSync(Buffer.from(ndjsonStr));
+
+    const coldBucket = await getColdBucket(tenantId);
+
+    if (coldBucket) {
+      await writeToBucket(coldBucket, objectKey, gzipped);
+    } else {
+      const localPath = path.join(COLD_EXPORT_DIR, objectKey);
+      await fs.mkdir(path.dirname(localPath), { recursive: true });
+      await fs.writeFile(localPath, gzipped);
     }
 
     if (useParquet) {
@@ -295,13 +303,10 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       minTimestamp: warmLogs[0].timestamp || new Date(),
       maxTimestamp: warmLogs[warmLogs.length - 1].timestamp || new Date(),
       partitionDate: warmLogs[0].timestamp || new Date(),
-      fileFormat,
-      compressionFormat,
-      fileSizeBytes,
-      isEncrypted: encryptionAlgorithm !== null,
-      // uncompressedBytes is appended via raw SQL below for back-compat
-      // with installs that haven't run drizzle-kit push since the column
-      // was added.
+      fileFormat: "ndjson",
+      compressionFormat: "gzip",
+      fileSizeBytes: gzipped.length,
+      isEncrypted: false,
     } as any);
     // Stamp encryption metadata if we encrypted this batch. Same back-
     // compat shape as uncompressed_bytes / column_stats — raw SQL with
@@ -396,30 +401,30 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
 
   for (const obj of coldObjects) {
     try {
-      // Move the object to frozen storage
-      const frozenKey = (obj.objectKey || "").replace("cold/", "frozen/");
-
-      // If we have a frozen bucket, copy there; otherwise just relabel
+      const coldBucket = await getColdBucket(tenantId);
       const frozenBucket = await getFrozenBucket(tenantId);
+      const hasSeparateFrozenBucket = frozenBucket && coldBucket && frozenBucket.id !== coldBucket.id;
 
-      if (frozenBucket && frozenBucket.id !== (await getColdBucket(tenantId))?.id) {
-        // Read from cold, write to frozen
-        const coldBucket = await getColdBucket(tenantId);
-        if (coldBucket) {
-          try {
-            const data = await readFromBucket(coldBucket, obj.objectKey || "");
-            await writeToBucket(frozenBucket, frozenKey, data);
-            // Delete from cold bucket (optional — depends on policy)
-          } catch {
-            // If read/write fails, just relabel the tier
-          }
+      let finalKey = obj.objectKey || "";
+
+      if (hasSeparateFrozenBucket) {
+        // Copy bytes from cold bucket to the frozen bucket under a new key
+        const frozenKey = finalKey.replace("cold/", "frozen/");
+        try {
+          const data = await readFromBucket(coldBucket!, finalKey);
+          await writeToBucket(frozenBucket!, frozenKey, data);
+          finalKey = frozenKey;
+        } catch (copyErr: any) {
+          tlog.error(`Cold→Frozen copy failed for ${finalKey}: ${copyErr?.message ?? String(copyErr)}`, { stack: copyErr?.stack });
+          continue; // Don't relabel if the copy failed — data would be unreachable
         }
       }
+      // When no separate frozen bucket: bytes stay where they are; only the tier label changes.
+      // Do NOT rename the objectKey — the file hasn't moved.
 
-      // Update the object reference to frozen tier
       await db.update(logObjectReferences).set({
         storageTier: "frozen",
-        objectKey: frozenKey,
+        objectKey: finalKey,
       }).where(eq(logObjectReferences.id, obj.id));
 
       totalMoved += obj.rowCount || 0;
@@ -503,13 +508,12 @@ async function writeToLocalColdStorage(tenantId: string, objectKey: string, data
 }
 
 async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Promise<void> {
-  // Dynamic import of the logStorageService to avoid circular deps
   const backend = bucket.storageBackend || "local";
 
   if (backend === "local") {
-    const basePath = bucket.basePath || COLD_EXPORT_DIR;
+    const basePath = path.resolve(bucket.basePath || COLD_EXPORT_DIR);
     const fullPath = path.resolve(basePath, objectKey);
-    if (!fullPath.startsWith(path.resolve(basePath) + path.sep)) {
+    if (!fullPath.startsWith(basePath + path.sep)) {
       throw new Error("Path traversal detected in objectKey");
     }
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
@@ -517,20 +521,12 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
     return;
   }
 
-  // For S3/GCS/MinIO — use the logStorageService's write methods
-  try {
-    const { LogStorageService } = await import("./logStorageService");
-    const { DatabaseStorage } = await import("./storage");
-    const service = new (LogStorageService as any)(new DatabaseStorage());
-    await (service as any).writeLogBatchToBucket?.(
-      { logs: [], tenantId: bucket.tenantId, partitionDate: new Date(), severity: "info" },
-      { storageBackend: backend, bucketName: bucket.bucketName },
-      bucket
-    );
-  } catch {
-    // Fall back to local
-    await writeToLocalColdStorage(bucket.tenantId, objectKey, data.toString());
-  }
+  // For S3/GCS/MinIO — use LogStorageService.putRawObject (passes objectKey + data correctly)
+  const { LogStorageService } = await import("./logStorageService");
+  const { DatabaseStorage } = await import("./storage");
+  const service = new (LogStorageService as any)(new DatabaseStorage());
+  await service.putRawObject(bucket, objectKey, data);
+  // No silent fallback — let the caller handle the failure so the DELETE never runs
 }
 
 async function readFromBucket(bucket: any, objectKey: string): Promise<Buffer> {

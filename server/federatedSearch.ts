@@ -231,6 +231,10 @@ export async function federatedSearch(
   const TIMEOUT_MS = 10_000;
 
   const searchPromises = instances.map(async (inst): Promise<FederatedResult[]> => {
+    if (!isAllowedFederatedUrl(`${inst.baseUrl}/api/federated/search`)) {
+      fedLog.warn(`SSRF guard blocked federated search to ${inst.baseUrl}`);
+      return [];
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     const plainKey = decryptApiKey(inst.apiKey);
@@ -335,6 +339,10 @@ export async function pingInstance(
   const timer = setTimeout(() => controller.abort(), 5_000);
 
   try {
+    if (!isAllowedFederatedUrl(`${instance.baseUrl}/api/health`)) {
+      clearTimeout(timer);
+      return { ok: false, ms: 0, error: "SSRF: baseUrl resolves to a blocked address" };
+    }
     const res = await fetch(`${instance.baseUrl}/api/health`, {
       method: "GET",
       signal: controller.signal,

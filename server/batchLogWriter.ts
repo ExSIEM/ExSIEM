@@ -45,6 +45,7 @@ export type LogPriority = "critical" | "high" | "medium" | "low";
 export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
   id?: string;
   priority?: LogPriority;
+  _pgOnly?: boolean; // Internal: retry PG write after CH success without re-sending to CH
 }
 
 interface PriorityLane {
@@ -224,7 +225,10 @@ class BatchLogWriter {
       // Isolation: CH and PG failures are handled independently to prevent duplicates on retry.
       let chWritten = false;
 
-      if (clickhouse.isEnabled) {
+      // Skip CH for batches already written there (pgOnly retry path)
+      const isPgOnlyBatch = batch[0]?._pgOnly === true;
+
+      if (clickhouse.isEnabled && !isPgOnlyBatch) {
         try {
           await clickhouse.insertLogs(batch.map(log => ({
             tenant_id:   (log as any).tenantId ?? "",
@@ -248,16 +252,21 @@ class BatchLogWriter {
       }
 
       // PostgreSQL write: metadata-only if CH succeeded, full payload if CH failed/disabled
-      const pgBatch = chWritten
-        ? batch.map(log => ({ ...log, rawPayload: null }))
+      // Skip CH write for _pgOnly entries (already in CH from a prior attempt)
+      const pgBatch = (chWritten || batch[0]?._pgOnly)
+        ? batch.map(log => ({ ...log, rawPayload: null, _pgOnly: undefined }))
         : batch;
 
       try {
         await (storage as any).createSecurityLogBatch(pgBatch);
       } catch (pgErr: any) {
         if (chWritten) {
-          // Data is safe in ClickHouse — skip re-queue to prevent CH duplicates on retry
-          writerLog.warn(`[BatchWriter] PG metadata sync failed after CH success (${priority}): ${pgErr?.message}`);
+          // Data is in CH but PG metadata lost — requeue with pgOnly flag so retry
+          // writes to PG only and doesn't re-send to CH (no duplicates)
+          writerLog.warn(`[BatchWriter] PG metadata sync failed after CH success (${priority}), requeueing for PG-only retry: ${pgErr?.message}`);
+          const retryEntries = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
+          lane.buffer.unshift(...retryEntries);
+          this.stats.queueDepths[priority] = lane.buffer.length;
         } else {
           throw pgErr; // PG-only path — propagate to outer catch for re-queue
         }

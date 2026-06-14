@@ -352,6 +352,11 @@ function checkDedup(message: string, score: number): boolean {
   if (dedupLru.size >= DEDUP_MAX) {
     const cutoff = now - DEDUP_TTL_MS;
     for (const [k, ts] of dedupLru) { if (ts < cutoff) dedupLru.delete(k); if (dedupLru.size < DEDUP_MAX * 0.8) break; }
+    // Hard-evict oldest entries if TTL sweep didn't free enough (prevents unbounded growth)
+    if (dedupLru.size >= DEDUP_MAX) {
+      const evictTo = Math.floor(DEDUP_MAX * 0.8);
+      for (const k of dedupLru.keys()) { dedupLru.delete(k); if (dedupLru.size <= evictTo) break; }
+    }
   }
   const last = dedupLru.get(key);
   if (last !== undefined && now - last < DEDUP_TTL_MS) return true;

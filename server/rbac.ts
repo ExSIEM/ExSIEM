@@ -22,17 +22,15 @@ const ROLE_ORDER: Role[] = ["viewer", "analyst", "content_developer", "admin", "
 
 /** Returns true if `userRole` meets or exceeds `minimumRole` */
 export function roleAtLeast(userRole: string | null | undefined, minimumRole: Role): boolean {
-  // Default unknown / undefined roles to analyst — the same baseline the
-  // client-side useRole hook uses. We never default to viewer here because
-  // a missing role from a legacy session predates the viewer enum.
-  const userIdx = ROLE_ORDER.indexOf((userRole ?? "analyst") as Role);
+  // Default unknown/undefined roles to viewer (fail-safe: minimal privilege)
+  const userIdx = ROLE_ORDER.indexOf((userRole ?? "viewer") as Role);
   const minIdx = ROLE_ORDER.indexOf(minimumRole);
   return userIdx >= 0 && minIdx >= 0 && userIdx >= minIdx;
 }
 
 /** Returns true if the user has one of the specified roles (exact match) */
 export function hasAnyRole(userRole: string | undefined, ...roles: Role[]): boolean {
-  return roles.includes((userRole ?? "analyst") as Role);
+  return roles.includes((userRole ?? "viewer") as Role);
 }
 
 /**
@@ -44,9 +42,8 @@ export function requireRole(...allowedRoles: Role[]) {
   return (req: Request, res: Response, next: NextFunction) => {
     const user = (req as any).user as { role?: string } | undefined;
     const rawRole = user?.role;
-    // Treat missing roles as analyst (legacy sessions); explicit viewer
-    // stays viewer so the read-only restriction applies.
-    const role = ((rawRole === "viewer" ? "viewer" : (rawRole ?? "analyst")) as Role);
+    // Default missing/unknown roles to viewer (fail-safe: minimal privilege)
+    const role = ((rawRole && ROLE_ORDER.includes(rawRole as Role) ? rawRole : "viewer") as Role);
 
     // superadmin bypasses all role checks
     if (role === "superadmin") return next();

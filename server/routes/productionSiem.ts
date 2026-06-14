@@ -34,7 +34,7 @@ import {
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema
 } from "@shared/schema";
-import { eq, and, or, desc, sql, max, ilike, inArray, gte, count, isNull } from "drizzle-orm";
+import { eq, and, or, desc, sql, ilike, inArray, gte, count, isNull } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { z } from "zod";
 import os from "os";
@@ -201,14 +201,6 @@ const aiLogSearchSchema = z.object({
 
 // ===== HELPER FUNCTIONS =====
 
-async function getNextAlertNumber(tenantId: string): Promise<number> {
-  const result = await db
-    .select({ maxNum: max(alerts.alertNumber) })
-    .from(alerts)
-    .where(eq(alerts.tenantId, tenantId));
-  
-  return (result[0]?.maxNum || 0) + 1;
-}
 
 async function verifyAlertTenantOwnership(alertId: string, tenantId: string): Promise<boolean> {
   const [alert] = await db.select({ id: alerts.id })
@@ -1324,13 +1316,10 @@ router.post("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Requ
       });
     }
     
-    // Use transactional counter for alert number
-    const alertNumber = await getNextAlertNumber(tenantId);
-    
+    // alertNumber is a serial column — PostgreSQL assigns it atomically
     const [alert] = await db.insert(alerts).values({
       ...validation.data,
       tenantId,
-      alertNumber,
       status: 'new',
       duplicateCount: 1
     }).returning();

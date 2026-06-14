@@ -584,10 +584,15 @@ export class LogStorageService {
     };
   }
 
+  /** Public surface for storageTieringEngine to write pre-serialized blobs */
+  async putRawObject(bucket: LogStorageBucket, objectKey: string, data: Buffer): Promise<void> {
+    return this.writeToBucket(bucket, objectKey, data);
+  }
+
   private async writeToBucket(
-    bucket: LogStorageBucket, 
-    objectKey: string, 
-    data: Buffer, 
+    bucket: LogStorageBucket,
+    objectKey: string,
+    data: Buffer,
     config?: LogStorageConfig
   ): Promise<void> {
     const backend = bucket.storageBackend || "local";

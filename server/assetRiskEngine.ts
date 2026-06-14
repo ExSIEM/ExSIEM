@@ -171,6 +171,7 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
         .select({ id: networkAssets.id, criticality: networkAssets.criticality, ipAddress: networkAssets.ipAddress })
         .from(networkAssets)
         .where(eq(networkAssets.tenantId, tenantId))
+        .orderBy(networkAssets.id)
         .limit(BATCH_SIZE)
         .offset(offset);
       allAssets.push(...batch);
@@ -199,7 +200,11 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
         COALESCE(level, 'low') AS severity,
         COUNT(*) AS cnt
       FROM security_logs
-      CROSS JOIN LATERAL (VALUES (source_ip), (destination_ip)) AS t(ip_addr)
+      CROSS JOIN LATERAL (
+        SELECT source_ip AS ip_addr WHERE source_ip IS NOT NULL
+        UNION
+        SELECT destination_ip AS ip_addr WHERE destination_ip IS NOT NULL
+      ) AS t
       WHERE tenant_id = ${tenantId}
         AND timestamp > NOW() - INTERVAL '30 days'
         AND ip_addr = ANY(${ipsLiteral}::text[])

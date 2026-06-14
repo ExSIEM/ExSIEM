@@ -505,6 +505,11 @@ async function startServer(): Promise<void> {
       stopEdrCollectors();
       aiResourceManager.stop();
 
+      // Stop WebSocket server and ingest forwarder before log writer
+      wsManager.shutdown();
+      const { stopIngestForwarder } = await import("./ingestForwarder");
+      stopIngestForwarder();
+
       // Flush and stop log writer last (it needs DB connection)
       await batchLogWriter.flushAll();
       batchLogWriter.stop();
