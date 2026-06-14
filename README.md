@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.2.0 (GA)** | Free & Open Source (GPLv2) | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 1.3.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 > **Latest (2.2.0) — Production GA:** the runtime now matches the license. The
 > 402 license gate and the SPA license wall are gone — core features are never
@@ -2378,6 +2378,45 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v1.3.0 (2026-06-14)
+
+**Security hardening**
+- **RBAC fail-safe**: Unknown/missing roles now default to `viewer` (minimum privilege) instead of `analyst` — prevents privilege escalation on invalid session data
+- **TOTP replay prevention**: TOTP codes are now tracked in a per-user in-memory cache for 90 seconds — a captured code cannot be replayed within the same validity window; applies to login, MFA enable, and MFA disable flows
+- **SSRF guards**: Added SSRF validation to `federatedSearch.ts` ping and search fan-out paths; SOAR `api_call` and webhook URLs were already guarded
+- **Mass-assignment fix**: PATCH `/entity-profiling-configs/:id` now uses an explicit field whitelist instead of spreading `req.body` directly into the DB update
+
+**Data integrity fixes**
+- **Dual-write loss (Critical)**: `batchLogWriter.ts` — when ClickHouse succeeds but PostgreSQL metadata fails, the batch is now requeued with `_pgOnly: true` so metadata is never silently lost
+- **Cold storage compression (Critical)**: NDJSON files exported to cold tier were written uncompressed to `.ndjson.gz` keys, causing decompression failures on retrieval; now correctly gzip-compressed
+- **Cold→frozen migration (Critical)**: When using a single bucket for both cold and frozen tiers, the object key was being renamed in the DB without moving the file; objects are now only relabeled in-place
+- **S3/GCS/MinIO writes (Critical)**: `storageTieringEngine` was calling the wrong method for remote bucket writes, silently falling back to local storage and then deleting the source rows; now uses `putRawObject()`
+- **Attack-path orphans**: `causalityEngine.ts` — attack path INSERT is now inside the same transaction as nodes/edges; previously a node/edge failure left an orphan path row
+- **Alert number race**: Removed non-atomic `getNextAlertNumber()` (SELECT max()+1); `alertNumber` is a PostgreSQL `serial` column and is assigned atomically
+
+**Concurrency fixes**
+- **SOAR concurrent limit**: Per-playbook concurrent execution limit check (COUNT) + INSERT now happen inside a single advisory-locked transaction, eliminating the TOCTOU race
+- **SOAR dedup**: Advisory lock now covers row insertion so the dedup guarantee holds across commit
+- **SOAR cooldown**: Cooldown re-read from DB inside the advisory transaction; burst triggers can no longer all pass a stale cached `lastExecutedAt`
+- **UEBA dedup**: Anomaly SELECT-check + INSERT now under per-tenant advisory lock to prevent concurrent workers from both seeing empty dupSet
+- **UEBA risk score**: Risk score updates now use `SET risk_score = LEAST(100, COALESCE(risk_score,0)+delta)` SQL expression — eliminates non-atomic read-modify-write loss under concurrency
+
+**Scheduling fixes**
+- **Saved search cron**: Parser now handles daily (`0 H * * *`) and weekly (`0 H * * D`) patterns; previously only `*/N` and hourly were recognized
+- **Scheduler overlap**: `savedSearches.ts` and `storageTieringEngine.ts` schedulers now use in-flight guards to prevent concurrent cycle overlap
+- **Report scheduler stub**: Scheduled and on-demand reports now actually invoke `generateReport()` — the scheduler was previously a no-op that only updated `last_run_at`
+
+**Performance (N+1 elimination)**
+- `retentionEngine.ts`: Pre-fetch all tenant policies in one `inArray` query
+- `ollamaDiscovery.ts`: Batch-check existing models with `inArray` before inserting
+- `artifactLifecycle.ts`: Parallel batch-update offense links via `Promise.all`
+- `routes/productionSiem.ts`: MITRE technique queries now select only required columns with `LIMIT 5000`
+
+**Other fixes**
+- `netflowCollector.ts`: Flows received before tenant ID resolves are now dropped rather than written with `tenant_id=null`
+- `index.ts`: Added `wsManager.shutdown()` and `stopIngestForwarder()` to graceful shutdown
+- `logGate.ts`: Added hard-eviction to dedup LRU map when TTL sweep doesn't free enough entries
 
 ### v1.2.0 (2026-05-22)
 
