@@ -61,6 +61,21 @@ export interface AiRecommendation {
 // ── Submit feedback ───────────────────────────────────────────────────────────
 
 export async function submitFeedback(feedback: FeedbackInput): Promise<AiFeedbackEvent> {
+  // Verify the inference event belongs to this tenant before accepting feedback
+  if (feedback.inferenceEventId) {
+    const [event] = await db
+      .select({ id: aiInferenceEvents.id })
+      .from(aiInferenceEvents)
+      .where(and(
+        eq(aiInferenceEvents.id, feedback.inferenceEventId),
+        eq(aiInferenceEvents.tenantId, feedback.tenantId)
+      ))
+      .limit(1);
+    if (!event) {
+      throw new Error("Inference event not found or belongs to a different tenant");
+    }
+  }
+
   const [row] = await db
     .insert(aiFeedbackEvents)
     .values({
@@ -144,51 +159,24 @@ async function upsertRecommendation(
 
 // >30% incorrect for model+taskType (≥10 events)
 async function checkHighIncorrectRate(tenantId: string): Promise<void> {
-  const [rows, totalRows] = await Promise.all([
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        selectedModel: aiInferenceEvents.selectedModel,
-        total: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(
-        and(
-          eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiFeedbackEvents.rating, "incorrect")
-        )
-      )
-      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        selectedModel: aiInferenceEvents.selectedModel,
-        total: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(eq(aiFeedbackEvents.tenantId, tenantId))
-      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
-  ]);
-
-  const totalsByKey = new Map<string, number>();
-  for (const t of totalRows) {
-    totalsByKey.set(`${t.taskType}::${t.selectedModel}`, t.total ?? 0);
-  }
+  // Single query using conditional aggregation — eliminates N+1
+  const rows = await db
+    .select({
+      taskType: aiInferenceEvents.taskType,
+      selectedModel: aiInferenceEvents.selectedModel,
+      incorrectCount: sql<number>`SUM(CASE WHEN ${aiFeedbackEvents.rating} = 'incorrect' THEN 1 ELSE 0 END)::int`,
+      totalFeedback: count(),
+    })
+    .from(aiFeedbackEvents)
+    .innerJoin(aiInferenceEvents, eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id))
+    .where(eq(aiFeedbackEvents.tenantId, tenantId))
+    .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel)
+    .having(sql`COUNT(*) >= ${MIN_FEEDBACK_THRESHOLD}`);
 
   for (const row of rows) {
-    if ((row.total ?? 0) < MIN_FEEDBACK_THRESHOLD) continue;
-
-    const totalFeedback = totalsByKey.get(`${row.taskType}::${row.selectedModel}`) ?? 0;
-    if (totalFeedback < MIN_FEEDBACK_THRESHOLD) continue;
-    const incorrectRate = (row.total ?? 0) / totalFeedback;
+    const total = row.totalFeedback ?? 0;
+    const incorrect = row.incorrectCount ?? 0;
+    const incorrectRate = total > 0 ? incorrect / total : 0;
     if (incorrectRate <= 0.3) continue;
 
     await upsertRecommendation(
@@ -196,58 +184,32 @@ async function checkHighIncorrectRate(tenantId: string): Promise<void> {
       "use_stronger_model",
       row.taskType,
       null,
-      `Model "${row.selectedModel}" has ${Math.round(incorrectRate * 100)}% incorrect rate for ${row.taskType} across ${totalFeedback} feedback events`,
+      `Model "${row.selectedModel}" has ${Math.round(incorrectRate * 100)}% incorrect rate for ${row.taskType} across ${total} feedback events`,
       row.selectedModel,
       "higher_tier_model",
-      row.total ?? 0
+      incorrect
     );
   }
 }
 
 // >50% false positive for taskType (≥10 events)
 async function checkHighFalsePositiveRate(tenantId: string): Promise<void> {
-  const [rows, totalRows] = await Promise.all([
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        fpCount: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(
-        and(
-          eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiFeedbackEvents.falsePositive, true)
-        )
-      )
-      .groupBy(aiInferenceEvents.taskType),
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        total: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(eq(aiFeedbackEvents.tenantId, tenantId))
-      .groupBy(aiInferenceEvents.taskType),
-  ]);
-
-  const totalsByTask = new Map<string, number>();
-  for (const t of totalRows) totalsByTask.set(t.taskType, t.total ?? 0);
+  const rows = await db
+    .select({
+      taskType: aiInferenceEvents.taskType,
+      fpCount: sql<number>`SUM(CASE WHEN ${aiFeedbackEvents.falsePositive} = true THEN 1 ELSE 0 END)::int`,
+      totalFeedback: count(),
+    })
+    .from(aiFeedbackEvents)
+    .innerJoin(aiInferenceEvents, eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id))
+    .where(eq(aiFeedbackEvents.tenantId, tenantId))
+    .groupBy(aiInferenceEvents.taskType)
+    .having(sql`COUNT(*) >= ${MIN_FEEDBACK_THRESHOLD}`);
 
   for (const row of rows) {
+    const total = row.totalFeedback ?? 0;
     const fpCount = row.fpCount ?? 0;
-    if (fpCount < MIN_FEEDBACK_THRESHOLD) continue;
-
-    const total = totalsByTask.get(row.taskType) ?? 0;
-    if (total < MIN_FEEDBACK_THRESHOLD) continue;
-    const fpRate = fpCount / total;
+    const fpRate = total > 0 ? fpCount / total : 0;
     if (fpRate <= 0.5) continue;
 
     await upsertRecommendation(
@@ -265,48 +227,22 @@ async function checkHighFalsePositiveRate(tenantId: string): Promise<void> {
 
 // >20% false negative for taskType (≥10 events)
 async function checkHighFalseNegativeRate(tenantId: string): Promise<void> {
-  const [rows, totalRows] = await Promise.all([
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        fnCount: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(
-        and(
-          eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiFeedbackEvents.falseNegative, true)
-        )
-      )
-      .groupBy(aiInferenceEvents.taskType),
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        total: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(eq(aiFeedbackEvents.tenantId, tenantId))
-      .groupBy(aiInferenceEvents.taskType),
-  ]);
-
-  const totalsByTask = new Map<string, number>();
-  for (const t of totalRows) totalsByTask.set(t.taskType, t.total ?? 0);
+  const rows = await db
+    .select({
+      taskType: aiInferenceEvents.taskType,
+      fnCount: sql<number>`SUM(CASE WHEN ${aiFeedbackEvents.falseNegative} = true THEN 1 ELSE 0 END)::int`,
+      totalFeedback: count(),
+    })
+    .from(aiFeedbackEvents)
+    .innerJoin(aiInferenceEvents, eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id))
+    .where(eq(aiFeedbackEvents.tenantId, tenantId))
+    .groupBy(aiInferenceEvents.taskType)
+    .having(sql`COUNT(*) >= ${MIN_FEEDBACK_THRESHOLD}`);
 
   for (const row of rows) {
+    const total = row.totalFeedback ?? 0;
     const fnCount = row.fnCount ?? 0;
-    if (fnCount < MIN_FEEDBACK_THRESHOLD) continue;
-
-    const total = totalsByTask.get(row.taskType) ?? 0;
-    if (total < MIN_FEEDBACK_THRESHOLD) continue;
-    const fnRate = fnCount / total;
+    const fnRate = total > 0 ? fnCount / total : 0;
     if (fnRate <= 0.2) continue;
 
     await upsertRecommendation(
@@ -324,58 +260,26 @@ async function checkHighFalseNegativeRate(tenantId: string): Promise<void> {
 
 // Small model achieves ≥95% correct — suggest downgrade to save compute
 async function checkSmallModelExcellence(tenantId: string): Promise<void> {
-  const [rows, totalRows] = await Promise.all([
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        selectedModel: aiInferenceEvents.selectedModel,
-        correctCount: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(
-        and(
-          eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiFeedbackEvents.rating, "correct"),
-          eq(aiInferenceEvents.escalated, false)
-        )
-      )
-      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
-    db
-      .select({
-        taskType: aiInferenceEvents.taskType,
-        selectedModel: aiInferenceEvents.selectedModel,
-        total: count(),
-      })
-      .from(aiFeedbackEvents)
-      .innerJoin(
-        aiInferenceEvents,
-        eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id)
-      )
-      .where(
-        and(
-          eq(aiFeedbackEvents.tenantId, tenantId),
-          eq(aiInferenceEvents.escalated, false)
-        )
-      )
-      .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel),
-  ]);
-
-  const totalsByKey = new Map<string, number>();
-  for (const t of totalRows) {
-    totalsByKey.set(`${t.taskType}::${t.selectedModel}`, t.total ?? 0);
-  }
+  const rows = await db
+    .select({
+      taskType: aiInferenceEvents.taskType,
+      selectedModel: aiInferenceEvents.selectedModel,
+      correctCount: sql<number>`SUM(CASE WHEN ${aiFeedbackEvents.rating} = 'correct' THEN 1 ELSE 0 END)::int`,
+      totalFeedback: count(),
+    })
+    .from(aiFeedbackEvents)
+    .innerJoin(aiInferenceEvents, eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id))
+    .where(and(
+      eq(aiFeedbackEvents.tenantId, tenantId),
+      eq(aiInferenceEvents.escalated, false)
+    ))
+    .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel)
+    .having(sql`COUNT(*) >= ${WEAK_MODEL_THRESHOLD}`);
 
   for (const row of rows) {
+    const total = row.totalFeedback ?? 0;
     const correctCount = row.correctCount ?? 0;
-    if (correctCount < WEAK_MODEL_THRESHOLD) continue;
-
-    const total = totalsByKey.get(`${row.taskType}::${row.selectedModel}`) ?? 0;
-    if (total < WEAK_MODEL_THRESHOLD) continue;
-    const correctRate = correctCount / total;
+    const correctRate = total > 0 ? correctCount / total : 0;
     if (correctRate < 0.95) continue;
 
     await upsertRecommendation(
@@ -391,15 +295,9 @@ async function checkSmallModelExcellence(tenantId: string): Promise<void> {
   }
 }
 
-// Repeated invalid_json health events for a task → suggest prompt revision.
-// Note: there used to be a per-task group-by query here too, but it joined
-// aiHealthEvents to a one-row subquery from aiInferenceEvents and the result
-// was never read — likely a partial refactor. Removed.
+// Repeated invalid_json health events (global) → suggest prompt revision per tenant
 async function checkRepeatedInvalidJson(tenantId: string): Promise<void> {
-  // Count invalid_json health events in the last 7 days. The threshold below
-  // ('< 5') only makes sense for recent failures, and an unbounded count over
-  // all-time scans get slow once the audit trail crosses a few million rows.
-  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  // ai_health_events has no tenant_id column — it records global model health signals
   const healthRows = await db
     .select({ cnt: count() })
     .from(aiHealthEvents)
@@ -481,26 +379,15 @@ export async function updateRecommendationStatus(
   id: string,
   status: "approved" | "rejected",
   reviewedBy: string,
-  tenantId: string
-): Promise<boolean> {
-  // Cross-tenant write guard: previously this query had no tenant filter,
-  // so any authenticated user could approve/reject a recommendation in any
-  // tenant just by knowing its UUID. Now the update only matches rows
-  // owned by the caller's tenant; rowCount tells the caller whether the
-  // row actually existed in their scope so we can return 404 (not silently
-  // 200) when it doesn't.
-  const result = await db
+  tenantId: string,
+): Promise<void> {
+  await db
     .update(aiImprovementRecommendations)
-    .set({
-      status,
-      reviewedAt: new Date(),
-      reviewedBy,
-    })
+    .set({ status, reviewedAt: new Date(), reviewedBy })
     .where(and(
       eq(aiImprovementRecommendations.id, id),
-      eq(aiImprovementRecommendations.tenantId, tenantId),
+      eq(aiImprovementRecommendations.tenantId, tenantId)
     ));
-  return (result as any).rowCount > 0;
 }
 
 export async function getFeedbackStats(tenantId: string): Promise<{

@@ -163,8 +163,7 @@ export function registerAiHarnessRoutes(
         return res.status(400).json({ error: "status must be approved or rejected" });
       }
       const userId: string = req.user?.claims?.sub ?? "unknown";
-      const ok = await updateRecommendationStatus(id, status, userId, req.tenantId);
-      if (!ok) return res.status(404).json({ error: "Recommendation not found" });
+      await updateRecommendationStatus(id, status, userId, req.tenantId);
       res.json({ ok: true });
     } catch (err) {
       log.error(`recommendations patch error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
