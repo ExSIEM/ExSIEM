@@ -13945,7 +13945,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           extraConfig:  body.extraConfig !== undefined ? (body.extraConfig as Record<string, string>) : undefined,
           enabled:      body.enabled !== undefined ? Boolean(body.enabled) : undefined,
           pollInterval: body.pollInterval !== undefined ? Number(body.pollInterval) : undefined,
-        });
+        }, tenantId);
         if (!updated) return res.status(404).json({ message: "Collector not found after update" });
         res.json({ ...updated, clientSecret: updated.clientSecret ? "***" : null, apiToken: updated.apiToken ? "***" : null });
       } catch (err: any) {

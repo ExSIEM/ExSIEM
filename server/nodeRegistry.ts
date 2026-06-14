@@ -248,8 +248,12 @@ export function registerNodeRegistryRoutes(app: Express): void {
   });
 
   // GET /api/cluster/nodes
-  app.get("/api/cluster/nodes", isAuthenticated, async (_req: any, res) => {
+  app.get("/api/cluster/nodes", isAuthenticated, async (req: any, res) => {
     try {
+      const userRole = req.user?.role || req.user?.claims?.role;
+      if (userRole !== "superadmin") {
+        return res.status(403).json({ error: "Superadmin access required" });
+      }
       const result = await db.execute(sql`
         SELECT
           id,
@@ -296,8 +300,8 @@ export function registerNodeRegistryRoutes(app: Express): void {
   app.delete("/api/cluster/nodes/:id", isAuthenticated, async (req: any, res) => {
     try {
       const userRole = req.user?.role || req.user?.claims?.role;
-      if (!["admin", "superadmin"].includes(userRole)) {
-        return res.status(403).json({ error: "Admin access required" });
+      if (userRole !== "superadmin") {
+        return res.status(403).json({ error: "Superadmin access required" });
       }
       const { id } = req.params as { id: string };
 
@@ -389,6 +393,13 @@ export function registerNodeRegistryRoutes(app: Express): void {
 
       if (!Array.isArray(logs) || logs.length === 0) {
         return res.status(400).json({ error: "logs[] is required" });
+      }
+
+      // Verify the claimed tenantId refers to a real tenant — prevents log injection into arbitrary tenants
+      const tenantCheck = await db.execute(sql`SELECT id FROM tenants WHERE id = ${tenantId} LIMIT 1`);
+      const tenantRows = (tenantCheck as any).rows ?? tenantCheck;
+      if (!Array.isArray(tenantRows) || tenantRows.length === 0) {
+        return res.status(400).json({ error: "Invalid tenantId" });
       }
 
       const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
