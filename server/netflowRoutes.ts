@@ -16,6 +16,15 @@ const nfRouteLog = createChildLogger("netflow-routes");
 
 const router = Router();
 
+// Fail-closed: reject any request where tenant context is missing rather than
+// silently returning or deleting cross-tenant data.
+router.use((req: Request, res: Response, next) => {
+  if (!(req as any).tenantId) {
+    return res.status(400).json({ error: "Tenant context required" });
+  }
+  next();
+});
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function parseIntOrUndef(v: unknown): number | undefined {
@@ -58,8 +67,7 @@ router.get("/flows", async (req: Request, res: Response) => {
 
     const since = new Date(Date.now() - timeRangeToMs(timeRange));
 
-    const conditions: any[] = [gte(networkFlows.createdAt, since)];
-    if (tenantId)                     conditions.push(eq(networkFlows.tenantId, tenantId));
+    const conditions: any[] = [gte(networkFlows.createdAt, since), eq(networkFlows.tenantId, tenantId)];
     if (srcIp)                        conditions.push(eq(networkFlows.srcIp, srcIp));
     if (dstIp)                        conditions.push(eq(networkFlows.dstIp, dstIp));
     if (protocol !== undefined)       conditions.push(eq(networkFlows.protocol, protocol));
@@ -98,10 +106,8 @@ router.get("/stats", async (req: Request, res: Response) => {
     const tenantId = (req as any).tenantId as string;
     const timeRange = req.query.timeRange ? String(req.query.timeRange) : "1h";
     const since = new Date(Date.now() - timeRangeToMs(timeRange));
-    const tenantFilter = tenantId ? eq(networkFlows.tenantId, tenantId) : undefined;
-    const baseWhere = (extra?: any) => tenantFilter
-      ? (extra ? and(tenantFilter, extra) : tenantFilter)
-      : extra;
+    const tenantFilter = eq(networkFlows.tenantId, tenantId);
+    const baseWhere = (extra?: any) => extra ? and(tenantFilter, extra) : tenantFilter;
 
     const [
       totals,
@@ -197,9 +203,7 @@ router.get("/timeline", async (req: Request, res: Response) => {
     const tenantId = (req as any).tenantId as string;
     // Last hour in 5-minute buckets = 12 buckets
     const since = new Date(Date.now() - 3_600_000);
-    const timeWhere = tenantId
-      ? and(gte(networkFlows.createdAt, since), eq(networkFlows.tenantId, tenantId))
-      : gte(networkFlows.createdAt, since);
+    const timeWhere = and(gte(networkFlows.createdAt, since), eq(networkFlows.tenantId, tenantId));
 
     const rows = await db.select({
       bucket: sql<string>`date_trunc('minute', created_at) -
@@ -250,9 +254,7 @@ router.get("/top-conversations", async (req: Request, res: Response) => {
     const tenantId = (req as any).tenantId as string;
     const timeRange = req.query.timeRange ? String(req.query.timeRange) : "1h";
     const since = new Date(Date.now() - timeRangeToMs(timeRange));
-    const convWhere = tenantId
-      ? and(gte(networkFlows.createdAt, since), eq(networkFlows.tenantId, tenantId))
-      : gte(networkFlows.createdAt, since);
+    const convWhere = and(gte(networkFlows.createdAt, since), eq(networkFlows.tenantId, tenantId));
 
     const rows = await db.select({
       srcIp:     networkFlows.srcIp,
@@ -286,7 +288,7 @@ router.get("/top-conversations", async (req: Request, res: Response) => {
 router.get("/collectors", async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId as string;
-    const where = tenantId ? eq(networkFlows.tenantId, tenantId) : undefined;
+    const where = eq(networkFlows.tenantId, tenantId);
     const rows = await db.select({
       collectorIp:  networkFlows.collectorIp,
       totalFlows:   sql<number>`count(*)::int`,
@@ -313,9 +315,7 @@ router.delete("/flows", async (req: Request, res: Response) => {
     if (days < 1 || days > 3650) return res.status(400).json({ error: "days must be 1–3650" });
 
     const cutoff = new Date(Date.now() - days * 24 * 3_600_000);
-    const deleteWhere = tenantId
-      ? and(lte(networkFlows.createdAt, cutoff), eq(networkFlows.tenantId, tenantId))
-      : lte(networkFlows.createdAt, cutoff);
+    const deleteWhere = and(lte(networkFlows.createdAt, cutoff), eq(networkFlows.tenantId, tenantId));
 
     await db.delete(networkFlows).where(deleteWhere);
 

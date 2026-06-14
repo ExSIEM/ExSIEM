@@ -62,10 +62,31 @@ interface MispResponse<T> {
 }
 
 // Validate MISP URL to prevent SSRF via admin-configured instance URL
-// SSRF guard — delegates to the shared, hardened validator (covers 127.0.0.0/8,
-// IPv6 ULA/link-local, ::ffff: mapped, metadata hostnames, and DNS-resolved IPs).
-function isAllowedMispUrl(raw: string): Promise<boolean> {
-  return isPublicFetchUrlSafe(raw);
+function isAllowedMispUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const rawH = url.hostname.toLowerCase();
+  const h = rawH.startsWith('[') ? rawH.slice(1, -1) : rawH; // strip IPv6 brackets
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0') return false;
+  if (h.endsWith('.local') || h.endsWith('.internal')) return false;
+  // Decimal/hex integer IP notation (e.g. http://2130706433/ = 127.0.0.1)
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false;
+  const privateRanges = [
+    /^10\.\d+\.\d+\.\d+$/,
+    /^127\.\d+\.\d+\.\d+$/,               // full loopback subnet
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,               // link-local / IMDS
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // CGNAT RFC6598
+    /^::ffff:/i,                           // IPv6-mapped IPv4
+    /^fe[89ab][0-9a-f]:/i,                // IPv6 link-local
+    /^fc[0-9a-f]{2}:/i,                   // IPv6 ULA fc00::/7
+    /^fd[0-9a-f]{2}:/i,                   // IPv6 ULA fd00::/8
+  ];
+  if (privateRanges.some(p => p.test(h))) return false;
+  if (h === 'metadata.google.internal' || h === '169.254.169.254') return false;
+  return true;
 }
 
 export class MispService {
@@ -207,8 +228,10 @@ export class MispService {
    */
   async getEvent(eventId: string): Promise<MispEvent | null> {
     try {
-      await this.validateUrl();
-      const response = await fetch(`${this.config.url}/events/view/${eventId}`, {
+      this.validateUrl();
+      // MISP event IDs are always integers; validate to prevent path traversal
+      if (!/^\d+$/.test(eventId)) throw new Error(`Invalid MISP event ID: ${eventId}`);
+      const response = await fetch(`${this.config.url}/events/view/${encodeURIComponent(eventId)}`, {
         method: 'GET',
         headers: {
           'Authorization': this.config.apiKey,

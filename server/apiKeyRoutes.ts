@@ -11,7 +11,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     try {
       const tenantId = req.tenantId;
       const keys = await storage.getApiKeys(tenantId);
-      const safeKeys = keys.map(k => ({ ...k, keyHash: undefined }));
+      const safeKeys = keys.map(k => { const { keyHash: _omit, ...safe } = k as any; return safe; });
       res.json(safeKeys);
     } catch (error: any) {
       apiKeyLog.error(`Error fetching API keys: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -26,6 +26,12 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const { name, scopes, expiresAt } = req.body;
       if (!name) return res.status(400).json({ error: "Name is required" });
 
+      const VALID_SCOPES = ['read:logs', 'write:logs', 'read:alerts', 'write:alerts', 'read:ioc', 'write:ioc', 'manage:rules', 'manage:users', 'admin'] as const;
+      type ValidScope = typeof VALID_SCOPES[number];
+      const validatedScopes: ValidScope[] = Array.isArray(scopes)
+        ? (scopes as unknown[]).filter((s): s is ValidScope => typeof s === 'string' && (VALID_SCOPES as readonly string[]).includes(s))
+        : [];
+
       const rawKey = `exsiem_${randomBytes(32).toString('hex')}`;
       const keyHash = createHash('sha256').update(rawKey).digest('hex');
       const keyPrefix = rawKey.substring(0, 12) + '...';
@@ -36,7 +42,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         name,
         keyHash,
         keyPrefix,
-        scopes: scopes || [],
+        scopes: validatedScopes,
         expiresAt: expiresAt ? new Date(expiresAt) : null,
         isActive: true,
         lastUsedAt: null,
@@ -44,7 +50,8 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         revokedBy: null,
       });
 
-      res.json({ ...apiKey, rawKey, keyHash: undefined });
+      const { keyHash: _omit, ...safeApiKey } = apiKey as any;
+      res.json({ ...safeApiKey, rawKey });
     } catch (error: any) {
       apiKeyLog.error(`Error creating API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to create API key" });

@@ -245,19 +245,32 @@ async function pollSource(source: any): Promise<void> {
       ? evt[messageField]
       : evt.description || evt.msg || evt.text || getEvtJson().slice(0, 2000);
 
+    const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "info", "debug"]);
+    const rawSeverity = String(evt.severity || evt.level || "info").toLowerCase();
+    const severity = VALID_SEVERITIES.has(rawSeverity) ? rawSeverity : "info";
+
+    const VALID_CATEGORIES = new Set(["auth", "network", "system", "malware", "web", "cloud", "endpoint", "general"]);
+    const rawCategory = String(evt.category || source.category || "general").toLowerCase();
+    const category = VALID_CATEGORIES.has(rawCategory) ? rawCategory : "general";
+
+    const rawSourceIp = evt.source_ip || evt.src_ip || evt.ip || null;
+    const sourceIp = typeof rawSourceIp === "string" ? rawSourceIp.slice(0, 45) : null;
+
+    const rawUser = evt.user || evt.username || evt.actor || null;
+    const user = typeof rawUser === "string" ? rawUser.slice(0, 255) : null;
+
     return {
       tenantId: source.tenantId,
       sourceId: source.id,
       source: source.name,
       timestamp: ts,
       message,
-      severity: evt.severity || evt.level || "info",
-      category: evt.category || source.category || "general",
-      rawLog: getEvtJson().slice(0, 10000),
+      severity,
+      category,
+      rawLog: JSON.stringify(evt).slice(0, 10000),
       format: "json" as const,
-      // Pass through common fields for enrichment
-      sourceIp: evt.source_ip || evt.src_ip || evt.ip || null,
-      user: evt.user || evt.username || evt.actor || null,
+      sourceIp,
+      user,
     };
   });
 

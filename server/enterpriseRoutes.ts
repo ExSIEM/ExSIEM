@@ -8,6 +8,7 @@ const entLog = createChildLogger('enterprise-routes');
 import { Router } from 'express';
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation } from './security';
+import { requireAdmin } from './rbac';
 import { eventQueue, EventQueueService } from './eventQueueService';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { cache, invalidateTenantCache } from './cacheService';
@@ -23,14 +24,6 @@ const router = Router();
 router.use(isAuthenticated);
 router.use(enforceTenantIsolation);
 
-// Middleware: require admin role for destructive / cross-tenant operations
-function requireAdmin(req: any, res: any, next: any) {
-  const role = req.user?.role ?? req.user?.claims?.role;
-  if (!roleAtLeast(role, 'admin')) {
-    return res.status(403).json({ error: 'Admin access required' });
-  }
-  next();
-}
 
 /**
  * Event Queue Stats

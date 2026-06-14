@@ -29,26 +29,9 @@ export function registerLicenseRoutes(app: Express): void {
     }
   });
 
-  // Accepts a license key, validates it, and persists it to DB.
-  // Authentication is conditional: on a fresh install (no users yet) we
-  // allow unauthenticated activation so the unlock page works before the
-  // first admin can register. Otherwise we require an authenticated admin.
-  // This resolves the v8 chicken-and-egg where the activate endpoint
-  // required a session but registration would itself need a valid license
-  // in some deployment configurations.
-  app.post("/api/license/activate", apiLimiter, async (req: Request, res: Response, next) => {
-    try {
-      const users = await storage.getAllUsers?.();
-      const isFirstInstall = !users || users.length === 0;
-      if (isFirstInstall) return next();
-      return isAuthenticated(req, res, next);
-    } catch {
-      // If we can't determine install state (DB down), require auth — the
-      // safer default. The licenseGate middleware is unaffected: /api/license/
-      // is in EXEMPT_PREFIXES so a missing license never blocks this route.
-      return isAuthenticated(req, res, next);
-    }
-  }, async (req: Request, res: Response) => {
+  // Accepts a license key, validates it, and persists it to DB
+  // Always accessible so the unlock page can call it without a license
+  app.post("/api/license/activate", apiLimiter, isAuthenticated, async (req: Request, res: Response) => {
     try {
       const { key } = req.body as { key?: unknown };
       if (!key || typeof key !== "string") {
