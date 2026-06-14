@@ -169,6 +169,52 @@ async function main() {
     // superadmin has no tenant → 400 (nothing to clear); a tenant user would get {success:true}
     check(clear.status === 200 || clear.status === 400, "DELETE /api/exql/learned is registered", `got ${clear.status}`);
 
+    // 10. SETTINGS / admin pages — every admin page's primary endpoint must load
+    //     for the superadmin (this is the "admin section is gone" area). A 500
+    //     here is a broken settings page; we assert each returns a non-error.
+    const settingsGets: Array<[string, string]> = [
+      ["AI Models", "/api/ai-models"],
+      ["AI Model status", "/api/ai-model-status"],
+      ["AI Task types", "/api/siem/ai-task-types"],
+      ["AI Task assignments", "/api/siem/ai-task-assignments"],
+      ["AI Harness config", "/api/ai/harness/config"],
+      ["AI Harness metrics", "/api/ai/harness/metrics"],
+      ["Retention policies", "/api/retention-policies"],
+      ["Storage config", "/api/storage/config"],
+      ["Integration providers", "/api/siem/integration-providers"],
+      ["Integrations", "/api/siem/integrations"],
+      ["Users", "/api/users"],
+      ["Branding", "/api/branding"],
+      ["Tenants", "/api/tenants"],
+      ["Data export webhooks", "/api/data-export/webhooks"],
+    ];
+    for (const [label, path] of settingsGets) {
+      const r = await api(path, { auth: true });
+      check(r.status === 200, `Settings: GET ${path} (${label}) → 200`, `got ${r.status}`);
+    }
+
+    // 11. The AI-config round-trip the user needs: create a custom-API model and
+    //     assign it to a feature (anomaly_detection) — the per-feature picker.
+    const mkModel = await api("/api/ai-models", {
+      method: "POST", auth: true,
+      body: { name: `itest-model-${Date.now()}`, displayName: "ITest Model", modelType: "openai", endpoint: "https://api.openai.com/v1", apiKey: "sk-itest-key", capabilities: ["threat_detection"] },
+    });
+    check(mkModel.status === 200 || mkModel.status === 201, "Settings: POST /api/ai-models creates a custom model", `got ${mkModel.status} ${JSON.stringify(mkModel.json).slice(0,120)}`);
+    const modelId = mkModel.json?.id;
+    const modelsList = await api("/api/ai-models", { auth: true });
+    check(Array.isArray(modelsList.json) && modelsList.json.some((m: any) => m.id === modelId), "Settings: created model appears in GET /api/ai-models");
+
+    if (modelId) {
+      const assign = await api("/api/siem/ai-task-assignments", {
+        method: "POST", auth: true,
+        body: { taskType: "anomaly_detection", modelId, systemPrompt: "Triage UEBA anomalies.", priority: 1 },
+      });
+      check(assign.status === 200 || assign.status === 201, "Settings: POST assign model to anomaly_detection task", `got ${assign.status} ${JSON.stringify(assign.json).slice(0,120)}`);
+      const assigns = await api("/api/siem/ai-task-assignments", { auth: true });
+      const list = Array.isArray(assigns.json) ? assigns.json : (assigns.json?.assignments ?? []);
+      check(list.some((a: any) => a.taskType === "anomaly_detection" && a.modelId === modelId), "Settings: assignment appears for anomaly_detection", JSON.stringify(list).slice(0, 160));
+    }
+
   } finally {
     shutdown();
   }

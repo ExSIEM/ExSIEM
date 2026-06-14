@@ -498,7 +498,8 @@ export class AIModelProvider {
     }
   }
 
-  async getTaskAssignments(tenantId: string): Promise<AiTaskAssignment[]> {
+  async getTaskAssignments(tenantId: string | null): Promise<AiTaskAssignment[]> {
+    if (!tenantId) return [];
     return storage.getAiTaskAssignments(tenantId);
   }
 
@@ -506,12 +507,12 @@ export class AIModelProvider {
     return storage.createAiTaskAssignment(assignment);
   }
 
-  async updateTaskAssignment(id: string, updates: Partial<AiTaskAssignment>, tenantId?: string): Promise<AiTaskAssignment> {
-    return storage.updateAiTaskAssignment(id, updates, tenantId);
+  async updateTaskAssignment(id: string, updates: Partial<AiTaskAssignment>, tenantId?: string | null): Promise<AiTaskAssignment> {
+    return storage.updateAiTaskAssignment(id, updates, tenantId ?? undefined);
   }
 
-  async deleteTaskAssignment(id: string, tenantId?: string): Promise<void> {
-    return storage.deleteAiTaskAssignment(id, tenantId);
+  async deleteTaskAssignment(id: string, tenantId?: string | null): Promise<void> {
+    return storage.deleteAiTaskAssignment(id, tenantId ?? undefined);
   }
 }
 

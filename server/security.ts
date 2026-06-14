@@ -133,6 +133,24 @@ export const validateInput = (req: Request, res: Response, next: NextFunction) =
 //
 // Superadmins bypass tenant filtering entirely. All other roles are scoped
 // to the tenant stored in their session.
+/**
+ * Tenant id for tenant-scoped CONFIG a superadmin manages (AI task assignments,
+ * integrations, …). enforceTenantIsolation nulls req.tenantId for superadmins so
+ * they can read across tenants — but tenant-scoped *writes* still need a target.
+ * Resolution: the enforced tenant (normal users) → an explicit body/query tenant
+ * (superadmin operating cross-tenant) → the superadmin's own tenant (the common
+ * single-install case, where bootstrap tenantId === user.id). Returns null only
+ * if truly no tenant context exists.
+ */
+export function configTenantId(req: any): string | null {
+  return req.tenantId
+    ?? req.body?.tenantId
+    ?? req.query?.tenantId
+    ?? req.user?.tenantId
+    ?? req.user?.claims?.tenant_id
+    ?? null;
+}
+
 export const enforceTenantIsolation = (req: Request, res: Response, next: NextFunction) => {
   const user = (req as any).user;
 

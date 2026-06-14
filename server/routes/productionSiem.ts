@@ -10,7 +10,7 @@ import { CacheService } from "../cacheService";
 import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
-import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
+import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
 import {
@@ -3048,7 +3048,7 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
 // Create integration from provider template
 router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3130,7 +3130,7 @@ function maskConnectorSecrets<T extends { config?: any }>(connector: T): T {
 
 router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -3147,7 +3147,7 @@ router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req:
 
 router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3201,7 +3201,7 @@ router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req
 router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
     if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3209,7 +3209,7 @@ router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, a
 
     const whereClause = isSuperAdmin
       ? eq(integrationConnectors.id, req.params.id)
-      : and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId));
+      : and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId as string));
 
     const [connector] = await db.select().from(integrationConnectors).where(whereClause);
 
@@ -3271,7 +3271,7 @@ router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, a
 
 router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3306,7 +3306,7 @@ router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async
 
 router.delete("/integrations/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3337,7 +3337,7 @@ router.delete("/integrations/:id", isAuthenticated, enforceTenantIsolation, asyn
 
 router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -3892,7 +3892,7 @@ router.get("/ai-task-types", isAuthenticated, async (req: Request, res: Response
 // Get all AI task assignments for the tenant
 router.get("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const assignments = await aiModelProvider.getTaskAssignments(tenantId);
     res.json(assignments);
   } catch (error: any) {
@@ -3904,9 +3904,9 @@ router.get("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asyn
 // Create a new AI task assignment
 router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-    
+
     const validatedData = insertAiTaskAssignmentSchema.parse({
       isEnabled: true,
       ...req.body,
@@ -3937,9 +3937,9 @@ router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asy
 router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-    
+
     const updates = insertAiTaskAssignmentSchema.partial().omit({ tenantId: true } as any).parse(req.body);
     const assignment = await aiModelProvider.updateTaskAssignment(id, updates, tenantId);
     if (!assignment) {
@@ -3964,9 +3964,9 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
 router.delete("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-    
+
     await aiModelProvider.deleteTaskAssignment(id, tenantId);
 
     await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
