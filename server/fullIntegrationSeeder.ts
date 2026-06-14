@@ -1011,10 +1011,21 @@ export async function runFullIntegrationSeed(tenantId: string, userId?: string):
   // 10. Create cluster nodes for fleet dashboard
   log.info("Creating cluster nodes...");
   const nodes = buildClusterNodes();
-  if (nodes.length > 0) {
-    const nodeVals = nodes.map(node => sql`(${node.id}, ${node.nodeName}, ${node.nodeType}, ${node.ipAddress}, ${node.port}, ${node.status}, ${node.version}, ${node.epsCurrent}, ${node.epsPeak}, ${node.logsForwardedTotal}, ${node.lastHeartbeat}, ${node.registeredAt}, ${JSON.stringify(node.metadata)}::jsonb)`);
-    await db.execute(sql`INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, status, version, eps_current, eps_peak, logs_forwarded_total, last_heartbeat, registered_at, metadata) VALUES ${sql.join(nodeVals, sql`,`)} ON CONFLICT (id) DO UPDATE SET last_heartbeat = now(), eps_current = EXCLUDED.eps_current, status = 'online'`);
-  }
+  await db.execute(sql`
+    INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, status, version,
+      eps_current, eps_peak, logs_forwarded_total, last_heartbeat, registered_at, metadata)
+    VALUES ${sql.join(nodes.map(node => sql`(
+      ${node.id}, ${node.nodeName}, ${node.nodeType}, ${node.ipAddress}, ${node.port},
+      ${node.status}, ${node.version},
+      ${node.epsCurrent}, ${node.epsPeak}, ${node.logsForwardedTotal},
+      ${node.lastHeartbeat}, ${node.registeredAt},
+      ${JSON.stringify(node.metadata)}::jsonb
+    )`), sql`, `)}
+    ON CONFLICT (id) DO UPDATE SET
+      last_heartbeat = now(),
+      eps_current = EXCLUDED.eps_current,
+      status = 'online'
+  `);
   results.clusterNodes = nodes.length;
 
   // 11. Create auto-trigger playbooks with steps
@@ -1167,10 +1178,21 @@ async function runEnhancementPass(tenantId: string, userId: string) {
 
   // Ensure cluster nodes are fresh
   const nodes = buildClusterNodes();
-  if (nodes.length > 0) {
-    const nodeVals = nodes.map(node => sql`(${node.id}, ${node.nodeName}, ${node.nodeType}, ${node.ipAddress}, ${node.port}, ${node.status}, ${node.version}, ${node.epsCurrent}, ${node.epsPeak}, ${node.logsForwardedTotal}, now(), ${node.registeredAt}, ${JSON.stringify(node.metadata)}::jsonb)`);
-    await db.execute(sql`INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, status, version, eps_current, eps_peak, logs_forwarded_total, last_heartbeat, registered_at, metadata) VALUES ${sql.join(nodeVals, sql`,`)} ON CONFLICT (id) DO UPDATE SET last_heartbeat = now(), eps_current = EXCLUDED.eps_current, status = 'online'`);
-  }
+  await db.execute(sql`
+    INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, status, version,
+      eps_current, eps_peak, logs_forwarded_total, last_heartbeat, registered_at, metadata)
+    VALUES ${sql.join(nodes.map(node => sql`(
+      ${node.id}, ${node.nodeName}, ${node.nodeType}, ${node.ipAddress}, ${node.port},
+      ${node.status}, ${node.version},
+      ${node.epsCurrent}, ${node.epsPeak}, ${node.logsForwardedTotal},
+      now(), ${node.registeredAt},
+      ${JSON.stringify(node.metadata)}::jsonb
+    )`), sql`, `)}
+    ON CONFLICT (id) DO UPDATE SET
+      last_heartbeat = now(),
+      eps_current = EXCLUDED.eps_current,
+      status = 'online'
+  `);
   results.clusterNodes = nodes.length;
 
   return { success: true, enhanced: true, results };
