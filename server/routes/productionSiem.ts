@@ -124,7 +124,15 @@ const correlationRuleSchema = z.object({
   isEnabled: z.boolean().optional().default(true),
   severity: z.enum(['critical', 'high', 'medium', 'low']).optional().default('medium'),
   category: z.string().max(100).optional().default('threat_detection'),
-  conditions: z.array(z.record(z.unknown())).optional().default([]),
+  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine((conds, ctx) => {
+    conds.forEach((cond, i) => {
+      const op = cond.operator as string | undefined;
+      const val = cond.value as string | undefined;
+      if ((op === "regex" || op === "not_regex") && val && !isSafeRegex(val)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Condition ${i}: unsafe or invalid regex pattern`, path: [i, "value"] });
+      }
+    });
+  }),
   timeWindow: z.number().int().min(1).max(86400).optional().default(300),
   threshold: z.number().int().min(1).optional().default(1),
   mitreTechniqueIds: z.array(z.string()).optional(),
@@ -5162,8 +5170,9 @@ router.post("/detection-rules/test-match", isAuthenticated, enforceTenantIsolati
       // all other fields are resolved from logLine via simple key=value extraction
       let fieldValue = logLine;
       if (field !== "message") {
-        // Try to extract field=value pairs from the log line
-        const kv = new RegExp(`(?:^|\\s)${field}[=:]([^\\s"]+|"[^"]*")`, "i").exec(logLine);
+        // Escape the field name before interpolating into regex to prevent ReDoS
+        const escapedField = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const kv = new RegExp(`(?:^|\\s)${escapedField}[=:]([^\\s"]+|"[^"]*")`, "i").exec(logLine);
         if (kv) fieldValue = kv[1].replace(/^"|"$/g, "");
         else fieldValue = ""; // field not found in log line
       }
