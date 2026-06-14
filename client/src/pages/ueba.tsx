@@ -37,6 +37,7 @@ import {
   Laptop,
   Globe,
   BarChart2,
+  Sparkles,
 } from "lucide-react";
 
 interface UserProfile {
@@ -573,6 +574,28 @@ export default function UebaPage() {
     },
   });
 
+  // AI triage results, keyed by anomaly id, rendered inline under each anomaly.
+  const [triageById, setTriageById] = useState<Record<string, any>>({});
+  const triageMutation = useMutation({
+    mutationFn: async (id: string) => apiJson<any>(`/api/ueba/anomalies/${id}/triage`, "POST"),
+    onSuccess: (data: any, id: string) => {
+      setTriageById((m) => ({ ...m, [id]: data }));
+      if (!data?.available) toast({ title: "AI triage unavailable", description: "Assign a model to the 'anomaly_detection' task in AI Tasks settings.", variant: "destructive" });
+    },
+    onError: (e: any) => toast({ title: "Triage failed", description: e?.message, variant: "destructive" }),
+  });
+
+  // Verdict feedback — updates status AND teaches the per-tenant AI triage model.
+  const feedbackMutation = useMutation({
+    mutationFn: async ({ id, verdict }: { id: string; verdict: "confirmed" | "false_positive" }) =>
+      apiJson(`/api/ueba/anomalies/${id}/feedback`, "POST", { verdict }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/ueba/anomalies"] });
+      toast({ title: "Recorded — BLADE AI will learn from this verdict" });
+    },
+    onError: (e: any) => toast({ title: "Failed to record verdict", description: e?.message, variant: "destructive" }),
+  });
+
   const watchUserMutation = useMutation({
     mutationFn: async ({ id, isWatched, reason }: { id: string; isWatched: boolean; reason?: string }) =>
       apiJson(`/api/ueba/user-profiles/${id}`, "PATCH", { isWatched, watchReason: reason }),
@@ -961,9 +984,35 @@ export default function UebaPage() {
                                 {anomaly.detectedAt && !isNaN(new Date(anomaly.detectedAt).getTime()) ? new Date(anomaly.detectedAt).toLocaleString() : "—"}
                               </span>
                             </div>
+                            {/* AI triage result (BLADE AI — model assigned to the
+                                anomaly_detection task) */}
+                            {triageById[anomaly.id]?.available && (
+                              <div className="mt-3 rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 p-3 text-sm" data-testid="ai-triage">
+                                <div className="flex items-center gap-2 mb-1 font-medium text-blue-800 dark:text-blue-300">
+                                  <Sparkles className="h-4 w-4" />
+                                  AI triage: {String(triageById[anomaly.id].triage?.verdict || "").replace(/_/g, " ")}
+                                  <Badge variant="outline">threat {Math.round((triageById[anomaly.id].triage?.threatLikelihood ?? 0) * 100)}%</Badge>
+                                  <Badge variant="outline">false-positive {Math.round((triageById[anomaly.id].triage?.falsePositiveLikelihood ?? 0) * 100)}%</Badge>
+                                </div>
+                                <p className="text-gray-700 dark:text-gray-300">{triageById[anomaly.id].triage?.explanation}</p>
+                                {(triageById[anomaly.id].triage?.recommendations ?? []).length > 0 && (
+                                  <ul className="list-disc ml-5 mt-1 text-gray-600 dark:text-gray-400">
+                                    {triageById[anomaly.id].triage.recommendations.map((r: string, i: number) => <li key={i}>{r}</li>)}
+                                  </ul>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
                         <div className="flex gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => triageMutation.mutate(anomaly.id)}
+                            disabled={triageMutation.isPending}
+                            data-testid="ai-triage-btn">
+                            <Sparkles className="h-4 w-4 mr-1" /> AI Triage
+                          </Button>
                           {anomaly.status === "new" && (
                             <>
                               <Button
@@ -976,8 +1025,8 @@ export default function UebaPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "false_positive" })}
-                               disabled={updateAnomalyMutation.isPending}>
+                                onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "false_positive" })}
+                               disabled={feedbackMutation.isPending}>
                                 False Positive
                               </Button>
                             </>
@@ -987,8 +1036,8 @@ export default function UebaPage() {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "confirmed" })}
-                               disabled={updateAnomalyMutation.isPending}>
+                                onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "confirmed" })}
+                               disabled={feedbackMutation.isPending}>
                                 Confirm
                               </Button>
                               <Button
@@ -1001,8 +1050,8 @@ export default function UebaPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "false_positive" })}
-                               disabled={updateAnomalyMutation.isPending}>
+                                onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "false_positive" })}
+                               disabled={feedbackMutation.isPending}>
                                 False Positive
                               </Button>
                             </>
