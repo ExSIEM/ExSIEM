@@ -408,6 +408,23 @@ export const aiModelUserAccess = pgTable("ai_model_user_access", {
 export const insertAiModelUserAccessSchema = createInsertSchema(aiModelUserAccess).omit({ id: true, createdAt: true });
 export type AiModelUserAccess = typeof aiModelUserAccess.$inferSelect;
 
+// Per-user AI task allowlist (granular access control). A user with one or more
+// rows may invoke AI ONLY for the listed task types (e.g. log_search but not
+// anomaly_detection); a user with no rows may use all tasks (default-allow).
+// Enforced in aiModelProvider.chat().
+export const aiTaskUserAccess = pgTable("ai_task_user_access", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  taskType: text("task_type").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_ai_task_user_access_user").on(table.userId),
+  uniqueIndex("idx_ai_task_user_access_uniq").on(table.userId, table.taskType),
+]);
+export const insertAiTaskUserAccessSchema = createInsertSchema(aiTaskUserAccess).omit({ id: true, createdAt: true });
+export type AiTaskUserAccess = typeof aiTaskUserAccess.$inferSelect;
+
 // Ori.co GPU hosting configurations per tenant
 export const oriConfigurations = pgTable("ori_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

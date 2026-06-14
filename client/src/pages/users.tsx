@@ -240,15 +240,28 @@ export default function Users() {
   useEffect(() => {
     if (modelAccess) setSelectedModelIds(modelAccess.allowedModelIds ?? []);
   }, [modelAccess]);
-  const saveModelAccessMutation = useMutation({
-    mutationFn: async ({ userId, modelIds }: { userId: string; modelIds: string[] }) =>
-      apiJson(`/api/users/${userId}/model-access`, "PUT", { modelIds }),
+  const [selectedTaskTypes, setSelectedTaskTypes] = useState<string[]>([]);
+  const { data: taskAccess } = useQuery<any>({
+    queryKey: ["/api/users", modelAccessUser?.id, "task-access"],
+    queryFn: () => apiJson(`/api/users/${modelAccessUser.id}/task-access`, "GET"),
+    enabled: !!modelAccessUser,
+  });
+  useEffect(() => {
+    if (taskAccess) setSelectedTaskTypes(taskAccess.allowedTaskTypes ?? []);
+  }, [taskAccess]);
+
+  const saveAccessMutation = useMutation({
+    mutationFn: async ({ userId, modelIds, taskTypes }: { userId: string; modelIds: string[]; taskTypes: string[] }) => {
+      await apiJson(`/api/users/${userId}/model-access`, "PUT", { modelIds });
+      await apiJson(`/api/users/${userId}/task-access`, "PUT", { taskTypes });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users", modelAccessUser?.id, "model-access"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/users", modelAccessUser?.id, "task-access"] });
       setModelAccessUser(null);
-      toast({ title: "Saved", description: "AI model access updated for this user." });
+      toast({ title: "Saved", description: "AI access updated for this user." });
     },
-    onError: (err: any) => toast({ title: "Error", description: err?.message || "Failed to update model access", variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || "Failed to update AI access", variant: "destructive" }),
   });
 
   const onCreateUser = (data: CreateUserForm) => {
@@ -769,48 +782,61 @@ export default function Users() {
         </DialogContent>
       </Dialog>
 
-      {/* Per-user AI model access (granular allowlist) */}
+      {/* Per-user AI access (granular: which models + which tasks) */}
       <Dialog open={!!modelAccessUser} onOpenChange={(open) => { if (!open) setModelAccessUser(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> AI Model Access</DialogTitle>
+            <DialogTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> AI Access</DialogTitle>
             <DialogDescription>
-              Limit which AI models {modelAccessUser?.firstName || modelAccessUser?.email} may use. Select none to
-              let them use all of the tenant's models (default). Selecting one or more restricts them to exactly those.
+              Control exactly what AI {modelAccessUser?.firstName || modelAccessUser?.email} may use. For each section,
+              select none = unrestricted (default), or select specific items to restrict the user to exactly those.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-2 max-h-72 overflow-auto" data-testid="model-access-list">
-            {(modelAccess?.availableModels ?? []).length === 0 && (
-              <p className="text-sm text-gray-500">No AI models are available to this tenant yet. Add one under AI Models.</p>
-            )}
-            {(modelAccess?.availableModels ?? []).map((m: any) => {
-              const checked = selectedModelIds.includes(m.id);
-              return (
-                <label key={m.id} className="flex items-center gap-3 rounded-md border p-2 text-sm cursor-pointer">
-                  <Checkbox
-                    checked={checked}
-                    onCheckedChange={(v) => setSelectedModelIds((prev) => v ? [...prev, m.id] : prev.filter((x) => x !== m.id))}
-                  />
-                  <span className="flex-1 truncate">{m.name}</span>
-                  <span className="text-xs text-gray-400">{m.modelType}</span>
-                </label>
-              );
-            })}
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-gray-500">
-              {selectedModelIds.length === 0 ? "Unrestricted (all tenant models)" : `Restricted to ${selectedModelIds.length} model(s)`}
-            </span>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => setModelAccessUser(null)}>Cancel</Button>
-              <Button
-                onClick={() => modelAccessUser && saveModelAccessMutation.mutate({ userId: modelAccessUser.id, modelIds: selectedModelIds })}
-                disabled={saveModelAccessMutation.isPending}
-                data-testid="save-model-access"
-              >
-                {saveModelAccessMutation.isPending ? "Saving..." : "Save"}
-              </Button>
+          <div className="space-y-4 max-h-[28rem] overflow-auto">
+            <div>
+              <p className="text-sm font-medium mb-2">Models</p>
+              <div className="space-y-2" data-testid="model-access-list">
+                {(modelAccess?.availableModels ?? []).length === 0 && (
+                  <p className="text-sm text-gray-500">No AI models available to this tenant yet. Add one under AI Models.</p>
+                )}
+                {(modelAccess?.availableModels ?? []).map((m: any) => (
+                  <label key={m.id} className="flex items-center gap-3 rounded-md border p-2 text-sm cursor-pointer">
+                    <Checkbox
+                      checked={selectedModelIds.includes(m.id)}
+                      onCheckedChange={(v) => setSelectedModelIds((prev) => v ? [...prev, m.id] : prev.filter((x) => x !== m.id))}
+                    />
+                    <span className="flex-1 truncate">{m.name}</span>
+                    <span className="text-xs text-gray-400">{m.modelType}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="text-xs text-gray-500 mt-1">{selectedModelIds.length === 0 ? "Unrestricted (all tenant models)" : `Restricted to ${selectedModelIds.length} model(s)`}</p>
             </div>
+            <div>
+              <p className="text-sm font-medium mb-2">AI features (tasks)</p>
+              <div className="grid grid-cols-2 gap-1.5" data-testid="task-access-list">
+                {(taskAccess?.availableTaskTypes ?? []).map((t: string) => (
+                  <label key={t} className="flex items-center gap-2 rounded-md border p-1.5 text-xs cursor-pointer">
+                    <Checkbox
+                      checked={selectedTaskTypes.includes(t)}
+                      onCheckedChange={(v) => setSelectedTaskTypes((prev) => v ? [...prev, t] : prev.filter((x) => x !== t))}
+                    />
+                    <span className="truncate">{t.replace(/_/g, " ")}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="text-xs text-gray-500 mt-1">{selectedTaskTypes.length === 0 ? "Unrestricted (all AI features)" : `Restricted to ${selectedTaskTypes.length} feature(s)`}</p>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setModelAccessUser(null)}>Cancel</Button>
+            <Button
+              onClick={() => modelAccessUser && saveAccessMutation.mutate({ userId: modelAccessUser.id, modelIds: selectedModelIds, taskTypes: selectedTaskTypes })}
+              disabled={saveAccessMutation.isPending}
+              data-testid="save-ai-access"
+            >
+              {saveAccessMutation.isPending ? "Saving..." : "Save"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

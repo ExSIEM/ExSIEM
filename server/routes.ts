@@ -39,6 +39,8 @@ import { executeExQL } from './exqlEngine';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
+import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
+import { AI_TASK_TYPES } from '@shared/schema';
 import { clickhouse } from './clickhouseClient';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
@@ -2136,6 +2138,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`Set model access error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to set model access" });
+    }
+  });
+
+  // ── Per-user AI task access (granular allowlist) ──
+  // GET returns the user's allowed task types + the full task catalogue. Empty
+  // allowlist = unrestricted (may use every AI task).
+  app.get("/api/users/:id/task-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      const target = await storage.getUser(req.params.id);
+      if (!target) return res.status(404).json({ message: "User not found" });
+      if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
+      const allowedTaskTypes = await listUserTaskAccess(req.params.id);
+      res.json({ restricted: allowedTaskTypes.length > 0, allowedTaskTypes, availableTaskTypes: AI_TASK_TYPES });
+    } catch (error: any) {
+      routeLog.error(`Get task access error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch task access" });
+    }
+  });
+
+  // PUT replaces the allowlist. Task types must be from the known catalogue.
+  app.put("/api/users/:id/task-access", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      const target = await storage.getUser(req.params.id);
+      if (!target) return res.status(404).json({ message: "User not found" });
+      if (!(req as any).isSuperAdmin && target.tenantId !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
+      const taskTypes: string[] = Array.isArray(req.body?.taskTypes) ? req.body.taskTypes.map(String) : [];
+      const known = new Set(AI_TASK_TYPES as readonly string[]);
+      const invalid = taskTypes.filter((t) => !known.has(t));
+      if (invalid.length) return res.status(400).json({ message: "Unknown task type(s)", invalid });
+      await setUserTaskAccess(req.params.id, (target.tenantId as string) ?? null, taskTypes);
+      auditLog(SecurityEvents.AI_CONFIG_CHANGE, { userId: req.params.id, action: "set_task_access", taskCount: taskTypes.length }, req);
+      res.json({ success: true, restricted: taskTypes.length > 0, allowedTaskTypes: taskTypes });
+    } catch (error: any) {
+      routeLog.error(`Set task access error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to set task access" });
     }
   });
 

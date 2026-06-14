@@ -263,6 +263,15 @@ async function main() {
       // granting a bogus model id is rejected
       const bad = await api(`/api/users/${analystId}/model-access`, { method: "PUT", auth: true, body: { modelIds: ["00000000-0000-0000-0000-000000000000"] } });
       check(bad.status === 400, "RBAC: cannot grant a model not visible to the tenant", `got ${bad.status}`);
+
+      // per-user AI task allowlist
+      const ta = await api(`/api/users/${analystId}/task-access`, { auth: true });
+      check(ta.status === 200 && Array.isArray(ta.json?.availableTaskTypes) && ta.json.availableTaskTypes.includes("log_search"),
+        "RBAC: GET task-access returns the AI task catalogue", `got ${ta.status}`);
+      const taPut = await api(`/api/users/${analystId}/task-access`, { method: "PUT", auth: true, body: { taskTypes: ["log_search"] } });
+      check(taPut.status === 200 && taPut.json?.restricted === true, "RBAC: PUT restricts user to specific AI tasks", `got ${taPut.status}`);
+      const taBad = await api(`/api/users/${analystId}/task-access`, { method: "PUT", auth: true, body: { taskTypes: ["not_a_real_task"] } });
+      check(taBad.status === 400, "RBAC: cannot grant an unknown AI task", `got ${taBad.status}`);
     }
 
   } finally {

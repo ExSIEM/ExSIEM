@@ -5,6 +5,7 @@ import { createChildLogger } from "./logger";
 const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
 import { getAllowedModelIds } from './aiModelAcl';
+import { isTaskAllowedForUser } from './aiTaskAcl';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
 import { tierIndex } from './aiHarnessProfiler';
 
@@ -380,6 +381,12 @@ export class AIModelProvider {
     }
   ): Promise<{ content: string; modelUsed: string } | null> {
     let config: AIClientConfig | null = null;
+
+    // Per-user task access control: a restricted user may not invoke AI for a
+    // task outside their grant. Return null (clean deny) — callers fall back.
+    if (options?.userId && options?.taskType && !(await isTaskAllowedForUser(options.userId, options.taskType))) {
+      return null;
+    }
 
     if (options?.tenantId && options?.taskType) {
       config = await this.getClientForTask(options.tenantId, options.taskType, {
