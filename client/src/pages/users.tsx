@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -32,8 +32,10 @@ import {
   Search,
   KeyRound,
   Eye,
-  EyeOff
+  EyeOff,
+  Bot
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { z } from "zod";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -225,6 +227,28 @@ export default function Users() {
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to reset password", variant: "destructive" });
     },
+  });
+
+  // Per-user AI model access (granular allowlist)
+  const [modelAccessUser, setModelAccessUser] = useState<any | null>(null);
+  const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
+  const { data: modelAccess } = useQuery<any>({
+    queryKey: ["/api/users", modelAccessUser?.id, "model-access"],
+    queryFn: () => apiJson(`/api/users/${modelAccessUser.id}/model-access`, "GET"),
+    enabled: !!modelAccessUser,
+  });
+  useEffect(() => {
+    if (modelAccess) setSelectedModelIds(modelAccess.allowedModelIds ?? []);
+  }, [modelAccess]);
+  const saveModelAccessMutation = useMutation({
+    mutationFn: async ({ userId, modelIds }: { userId: string; modelIds: string[] }) =>
+      apiJson(`/api/users/${userId}/model-access`, "PUT", { modelIds }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/users", modelAccessUser?.id, "model-access"] });
+      setModelAccessUser(null);
+      toast({ title: "Saved", description: "AI model access updated for this user." });
+    },
+    onError: (err: any) => toast({ title: "Error", description: err?.message || "Failed to update model access", variant: "destructive" }),
   });
 
   const onCreateUser = (data: CreateUserForm) => {
@@ -552,6 +576,15 @@ export default function Users() {
                           <Button
                             variant="outline"
                             size="sm"
+                            onClick={() => setModelAccessUser(user)}
+                            title="AI model access"
+                            data-testid="model-access-btn"
+                          >
+                            <Bot className="h-3 w-3" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
                             onClick={() => setDeletingUser(user)}
                             disabled={user.id === (currentUser as any)?.id}
                             title="Delete user"
@@ -732,6 +765,52 @@ export default function Users() {
             >
               {resetPasswordMutation.isPending ? "Resetting..." : "Reset Password"}
             </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Per-user AI model access (granular allowlist) */}
+      <Dialog open={!!modelAccessUser} onOpenChange={(open) => { if (!open) setModelAccessUser(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> AI Model Access</DialogTitle>
+            <DialogDescription>
+              Limit which AI models {modelAccessUser?.firstName || modelAccessUser?.email} may use. Select none to
+              let them use all of the tenant's models (default). Selecting one or more restricts them to exactly those.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 max-h-72 overflow-auto" data-testid="model-access-list">
+            {(modelAccess?.availableModels ?? []).length === 0 && (
+              <p className="text-sm text-gray-500">No AI models are available to this tenant yet. Add one under AI Models.</p>
+            )}
+            {(modelAccess?.availableModels ?? []).map((m: any) => {
+              const checked = selectedModelIds.includes(m.id);
+              return (
+                <label key={m.id} className="flex items-center gap-3 rounded-md border p-2 text-sm cursor-pointer">
+                  <Checkbox
+                    checked={checked}
+                    onCheckedChange={(v) => setSelectedModelIds((prev) => v ? [...prev, m.id] : prev.filter((x) => x !== m.id))}
+                  />
+                  <span className="flex-1 truncate">{m.name}</span>
+                  <span className="text-xs text-gray-400">{m.modelType}</span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-gray-500">
+              {selectedModelIds.length === 0 ? "Unrestricted (all tenant models)" : `Restricted to ${selectedModelIds.length} model(s)`}
+            </span>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setModelAccessUser(null)}>Cancel</Button>
+              <Button
+                onClick={() => modelAccessUser && saveModelAccessMutation.mutate({ userId: modelAccessUser.id, modelIds: selectedModelIds })}
+                disabled={saveModelAccessMutation.isPending}
+                data-testid="save-model-access"
+              >
+                {saveModelAccessMutation.isPending ? "Saving..." : "Save"}
+              </Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
