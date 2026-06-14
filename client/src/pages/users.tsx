@@ -76,6 +76,10 @@ export default function Users() {
     queryKey: ["/api/users"],
   });
 
+  // AI access audit matrix → mark which users have a model/task restriction.
+  const { data: accessMatrix } = useQuery<any>({ queryKey: ["/api/ai/access-matrix"] });
+  const accessByUser = new Map<string, any>((accessMatrix?.matrix ?? []).map((m: any) => [m.userId, m]));
+
   if (usersError) {
     if (isUnauthorizedError(usersError as Error)) {
       setTimeout(() => { window.location.href = "/api/login"; }, 500);
@@ -258,6 +262,7 @@ export default function Users() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users", modelAccessUser?.id, "model-access"] });
       queryClient.invalidateQueries({ queryKey: ["/api/users", modelAccessUser?.id, "task-access"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/ai/access-matrix"] });
       setModelAccessUser(null);
       toast({ title: "Saved", description: "AI access updated for this user." });
     },
@@ -590,8 +595,9 @@ export default function Users() {
                             variant="outline"
                             size="sm"
                             onClick={() => setModelAccessUser(user)}
-                            title="AI model access"
+                            title={(() => { const a = accessByUser.get(user.id); const r = a && (a.models?.restricted || a.tasks?.restricted); return r ? "AI access: restricted" : "AI access: full (click to limit)"; })()}
                             data-testid="model-access-btn"
+                            className={(accessByUser.get(user.id)?.models?.restricted || accessByUser.get(user.id)?.tasks?.restricted) ? "border-amber-400 text-amber-600" : ""}
                           >
                             <Bot className="h-3 w-3" />
                           </Button>

@@ -2180,6 +2180,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ── AI access audit matrix ──
+  // Read-only overview of every tenant user's effective AI access (model + task
+  // restrictions) so an admin can see who-can-use-what at a glance.
+  app.get("/api/ai/access-matrix", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!roleAtLeast(currentUser?.role, "admin")) return res.status(403).json({ message: "Admin access required" });
+      const tenantId = (req as any).tenantId;
+      const users = await storage.getAllUsers(tenantId);
+      const ids = new Set(users.map((u: any) => u.id));
+      const modelAcl: any = await db.execute(sql`SELECT user_id, array_agg(model_id) AS ids FROM ai_model_user_access GROUP BY user_id`);
+      const taskAcl: any = await db.execute(sql`SELECT user_id, array_agg(task_type) AS types FROM ai_task_user_access GROUP BY user_id`);
+      const modelMap = new Map<string, string[]>((modelAcl.rows ?? []).filter((r: any) => ids.has(r.user_id)).map((r: any) => [r.user_id, r.ids]));
+      const taskMap = new Map<string, string[]>((taskAcl.rows ?? []).filter((r: any) => ids.has(r.user_id)).map((r: any) => [r.user_id, r.types]));
+      const matrix = users.map((u: any) => ({
+        userId: u.id, email: u.email, role: u.role,
+        models: modelMap.has(u.id) ? { restricted: true, allowedCount: (modelMap.get(u.id) || []).length, allowedModelIds: modelMap.get(u.id) } : { restricted: false, allowedCount: null },
+        tasks: taskMap.has(u.id) ? { restricted: true, allowedCount: (taskMap.get(u.id) || []).length, allowedTaskTypes: taskMap.get(u.id) } : { restricted: false, allowedCount: null },
+      }));
+      res.json({ matrix });
+    } catch (error: any) {
+      routeLog.error(`AI access matrix error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to compute access matrix" });
+    }
+  });
+
   app.post("/api/users/:id/reset-password", authLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);

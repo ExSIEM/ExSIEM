@@ -272,6 +272,12 @@ async function main() {
       check(taPut.status === 200 && taPut.json?.restricted === true, "RBAC: PUT restricts user to specific AI tasks", `got ${taPut.status}`);
       const taBad = await api(`/api/users/${analystId}/task-access`, { method: "PUT", auth: true, body: { taskTypes: ["not_a_real_task"] } });
       check(taBad.status === 400, "RBAC: cannot grant an unknown AI task", `got ${taBad.status}`);
+
+      // AI access audit matrix reflects the restrictions just applied
+      const matrix = await api("/api/ai/access-matrix", { auth: true });
+      const row = (matrix.json?.matrix ?? []).find((m: any) => m.userId === analystId);
+      check(matrix.status === 200 && !!row, "RBAC: access matrix lists tenant users", `got ${matrix.status}`);
+      check(!!row && row.tasks?.restricted === true, "RBAC: matrix shows the analyst's task restriction", JSON.stringify(row?.tasks));
     }
 
   } finally {
