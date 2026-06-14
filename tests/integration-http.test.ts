@@ -118,6 +118,13 @@ async function main() {
     check(login.status === 200, "POST /api/auth/login → 200", `got ${login.status}`);
     check(!!cookie, "login set a session cookie");
 
+    // The nav gates the admin section (AI Models / AI Tasks / Settings) on the
+    // role returned by /api/auth/user. Confirm it returns the bootstrap role so
+    // the client doesn't fall back to "analyst" and hide the whole admin group.
+    const me = await api("/api/auth/user", { auth: true });
+    check(me.status === 200 && me.json?.role === "superadmin",
+      "GET /api/auth/user returns role=superadmin (admin nav stays visible)", `got status=${me.status} role=${me.json?.role}`);
+
     // No license is configured, yet the product is fully usable (GPLv2, no
     // feature gating). Status reports "no key"; the core endpoints below 200.
     const lic = await api("/api/license/status", { auth: true });
