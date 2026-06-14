@@ -107,43 +107,45 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
   let registered = 0;
   let bestModel: { name: string; priority: number } | null = null;
 
-  // Batch dedup check: one query for all discovered model names (N queries → 1)
+  // Batch-check which models are already registered (was N+1: one SELECT per model)
   const modelNames = result.models.map((m: any) => m.name);
-  const existingRows = modelNames.length > 0
+  const existingModels = modelNames.length > 0
     ? await db.select({ name: aiModels.name }).from(aiModels)
         .where(and(eq(aiModels.modelType, "ollama"), inArray(aiModels.name, modelNames)))
     : [];
-  const existingSet = new Set(existingRows.map((r: { name: string }) => r.name));
+  const existingSet = new Set(existingModels.map(m => m.name));
 
   const newRows: any[] = [];
   for (const model of result.models) {
     const priority = getModelPriority(model.name);
-    if (!bestModel || priority > bestModel.priority) bestModel = { name: model.name, priority };
-
-    if (!existingSet.has(model.name)) {
-      const paramSize = model.details?.parameter_size || formatModelSize(model.size);
-      newRows.push({
-        name: model.name,
-        displayName: `Ollama: ${model.name} (${paramSize})`,
-        modelType: "ollama",
-        endpoint: `${result.endpoint}/api/generate`,
-        isEnabled: true,
-        priority,
-        maxTokens: 4096,
-        temperature: 0.3,
-        description: `Auto-discovered Ollama model. ${paramSize}, ${model.details?.quantization_level || "default"} quantization.`,
-        modelSize: paramSize,
-        quantization: model.details?.quantization_level || undefined,
-        contextLength: 4096,
-        gpuAccelerated: false,
-      });
-      log.info(`Registered: ${model.name} (${paramSize}, priority ${priority})`);
+    if (!bestModel || priority > bestModel.priority) {
+      bestModel = { name: model.name, priority };
     }
+
+    if (existingSet.has(model.name)) continue;
+
+    const paramSize = model.details?.parameter_size || formatModelSize(model.size);
+    newRows.push({
+      name: model.name,
+      displayName: `Ollama: ${model.name} (${paramSize})`,
+      modelType: "ollama",
+      endpoint: `${result.endpoint}/api/generate`,
+      isEnabled: true,
+      priority,
+      maxTokens: 4096,
+      temperature: 0.3,
+      description: `Auto-discovered Ollama model. ${paramSize}, ${model.details?.quantization_level || "default"} quantization.`,
+      modelSize: paramSize,
+      quantization: model.details?.quantization_level || undefined,
+      contextLength: 4096,
+      gpuAccelerated: false,
+    });
   }
 
   if (newRows.length > 0) {
-    await db.insert(aiModels).values(newRows as any).onConflictDoNothing();
+    await db.insert(aiModels).values(newRows).onConflictDoNothing();
     registered = newRows.length;
+    log.info(`Registered ${registered} new Ollama model(s)`);
   }
 
   // Set the best model as highest priority

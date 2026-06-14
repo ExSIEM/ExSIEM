@@ -2285,8 +2285,8 @@ router.get("/mitre/techniques/:techniqueId", isAuthenticated, async (req: Reques
 // Get all MITRE ATT&CK tactics (derived from techniques)
 router.get("/mitre/tactics", isAuthenticated, async (req: Request, res: Response) => {
   try {
-    const techniques = await db.select().from(mitreAttackTechniques);
-    
+    const techniques = await db.select({ tacticIds: mitreAttackTechniques.tacticIds }).from(mitreAttackTechniques).limit(5000);
+
     // Extract unique tactics
     const tacticsSet = new Set<string>();
     for (const technique of techniques) {
@@ -2383,15 +2383,18 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    // Get all techniques
-    const techniques = await db.select().from(mitreAttackTechniques);
-    
-    // Get all correlation rules for tenant
-    const rules = await db.select().from(correlationRules)
+    // Get all techniques (only columns needed for coverage calculation)
+    const techniques = await db.select({ id: mitreAttackTechniques.id, tacticIds: mitreAttackTechniques.tacticIds })
+      .from(mitreAttackTechniques).limit(5000);
+
+    // Get all correlation rules for tenant (only columns needed)
+    const rules = await db.select({ mitreTechniqueIds: correlationRules.mitreTechniqueIds })
+      .from(correlationRules)
       .where(and(
         eq(correlationRules.tenantId, tenantId),
         eq(correlationRules.isEnabled, true)
-      ));
+      ))
+      .limit(5000);
     
     // Calculate coverage by technique. v10 QA: rules can reference technique
     // IDs that don't exist in the mitre_attack_techniques table (operator

@@ -132,7 +132,7 @@ async function runRetentionEnforcement(): Promise<void> {
     // Get all tenants
     const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
 
-    // Pre-fetch default policy once (avoid redundant query per tenant)
+    // Pre-fetch ALL tenant-specific policies in one query (was N+1: one per tenant)
     const [defaultPolicy] = await db.select().from(retentionPolicies)
       .where(eq(retentionPolicies.isDefault, true))
       .limit(1);
@@ -153,11 +153,21 @@ async function runRetentionEnforcement(): Promise<void> {
       if (p.tenantId) policyByTenant.set(p.tenantId, p as any);
     }
 
-    for (const tenant of allTenants) {
-      const tenantPolicy = policyByTenant.get(tenant.id);
-      const ret = tenantPolicy ? resolveRetention(tenantPolicy) : defaultRet;
+    const tenantIds = allTenants.map(t => t.id);
+    const tenantPolicies = tenantIds.length > 0
+      ? await db.select({ tenantId: retentionPolicies.tenantId, retentionDays: (retentionPolicies as any).retentionDays })
+          .from(retentionPolicies)
+          .where(inArray(retentionPolicies.tenantId as any, tenantIds))
+      : [];
+    const policyByTenant = new Map<string, number>();
+    for (const p of tenantPolicies) {
+      if (p.tenantId) policyByTenant.set(p.tenantId, (p as any).retentionDays ?? defaultRetentionDays);
+    }
 
-      const results = await enforceRetentionForTenant(tenant.id, ret);
+    for (const tenant of allTenants) {
+      const retentionDays = policyByTenant.get(tenant.id) ?? defaultRetentionDays;
+
+      const results = await enforceRetentionForTenant(tenant.id, retentionDays);
 
       if (results.length > 0) {
         const summary = results.map(r => `${r.table}: ${r.deletedCount}`).join(", ");

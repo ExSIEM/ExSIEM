@@ -165,7 +165,8 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
 
       correlated++;
 
-      // Build related offense links in-memory using pre-fetched data
+      // Build related offense links in-memory, then batch-update (was N+1: one per offense)
+      const pendingUpdates: Array<{ id: string; related: string[]; tenantId: string }> = [];
       for (const offenseId of offenseIds) {
         const otherIds = offenseIds.filter(id => id !== offenseId);
         const offense = offenseMap.get(offenseId);
@@ -178,10 +179,7 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
         }
 
         if (newLinks) {
-          await db.update(offenses).set({
-            relatedOffenses: Array.from(currentRelated),
-            lastUpdated: new Date(),
-          }).where(eq(offenses.id, offenseId));
+          pendingUpdates.push({ id: offenseId, related: Array.from(currentRelated), tenantId: offense.tenantId || row.tenant_id || "" });
 
           // Collect activity for batch insert
           activityRows.push({
@@ -195,17 +193,24 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
               correlationSource: "artifact_lifecycle_engine",
             },
           });
-
-          offensesLinked++;
-          wsManager.notifyOffenseUpdated(offense.tenantId || row.tenant_id || "", {
-            id: offenseId,
-            relatedOffenses: Array.from(currentRelated),
-            event: "cross_case_correlation",
-            artifactValue: row.value,
-            artifactType: row.artifact_type,
-          });
         }
       }
+
+      // Parallel batch update all affected offenses
+      await Promise.all(pendingUpdates.map(({ id, related, tenantId }) => {
+        wsManager.notifyOffenseUpdated(tenantId, {
+          id,
+          relatedOffenses: related,
+          event: "cross_case_correlation",
+          artifactValue: row.value,
+          artifactType: row.artifact_type,
+        });
+        offensesLinked++;
+        return db.update(offenses).set({
+          relatedOffenses: related,
+          lastUpdated: new Date(),
+        }).where(eq(offenses.id, id));
+      }));
     }
 
     // Batch insert all activity notes (N inserts → 1)
