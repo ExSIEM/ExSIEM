@@ -281,6 +281,18 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     }
     existing.baselines.distinctDestsPerHour = buildBaseline([...dstsByHour.values()].map(s => s.size));
 
+    // File-access rate per hour — baseline for detectMassFileAccess (T1005).
+    // Mirrors that detector's file-access matcher so the two agree on what
+    // counts as a file event; without this baseline the detector was dead code.
+    const fileByHour = new Map<number, number>();
+    for (const l of userLogs) {
+      const m = l.message || "";
+      if (!(/\b(file.access|file.open|file.read|readfile|open.*\.)\b/i.test(m) || /\b(accessed|opened|read)\s+\d+\s+file/i.test(m))) continue;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      fileByHour.set(bucket, (fileByHour.get(bucket) || 0) + 1);
+    }
+    if (fileByHour.size > 0) existing.baselines.fileAccessPerHour = buildBaseline([...fileByHour.values()]);
+
     // Data volume (message length as proxy)
     const msgLengths = userLogs.map(l => (l.message || "").length);
     existing.baselines.avgMessageLength = buildBaseline(msgLengths);

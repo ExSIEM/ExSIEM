@@ -131,6 +131,8 @@ jobs:
         run: npx tsx tests/exql-ai-stress.test.ts
       - name: "BLADE/UEBA engine end-to-end (detection cycle, MITRE mapping, blade: ExQL retrieval)"
         run: npx tsx tests/blade-engine.test.ts
+      - name: "BLADE all-detector coverage (every detector fires + correct MITRE technique)"
+        run: npx tsx tests/blade-detectors.test.ts
 
   # ── Disaster-recovery: pg_dump -> restore -> parity ────────────────────────
   # Validates the backup operators actually recover from (the nightly pg_dump
