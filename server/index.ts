@@ -472,11 +472,11 @@ async function startServer(): Promise<void> {
     const gracefulShutdown = async (signal: string) => {
       log(`${signal} received — stopping all engines...`);
 
-      const forceExit = setTimeout(() => {
-        log(`shutdown timed out after 15s — force exiting`);
+      // Force-exit if shutdown takes more than 30 seconds
+      const shutdownTimer = setTimeout(() => {
+        log("Shutdown timeout exceeded — forcing exit");
         process.exit(1);
-      }, 15_000);
-      forceExit.unref();
+      }, 30_000).unref();
 
       // Stop background engines first (they write to DB)
       const { stopAlertStitching } = await import("./alertStitchingEngine");
@@ -490,31 +490,43 @@ async function startServer(): Promise<void> {
       const { stopThreatIntelHub } = await import("./threatIntelHub");
       const { stopSavedSearchScheduler } = await import("./savedSearches");
 
-      stopAlertStitching();
-      stopArtifactLifecycle();
-      stopStorageTiering();
-      stopRetentionEnforcement();
-      stopUebaEngine();
-      stopDarkWebMonitor();
-      stopCustomParserRefresh();
-      stopCausalityEngine();
-      stopThreatIntelHub();
-      stopSourceHealthMonitor();
-      stopCloudApiPoller();
-      stopSavedSearchScheduler();
-      stopEdrCollectors();
-      aiResourceManager.stop();
+      const engineStops: Array<[string, () => void]> = [
+        ["alertStitching",    stopAlertStitching],
+        ["artifactLifecycle", stopArtifactLifecycle],
+        ["storageTiering",    stopStorageTiering],
+        ["retentionEnforcement", stopRetentionEnforcement],
+        ["uebaEngine",        stopUebaEngine],
+        ["darkWebMonitor",    stopDarkWebMonitor],
+        ["customParserRefresh", stopCustomParserRefresh],
+        ["causalityEngine",   stopCausalityEngine],
+        ["threatIntelHub",    stopThreatIntelHub],
+        ["sourceHealthMonitor", stopSourceHealthMonitor],
+        ["cloudApiPoller",    stopCloudApiPoller],
+        ["savedSearchScheduler", stopSavedSearchScheduler],
+        ["edrCollectors",     stopEdrCollectors],
+        ["aiResourceManager", () => aiResourceManager.stop()],
+      ];
+
+      for (const [name, stop] of engineStops) {
+        try { stop(); } catch (e: any) {
+          log(`Engine stop failed (${name}): ${e?.message ?? String(e)}`);
+        }
+      }
 
       // Stop WebSocket server and ingest forwarder before log writer
-      wsManager.shutdown();
-      const { stopIngestForwarder } = await import("./ingestForwarder");
-      stopIngestForwarder();
+      try { wsManager.shutdown(); } catch (e: any) { log(`wsManager shutdown failed: ${e?.message}`); }
+      try {
+        const { stopIngestForwarder } = await import("./ingestForwarder");
+        stopIngestForwarder();
+      } catch (e: any) { log(`ingestForwarder stop failed: ${e?.message}`); }
 
       // Flush and stop log writer last (it needs DB connection)
-      await batchLogWriter.flushAll();
-      batchLogWriter.stop();
+      try {
+        await batchLogWriter.flushAll();
+        batchLogWriter.stop();
+      } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }
 
-      clearTimeout(forceExit);
+      clearTimeout(shutdownTimer);
       log("All engines stopped — exiting");
       process.exit(0);
     };

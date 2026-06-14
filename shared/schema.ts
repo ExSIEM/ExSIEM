@@ -351,11 +351,13 @@ export const modelConfigurations = pgTable("model_configurations", {
   systemPrompt: text("system_prompt"),
   maxRetries: integer("max_retries").default(3),
   timeoutMs: integer("timeout_ms").default(30000),
-  customParameters: jsonb("custom_parameters"), // Model-specific parameters
+  customParameters: jsonb("custom_parameters"),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (table) => [
+  index("idx_model_configurations_model").on(table.modelId),
+]);
 
 // AI Task Assignments - Maps models to specific platform tasks with custom prompts
 export const aiTaskAssignments = pgTable("ai_task_assignments", {
@@ -480,22 +482,24 @@ export const aiModelStatus = pgTable("ai_model_status", {
 export const modelArtifacts = pgTable("model_artifacts", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
-  artifactType: text("artifact_type", { 
-    enum: ["model_weights", "config_file", "tokenizer", "inference_log", "batch_result", "fine_tuning_data"] 
+  artifactType: text("artifact_type", {
+    enum: ["model_weights", "config_file", "tokenizer", "inference_log", "batch_result", "fine_tuning_data"]
   }).notNull(),
-  storagePath: text("storage_path").notNull(), // Object storage path
+  storagePath: text("storage_path").notNull(),
   fileName: text("file_name").notNull(),
-  fileSize: integer("file_size"), // Size in bytes
-  fileHash: text("file_hash"), // SHA256 hash for integrity
+  fileSize: integer("file_size"),
+  fileHash: text("file_hash"),
   contentType: text("content_type"),
   isPublic: boolean("is_public").default(false),
-  version: text("version"), // Artifact version
-  metadata: jsonb("metadata"), // Additional artifact metadata
+  version: text("version"),
+  metadata: jsonb("metadata"),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   uploadedBy: varchar("uploaded_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (table) => [
+  index("idx_model_artifacts_model").on(table.modelId),
+]);
 
 // Inference job queue for batch processing
 export const inferenceJobs = pgTable("inference_jobs", {
@@ -1397,22 +1401,27 @@ export const logOffenseMapping = pgTable("log_offense_mapping", {
   logId: varchar("log_id").references(() => securityLogs.id, { onDelete: "cascade" }),
   offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }),
   relevance: text("relevance", { enum: ["primary", "supporting", "related", "context"] }).default("related"),
-  confidence: integer("confidence").default(50), // How confident we are in this association
+  confidence: integer("confidence").default(50),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (table) => [
+  index("idx_log_offense_mapping_log").on(table.logId),
+  index("idx_log_offense_mapping_offense").on(table.offenseId),
+]);
 
 // Offense timeline and activity tracking
 export const offenseActivities = pgTable("offense_activities", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }),
-  activityType: text("activity_type", { 
-    enum: ["created", "updated", "assigned", "status_changed", "comment_added", "artifact_added", "log_linked", "resolved", "note_added"] 
+  activityType: text("activity_type", {
+    enum: ["created", "updated", "assigned", "status_changed", "comment_added", "artifact_added", "log_linked", "resolved", "note_added"]
   }).notNull(),
   description: text("description").notNull(),
   userId: varchar("user_id").references(() => users.id),
-  metadata: jsonb("metadata"), // Additional activity data
+  metadata: jsonb("metadata"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (table) => [
+  index("idx_offense_activities_offense").on(table.offenseId),
+]);
 
 // Case management notes for offenses
 export const offenseNotes = pgTable("offense_notes", {
@@ -1420,19 +1429,21 @@ export const offenseNotes = pgTable("offense_notes", {
   offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }).notNull(),
   title: text("title").notNull(),
   content: text("content").notNull(),
-  noteType: text("note_type", { 
-    enum: ["investigation", "analysis", "evidence", "action_taken", "decision", "communication", "technical", "general"] 
+  noteType: text("note_type", {
+    enum: ["investigation", "analysis", "evidence", "action_taken", "decision", "communication", "technical", "general"]
   }).default("general"),
   priority: text("priority", { enum: ["high", "medium", "low"] }).default("medium"),
-  tags: text("tags").array(), // Searchable tags for organization
-  isPrivate: boolean("is_private").default(false), // Private notes only visible to assigned analysts
+  tags: text("tags").array(),
+  isPrivate: boolean("is_private").default(false),
   authorId: varchar("author_id").references(() => users.id).notNull(),
   editedBy: varchar("edited_by").references(() => users.id),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
-  aiAccessible: boolean("ai_accessible").default(true), // Whether AI can access this note for analysis
+  aiAccessible: boolean("ai_accessible").default(true),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (table) => [
+  index("idx_offense_notes_offense").on(table.offenseId),
+]);
 
 // File attachments for case management notes
 export const noteAttachments = pgTable("note_attachments", {
@@ -1442,16 +1453,19 @@ export const noteAttachments = pgTable("note_attachments", {
   filename: text("filename").notNull(),
   originalName: text("original_name").notNull(),
   mimeType: text("mime_type").notNull(),
-  fileSize: integer("file_size").notNull(), // Size in bytes
-  storagePath: text("storage_path").notNull(), // Path in object storage
+  fileSize: integer("file_size").notNull(),
+  storagePath: text("storage_path").notNull(),
   description: text("description"),
-  fileType: text("file_type", { 
-    enum: ["screenshot", "document", "image", "log", "pcap", "evidence", "report", "other"] 
+  fileType: text("file_type", {
+    enum: ["screenshot", "document", "image", "log", "pcap", "evidence", "report", "other"]
   }).default("other"),
   uploadedBy: varchar("uploaded_by").references(() => users.id).notNull(),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (table) => [
+  index("idx_note_attachments_note").on(table.noteId),
+  index("idx_note_attachments_offense").on(table.offenseId),
+]);
 
 // Insert schemas for offense tables
 export const insertOffenseSchema = createInsertSchema(offenses).omit({
@@ -1620,23 +1634,20 @@ export const agents = pgTable("agents", {
 export const agentActivity = pgTable("agent_activity", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   agentId: varchar("agent_id").references(() => agents.id).notNull(),
-  
-  // Activity tracking
-  activityType: text("activity_type").notNull(), // 'heartbeat', 'log_upload', 'config_update'
+  activityType: text("activity_type").notNull(),
   timestamp: timestamp("timestamp").defaultNow(),
   ipAddress: text("ip_address"),
   userAgent: text("user_agent"),
-  
-  // Performance metrics
   logsProcessed: integer("logs_processed").default(0),
   bytesTransferred: integer("bytes_transferred").default(0),
   processingTimeMs: integer("processing_time_ms").default(0),
-  
-  // Status and errors
-  status: text("status").notNull().default("success"), // success, error, warning
+  status: text("status").notNull().default("success"),
   errorMessage: text("error_message"),
   metadata: jsonb("metadata").default({}),
-});
+}, (table) => [
+  index("idx_agent_activity_agent").on(table.agentId),
+  index("idx_agent_activity_agent_ts").on(table.agentId, table.timestamp),
+]);
 
 // Agent schema for validation
 export const insertAgentSchema = createInsertSchema(agents).omit({
