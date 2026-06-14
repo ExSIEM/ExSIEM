@@ -4,7 +4,7 @@ import { createServer, type Server } from "http";
 import passport from "passport";
 import { storage } from "./storage";
 import { createChildLogger } from "./logger";
-import { requireAdmin, requireContentDev, requireAnalyst } from "./rbac";
+import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./rbac";
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -1988,6 +1988,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         : (req as any).tenantId;
 
       const bodyForSchema = { ...req.body, tenantId: effectiveTenantId };
+
+      // Prevent privilege escalation: an admin can only create a user whose role
+      // is at or below their own. In particular a tenant admin cannot mint a
+      // 'superadmin' (which would escape their tenant) — only a superadmin can.
+      // Unknown role strings are rejected too (roleAtLeast returns false).
+      const requestedRole = (bodyForSchema.role ?? "analyst") as string;
+      if (!roleAtLeast(currentUser?.role, requestedRole as any)) {
+        return res.status(403).json({ message: `You cannot create a user with role '${requestedRole}' — it exceeds your own role.` });
+      }
 
       // Hash plain-text password if provided (admin user creation)
       if (bodyForSchema.password && !bodyForSchema.passwordHash) {

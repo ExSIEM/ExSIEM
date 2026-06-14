@@ -215,6 +215,38 @@ async function main() {
       check(list.some((a: any) => a.taskType === "anomaly_detection" && a.modelId === modelId), "Settings: assignment appears for anomaly_detection", JSON.stringify(list).slice(0, 160));
     }
 
+    // 12. User management / RBAC — creation works, role + tenant are enforced,
+    //     and privilege escalation is blocked. (Runs last: it switches the
+    //     session cookie to a non-superadmin admin.)
+    const saTenant = (await api("/api/auth/user", { auth: true })).json?.tenantId;
+    check(!!saTenant, "superadmin has a tenant id for scoping", `got ${saTenant}`);
+    const adminEmail = `rbac-admin-${Date.now()}@test.com`;
+    const mkAdmin = await api("/api/users", {
+      method: "POST", auth: true,
+      body: { email: adminEmail, password: "Adm1n!Pass23", firstName: "R", lastName: "Admin", role: "admin", tenantId: saTenant },
+    });
+    check(mkAdmin.status === 201 && mkAdmin.json?.role === "admin" && mkAdmin.json?.tenantId === saTenant,
+      "RBAC: superadmin creates an admin scoped to a tenant", `got ${mkAdmin.status} role=${mkAdmin.json?.role}`);
+
+    // switch session to the new admin (non-superadmin)
+    const adminLogin = await api("/api/auth/login", { body: { email: adminEmail, password: "Adm1n!Pass23" } });
+    check(adminLogin.status === 200, "RBAC: admin can log in", `got ${adminLogin.status}`);
+
+    // admin creates an analyst with NO tenant in body → forced to admin's tenant
+    const mkAnalyst = await api("/api/users", {
+      method: "POST", auth: true,
+      body: { email: `rbac-analyst-${Date.now()}@test.com`, password: "An4lyst!23", role: "analyst" },
+    });
+    check(mkAnalyst.status === 201 && mkAnalyst.json?.role === "analyst" && mkAnalyst.json?.tenantId === saTenant,
+      "RBAC: admin creates analyst forced into admin's tenant", `got ${mkAnalyst.status} tenant=${mkAnalyst.json?.tenantId}`);
+
+    // admin attempts to mint a superadmin → blocked (privilege escalation)
+    const escalate = await api("/api/users", {
+      method: "POST", auth: true,
+      body: { email: `rbac-evil-${Date.now()}@test.com`, password: "Ev1l!Pass23", role: "superadmin" },
+    });
+    check(escalate.status === 403, "RBAC: admin CANNOT create a superadmin (escalation blocked)", `got ${escalate.status}`);
+
   } finally {
     shutdown();
   }
