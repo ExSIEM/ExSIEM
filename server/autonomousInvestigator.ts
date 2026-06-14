@@ -443,22 +443,20 @@ async function runInvestigation(
     ];
 
     const iocMatches: InvestigationReport["iocMatches"] = [];
-    const indicatorValues = allIndicators.slice(0, 30).map(i => i.value);
-    if (indicatorValues.length > 0) {
-      const matches = await db
-        .select()
-        .from(iocEntries)
-        .where(and(eq(iocEntries.tenantId, tenantId), inArray(iocEntries.value, indicatorValues)))
-        .limit(150);
 
-      for (const match of matches) {
-        iocMatches.push({
-          value: match.value,
-          type: match.type,
-          threatLevel: match.threatLevel,
-          source: match.source,
-        });
-      }
+    const indicatorBatch = allIndicators.slice(0, 30).map((i) => i.value);
+    const batchMatches = indicatorBatch.length > 0
+      ? await db.select().from(iocEntries)
+          .where(and(eq(iocEntries.tenantId, tenantId), inArray(iocEntries.value, indicatorBatch)))
+          .limit(150)
+      : [];
+    for (const match of batchMatches) {
+      iocMatches.push({
+        value: match.value,
+        type: match.type,
+        threatLevel: match.threatLevel,
+        source: match.source,
+      });
     }
 
     // ── Step 4: Timeline & Attack Phases ──────────────────────────────────

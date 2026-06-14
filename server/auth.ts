@@ -359,7 +359,11 @@ export async function setupAuth(app: Express) {
             authLog.error(`Session regeneration failed: ${(regenerateErr as any)?.message ?? String(regenerateErr)}`, { stack: (regenerateErr as any)?.stack });
             return res.redirect("/login?error=session");
           }
-          req.logIn(user, () => {
+          req.logIn(user, (innerErr: any) => {
+            if (innerErr) {
+              authLog.error(`Post-regenerate login failed: ${innerErr?.message ?? String(innerErr)}`, { stack: innerErr?.stack });
+              return res.redirect("/login?error=session");
+            }
             res.redirect("/");
           });
         }) || res.redirect("/");

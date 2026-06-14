@@ -11645,39 +11645,34 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!existing) {
         return res.status(404).json({ message: "Execution not found" });
       }
-      // Only allow approval-related fields and operator notes. Status and step
-      // counters must be driven by the engine — letting clients PATCH status
-      // would bypass the approval gate (set 'running' on a waiting_approval row).
-      const ALLOWED_FIELDS = new Set(["approvedBy", "approvedAt", "notes", "rejectedBy", "rejectedAt", "approvalDecision"]);
-      const sanitized: Record<string, any> = {};
-      for (const [k, v] of Object.entries(req.body || {})) {
-        if (ALLOWED_FIELDS.has(k)) sanitized[k] = v;
+      // Allowlist: only permit approval workflow status transitions
+      const { status } = req.body;
+      const allowedTransitions: Record<string, string[]> = {
+        waiting_approval: ["approved", "rejected"],
+        running: ["cancelled"],
+      };
+      const permitted = allowedTransitions[existing.status as string] ?? [];
+      if (!permitted.includes(status)) {
+        return res.status(400).json({ message: `Cannot transition from '${existing.status}' to '${status}'` });
       }
-      // Approval can only act on a waiting_approval execution.
-      const approvalAttempt = "approvedBy" in sanitized || "approvalDecision" in sanitized || "rejectedBy" in sanitized;
-      if (approvalAttempt && (existing as any).status !== "waiting_approval") {
-        return res.status(409).json({ message: "Execution is not awaiting approval" });
+      const userId = (req.user as any)?.claims?.sub ?? (req.user as any)?.id ?? null;
+      const updateData: Record<string, unknown> = { status };
+      if (status === "approved") {
+        updateData.approvedBy = userId;
+        updateData.approvedAt = new Date();
       }
-      const decision = String(sanitized.approvalDecision ?? "").toLowerCase();
-      const isRejection = decision === "rejected" || "rejectedBy" in sanitized;
-      const isApproval = approvalAttempt && !isRejection &&
-        (decision === "approved" || "approvedBy" in sanitized);
-      // A rejected approval is terminal — never runs.
-      if (approvalAttempt && isRejection) sanitized.status = "cancelled";
-      const execution = await storage.updateSoarPlaybookExecution(req.params.id, sanitized);
-      // Approving a gated execution must actually run the playbook. Previously
-      // the decision was only recorded and the playbook never executed. Resume
-      // THIS execution record in place with its original trigger context.
-      if (isApproval) {
+      const execution = await storage.updateSoarPlaybookExecution(req.params.id, updateData);
+      // Resume execution asynchronously when approved
+      if (status === "approved" && existing.playbookId) {
         executePlaybook(
-          (existing as any).playbookId,
-          (sanitized.approvedBy as string) || userId,
-          "approved",
-          (existing as any).triggerEntityId,
-          (existing as any).triggerEntityType,
-          (existing as any).inputData,
+          existing.playbookId,
+          userId,
+          "manual_approval",
+          existing.triggerEntityId ?? undefined,
+          existing.triggerEntityType ?? undefined,
+          existing.inputData ?? {},
           req.params.id,
-        ).catch((err: any) => routeLog.error(`Approved playbook execution failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+        ).catch((err: any) => routeLog.error(`Resume playbook ${existing.playbookId} failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
       }
       res.json(execution);
     } catch (error: any) {

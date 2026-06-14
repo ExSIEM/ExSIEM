@@ -9,7 +9,7 @@
 import * as ldap from "ldapjs";
 import { db } from "./db";
 import { users } from "@shared/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { createChildLogger } from "./logger";
 
@@ -158,58 +158,98 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
           res.on("searchEntry", (entry) => entries.push(entry.pojo));
           res.on("end", async () => {
             client.destroy();
+
+            // Helper that joins all values of a multi-valued LDAP attribute so
+            // group membership checks work correctly even when memberOf has
+            // multiple DNs (e.g. user belongs to both Admins and Analysts).
+            const attrAll = (entry: any, name: string): string => {
+              const a = entry.attributes?.find(
+                (a: any) => a.type.toLowerCase() === name.toLowerCase()
+              );
+              return (a?.values ?? []).join(" ");
+            };
+            const attr = (entry: any, name: string): string => {
+              const a = entry.attributes?.find(
+                (a: any) => a.type.toLowerCase() === name.toLowerCase()
+              );
+              return a?.values?.[0] || "";
+            };
+
+            // Build the list of valid entries with parsed roles
+            type ParsedEntry = {
+              email: string;
+              firstName: string;
+              lastName: string;
+              role: "admin" | "analyst" | "viewer";
+            };
+            const parsed: ParsedEntry[] = [];
             for (const entry of entries) {
+              const email = attr(entry, config.emailAttr);
+              if (!email) continue;
+              const memberOf = attrAll(entry, config.groupAttr);
+              let role: "admin" | "analyst" | "viewer" = "viewer";
+              if (config.adminGroupDn && memberOf.includes(config.adminGroupDn)) role = "admin";
+              else if (config.analystGroupDn && memberOf.includes(config.analystGroupDn)) role = "analyst";
+              parsed.push({
+                email,
+                firstName: attr(entry, config.firstNameAttr) || email.split("@")[0],
+                lastName: attr(entry, config.lastNameAttr) || "",
+                role,
+              });
+            }
+
+            if (parsed.length === 0) {
+              log.info("LDAP sync complete", result);
+              resolve(result);
+              return;
+            }
+
+            // Single query to find all existing users for this tenant
+            const allEmails = parsed.map((p) => p.email);
+            const existingRows = await db.select().from(users)
+              .where(and(inArray(users.email, allEmails), eq(users.tenantId, config.tenantId)));
+            const existingByEmail = new Map(existingRows.map((u) => [u.email, u]));
+
+            const toInsert = parsed.filter((p) => !existingByEmail.has(p.email));
+            const toUpdate = parsed.filter((p) => existingByEmail.has(p.email));
+
+            // Batch insert new users
+            if (toInsert.length > 0) {
               try {
-                const attr = (name: string): string => {
-                  const a = entry.attributes?.find(
-                    (a: any) => a.type.toLowerCase() === name.toLowerCase()
-                  );
-                  return a?.values?.[0] || "";
-                };
+                await db.insert(users).values(toInsert.map((p) => ({
+                  id: randomUUID(),
+                  email: p.email,
+                  firstName: p.firstName,
+                  lastName: p.lastName,
+                  role: p.role,
+                  tenantId: config.tenantId,
+                }))).onConflictDoNothing();
+                result.created += toInsert.length;
+                result.synced += toInsert.length;
+              } catch (e: any) {
+                result.errors.push(`Batch insert error: ${e.message}`);
+              }
+            }
 
-                const email = attr(config.emailAttr);
-                if (!email) continue;
-
-                // Determine role from group membership
-                const memberOf: string = attr(config.groupAttr) || "";
-                let role: "admin" | "analyst" | "viewer" = "viewer";
-                if (config.adminGroupDn && memberOf.includes(config.adminGroupDn)) role = "admin";
-                else if (config.analystGroupDn && memberOf.includes(config.analystGroupDn)) role = "analyst";
-
-                // Upsert
-                const existing = await db
-                  .select()
-                  .from(users)
-                  .where(and(eq(users.email, email), eq(users.tenantId, config.tenantId)))
-                  .limit(1);
-
-                if (existing.length > 0) {
-                  await db
-                    .update(users)
-                    .set({
-                      firstName: attr(config.firstNameAttr) || existing[0].firstName || "",
-                      lastName: attr(config.lastNameAttr) || existing[0].lastName || "",
-                      role,
-                      updatedAt: new Date(),
-                    })
-                    .where(eq(users.id, existing[0].id));
-                  result.updated++;
-                } else {
-                  await db.insert(users).values({
-                    id: randomUUID(),
-                    email,
-                    firstName: attr(config.firstNameAttr) || email.split("@")[0],
-                    lastName: attr(config.lastNameAttr) || "",
-                    role,
-                    tenantId: config.tenantId,
-                  });
-                  result.created++;
-                }
+            // Update existing users individually (different data per row)
+            for (const p of toUpdate) {
+              try {
+                const existing = existingByEmail.get(p.email)!;
+                await db.update(users)
+                  .set({
+                    firstName: p.firstName || existing.firstName || "",
+                    lastName: p.lastName || existing.lastName || "",
+                    role: p.role,
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(users.id, existing.id));
+                result.updated++;
                 result.synced++;
               } catch (e: any) {
                 result.errors.push(e.message);
               }
             }
+
             log.info("LDAP sync complete", result);
             resolve(result);
           });

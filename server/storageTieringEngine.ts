@@ -455,10 +455,14 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
 
   for (const obj of expiredObjects) {
     try {
-      // Delete the actual file/object
-      // (In production, this would call the bucket's delete API)
-      const localPath = path.join(FROZEN_EXPORT_DIR, obj.objectKey || "");
-      await fs.unlink(localPath).catch(() => {}); // Best-effort local delete
+      // Delete the actual file/object (best-effort local delete)
+      const basePath = path.resolve(FROZEN_EXPORT_DIR);
+      const localPath = path.resolve(basePath, obj.objectKey || "");
+      if (!localPath.startsWith(basePath + path.sep)) {
+        tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey}`);
+      } else {
+        await fs.unlink(localPath).catch(() => {});
+      }
 
       // Remove the object reference
       await db.delete(logObjectReferences).where(eq(logObjectReferences.id, obj.id));

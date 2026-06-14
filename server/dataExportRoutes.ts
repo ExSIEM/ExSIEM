@@ -30,7 +30,17 @@ function isAllowedExportUrl(raw: string): boolean {
   const rawH = url.hostname.toLowerCase();
   const h = rawH.startsWith("[") ? rawH.slice(1, -1) : rawH;
   if (h.endsWith(".local") || h.endsWith(".internal")) return false;
-  if (h === "metadata.google.internal") return false;
+  // Block decimal integer and hex integer IP notation (e.g. http://2130706433/ = 127.0.0.1)
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false;
+  // IPv4 private ranges
+  if (/^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h)) return false;
+  if (h === "169.254.169.254" || h === "metadata.google.internal") return false;
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
+  if (/^::ffff:/i.test(h)) return false;
+  // Link-local IPv6 (fe80::/10)
+  if (/^fe[89ab][0-9a-f]:/i.test(h)) return false;
+  // Unique Local Address IPv6 (fc00::/7)
+  if (/^f[cd][0-9a-f]{2}:/i.test(h)) return false;
   return true;
 }
 
@@ -213,13 +223,12 @@ export function registerDataExportRoutes(
         return res.status(400).json({ error: "format must be json, cef, or leef" });
       }
 
-      // Whitelist-validate event types to prevent SQL injection via sql.raw() array literal
+      // Whitelist-validate event types before building postgres array literal
       const VALID_EVENTS = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all"]);
       const safeEvents = (Array.isArray(events) ? events : []).filter(e => typeof e === "string" && VALID_EVENTS.has(e));
-      const eventsArray = `{${safeEvents.join(",")}}`;
       const result = await db.execute(sql`
         INSERT INTO data_export_webhooks (tenant_id, name, url, secret, format, events)
-        VALUES (${tenantId}, ${name}, ${url}, ${secret ?? null}, ${format}, ${sql.raw(`'${eventsArray}'::text[]`)})
+        VALUES (${tenantId}, ${name}, ${url}, ${secret ?? null}, ${format}, ${sql`ARRAY[${sql.join(safeEvents.map(e => sql`${e}`), sql`, `)}]::text[]`})
         RETURNING *
       `);
       res.status(201).json({ webhook: result.rows[0] });
@@ -258,7 +267,6 @@ export function registerDataExportRoutes(
 
       const VALID_EVENTS_PUT = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all"]);
       const safeEventsPut = events != null ? (Array.isArray(events) ? events : []).filter(e => typeof e === "string" && VALID_EVENTS_PUT.has(e)) : null;
-      const eventsArray = safeEventsPut != null ? `{${safeEventsPut.join(",")}}` : undefined;
 
       const result = await db.execute(sql`
         UPDATE data_export_webhooks SET
@@ -266,7 +274,7 @@ export function registerDataExportRoutes(
           url       = COALESCE(${url ?? null},     url),
           secret    = CASE WHEN ${secret !== undefined ? "true" : "false"}::boolean THEN ${secret ?? null} ELSE secret END,
           format    = COALESCE(${format ?? null},  format),
-          events    = COALESCE(${eventsArray != null ? sql.raw(`'${eventsArray}'::text[]`) : sql`events`}, events),
+          events    = COALESCE(${safeEventsPut != null ? sql`ARRAY[${sql.join(safeEventsPut.map(e => sql`${e}`), sql`, `)}]::text[]` : sql`NULL`}, events),
           enabled   = COALESCE(${enabled ?? null}, enabled)
         WHERE id = ${id} AND tenant_id = ${tenantId}
         RETURNING *

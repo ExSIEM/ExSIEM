@@ -114,7 +114,7 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now(); const username = params.username;
     const [profile] = await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, ctx.tenantId), eq(uebaUserProfiles.username, username)));
-    const anomalies = profile ? await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, profile.id)).orderBy(desc(uebaAnomalies.detectedAt)).limit(15) : [];
+    const anomalies = profile ? await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, ctx.tenantId), eq(uebaAnomalies.userProfileId, profile.id))).orderBy(desc(uebaAnomalies.detectedAt)).limit(15) : [];
     const authLogs = await db.select().from(securityLogs).where(and(eq(securityLogs.tenantId, ctx.tenantId), eq(securityLogs.user, username), eq(securityLogs.category, "authentication"))).orderBy(desc(securityLogs.timestamp)).limit(10);
     return { actionName: "enrich_user", success: true, duration: Date.now() - t0,
       summary: `User ${username}: Risk ${profile?.riskScore || 0}/100 (${profile?.riskLevel || "unknown"}), ${anomalies.length} anomalies, baseline ${profile?.behaviorBaselineComplete ? "complete" : "building"}`,
@@ -202,7 +202,7 @@ reg({
     const t0 = Date.now();
     const [offense] = await db.select().from(offenses).where(and(eq(offenses.id, params.offenseId), eq(offenses.tenantId, ctx.tenantId)));
     if (!offense) return { actionName: "get_offense", success: false, duration: Date.now() - t0, summary: "Offense not found", data: null };
-    const notes = await db.select().from(offenseNotes).where(eq(offenseNotes.offenseId, params.offenseId)).orderBy(desc(offenseNotes.createdAt)).limit(10);
+    const notes = await db.select().from(offenseNotes).where(and(eq(offenseNotes.offenseId, params.offenseId), eq(offenseNotes.tenantId, ctx.tenantId))).orderBy(desc(offenseNotes.createdAt)).limit(10);
     return { actionName: "get_offense", success: true, duration: Date.now() - t0,
       summary: `"${offense.title}" — ${offense.severity}/${offense.status}, risk ${offense.riskScore}/100`,
       data: { ...offense, notes: notes.map((n: any) => ({ content: n.content, createdAt: n.createdAt })) },
@@ -240,7 +240,7 @@ reg({
     const t0 = Date.now();
     const [profile] = await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, ctx.tenantId), eq(uebaUserProfiles.username, params.entity)));
     if (!profile) return { actionName: "get_entity_profile", success: true, duration: Date.now() - t0, summary: `No BLADE profile for ${params.entity}`, data: { entity: params.entity, found: false } };
-    const anomalies = await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, profile.id)).orderBy(desc(uebaAnomalies.detectedAt)).limit(10);
+    const anomalies = await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, ctx.tenantId), eq(uebaAnomalies.userProfileId, profile.id))).orderBy(desc(uebaAnomalies.detectedAt)).limit(10);
     return { actionName: "get_entity_profile", success: true, duration: Date.now() - t0,
       summary: `${params.entity}: Risk ${profile.riskScore}/100, ${anomalies.length} anomalies, baseline ${profile.behaviorBaselineComplete ? "complete" : "building"}`,
       data: { entity: params.entity, found: true, riskScore: profile.riskScore, riskLevel: profile.riskLevel, baselineComplete: profile.behaviorBaselineComplete, isWatched: profile.isWatched,
