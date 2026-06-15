@@ -234,19 +234,14 @@ router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, asy
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
     const userRole = (req as any).user?.role;
-    const callerTenantId = (req as any).tenantId;
-
-    // Tenant admins see only their own tenant's usage. Cross-tenant
-    // visibility (including tenant names — PII for B2B SaaS) is reserved
-    // for super admin. Without the role split below, any tenant admin
-    // could enumerate every other tenant's name and traffic volume.
+    const callerTenantId = (req as any).tenantId as string;
     if (!isSuperAdmin && userRole !== 'admin') {
       return res.status(403).json({ message: "Admin access required" });
     }
 
-    // Build per-tenant usage breakdown (last 30 days), scoped by role
     const sinceDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const usageWhere = isSuperAdmin
+    // Non-superadmins may only view their own tenant's usage
+    const logWhere = isSuperAdmin
       ? gte(securityLogs.timestamp, sinceDate)
       : and(gte(securityLogs.timestamp, sinceDate), eq(securityLogs.tenantId, callerTenantId));
 
@@ -254,15 +249,15 @@ router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, asy
       tenantId: securityLogs.tenantId,
       logCount: sql<number>`count(*)::int`,
     }).from(securityLogs)
-      .where(usageWhere)
+      .where(logWhere)
       .groupBy(securityLogs.tenantId)
       .limit(1000);
 
-    const tenantsScope = isSuperAdmin
+    const tenantList = isSuperAdmin
       ? await db.select().from(tenants).limit(500)
       : await db.select().from(tenants).where(eq(tenants.id, callerTenantId)).limit(1);
 
-    const usage = tenantsScope.map((t: any) => {
+    const usage = tenantList.map((t: any) => {
       const found = tenantUsage.find((u: any) => u.tenantId === t.id);
       return {
         tenantId: t.id,
@@ -864,10 +859,20 @@ router.get("/entity-profiles/:id/sightings", isAuthenticated, enforceTenantIsola
   }
 });
 
+const entityProfilePatchSchema = z.object({
+  status: z.enum(["active", "resolved", "watchlisted", "whitelisted"]).optional(),
+  tags: z.array(z.string().max(100)).max(50).optional(),
+  mlSummary: z.string().max(10000).optional(),
+});
+
 router.patch("/entity-profiles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { status, tags, mlSummary } = req.body;
+    const parsed = entityProfilePatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    }
+    const { status, tags, mlSummary } = parsed.data;
     const updateData: Record<string, any> = { updatedAt: new Date() };
     if (status !== undefined) updateData.status = status;
     if (tags !== undefined) updateData.tags = tags;

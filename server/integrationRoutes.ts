@@ -7,7 +7,7 @@ import { db } from './db';
 import { integrationConnectors, insertIntegrationConnectorSchema } from '@shared/schema';
 import { eq, and, desc } from 'drizzle-orm';
 import { z } from 'zod';
-import { testIntegrationConnection, sendNotificationToAllIntegrations } from './integrationService';
+import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl } from './integrationService';
 
 const router = Router();
 
@@ -107,6 +107,12 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
 
     const data = validation.data;
 
+    // Validate any webhook URL stored in config at write time (not just at send time)
+    const configWebhookUrl = (data.config as any)?.webhookUrl;
+    if (configWebhookUrl && !isAllowedWebhookUrl(String(configWebhookUrl))) {
+      return res.status(400).json({ error: 'Webhook URL in config is not allowed (private/loopback addresses blocked)' });
+    }
+
     const [connector] = await db.insert(integrationConnectors)
       .values({
         tenantId,
@@ -152,6 +158,12 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
 
     if (!existing) {
       return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    // Validate any webhook URL stored in config at write time
+    const patchWebhookUrl = (validation.data.config as any)?.webhookUrl;
+    if (patchWebhookUrl && !isAllowedWebhookUrl(String(patchWebhookUrl))) {
+      return res.status(400).json({ error: 'Webhook URL in config is not allowed (private/loopback addresses blocked)' });
     }
 
     const [updated] = await db.update(integrationConnectors)

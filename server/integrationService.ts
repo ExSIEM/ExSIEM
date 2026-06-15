@@ -629,7 +629,12 @@ export async function sendNtfyNotification(
       info: 1,
     };
 
-    const response = await fetch(`${serverUrl}/${config.topic}`, {
+    // Strip path-traversal characters from topic — only alphanumeric, hyphens, underscores allowed
+    const safeTopic = String(config.topic ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!safeTopic) {
+      return { success: false, provider: 'ntfy', error: 'Invalid ntfy topic' };
+    }
+    const response = await fetch(`${serverUrl}/${encodeURIComponent(safeTopic)}`, {
       method: 'POST',
       headers: {
         'Title': `${emoji} ${payload.title}`,
@@ -880,19 +885,19 @@ export async function sendNotificationToAllIntegrations(
 
         if (result.success) {
           await db.update(integrationConnectors)
-            .set({ 
+            .set({
               successCount: (connector.successCount || 0) + 1,
               lastSyncAt: new Date(),
               lastError: null,
             })
-            .where(eq(integrationConnectors.id, connector.id));
+            .where(and(eq(integrationConnectors.id, connector.id), eq(integrationConnectors.tenantId, tenantId)));
         } else {
           await db.update(integrationConnectors)
-            .set({ 
+            .set({
               errorCount: (connector.errorCount || 0) + 1,
               lastError: result.error,
             })
-            .where(eq(integrationConnectors.id, connector.id));
+            .where(and(eq(integrationConnectors.id, connector.id), eq(integrationConnectors.tenantId, tenantId)));
         }
 
         results.push(result);
