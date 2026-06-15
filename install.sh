@@ -1468,7 +1468,11 @@ EOF
 init_database() {
     print_step "Database schema"
     cd "$INSTALL_DIR"
-    set -a; source "$INSTALL_DIR/.env"; set +a
+    # Read only DATABASE_URL from .env — sourcing the full file would export
+    # SESSION_SECRET, FIELD_ENCRYPTION_KEY, and all other secrets into the
+    # installer's environment and every child process it spawns.
+    local db_url
+    db_url=$(grep '^DATABASE_URL=' "$INSTALL_DIR/.env" | head -1 | cut -d'=' -f2-)
 
     # Point PGPASSFILE at the .pgpass we created for the service user so
     # drizzle-kit and psql tools can authenticate without re-reading .env.
@@ -1489,6 +1493,7 @@ init_database() {
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
+        DATABASE_URL="$db_url" \
         npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
     cat /tmp/drizzle-push.log
     if [[ $_dk_rc -ne 0 ]]; then
@@ -1503,7 +1508,7 @@ init_database() {
     # full-table seq-scan. Created at install time so the runtime ALTER in
     # dbOptimize is just a safety net, not load-bearing.
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" PGPASSFILE="$pgpass_file" \
-        psql "$DATABASE_URL" -v ON_ERROR_STOP=0 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm" \
+        DATABASE_URL="$db_url" psql "$db_url" -v ON_ERROR_STOP=0 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm" \
         >/tmp/exsiem-pgtrgm.log 2>&1 || true
     if grep -qE "CREATE EXTENSION|already exists" /tmp/exsiem-pgtrgm.log; then
         print_success "pg_trgm extension enabled"
@@ -1531,7 +1536,7 @@ init_database() {
                 echo "skipped (drizzle baseline): $_bn" >> "$_mig_log"
                 continue
             fi
-            if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
+            if ! psql "$db_url" -v ON_ERROR_STOP=1 -f "$sql_file" >>"$_mig_log" 2>&1; then
                 print_warning "Migration $_bn failed — see $_mig_log"
                 _mig_failed=$((_mig_failed + 1))
             fi
@@ -2755,13 +2760,13 @@ SYSCTL
 
     # File-descriptor limits for the exsiem service user
     if ! grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
-        cat >> /etc/security/limits.conf <<'LIMITS'
+        cat >> /etc/security/limits.conf <<LIMITS
 
 # ExSIEM SIEM high-throughput limits
-exsiem soft nofile 1048576
-exsiem hard nofile 1048576
-exsiem soft nproc  65536
-exsiem hard nproc  65536
+${SERVICE_USER} soft nofile 1048576
+${SERVICE_USER} hard nofile 1048576
+${SERVICE_USER} soft nproc  65536
+${SERVICE_USER} hard nproc  65536
 LIMITS
     fi
 

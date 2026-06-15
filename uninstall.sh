@@ -710,13 +710,6 @@ remove_database() {
         print_info "Removed /root/.exsiem_db_password credential file"
     fi
     
-    # Remove ExSIEM sysctl tuning file (written by tune_os in installer)
-    if [[ -f /etc/sysctl.d/99-exsiem.conf ]]; then
-        rm -f /etc/sysctl.d/99-exsiem.conf
-        sysctl --system >/dev/null 2>&1 || true
-        print_info "Removed /etc/sysctl.d/99-exsiem.conf and reverted kernel tuning"
-    fi
-
     # Remove legacy inline sysctl entries if they were added by old installer.
     # Use key-by-key deletion instead of open-ended /^$/d range which would
     # destroy unrelated config that follows the ExSIEM block.
@@ -740,16 +733,6 @@ remove_database() {
         sysctl -p 2>/dev/null || true
     fi
 
-    # Remove ExSIEM limits.conf entries (second location — from database removal path)
-    if [[ -f /etc/security/limits.conf ]] && grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
-        cp /etc/security/limits.conf /etc/security/limits.conf.exsiem-bak 2>/dev/null || true
-        # Use an explicit end-of-block marker — the open-ended /^$/d would delete
-        # any content a user added after the ExSIEM block.
-        sed -i '/# ExSIEM SIEM high-throughput limits/,/^exsiem hard nproc.*65536$/d' \
-            /etc/security/limits.conf
-        print_info "Removed ExSIEM limits from /etc/security/limits.conf"
-    fi
-    
     log_message "SUCCESS" "Database removal completed"
 }
 
