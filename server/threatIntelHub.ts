@@ -23,6 +23,7 @@ import { iocEntries, securityLogs, alerts, tenants, threatIntelFeeds } from "@sh
 import { eq, and, or, desc, sql, gte, inArray, notInArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
+import { isAllowedFetchUrl } from "./security";
 
 const log = createChildLogger("threat-intel");
 
@@ -373,6 +374,11 @@ export async function getFeeds(tenantId: string): Promise<ThreatFeed[]> {
 }
 
 export async function addFeed(tenantId: string, feed: Omit<ThreatFeed, "id" | "iocCount" | "status" | "lastPollAt" | "lastError">): Promise<ThreatFeed> {
+  // SSRF guard: feed URLs are polled outbound, so reject private/loopback/metadata
+  // targets at registration time (the live fetch must not reach internal services).
+  if (feed.url && !isAllowedFetchUrl(feed.url)) {
+    throw new Error("Feed URL is not allowed (must be a public HTTP/HTTPS URL)");
+  }
   const [row] = await db.insert(threatIntelFeeds).values({
     tenantId,
     name: feed.name,

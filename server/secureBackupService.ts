@@ -414,16 +414,23 @@ export async function decryptBackup(
 // HISTORY & UTILITIES
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function getSecureBackupHistory(): Promise<SecureBackupMetadata[]> {
-  return [...secureBackupHistory].sort(
+export async function getSecureBackupHistory(tenantId?: string): Promise<SecureBackupMetadata[]> {
+  // When a tenantId is supplied, only return that tenant's backups (prevents
+  // cross-tenant disclosure). Callers in privileged/system contexts may omit it.
+  const scoped = tenantId
+    ? secureBackupHistory.filter((b) => b.tenantId === tenantId)
+    : [...secureBackupHistory];
+  return scoped.sort(
     (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
   );
 }
 
-export async function deleteSecureBackup(backupId: string): Promise<boolean> {
+export async function deleteSecureBackup(backupId: string, tenantId?: string): Promise<boolean> {
   const idx = secureBackupHistory.findIndex((b) => b.id === backupId);
   if (idx === -1) return false;
   const backup = secureBackupHistory[idx];
+  // Enforce tenant ownership when a tenantId is supplied — block cross-tenant deletes
+  if (tenantId && backup.tenantId !== tenantId) return false;
   if (backup.storagePath) {
     try {
       await fs.unlink(backup.storagePath);

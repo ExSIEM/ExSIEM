@@ -1,7 +1,8 @@
 import { sql, eq, gte, and, count, avg } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, securityLogs, correlationRules } from "@shared/schema";
-import { isAuthenticated, enforceTenantIsolation } from "./auth";
+import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import type { Express, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 
@@ -202,8 +203,6 @@ function buildRecommendations(riskScore: number, criticalCount: number, mttd: nu
 // ─── Shared calculation function (called directly by both routes) ─────────────
 
 async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
-      const now = new Date();
-
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       const sevenDaysAgo  = new Date(now.getTime() -  7 * 24 * 60 * 60 * 1000);

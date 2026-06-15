@@ -1022,7 +1022,7 @@ router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, a
     }
 
     const { getSecureBackupHistory } = await import("../secureBackupService");
-    const history = await getSecureBackupHistory();
+    const history = await getSecureBackupHistory((req as any).tenantId);
 
     // Strip verification hash and salt from public response
     const sanitized = history.map((h: any) => ({
@@ -1057,7 +1057,7 @@ router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, a
     }
 
     const { getSecureBackupHistory, verifyBackupPassphrase } = await import("../secureBackupService");
-    const history = await getSecureBackupHistory();
+    const history = await getSecureBackupHistory((req as any).tenantId);
     const backup = history.find((b: any) => b.id === backupId);
     if (!backup || !backup.storagePath) {
       return res.status(404).json({ error: "Backup not found" });
@@ -1079,7 +1079,7 @@ router.delete("/backups/secure/:id", isAuthenticated, enforceTenantIsolation, as
     }
 
     const { deleteSecureBackup } = await import("../secureBackupService");
-    const deleted = await deleteSecureBackup(req.params.id);
+    const deleted = await deleteSecureBackup(req.params.id, (req as any).tenantId);
     if (!deleted) return res.status(404).json({ error: "Backup not found" });
     res.json({ success: true });
   } catch (error: any) {

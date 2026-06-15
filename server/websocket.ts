@@ -6,6 +6,7 @@ import type { IncomingMessage } from "http";
 import type { Duplex } from "stream";
 import expressSession, { Store as SessionStore } from "express-session";
 import cookie from "cookie";
+import { storage } from "./storage";
 
 interface WebSocketClient extends WebSocket {
   userId?: string;
@@ -142,26 +143,38 @@ class WebSocketManager {
       if (!sessionId) return;
 
       return new Promise((resolve) => {
-        this.sessionStore!.get(sessionId, (err: any, session: any) => {
-          if (err || !session) { resolve(); return; }
+        this.sessionStore!.get(sessionId, async (err: any, session: any) => {
+          try {
+            if (err || !session) { resolve(); return; }
 
-          const sessionData = session as SessionData;
-          // Support both OIDC (user.id) and native username/password (nativeUserId) auth
-          const userId = sessionData?.user?.id || sessionData?.nativeUserId;
-          const tenantId = sessionData?.user?.tenantId || userId;
-          if (userId) {
-            ws.userId = userId;
-            ws.tenantId = tenantId;
-            ws.authenticated = true;
-            this.addClient(ws);
+            const sessionData = session as SessionData;
+            // Support both OIDC (user.id + user.tenantId) and native username/password
+            // (nativeUserId only — tenant must be resolved via DB lookup, matching auth.ts).
+            let userId = sessionData?.user?.id;
+            let tenantId = sessionData?.user?.tenantId;
+            if (!userId && sessionData?.nativeUserId) {
+              const dbUser = await storage.getUser(sessionData.nativeUserId);
+              if (!dbUser) { resolve(); return; }
+              userId = dbUser.id;
+              tenantId = (dbUser as any).tenantId || dbUser.id; // match auth.ts derivation exactly
+            }
 
-            ws.send(JSON.stringify({
-              type: "authenticated",
-              payload: { userId: ws.userId, tenantId: ws.tenantId },
-              timestamp: new Date().toISOString()
-            }));
+            if (userId) {
+              ws.userId = userId;
+              ws.tenantId = tenantId || userId;
+              ws.authenticated = true;
+              this.addClient(ws);
+
+              ws.send(JSON.stringify({
+                type: "authenticated",
+                payload: { userId: ws.userId, tenantId: ws.tenantId },
+                timestamp: new Date().toISOString()
+              }));
+            }
+            resolve();
+          } catch {
+            resolve();
           }
-          resolve();
         });
       });
     } catch (error) {

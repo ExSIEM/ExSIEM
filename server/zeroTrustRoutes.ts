@@ -3,7 +3,8 @@
 // registerZeroTrustRoutes(app);
 
 import type { Express, Request, Response } from "express";
-import { isAuthenticated, enforceTenantIsolation } from "./auth";
+import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import {
   assessZeroTrust,
   getLatestAssessment,

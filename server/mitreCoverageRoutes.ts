@@ -2,6 +2,7 @@ import { sql, eq, gte, and, inArray } from "drizzle-orm";
 import { db } from "./db";
 import { alerts, correlationRules } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { CacheService } from "./cacheService";
 import { createChildLogger } from "./logger";
 import type { Express, Request, Response } from "express";
@@ -505,10 +506,10 @@ async function computeCoverage(tenantId: string): Promise<Map<string, TechniqueS
 export function registerMitreCoverageRoutes(app: Express): void {
 
   // GET /api/mitre-coverage
-  app.get("/api/mitre-coverage", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/mitre-coverage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const user = (req as any).user;
-      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
+      const tenantId: string = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
       const cache = CacheService.getInstance();
       const cacheKey = `mitre-coverage:${tenantId}`;
@@ -574,10 +575,10 @@ export function registerMitreCoverageRoutes(app: Express): void {
   });
 
   // GET /api/mitre-coverage/gaps
-  app.get("/api/mitre-coverage/gaps", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/mitre-coverage/gaps", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const user = (req as any).user;
-      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
+      const tenantId: string = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
       const cache = CacheService.getInstance();
       const gapsCacheKey = `mitre-gaps:${tenantId}`;
@@ -632,10 +633,10 @@ export function registerMitreCoverageRoutes(app: Express): void {
   });
 
   // GET /api/mitre-coverage/export
-  app.get("/api/mitre-coverage/export", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/mitre-coverage/export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const user = (req as any).user;
-      const tenantId: string = (req as any).tenantId ?? user?.tenantId ?? "";
+      const tenantId: string = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       const stats = await computeCoverage(tenantId);
 
       const rows: string[] = [

@@ -315,7 +315,7 @@ export function setupLocalAuth(app: Express) {
       // Reject replayed TOTP codes — a valid code stays valid for ~90s (window:1)
       // so without this check it could be used multiple times within one login session.
       if (delta !== null && isTotpReplayed(user.id, cleanCode)) {
-        return done(null, false, { message: 'TOTP code already used' });
+        return res.status(401).json({ message: 'TOTP code already used' });
       }
 
       let backupCodeUsed = false;

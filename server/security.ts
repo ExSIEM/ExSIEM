@@ -467,3 +467,61 @@ export function decryptField(encryptedStr: string): string {
 export function isEncrypted(value: string): boolean {
   return /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/.test(value);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SSRF GUARD (shared) — block requests to private/loopback/metadata targets
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Local AI model types (Ollama, vLLM, etc.) run on the same host and are
+// allowed to use loopback/private addresses when explicitly flagged.
+const LOCAL_AI_MODEL_TYPES = new Set([
+  "local", "ollama", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt",
+]);
+
+/**
+ * Returns true if `raw` is a safe outbound URL (public http/https host).
+ * Blocks loopback, RFC-1918, CGNAT, link-local, IPv6 ULA/link-local,
+ * IPv4-mapped IPv6, decimal/hex integer IPs, and cloud metadata endpoints.
+ * When `modelType` is a local-AI type, loopback/private hosts are permitted.
+ */
+export function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  let h = url.hostname.toLowerCase();
+  // Normalize bracketed IPv6 form
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+
+  const isLocalModelType = !!modelType && LOCAL_AI_MODEL_TYPES.has(modelType);
+
+  // Hostname-based metadata / internal targets
+  if (h === 'metadata.google.internal' || h.endsWith('.internal') || h.endsWith('.local')) return false;
+  if (!isLocalModelType && h === 'localhost') return false;
+
+  // IPv6 loopback / ULA / link-local
+  if (h === '::1') return isLocalModelType;
+  if (/^fc[0-9a-f]{2}:/i.test(h) || /^fd[0-9a-f]{2}:/i.test(h) || /^fe80:/i.test(h)) return false;
+  // IPv4-mapped IPv6 loopback/private (e.g. ::ffff:127.0.0.1, ::ffff:7f00:1)
+  if (/::ffff:127\./i.test(h) || /::ffff:7f/i.test(h) || /::ffff:10\./i.test(h) ||
+      /::ffff:192\.168\./i.test(h) || /::ffff:169\.254\./i.test(h)) return false;
+
+  // Decimal or hex integer IP encodings (e.g. http://2130706433 == 127.0.0.1)
+  if (/^\d{8,10}$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return !isLocalModelType ? false : true;
+
+  const privatePatterns = [
+    /^127\.\d+\.\d+\.\d+$/,                         // loopback
+    /^10\.\d+\.\d+\.\d+$/,                          // RFC-1918
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,          // RFC-1918
+    /^192\.168\.\d+\.\d+$/,                         // RFC-1918
+    /^169\.254\.\d+\.\d+$/,                         // link-local / cloud metadata
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // CGNAT
+    /^0\.0\.0\.0$/,
+  ];
+  if (privatePatterns.some(p => p.test(h))) {
+    // loopback is allowed only for local model types
+    if (isLocalModelType && /^127\.\d+\.\d+\.\d+$/.test(h)) return true;
+    if (isLocalModelType && (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\./.test(h))) return true;
+    return false;
+  }
+  return true;
+}
