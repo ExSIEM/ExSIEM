@@ -44,7 +44,7 @@ sudo bash install.sh
 
 The installer automatically sets up everything: **Node.js 22**, **PostgreSQL 16** (+ optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
 
-The installer is **safe to re-run** — it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only updates the application code.
+For day-to-day upgrades, use **`sudo exsiem-update`** (installed automatically) — it pulls the latest code, rebuilds, migrates, and restarts with a rollback point. The installer is also **safe to re-run** for infrastructure changes (nginx, systemd, kernel tuning): it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only re-applies what changed.
 
 > **Ubuntu 24.04 LTS (or newer) required.** 22.04 is no longer supported — it ran into too many TimescaleDB / glibc / Node version mismatches. The installer detects the running PostgreSQL major version and selects the matching TimescaleDB package automatically. A database credential smoke test runs after setup and auto-repairs missing GRANT privileges if needed. Hostname resolution and Nginx port-80 reachability are both verified before the installer exits.
 
@@ -163,22 +163,30 @@ sudo bash install.sh --mode database \
 
 ### Updating ExSIEM
 
-Run the installer again — it detects the existing installation, preserves all data and secrets, and updates only the app:
+**Routine updates** — use the `exsiem-update` command installed automatically at `/usr/local/bin/exsiem-update`. It creates a rollback point, pulls the latest code, rebuilds, runs migrations, restarts the service, and verifies health:
+
+```bash
+sudo exsiem-update
+```
+
+To roll back a bad update: `sudo exsiem-rollback <timestamp>` (timestamp is printed at the end of each update run).
+
+Or update from the UI: **Settings → System → Check for Updates**.
+
+**Infrastructure updates** (new nginx config, kernel tuning changes, cluster reconfiguration) — re-run the installer. It detects the existing installation, preserves the database and all secrets, and only re-applies infrastructure:
 
 ```bash
 sudo bash install.sh
 ```
 
-Or update from the UI: **Settings → System → Check for Updates**.
-
 For a cluster, update the manager first, then each ingest node:
 
 ```bash
 # On manager
-sudo bash install.sh --mode manager
+sudo exsiem-update        # or: sudo bash install.sh --mode manager
 
 # On each ingest node
-sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
+sudo exsiem-update        # or: sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
 ```
 
 ### Licensing
