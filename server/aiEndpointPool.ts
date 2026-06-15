@@ -9,6 +9,7 @@
 
 import type { Express } from "express";
 import { isAuthenticated } from "./auth";
+import { isAllowedFetchUrl } from "./security";
 import { createChildLogger } from "./logger";
 
 const poolLog = createChildLogger("ai-endpoint-pool");
@@ -45,10 +46,13 @@ function deduplicateUrls(urls: string[]): string[] {
   const result: string[] = [];
   for (const u of urls) {
     const normalized = normalizeUrl(u);
-    if (normalized && !seen.has(normalized)) {
-      seen.add(normalized);
-      result.push(normalized);
+    if (!normalized || seen.has(normalized)) continue;
+    if (!isAllowedFetchUrl(normalized, "ollama")) {
+      poolLog.warn(`Blocked SSRF-risky AI endpoint URL from config: ${normalized}`);
+      continue;
     }
+    seen.add(normalized);
+    result.push(normalized);
   }
   return result;
 }

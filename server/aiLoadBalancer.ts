@@ -11,6 +11,7 @@
 
 import { storage } from './storage';
 import { randomBytes } from "crypto";
+import { isAllowedFetchUrl } from "./security";
 import { createChildLogger } from "./logger";
 const lbLog = createChildLogger("lb");
 import type { AiModel } from '@shared/schema';
@@ -479,12 +480,17 @@ export class AILoadBalancer {
   }
   
   private getBaseUrl(modelType: string, endpoint?: string | null): string {
-    if (endpoint) return endpoint;
+    if (endpoint) {
+      if (!isAllowedFetchUrl(endpoint, modelType)) {
+        throw new Error(`SSRF-blocked: AI model endpoint '${endpoint}' is not a permitted URL`);
+      }
+      return endpoint;
+    }
     switch (modelType) {
       case 'anthropic': return 'https://api.anthropic.com/v1/';
       case 'openai': return 'https://api.openai.com/v1';
       case 'google': return 'https://generativelanguage.googleapis.com/v1beta/openai/';
-      default: return endpoint || 'https://api.openai.com/v1';
+      default: return 'https://api.openai.com/v1';
     }
   }
   

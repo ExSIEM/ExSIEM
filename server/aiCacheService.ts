@@ -10,8 +10,8 @@ export class AiCacheService {
   /**
    * Generate a unique hash for a query with context
    */
-  private generateQueryHash(query: string, contextType: string, contextId?: string, aiModel?: string): string {
-    const hashInput = `${query}|${contextType}|${contextId || ''}|${aiModel || ''}`;
+  private generateQueryHash(query: string, contextType: string, contextId?: string, aiModel?: string, tenantId?: string): string {
+    const hashInput = `${tenantId ?? ""}|${query}|${contextType}|${contextId || ''}|${aiModel || ''}`;
     return crypto.createHash('sha256').update(hashInput).digest('hex');
   }
 
@@ -25,7 +25,7 @@ export class AiCacheService {
     aiModel?: string,
     tenantId?: string
   ): Promise<AiQueryCache | null> {
-    const queryHash = this.generateQueryHash(query, contextType, contextId, aiModel);
+    const queryHash = this.generateQueryHash(query, contextType, contextId, aiModel, tenantId);
     
     try {
       const cached = await this.storage.getCachedAiQuery(queryHash, tenantId);
@@ -66,8 +66,8 @@ export class AiCacheService {
     tokenCount?: number,
     estimatedCost?: number
   ): Promise<void> {
-    const queryHash = this.generateQueryHash(query, contextType, contextId, aiModel);
-    
+    const queryHash = this.generateQueryHash(query, contextType, contextId, aiModel, tenantId);
+
     // Set cache expiration based on context type
     const expirationHours = this.getCacheExpirationHours(contextType);
     const expiresAt = new Date();

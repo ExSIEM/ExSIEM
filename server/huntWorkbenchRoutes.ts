@@ -128,7 +128,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   app.use("/api/hunts", isAuthenticated, enforceTenantIsolation);
 
   // ── GET /api/hunts — list all hunts for tenant ──────────────────────────────
-  app.get("/api/hunts", isAuthenticated, async (req: any, res: any) => {
+  app.get("/api/hunts", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const rows = await db
@@ -145,6 +145,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── POST /api/hunts — create a new hunt ────────────────────────────────────
+
   app.post("/api/hunts", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
@@ -183,6 +184,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── PUT /api/hunts/:id — update a hunt ────────────────────────────────────
+
   app.put("/api/hunts/:id", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
@@ -222,6 +224,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── DELETE /api/hunts/:id ─────────────────────────────────────────────────
+
   app.delete("/api/hunts/:id", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
@@ -239,6 +242,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── POST /api/hunts/:id/run — execute now ─────────────────────────────────
+
   app.post("/api/hunts/:id/run", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
@@ -296,7 +300,7 @@ export function registerHuntWorkbenchRoutes(app: any) {
   });
 
   // ── GET /api/hunts/:id/results — last 10 run results ─────────────────────
-  app.get("/api/hunts/:id/results", isAuthenticated, async (req: any, res: any) => {
+  app.get("/api/hunts/:id/results", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;

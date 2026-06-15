@@ -35,6 +35,7 @@ import { tenants } from "@shared/schema";
 import { eq, and, desc, sql, gte, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomUUID, createHash } from "crypto";
+import { isAllowedFetchUrl } from "./security";
 import {
   pgTable,
   uuid,
@@ -578,17 +579,10 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
       const endpoint = process.env.COMMUNITY_ENDPOINT;
       if (endpoint) {
         // Validate endpoint is a public HTTPS URL (prevent SSRF via env var)
-        let epUrl: URL;
-        try { epUrl = new URL(endpoint); } catch { throw new Error("Invalid COMMUNITY_ENDPOINT"); }
-        if (epUrl.protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS");
-        const h = epUrl.hostname.toLowerCase();
-        if (h === "localhost" || h === "::1" || h.endsWith(".local") || h.endsWith(".internal") ||
-            /^(10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(h) ||
-            /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) ||
-            /^::ffff:/i.test(h) ||
-            /^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) {
-          throw new Error("COMMUNITY_ENDPOINT must be a public host");
+        if (!isAllowedFetchUrl(endpoint)) {
+          throw new Error("COMMUNITY_ENDPOINT must be a public HTTPS URL");
         }
+        try { if (new URL(endpoint).protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS"); } catch (e: any) { throw e; }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
         await fetch(`${endpoint}/api/v1/contribute`, {

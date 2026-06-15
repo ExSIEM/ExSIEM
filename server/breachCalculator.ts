@@ -6,6 +6,7 @@ import { randomUUID } from "crypto";
 import { db } from "./db";
 import { tenants, offenses, securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { createChildLogger } from "./logger";
 
 const breachLog = createChildLogger("breach-calculator");
@@ -888,7 +889,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // GET /api/breach-assessments
-  app.get("/api/breach-assessments", isAuthenticated, async (req: any, res) => {
+  app.get("/api/breach-assessments", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS breach_assessments (
@@ -935,6 +936,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // POST /api/breach-assessments
+
   app.post("/api/breach-assessments", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -1014,7 +1016,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // GET /api/breach-assessments/:id
-  app.get("/api/breach-assessments/:id", isAuthenticated, async (req: any, res) => {
+  app.get("/api/breach-assessments/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });
@@ -1033,6 +1035,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // PATCH /api/breach-assessments/:id
+
   app.patch("/api/breach-assessments/:id", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -1091,6 +1094,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // POST /api/breach-assessments/:id/recalculate
+
   app.post("/api/breach-assessments/:id/recalculate", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -1123,6 +1127,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
   });
 
   // POST /api/breach-assessments/auto-detect/:offenseId
+
   app.post("/api/breach-assessments/auto-detect/:offenseId", isAuthenticated, requireAnalyst, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;

@@ -175,6 +175,7 @@ router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const currentUser = await storage.getUser(req.user?.claims?.sub);
+
     if (!roleAtLeast(currentUser?.role, 'admin')) {
       return res.status(403).json({ error: 'Admin access required' });
     }

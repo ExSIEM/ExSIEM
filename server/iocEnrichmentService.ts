@@ -256,7 +256,7 @@ async function queryVirusTotal(indicator: string, type: 'ip' | 'domain' | 'hash'
 
 // ── Local heuristic fallback ──────────────────────────────────────────────────
 
-async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' | 'url'): Promise<Partial<EnrichmentResult>> {
+async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' | 'url', tenantId?: string): Promise<Partial<EnrichmentResult>> {
   const tags: string[] = [];
   let confidence = 0;
 
@@ -270,7 +270,7 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
       tags.push('suspicious-range');
     }
 
-    // Check our own security_logs for high port-scan activity from this IP
+    // Check our own security_logs for high port-scan activity from this IP (scoped to caller's tenant)
     try {
       const res = await db.execute(sql`
         SELECT COUNT(*) as cnt
@@ -278,6 +278,7 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
         WHERE source_ip = ${indicator}
           AND category IN ('port-scan', 'scan', 'recon', 'brute-force')
           AND timestamp >= NOW() - INTERVAL '7 days'
+          ${tenantId ? sql`AND tenant_id = ${tenantId}` : sql``}
         LIMIT 1
       `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
 
@@ -304,7 +305,7 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
 
 // ── Core enrichment function ──────────────────────────────────────────────────
 
-export async function enrichIndicator(indicator: string): Promise<EnrichmentResult | null> {
+export async function enrichIndicator(indicator: string, tenantId?: string): Promise<EnrichmentResult | null> {
   if (!indicator || indicator.length > 512) return null;
 
   const cached = cacheGet(indicator);
@@ -342,7 +343,7 @@ export async function enrichIndicator(indicator: string): Promise<EnrichmentResu
 
   if (!hasVT && !hasAbuse) {
     // No external APIs configured — use local heuristics
-    const heuristic = await localHeuristic(indicator, type);
+    const heuristic = await localHeuristic(indicator, type, tenantId);
     merged = { ...merged, ...heuristic };
   } else {
     // Query configured APIs in parallel
@@ -359,7 +360,7 @@ export async function enrichIndicator(indicator: string): Promise<EnrichmentResu
 
     if (successful.length === 0) {
       // API calls all failed — fall back to heuristic
-      const heuristic = await localHeuristic(indicator, type);
+      const heuristic = await localHeuristic(indicator, type, tenantId);
       merged = { ...merged, ...heuristic };
     } else {
       // Merge results: take highest confidence, union sources/tags

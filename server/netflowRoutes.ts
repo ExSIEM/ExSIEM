@@ -310,6 +310,10 @@ router.get("/collectors", async (req: Request, res: Response) => {
 
 router.delete("/flows", async (req: Request, res: Response) => {
   try {
+    const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+    if (!["admin", "superadmin"].includes(userRole)) {
+      return res.status(403).json({ error: "Admin access required to delete flow records" });
+    }
     const tenantId = (req as any).tenantId as string;
     const days = parseIntOrUndef(req.body?.days) ?? 30;
     if (days < 1 || days > 3650) return res.status(400).json({ error: "days must be 1–3650" });
@@ -334,7 +338,7 @@ export function registerNetflowRoutes(
   enforceTenantFn: (...a: any[]) => any,
   limiterFn: (...a: any[]) => any,
 ): void {
-  router.use(limiterFn, isAuthFn, enforceTenantFn);
-  app.use("/api/netflow", router);
+  // Apply auth before the router so middleware runs before route handlers
+  app.use("/api/netflow", limiterFn, isAuthFn, enforceTenantFn, router);
   nfRouteLog.info("NetFlow API routes registered at /api/netflow");
 }
