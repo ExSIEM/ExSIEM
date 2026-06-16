@@ -426,17 +426,26 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypt
 import { createChildLogger as _secLog } from './logger';
 const _fieldLog = _secLog('field-encryption');
 
-const _rawEncKey = process.env.FIELD_ENCRYPTION_KEY || process.env.SESSION_SECRET;
-if (!_rawEncKey) {
-  // Fail at startup rather than silently using a weak default that ships in source code
-  throw new Error(
-    "FIELD_ENCRYPTION_KEY (or SESSION_SECRET) env var must be set. " +
-    "Generate with: openssl rand -base64 32"
-  );
+// Resolve the field-encryption key lazily. We must NOT throw at module load:
+// security.ts is imported transitively by many modules (rate limiters, tenant
+// isolation, audit, SSRF guard) that don't touch field encryption, including
+// DB-free unit tests and CLI tooling. Throwing here would make the whole module
+// un-importable without the key. Instead we fail loudly the first time field
+// encryption is actually used without a configured key — preserving the
+// "never ship a weak default" guarantee at the point it matters.
+function getEncryptionKey(): string {
+  const k = process.env.FIELD_ENCRYPTION_KEY || process.env.SESSION_SECRET;
+  if (!k) {
+    throw new Error(
+      "FIELD_ENCRYPTION_KEY (or SESSION_SECRET) env var must be set to use field encryption. " +
+      "Generate with: openssl rand -base64 32"
+    );
+  }
+  return k;
 }
-const ENCRYPTION_KEY = _rawEncKey;
 
 export function encryptField(plaintext: string): string {
+  const ENCRYPTION_KEY = getEncryptionKey();
   const salt = randomBytes(16);
   const key = scryptSync(ENCRYPTION_KEY, salt, 32);
   const iv = randomBytes(12);
@@ -448,6 +457,7 @@ export function encryptField(plaintext: string): string {
 
 export function decryptField(encryptedStr: string): string {
   try {
+    const ENCRYPTION_KEY = getEncryptionKey();
     const [saltHex, ivHex, authTagHex, ciphertextHex] = encryptedStr.split(':');
     if (!saltHex || !ivHex || !authTagHex || !ciphertextHex) return encryptedStr;
     const salt = Buffer.from(saltHex, 'hex');
