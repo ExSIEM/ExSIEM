@@ -1073,7 +1073,24 @@ setup_application() {
         cd "$INSTALL_DIR"
     else
         print_status "Cloning from GitHub..."
-        git clone --depth 1 "$GITHUB_REPO" "$INSTALL_DIR"
+        # `git clone` refuses to populate a directory that already exists and is
+        # non-empty (mkdir -p above always created INSTALL_DIR, and a prior
+        # install — especially one done via rsync, which excludes .git — leaves
+        # files here with no .git for path #1 to catch). Clone into a temp dir
+        # and sync in, preserving the operator's .env / logs. An empty
+        # INSTALL_DIR is cloned into directly.
+        if [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
+            print_status "Existing files in $INSTALL_DIR — cloning to a temp dir and syncing in (preserving .env/logs)"
+            local _tmp_clone
+            _tmp_clone="$(mktemp -d)"
+            git clone --depth 1 "$GITHUB_REPO" "$_tmp_clone"
+            rsync -a --delete \
+                --exclude='.git' --exclude='logs' --exclude='.env' --exclude='node_modules' \
+                "$_tmp_clone/" "$INSTALL_DIR/"
+            rm -rf "$_tmp_clone"
+        else
+            git clone --depth 1 "$GITHUB_REPO" "$INSTALL_DIR"
+        fi
         cd "$INSTALL_DIR"
     fi
 

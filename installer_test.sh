@@ -114,6 +114,19 @@ else
     fail ".pgpass: not in INSTALL_DIR — may fail if home dir doesn't exist"
 fi
 
+# ── 1.11b  git clone is idempotent: must NOT clone straight into a possibly
+#           non-empty INSTALL_DIR (mkdir -p always creates it; a prior install
+#           leaves files) → fatal "destination path already exists". The clone
+#           branch must guard with a non-empty check + clone-to-temp + rsync. ─
+if grep -qE 'git clone .*"\$INSTALL_DIR"' "$INSTALL_SH" && \
+   ! grep -qE 'ls -A "\$INSTALL_DIR"' "$INSTALL_SH"; then
+    fail "clone: 'git clone … \$INSTALL_DIR' has no non-empty-dir guard (fails if /opt/exsiem already exists)"
+elif grep -qE 'ls -A "\$INSTALL_DIR"' "$INSTALL_SH" && grep -qE 'git clone --depth 1 "\$GITHUB_REPO" "\$_tmp_clone"' "$INSTALL_SH"; then
+    pass "clone: guarded against an existing non-empty INSTALL_DIR (clone-to-temp + rsync, preserves .env/logs)"
+else
+    fail "clone: idempotency guard not found — re-running the installer over an existing /opt/exsiem will fail"
+fi
+
 # ── 1.12  Node.js symlinks into /usr/local/bin for sudo secure_path ───────
 if grep -q 'ln -sf.*node22.*usr/local/bin/node' "$INSTALL_SH"; then
     pass "Node.js: symlinks created in /usr/local/bin (sudo secure_path)"
