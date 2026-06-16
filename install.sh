@@ -42,6 +42,11 @@ GITHUB_REPO="https://github.com/Arkus626/ExSIEM-fixed.git"
 MIN_DISK_GB=10
 MIN_RAM_MB=2048
 
+# Directory this script lives in. BASH_SOURCE is reliable for a file invocation;
+# when the script is piped (curl … | bash) it may be empty/"bash", so callers
+# also consider $PWD (see resolve_source_root). Computed defensively.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")"
+
 # ── Deployment-mode globals (set by select_deployment_mode or CLI flags) ────────
 DEPLOY_MODE=""          # standalone | manager | ingest | database
 MANAGER_IP=""
@@ -1042,19 +1047,50 @@ SQL
 }
 
 # ── Application ────────────────────────────────────────────────────────────────
+
+# Echo the path of a local ExSIEM source tree (a directory whose package.json is
+# the exsiem app), or nothing if none is found. Checks the script's own dir, its
+# parent, the current dir, and the previous dir — so it works whether the
+# installer was run as `bash /path/install.sh`, `./install.sh` from inside the
+# download, or piped via `curl … | bash` while sitting in the source directory.
+# This is what lets the installer use the source the operator already downloaded
+# instead of cloning from GitHub (the repo may be private/unreachable).
+is_exsiem_source() {
+    [[ -f "$1/package.json" ]] && grep -qE '"name":[[:space:]]*"exsiem"' "$1/package.json" 2>/dev/null
+}
+resolve_source_root() {
+    local cand
+    for cand in "$SCRIPT_DIR" "${SCRIPT_DIR:+$SCRIPT_DIR/..}" "$PWD" "${OLDPWD:-}"; do
+        [[ -n "$cand" && -d "$cand" ]] || continue
+        if is_exsiem_source "$cand"; then
+            (cd "$cand" && pwd)
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Copy an ExSIEM source tree into the install dir. --delete clears stale files
+# from a prior install; the excludes preserve the operator's config (.env),
+# logs, and already-installed deps (node_modules), and never copy the .git dir.
+sync_source_tree() {  # $1 = source dir, $2 = destination dir
+    rsync -a --delete \
+        --exclude='.git' --exclude='logs' --exclude='.env' --exclude='node_modules' \
+        "$1/" "$2/"
+}
+
 setup_application() {
     print_step "Application"
 
-    # Resolve source path BEFORE any cd
-    local script_dir repo_root
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [[ -f "$script_dir/package.json" ]]; then
-        repo_root="$script_dir"
-    else
-        repo_root="$(cd "$script_dir/.." && pwd)"
-    fi
-
     mkdir -p "$INSTALL_DIR"
+
+    # Local source the operator already has wins over a network clone.
+    local src_root=""
+    src_root="$(resolve_source_root || true)"
+    # Never treat the install target itself as the "source" (would be a no-op rsync).
+    if [[ -n "$src_root" && "$(cd "$src_root" && pwd)" == "$(cd "$INSTALL_DIR" && pwd)" ]]; then
+        src_root=""
+    fi
 
     if [[ -d "$INSTALL_DIR/.git" ]]; then
         print_status "Updating existing installation..."
@@ -1062,34 +1098,29 @@ setup_application() {
         # reset --hard avoids merge-conflict failures when local files differ
         git fetch --depth=1 origin main
         git reset --hard origin/main
-    elif [[ -f "$repo_root/package.json" ]] && \
-         grep -q '"exsiem"' "$repo_root/package.json" 2>/dev/null; then
-        print_status "Installing from downloaded source..."
-        # Copy source — include node_modules if present to skip npm install
-        rsync -a \
-            --exclude='.git' \
-            --exclude='logs' --exclude='.env' \
-            "$repo_root/" "$INSTALL_DIR/"
+    elif [[ -n "$src_root" ]]; then
+        print_status "Installing from local source: $src_root"
+        sync_source_tree "$src_root" "$INSTALL_DIR"
         cd "$INSTALL_DIR"
     else
-        print_status "Cloning from GitHub..."
-        # `git clone` refuses to populate a directory that already exists and is
-        # non-empty (mkdir -p above always created INSTALL_DIR, and a prior
-        # install — especially one done via rsync, which excludes .git — leaves
-        # files here with no .git for path #1 to catch). Clone into a temp dir
-        # and sync in, preserving the operator's .env / logs. An empty
-        # INSTALL_DIR is cloned into directly.
+        # No local source found — fall back to cloning. The repo may be private;
+        # if the clone fails, tell the operator to run from the downloaded source.
+        print_status "No local source found — cloning from GitHub..."
+        local _clone_target="$INSTALL_DIR" _tmp_clone=""
         if [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
-            print_status "Existing files in $INSTALL_DIR — cloning to a temp dir and syncing in (preserving .env/logs)"
-            local _tmp_clone
-            _tmp_clone="$(mktemp -d)"
-            git clone --depth 1 "$GITHUB_REPO" "$_tmp_clone"
-            rsync -a --delete \
-                --exclude='.git' --exclude='logs' --exclude='.env' --exclude='node_modules' \
-                "$_tmp_clone/" "$INSTALL_DIR/"
+            # git clone refuses a non-empty dir → clone to temp, then sync in.
+            _tmp_clone="$(mktemp -d)"; _clone_target="$_tmp_clone"
+        fi
+        if ! git clone --depth 1 "$GITHUB_REPO" "$_clone_target"; then
+            [[ -n "$_tmp_clone" ]] && rm -rf "$_tmp_clone"
+            print_error "Could not clone $GITHUB_REPO."
+            print_error "The repository may be private. Re-run this installer from inside the"
+            print_error "downloaded ExSIEM source directory (the folder containing package.json)."
+            exit 1
+        fi
+        if [[ -n "$_tmp_clone" ]]; then
+            sync_source_tree "$_tmp_clone" "$INSTALL_DIR"
             rm -rf "$_tmp_clone"
-        else
-            git clone --depth 1 "$GITHUB_REPO" "$INSTALL_DIR"
         fi
         cd "$INSTALL_DIR"
     fi
@@ -2861,4 +2892,8 @@ main() {
     display_summary
 }
 
-main "$@"
+# Only run the installer when executed directly — allows `source install.sh` to
+# load the functions (e.g. resolve_source_root) for unit testing without running.
+if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
+    main "$@"
+fi

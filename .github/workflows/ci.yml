@@ -40,6 +40,10 @@ jobs:
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit
         run: npx tsx tests/ui-integration.test.ts
+      - name: Installer source-resolution (local-source-first, idempotent clone)
+        run: bash tests/installer-source.test.sh
+      - name: Uninstaller destructive-path safety guard
+        run: bash tests/uninstaller-safety.test.sh
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

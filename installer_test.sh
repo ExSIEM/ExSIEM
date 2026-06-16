@@ -114,17 +114,26 @@ else
     fail ".pgpass: not in INSTALL_DIR — may fail if home dir doesn't exist"
 fi
 
-# ── 1.11b  git clone is idempotent: must NOT clone straight into a possibly
-#           non-empty INSTALL_DIR (mkdir -p always creates it; a prior install
-#           leaves files) → fatal "destination path already exists". The clone
-#           branch must guard with a non-empty check + clone-to-temp + rsync. ─
-if grep -qE 'git clone .*"\$INSTALL_DIR"' "$INSTALL_SH" && \
-   ! grep -qE 'ls -A "\$INSTALL_DIR"' "$INSTALL_SH"; then
-    fail "clone: 'git clone … \$INSTALL_DIR' has no non-empty-dir guard (fails if /opt/exsiem already exists)"
-elif grep -qE 'ls -A "\$INSTALL_DIR"' "$INSTALL_SH" && grep -qE 'git clone --depth 1 "\$GITHUB_REPO" "\$_tmp_clone"' "$INSTALL_SH"; then
-    pass "clone: guarded against an existing non-empty INSTALL_DIR (clone-to-temp + rsync, preserves .env/logs)"
+# ── 1.11b  Source install must (a) prefer the operator's LOCAL source over a
+#           network clone (the GitHub repo may be private/unreachable), and
+#           (b) when it does clone, never clone straight into a non-empty
+#           INSTALL_DIR (mkdir -p always creates it; a prior install leaves
+#           files) → fatal "destination path already exists". ─────────────────
+if grep -qE '^resolve_source_root\(\)' "$INSTALL_SH" \
+   && grep -qE 'src_root="\$\(resolve_source_root' "$INSTALL_SH" \
+   && grep -qE 'ls -A "\$INSTALL_DIR"' "$INSTALL_SH" \
+   && grep -qE '_tmp_clone="\$\(mktemp -d\)"' "$INSTALL_SH"; then
+    pass "source install: prefers local source (resolve_source_root) + clones to a temp dir when INSTALL_DIR is non-empty (idempotent)"
 else
-    fail "clone: idempotency guard not found — re-running the installer over an existing /opt/exsiem will fail"
+    fail "source install: local-source-first / idempotent-clone guard missing — re-run over existing /opt/exsiem or a private repo will fail"
+fi
+
+# ── 1.11c  Source resolution must consider \$PWD, not just the script dir, so a
+#           piped `curl … | bash` from inside the download still finds source. ─
+if grep -qE 'for cand in "\$SCRIPT_DIR".*"\$PWD"' "$INSTALL_SH"; then
+    pass "source install: resolve_source_root checks \$PWD (piped install from source dir works)"
+else
+    fail "source install: resolve_source_root does not consider \$PWD — piped installs can't find local source"
 fi
 
 # ── 1.12  Node.js symlinks into /usr/local/bin for sudo secure_path ───────

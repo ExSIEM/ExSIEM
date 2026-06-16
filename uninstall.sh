@@ -553,17 +553,27 @@ remove_ssl_certificates() {
 }
 
 # Remove application files
+# Return 0 only if `dir` is safe to `rm -rf` as an install directory. Refuses
+# empty / root / shallow top-level paths (a real install is ≥2 levels deep,
+# e.g. /opt/exsiem) and an explicit denylist of critical system locations —
+# even the 2-segment ones like /usr/local and /var/lib. Trailing slash agnostic.
+is_safe_install_dir() {
+    local d="${1%/}" bad segs
+    [[ -z "$d" || "$d" == "/" ]] && return 1
+    segs="$(awk -F/ '{c=0; for (i=1;i<=NF;i++) if ($i != "") c++; print c}' <<<"$d")"
+    [[ "${segs:-0}" -lt 2 ]] && return 1   # refuse /opt, /usr, /var, … (depth < 2)
+    for bad in /etc /usr /usr/local /usr/bin /usr/sbin /var /var/lib /var/log /var/run \
+               /bin /sbin /boot /proc /sys /dev /tmp /home /root /run /snap /opt /srv /mnt /media; do
+        [[ "$d" == "$bad" ]] && return 1
+    done
+    return 0
+}
+
 remove_application() {
     print_step "Removing application files..."
 
     if [[ -d "$INSTALL_DIR" ]]; then
-        # Safety guard: refuse to rm -rf critical system paths.
-        local _safe=true
-        [[ -z "$INSTALL_DIR" || "$INSTALL_DIR" == "/" ]] && _safe=false
-        for _bad in /etc /usr /var /bin /sbin /boot /proc /sys /dev /tmp /home /root /run /snap; do
-            [[ "$INSTALL_DIR" == "$_bad" ]] && _safe=false && break
-        done
-        if [[ "$_safe" != "true" ]]; then
+        if ! is_safe_install_dir "$INSTALL_DIR"; then
             print_warning "Refusing to remove '$INSTALL_DIR' — looks like a system path. Remove manually."
         else
             print_info "Removing application directory: $INSTALL_DIR"
@@ -1266,5 +1276,8 @@ main() {
     fi
 }
 
-# Run main function
-main "$@"
+# Run main only when executed directly — `source uninstall.sh` loads the
+# functions (e.g. is_safe_install_dir) for unit testing without uninstalling.
+if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
+    main "$@"
+fi
