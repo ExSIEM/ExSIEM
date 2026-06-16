@@ -3,7 +3,7 @@ import { createChildLogger } from "./logger";
 const secLog = createChildLogger("security-routes");
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation, createRateLimiter } from './security';
-import { requireAdmin } from './rbac';
+import { requireAdmin, roleAtLeast } from './rbac';
 
 // Tight rate limiter for security-mutation endpoints (session revoke, account unlock)
 const securityMutationLimiter = createRateLimiter(

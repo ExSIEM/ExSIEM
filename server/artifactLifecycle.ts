@@ -179,7 +179,7 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
         }
 
         if (newLinks) {
-          pendingUpdates.push({ id: offenseId, related: Array.from(currentRelated), tenantId: offense.tenantId || row.tenant_id || "" });
+          pendingUpdates.push({ id: offenseId, related: Array.from(currentRelated) as string[], tenantId: offense.tenantId || row.tenant_id || "" });
 
           // Collect activity for batch insert
           activityRows.push({

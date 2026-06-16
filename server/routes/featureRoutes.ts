@@ -33,7 +33,7 @@ import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } f
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
-import { getSavedSearch, getRunHistory } from "../savedSearches";
+import { getSavedSearch, getRunHistory, listSavedSearches, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch } from "../savedSearches";
 import { aiTaskAssignments } from "@shared/schema";
 import {
   aiTaskPolicies, aiInferenceEvents, aiFeedbackEvents,

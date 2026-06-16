@@ -113,7 +113,7 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
     ? await db.select({ name: aiModels.name }).from(aiModels)
         .where(and(eq(aiModels.modelType, "ollama"), inArray(aiModels.name, modelNames)))
     : [];
-  const existingSet = new Set(existingModels.map(m => m.name));
+  const existingSet = new Set(existingModels.map((m: any) => m.name));
 
   const newRows: any[] = [];
   for (const model of result.models) {

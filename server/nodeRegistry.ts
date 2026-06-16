@@ -396,7 +396,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
       }
 
       // Verify the claimed tenantId refers to a real tenant — prevents log injection into arbitrary tenants
-      const tenantCheck = await db.execute(sql`SELECT id FROM tenants WHERE id = ${tenantId} LIMIT 1`);
+      const tenantCheck = await db.execute(sql`SELECT id FROM tenants WHERE id = ${effectiveTenantId} LIMIT 1`);
       const tenantRows = (tenantCheck as any).rows ?? tenantCheck;
       if (!Array.isArray(tenantRows) || tenantRows.length === 0) {
         return res.status(400).json({ error: "Invalid tenantId" });

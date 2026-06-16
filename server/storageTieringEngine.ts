@@ -189,33 +189,25 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       ? new Date(warmLogs[0].timestamp).toISOString().split("T")[0]
       : new Date().toISOString().split("T")[0];
 
-    const objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.ndjson.gz`;
-
-    // Serialize to NDJSON then gzip — objectKey ends in .ndjson.gz so readers
-    // always expect gzip. Previously the bucket path wrote uncompressed bytes
-    // to a .gz key, causing decompression failures on retrieval.
-    const ndjsonStr = warmLogs.map((log: any) => JSON.stringify({
-      id: log.id,
-      timestamp: log.timestamp,
-      source: log.source,
-      level: log.level,
-      category: log.category,
-      message: log.message,
-      sourceIp: log.sourceIp,
-      destinationIp: log.destinationIp,
-      tenantId: log.tenantId,
-    })).join("\n");
-    const { gzipSync } = await import("zlib");
-    const gzipped = gzipSync(Buffer.from(ndjsonStr));
-
-    const coldBucket = await getColdBucket(tenantId);
-
-    if (coldBucket) {
-      await writeToBucket(coldBucket, objectKey, gzipped);
-    } else {
-      const localPath = path.join(COLD_EXPORT_DIR, objectKey);
-      await fs.mkdir(path.dirname(localPath), { recursive: true });
-      await fs.writeFile(localPath, gzipped);
+    let objectKey: string;
+    let fileFormat: "ndjson" | "parquet";
+    let compressionFormat: "gzip" | "brotli" | "zstd" | "none";
+    let fileSizeBytes: number;
+    let uncompressedBytes: number;
+    let columnStats: Record<string, string[]> | null = null;
+    // Optional encryption-at-rest. The bucket's encryptionEnabled flag
+    // governs whether we encrypt; if true but no master key is configured
+    // we fail loudly rather than silently writing plaintext.
+    let encryptionAlgorithm: string | null = null;
+    let encryptionIv: string | null = null;
+    let encryptionAuthTag: string | null = null;
+    const shouldEncrypt = coldBucket?.encryptionEnabled === true;
+    if (shouldEncrypt) {
+      const { coldEncryptionAvailable } = await import("./coldTierEncryption");
+      if (!coldEncryptionAvailable()) {
+        tlog.error(`bucket ${coldBucket?.id} has encryptionEnabled=true but EXSIEM_COLD_MASTER_KEY is missing — skipping this batch`);
+        break;
+      }
     }
 
     if (useParquet) {
@@ -303,10 +295,10 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       minTimestamp: warmLogs[0].timestamp || new Date(),
       maxTimestamp: warmLogs[warmLogs.length - 1].timestamp || new Date(),
       partitionDate: warmLogs[0].timestamp || new Date(),
-      fileFormat: "ndjson",
-      compressionFormat: "gzip",
-      fileSizeBytes: gzipped.length,
-      isEncrypted: false,
+      fileFormat,
+      compressionFormat,
+      fileSizeBytes,
+      isEncrypted: encryptionAlgorithm !== null,
     } as any);
     // Stamp encryption metadata if we encrypted this batch. Same back-
     // compat shape as uncompressed_bytes / column_stats — raw SQL with

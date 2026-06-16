@@ -347,3 +347,55 @@ export function stopSavedSearchScheduler(): void {
   if (schedulerTimer) { clearInterval(schedulerTimer); schedulerTimer = null; }
   log.info("Saved search scheduler stopped");
 }
+
+// ── Cached materialised result accessor (restored) ──
+export interface CachedResult {
+  searchId: string;
+  searchName: string;
+  query: string;
+  cached: boolean;
+  cachedAt: Date | null;
+  rows: any[];
+  totalCount: number | null;
+  /** True if this run captured the full result set (totalCount <= cap). */
+  complete: boolean;
+}
+export async function getSavedSearchCachedResult(
+  id: string,
+  tenantId?: string,
+): Promise<CachedResult | null> {
+  await ensureCacheColumns();
+  const search = await getSavedSearch(id);
+  if (!search) return null;
+  if (tenantId && search.tenantId !== tenantId) return null; // tenant scoping
+  const row = await db.select({
+    cachedRows: (savedSearchesTable as any).cachedRows,
+    cachedTotalCount: (savedSearchesTable as any).cachedTotalCount,
+    cachedAt: (savedSearchesTable as any).cachedAt,
+  }).from(savedSearchesTable).where(eq(savedSearchesTable.id, id)).limit(1);
+  const r = row[0];
+  if (!r || !r.cachedAt) {
+    return {
+      searchId: id,
+      searchName: search.name,
+      query: search.query,
+      cached: false,
+      cachedAt: null,
+      rows: [],
+      totalCount: null,
+      complete: false,
+    };
+  }
+  const rows = Array.isArray(r.cachedRows) ? r.cachedRows as any[] : [];
+  return {
+    searchId: id,
+    searchName: search.name,
+    query: search.query,
+    cached: true,
+    cachedAt: r.cachedAt as Date,
+    rows,
+    totalCount: r.cachedTotalCount ?? null,
+    complete: (r.cachedTotalCount ?? 0) <= rows.length,
+  };
+}
+

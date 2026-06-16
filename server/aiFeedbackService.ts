@@ -298,6 +298,7 @@ async function checkSmallModelExcellence(tenantId: string): Promise<void> {
 // Repeated invalid_json health events (global) → suggest prompt revision per tenant
 async function checkRepeatedInvalidJson(tenantId: string): Promise<void> {
   // ai_health_events has no tenant_id column — it records global model health signals
+  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
   const healthRows = await db
     .select({ cnt: count() })
     .from(aiHealthEvents)

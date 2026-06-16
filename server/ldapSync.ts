@@ -208,7 +208,7 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
             const allEmails = parsed.map((p) => p.email);
             const existingRows = await db.select().from(users)
               .where(and(inArray(users.email, allEmails), eq(users.tenantId, config.tenantId)));
-            const existingByEmail = new Map(existingRows.map((u) => [u.email, u]));
+            const existingByEmail = new Map(existingRows.map((u: any) => [u.email, u] as [string, any]));
 
             const toInsert = parsed.filter((p) => !existingByEmail.has(p.email));
             const toUpdate = parsed.filter((p) => existingByEmail.has(p.email));
@@ -234,7 +234,7 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
             // Update existing users individually (different data per row)
             for (const p of toUpdate) {
               try {
-                const existing = existingByEmail.get(p.email)!;
+                const existing: any = existingByEmail.get(p.email)!;
                 await db.update(users)
                   .set({
                     firstName: p.firstName || existing.firstName || "",

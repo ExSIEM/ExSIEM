@@ -11655,7 +11655,6 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!permitted.includes(status)) {
         return res.status(400).json({ message: `Cannot transition from '${existing.status}' to '${status}'` });
       }
-      const userId = (req.user as any)?.claims?.sub ?? (req.user as any)?.id ?? null;
       const updateData: Record<string, unknown> = { status };
       if (status === "approved") {
         updateData.approvedBy = userId;
