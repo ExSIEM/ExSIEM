@@ -80,6 +80,7 @@ import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
+import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
@@ -1452,6 +1453,78 @@ async function ensureIocUniqueConstraint(): Promise<void> {
   } catch (err: any) {
     routeLog.warn(`failed to ensure ioc_entries unique constraint: ${err?.message ?? String(err)}`);
   }
+}
+
+// ── Shared machine-ingestion helpers (used by /api/logs/ingest and OTLP) ──────
+
+/** Resolve the tenant for a machine-ingestion request from its Bearer agent
+ *  token or x-api-key header. Returns null if neither is valid. */
+async function resolveIngestTenant(req: any): Promise<string | null> {
+  const authHeader = req.headers?.authorization as string | undefined;
+  const apiKeyHeader = req.headers?.["x-api-key"] as string | undefined;
+  if (authHeader?.startsWith("Bearer ")) {
+    const hash = createHash("sha256").update(authHeader.substring(7)).digest("hex");
+    try {
+      const agents = await (storage as any).getLogAgentConfigsByTokenHash?.(hash);
+      if (agents && agents.length > 0) return agents[0].tenantId;
+    } catch { /* ignore */ }
+  }
+  if (apiKeyHeader) {
+    const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
+    try {
+      const key = await (storage as any).getApiKeyByHash?.(hash);
+      if (key && key.isActive !== false) {
+        const expired = key.expiresAt && new Date(key.expiresAt) < new Date();
+        if (!expired) return key.tenantId;
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+interface IngestableLog {
+  timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
+  category: string; message: string; rawPayload: any;
+  sourceIp?: string; user?: string; destinationIp?: string;
+}
+
+/** Run normalized logs through the standard pipeline (ingest-node forward →
+ *  gate → batch writer → Kafka → AI classifier). Shared so every ingestion
+ *  surface behaves identically. */
+async function processIngestedLogs(
+  logs: IngestableLog[], tenantId: string, batchId: string, ingestSource: string,
+): Promise<{ accepted: number; dropped: number; forwarded?: number; total: number }> {
+  if (shouldForwardLogs()) {
+    const result = await forwardLogsToManager(logs as any, tenantId);
+    return { accepted: result.forwarded, dropped: 0, forwarded: result.forwarded, total: logs.length };
+  }
+  let accepted = 0, dropped = 0;
+  const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
+  await Promise.all(logs.map(async (log) => {
+    const gate = await gateLog(log.message, log.source, log.level, log.category);
+    if (gate.action === 'drop') { dropped++; return; }
+    accepted++;
+    const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason,
+      originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
+    batchLogWriter.enqueue({
+      tenantId, source: log.source, level: gate.level, category: gate.category, message: gate.message,
+      timestamp: log.timestamp,
+      sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+      destinationIp: gate.parsedFields.destinationIp ?? log.destinationIp,
+      user: gate.parsedFields.user ?? log.user,
+      action: gate.parsedFields.action,
+      sourceAgentType: ingestSource,
+      ingestBatchId: batchId,
+      rawPayload: rp,
+    } as any);
+    kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
+    aiClassifier.enqueueFireAndForget({
+      id: batchId + "-" + accepted, tenantId, message: gate.message, level: gate.level,
+      source: log.source, category: gate.category, sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+    });
+  }));
+  if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+  return { accepted, dropped, total: logs.length };
 }
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -12976,6 +13049,57 @@ Be specific, actionable, and concise. Use security terminology.`;
       res.status(500).json({ message: "Log ingestion failed" });
     }
   });
+
+  // ── OpenTelemetry (OTLP/HTTP JSON) log ingestion ───────────────────────────
+  // Native OTLP logs endpoint for OpenTelemetry Collectors and SDKs. Point an
+  // `otlphttp` exporter (encoding: json) at <host>/v1/logs with an API key:
+  //   exporters:
+  //     otlphttp:
+  //       logs_endpoint: https://exsiem.example.com/v1/logs
+  //       encoding: json
+  //       headers: { "X-API-Key": "<key from Settings → Log Sources>" }
+  // Authenticates by agent token (Bearer) or X-API-Key, flattens resourceLogs/
+  // scopeLogs/logRecords, and runs them through the same gate→write→AI pipeline.
+  // Returns the OTLP ExportLogsServiceResponse shape so exporters report success.
+  app.post(
+    ["/v1/logs", "/api/v1/logs", "/api/otlp/v1/logs"],
+    apiLimiter,
+    express.json({ limit: "16mb" }),
+    async (req: any, res) => {
+      try {
+        const ct = String(req.headers["content-type"] ?? "");
+        if (ct.includes("protobuf")) {
+          // OTLP/HTTP protobuf needs the proto runtime; we accept JSON only.
+          return res.status(415).json({ message: "OTLP/HTTP protobuf is not supported. Configure the exporter with `encoding: json` so the body is application/json." });
+        }
+        const tenantId = await resolveIngestTenant(req);
+        if (!tenantId) {
+          return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
+        }
+        const total = countOtlpLogRecords(req.body);
+        let entries;
+        try { entries = otlpLogsToEntries(req.body); }
+        catch (e: any) { return res.status(400).json({ message: `Malformed OTLP logs payload: ${e?.message ?? String(e)}` }); }
+
+        if (entries.length === 0) {
+          // Valid request, nothing to ingest → OTLP full-success response.
+          return res.status(200).json({ partialSuccess: {} });
+        }
+        const batchId = randomUUID();
+        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
+        const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
+        // ExportLogsServiceResponse: empty partialSuccess = full success; report
+        // any records the noise filter dropped via rejectedLogRecords.
+        const partialSuccess = result.dropped > 0
+          ? { rejectedLogRecords: String(result.dropped), errorMessage: "records dropped by ExSIEM noise filter" }
+          : {};
+        return res.status(200).json({ partialSuccess });
+      } catch (error: any) {
+        routeLog.error(`[OTLP] log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+        res.status(500).json({ message: "OTLP log ingestion failed" });
+      }
+    },
+  );
 
   // ── Hardware Info ──────────────────────────────────────────────────────────
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.

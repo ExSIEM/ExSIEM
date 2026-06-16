@@ -280,6 +280,14 @@ async function main() {
       check(!!row && row.tasks?.restricted === true, "RBAC: matrix shows the analyst's task restriction", JSON.stringify(row?.tasks));
     }
 
+    // 14. OpenTelemetry (OTLP/HTTP JSON) logs endpoint — registered, auth-gated,
+    //     and rejects protobuf. (Full transform is covered by tests/otlp-ingest.)
+    const otlpBody = { resourceLogs: [{ resource: { attributes: [{ key: "service.name", value: { stringValue: "svc" } }] }, scopeLogs: [{ logRecords: [{ severityText: "INFO", body: { stringValue: "hi" } }] }] }] };
+    const otlpNoAuth = await fetch(`${BASE}/v1/logs`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(otlpBody) });
+    check(otlpNoAuth.status === 401, "OTLP: POST /v1/logs without a key → 401 (endpoint registered + auth-gated)", `got ${otlpNoAuth.status}`);
+    const otlpProto = await fetch(`${BASE}/v1/logs`, { method: "POST", headers: { "content-type": "application/x-protobuf", "x-api-key": "anything" }, body: "binary" });
+    check(otlpProto.status === 415, "OTLP: protobuf content-type → 415 (JSON-only, clear error)", `got ${otlpProto.status}`);
+
   } finally {
     shutdown();
   }
