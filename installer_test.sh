@@ -136,6 +136,16 @@ else
     fail "source install: resolve_source_root does not consider \$PWD — piped installs can't find local source"
 fi
 
+# ── 1.11d  Local source must be preferred OVER the git-fetch update path, so an
+#           install from a download never contacts a private/unreachable repo. ─
+_src_line="$(grep -nE 'if \[\[ -n "\$src_root" \]\]' "$INSTALL_SH" | head -1 | cut -d: -f1)"
+_fetch_line="$(grep -nE 'git fetch --depth=1 origin main' "$INSTALL_SH" | head -1 | cut -d: -f1)"
+if [[ -n "$_src_line" && -n "$_fetch_line" && "$_src_line" -lt "$_fetch_line" ]]; then
+    pass "source install: local source preferred over git fetch (no GitHub when a local download is present)"
+else
+    fail "source install: git fetch may run before the local-source check — could hit a private repo"
+fi
+
 # ── 1.12  Node.js symlinks into /usr/local/bin for sudo secure_path ───────
 if grep -q 'ln -sf.*node22.*usr/local/bin/node' "$INSTALL_SH"; then
     pass "Node.js: symlinks created in /usr/local/bin (sudo secure_path)"

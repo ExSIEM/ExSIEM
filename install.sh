@@ -1092,16 +1092,23 @@ setup_application() {
         src_root=""
     fi
 
-    if [[ -d "$INSTALL_DIR/.git" ]]; then
-        print_status "Updating existing installation..."
-        cd "$INSTALL_DIR"
-        # reset --hard avoids merge-conflict failures when local files differ
-        git fetch --depth=1 origin main
-        git reset --hard origin/main
-    elif [[ -n "$src_root" ]]; then
-        print_status "Installing from local source: $src_root"
+    # Order matters: a local source the operator already has ALWAYS wins, so a
+    # private/unreachable GitHub repo is never contacted when installing from a
+    # download. GitHub is only used as a fallback when there is no local source.
+    if [[ -n "$src_root" ]]; then
+        print_status "Installing from local source (no network): $src_root"
         sync_source_tree "$src_root" "$INSTALL_DIR"
         cd "$INSTALL_DIR"
+    elif [[ -d "$INSTALL_DIR/.git" ]]; then
+        # An existing git checkout and no local source → try to update from
+        # origin. Tolerate an unreachable/private repo: keep the code on disk.
+        print_status "Updating existing installation from GitHub..."
+        cd "$INSTALL_DIR"
+        if git fetch --depth=1 origin main 2>/dev/null; then
+            git reset --hard origin/main   # avoids merge conflicts on local diffs
+        else
+            print_warning "Could not reach $GITHUB_REPO (private/offline) — keeping the code already in $INSTALL_DIR"
+        fi
     else
         # No local source found — fall back to cloning. The repo may be private;
         # if the clone fails, tell the operator to run from the downloaded source.
