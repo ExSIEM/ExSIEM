@@ -123,15 +123,15 @@ function TechniqueCell({ tech }: { tech: TechniqueData }) {
             <span className="truncate opacity-90">{shortName}</span>
           </div>
         </TooltipTrigger>
-        <TooltipContent side="right" className="max-w-xs z-50 bg-gray-900 dark:bg-gray-800 border border-gray-700 shadow-xl">
+        <TooltipContent side="right" className="max-w-xs z-50 bg-card border border-border shadow-xl">
           <div className="space-y-1.5 text-sm">
-            <p className="font-semibold text-white">{tech.id} — {tech.name}</p>
-            <p className="text-gray-300">
+            <p className="font-semibold text-foreground">{tech.id} — {tech.name}</p>
+            <p className="text-muted-foreground">
               Status: <span style={{ color: bg }}>{coverageLabel(tech)}</span>
             </p>
-            <p className="text-gray-300">Alerts (30d): <span className="text-white font-medium">{tech.alertCount}</span></p>
-            <p className="text-gray-300">Active rules: <span className="text-white font-medium">{tech.ruleCount}</span></p>
-            <p className="text-gray-300">Last detected: <span className="text-white font-medium">{formatDate(tech.lastDetected)}</span></p>
+            <p className="text-muted-foreground">Alerts (30d): <span className="text-foreground font-medium">{tech.alertCount}</span></p>
+            <p className="text-muted-foreground">Active rules: <span className="text-foreground font-medium">{tech.ruleCount}</span></p>
+            <p className="text-muted-foreground">Last detected: <span className="text-foreground font-medium">{formatDate(tech.lastDetected)}</span></p>
             {!tech.covered && (
               <Button
                 size="sm"
@@ -165,15 +165,15 @@ function SummaryCard({
   color: string;
 }) {
   return (
-    <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+    <Card className="bg-card border-border">
       <CardContent className="pt-4 pb-4">
         <div className="flex items-start justify-between">
           <div>
-            <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">{title}</p>
+            <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{title}</p>
             <p className={`text-3xl font-bold ${color}`}>{value}</p>
-            {subtitle && <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">{subtitle}</p>}
+            {subtitle && <p className="text-xs text-muted-foreground mt-1">{subtitle}</p>}
           </div>
-          <div className="p-2 rounded-lg bg-gray-100 dark:bg-gray-800">
+          <div className="p-2 rounded-lg bg-muted">
             <Icon className={`h-5 w-5 ${color}`} />
           </div>
         </div>
@@ -193,7 +193,7 @@ function ColorLegend() {
   ];
 
   return (
-    <div className="flex flex-wrap gap-3 text-xs text-gray-500 dark:text-gray-400">
+    <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
       {items.map((item) => (
         <div key={item.color} className="flex items-center gap-1.5">
           <div className="w-4 h-3 rounded-sm" style={{ backgroundColor: item.color }} />
@@ -225,14 +225,14 @@ function MitreHeatmap({ tactics }: { tactics: TacticData[] }) {
             <div key={tactic.id} className="flex flex-col gap-0.5">
               <div className="text-center">
                 <p className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400 truncate" title={tactic.name}>{tactic.name}</p>
-                <p className="text-[9px] text-gray-400 dark:text-gray-500">{tactic.id}</p>
-                <div className="h-1 mt-1 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                <p className="text-[9px] text-muted-foreground">{tactic.id}</p>
+                <div className="h-1 mt-1 bg-muted rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full bg-cyan-500"
                     style={{ width: `${pct}%` }}
                   />
                 </div>
-                <p className="text-[9px] text-gray-500 dark:text-gray-400 mt-0.5">{pct}%</p>
+                <p className="text-[9px] text-muted-foreground mt-0.5">{pct}%</p>
               </div>
             </div>
           );
@@ -264,7 +264,7 @@ function GapsTable({ gaps }: { gaps: GapData[] }) {
 
   if (gaps.length === 0) {
     return (
-      <div className="text-center py-12 text-gray-500 dark:text-gray-400">
+      <div className="text-center py-12 text-muted-foreground">
         <CheckCircle2 className="h-12 w-12 mx-auto mb-3 text-green-500 opacity-60" />
         <p className="text-lg font-medium">No gaps detected</p>
         <p className="text-sm">All techniques have at least one rule or recent detection</p>
@@ -276,53 +276,53 @@ function GapsTable({ gaps }: { gaps: GapData[] }) {
     if (kev >= 8) return { label: "Critical", class: "bg-red-500/20 text-red-400 border-red-500/30" };
     if (kev >= 6) return { label: "High",     class: "bg-orange-500/20 text-orange-400 border-orange-500/30" };
     if (kev >= 4) return { label: "Medium",   class: "bg-yellow-500/20 text-yellow-400 border-yellow-500/30" };
-    return { label: "Low", class: "bg-gray-500/20 text-gray-700 dark:text-gray-400 border-gray-500/30" };
+    return { label: "Low", class: "bg-gray-500/20 text-muted-foreground border-gray-500/30" };
   };
 
   return (
     <div className="overflow-x-auto">
       <Table>
         <TableHeader>
-          <TableRow className="border-gray-200 dark:border-gray-700">
-            <TableHead className="text-gray-500 dark:text-gray-400">Technique</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400">Tactic</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400">CISA Priority</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400">Recommended Rule</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400 text-right">Action</TableHead>
+          <TableRow className="border-border">
+            <TableHead className="text-muted-foreground">Technique</TableHead>
+            <TableHead className="text-muted-foreground">Tactic</TableHead>
+            <TableHead className="text-muted-foreground">CISA Priority</TableHead>
+            <TableHead className="text-muted-foreground">Recommended Rule</TableHead>
+            <TableHead className="text-muted-foreground text-right">Action</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {gaps.slice(0, 50).map((gap) => {
             const p = priority(gap.kevPriority);
             return (
-              <TableRow key={gap.id} className="border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/40">
+              <TableRow key={gap.id} className="border-border hover:bg-muted/40">
                 <TableCell>
                   <div>
                     <p className="font-mono text-sm text-cyan-600 dark:text-cyan-400">{gap.id}</p>
-                    <p className="text-xs text-gray-600 dark:text-gray-300">{gap.name}</p>
+                    <p className="text-xs text-muted-foreground">{gap.name}</p>
                   </div>
                 </TableCell>
                 <TableCell>
                   <div>
-                    <p className="text-sm text-gray-700 dark:text-gray-300">{gap.tacticName}</p>
-                    <p className="text-xs text-gray-500">{gap.tacticId}</p>
+                    <p className="text-sm text-muted-foreground">{gap.tacticName}</p>
+                    <p className="text-xs text-muted-foreground">{gap.tacticId}</p>
                   </div>
                 </TableCell>
                 <TableCell>
                   {gap.kevPriority > 0 ? (
                     <Badge className={`border text-xs ${p.class}`}>{p.label} ({gap.kevPriority}/10)</Badge>
                   ) : (
-                    <span className="text-xs text-gray-500">—</span>
+                    <span className="text-xs text-muted-foreground">—</span>
                   )}
                 </TableCell>
                 <TableCell>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">{gap.recommendedRuleType}</p>
+                  <p className="text-xs text-muted-foreground">{gap.recommendedRuleType}</p>
                 </TableCell>
                 <TableCell className="text-right">
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-xs border-gray-600 hover:border-cyan-500 hover:text-cyan-400"
+                    className="h-7 text-xs border-border hover:border-cyan-500 hover:text-cyan-400"
                     onClick={() => navigate(`/correlation-rules?mitre=${gap.id}`)}
                   >
                     <Plus className="h-3 w-3 mr-1" /> Create Rule
@@ -347,19 +347,19 @@ function StrongTechRows({ techs }: { techs: (TechniqueData & { tacticName: strin
         const pct = maxAlerts > 0 ? Math.round((tech.alertCount / maxAlerts) * 100) : 0;
         const color = techniqueColor(tech);
         return (
-          <TableRow key={tech.id} className="border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/40">
+          <TableRow key={tech.id} className="border-border hover:bg-muted/40">
             <TableCell>
               <div>
                 <p className="font-mono text-sm text-cyan-600 dark:text-cyan-400">{tech.id}</p>
-                <p className="text-xs text-gray-600 dark:text-gray-300">{tech.name}</p>
+                <p className="text-xs text-muted-foreground">{tech.name}</p>
               </div>
             </TableCell>
             <TableCell>
-              <p className="text-sm text-gray-700 dark:text-gray-300">{tech.tacticName}</p>
+              <p className="text-sm text-muted-foreground">{tech.tacticName}</p>
             </TableCell>
             <TableCell>
               <div className="flex items-center gap-2">
-                <div className="h-2 w-24 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                <div className="h-2 w-24 bg-muted rounded-full overflow-hidden">
                   <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
                 </div>
                 <span className="text-sm font-medium" style={{ color }}>{tech.alertCount}</span>
@@ -371,7 +371,7 @@ function StrongTechRows({ techs }: { techs: (TechniqueData & { tacticName: strin
               </Badge>
             </TableCell>
             <TableCell>
-              <span className="text-sm text-gray-500 dark:text-gray-400">{formatDate(tech.lastDetected)}</span>
+              <span className="text-sm text-muted-foreground">{formatDate(tech.lastDetected)}</span>
             </TableCell>
           </TableRow>
         );
@@ -392,7 +392,7 @@ function StrongCoverageTable({ tactics }: { tactics: TacticData[] }) {
 
   if (strongTechs.length === 0) {
     return (
-      <div className="text-center py-12 text-gray-500 dark:text-gray-400">
+      <div className="text-center py-12 text-muted-foreground">
         <Target className="h-12 w-12 mx-auto mb-3 opacity-40" />
         <p className="text-lg font-medium">No alert data yet</p>
         <p className="text-sm">Detections will appear here once alerts are generated</p>
@@ -404,12 +404,12 @@ function StrongCoverageTable({ tactics }: { tactics: TacticData[] }) {
     <div className="overflow-x-auto">
       <Table>
         <TableHeader>
-          <TableRow className="border-gray-200 dark:border-gray-700">
-            <TableHead className="text-gray-500 dark:text-gray-400">Technique</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400">Tactic</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400">Alerts (30d)</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400">Coverage</TableHead>
-            <TableHead className="text-gray-500 dark:text-gray-400">Last Detected</TableHead>
+          <TableRow className="border-border">
+            <TableHead className="text-muted-foreground">Technique</TableHead>
+            <TableHead className="text-muted-foreground">Tactic</TableHead>
+            <TableHead className="text-muted-foreground">Alerts (30d)</TableHead>
+            <TableHead className="text-muted-foreground">Coverage</TableHead>
+            <TableHead className="text-muted-foreground">Last Detected</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -448,14 +448,14 @@ export default function MitreCoverage() {
 
   // Derived stats
   const gapCount = summary ? summary.totalTechniques - summary.coveredTechniques : 0;
-  const criticalGapCount = gapsData?.gaps.filter((g) => g.kevPriority >= 8).length ?? 0;
+  const criticalGapCount = gapsData?.gaps?.filter((g) => g.kevPriority >= 8).length ?? 0;
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 flex items-center justify-center">
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
         <div className="text-center">
           <Loader2 className="h-10 w-10 animate-spin text-cyan-500 mx-auto mb-3" />
-          <p className="text-gray-500 dark:text-gray-400">Building MITRE ATT&CK coverage map…</p>
+          <p className="text-muted-foreground">Building MITRE ATT&CK coverage map…</p>
         </div>
       </div>
     );
@@ -463,11 +463,11 @@ export default function MitreCoverage() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 flex items-center justify-center">
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
         <div className="text-center">
           <XCircle className="h-10 w-10 text-red-500 mx-auto mb-3" />
-          <p className="text-gray-700 dark:text-gray-300">Failed to load coverage data</p>
-          <Button onClick={() => refetch()} variant="outline" className="mt-4 border-gray-300 dark:border-gray-600">
+          <p className="text-muted-foreground">Failed to load coverage data</p>
+          <Button onClick={() => refetch()} variant="outline" className="mt-4 border-border">
             <RefreshCw className="h-4 w-4 mr-2" /> Retry
           </Button>
         </div>
@@ -477,7 +477,7 @@ export default function MitreCoverage() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100">
+      <div className="min-h-screen bg-background text-foreground">
         <SIEMNavigation
           title="MITRE ATT&CK Coverage"
           icon={Shield}
@@ -485,10 +485,10 @@ export default function MitreCoverage() {
         >
           <div className="flex items-center gap-3">
             <div className="text-right">
-              <p className="text-xs text-gray-500">Coverage Score</p>
+              <p className="text-xs text-muted-foreground">Coverage Score</p>
               <p className="text-lg font-bold text-cyan-600 dark:text-cyan-400">
                 {summary?.coveragePercent ?? 0}%{" "}
-                <span className="text-sm text-gray-500 dark:text-gray-400 font-normal">
+                <span className="text-sm text-muted-foreground font-normal">
                   ({summary?.coveredTechniques ?? 0}/{summary?.totalTechniques ?? 0} techniques)
                 </span>
               </p>
@@ -496,7 +496,7 @@ export default function MitreCoverage() {
             <Button
               onClick={handleExport}
               variant="outline"
-              className="border-gray-300 dark:border-gray-600 hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400"
+              className="border-border hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400"
             >
               <Download className="h-4 w-4 mr-2" />
               Export CSV
@@ -512,7 +512,7 @@ export default function MitreCoverage() {
               value={summary?.totalTechniques ?? 0}
               subtitle="Across 14 MITRE tactics"
               icon={Target}
-              color="text-gray-600 dark:text-gray-300"
+              color="text-muted-foreground"
             />
             <SummaryCard
               title="Covered"
@@ -538,22 +538,22 @@ export default function MitreCoverage() {
           </div>
 
           {/* Coverage progress bar */}
-          <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+          <Card className="bg-card border-border">
             <CardContent className="pt-4 pb-4">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-sm text-gray-500 dark:text-gray-400">Overall ATT&CK Coverage</span>
+                <span className="text-sm text-muted-foreground">Overall ATT&CK Coverage</span>
                 <span className="text-sm font-bold text-cyan-600 dark:text-cyan-400">{summary?.coveragePercent ?? 0}%</span>
               </div>
-              <div className="h-3 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+              <div className="h-3 bg-muted rounded-full overflow-hidden">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-red-500 via-yellow-500 to-green-500 transition-all duration-500"
                   style={{ width: `${summary?.coveragePercent ?? 0}%` }}
                 />
               </div>
               <div className="flex justify-between mt-1.5">
-                <span className="text-[10px] text-gray-400 dark:text-gray-500">0% (No coverage)</span>
-                <span className="text-[10px] text-gray-400 dark:text-gray-500">50% (Partial)</span>
-                <span className="text-[10px] text-gray-400 dark:text-gray-500">100% (Full)</span>
+                <span className="text-[10px] text-muted-foreground">0% (No coverage)</span>
+                <span className="text-[10px] text-muted-foreground">50% (Partial)</span>
+                <span className="text-[10px] text-muted-foreground">100% (Full)</span>
               </div>
             </CardContent>
           </Card>
@@ -564,7 +564,7 @@ export default function MitreCoverage() {
             onValueChange={(v) => setActiveTab(v as typeof activeTab)}
           >
             <div className="flex items-center justify-between">
-              <TabsList className="bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700">
+              <TabsList className="bg-muted border-border">
                 <TabsTrigger value="heatmap" className="data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400">
                   <Shield className="h-4 w-4 mr-2" />
                   Coverage Heatmap
@@ -588,12 +588,12 @@ export default function MitreCoverage() {
             </div>
 
             <TabsContent value="heatmap" className="mt-4">
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+              <Card className="bg-card border-border">
                 <CardHeader className="pb-3">
-                  <CardTitle className="text-base text-gray-800 dark:text-gray-200">
+                  <CardTitle className="text-base text-foreground">
                     MITRE ATT&CK Matrix — All Tactics & Techniques
                   </CardTitle>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-muted-foreground">
                     Hover over any cell to see alert counts, last detection date, and quick-add rule link.
                     Scroll horizontally to see all 14 tactics.
                   </p>
@@ -614,13 +614,13 @@ export default function MitreCoverage() {
                   </div>
                 </div>
               ) : (
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+              <Card className="bg-card border-border">
                 <CardHeader className="pb-3">
-                  <CardTitle className="text-base text-gray-800 dark:text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-base text-foreground flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400" />
                     Uncovered Techniques — Sorted by CISA KEV Exploitation Frequency
                   </CardTitle>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-muted-foreground">
                     These techniques have no active detection rules and no alerts in the last 30 days.
                     Prioritised by how frequently each is exploited in real-world attacks (CISA KEV).
                   </p>
@@ -633,13 +633,13 @@ export default function MitreCoverage() {
             </TabsContent>
 
             <TabsContent value="strong" className="mt-4">
-              <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700">
+              <Card className="bg-card border-border">
                 <CardHeader className="pb-3">
-                  <CardTitle className="text-base text-gray-800 dark:text-gray-200 flex items-center gap-2">
+                  <CardTitle className="text-base text-foreground flex items-center gap-2">
                     <TrendingUp className="h-4 w-4 text-green-600 dark:text-green-400" />
                     Well-Covered Techniques — Most Active Detections
                   </CardTitle>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-muted-foreground">
                     Techniques with the highest detection activity in the last 30 days.
                     These represent your strongest detection capabilities.
                   </p>

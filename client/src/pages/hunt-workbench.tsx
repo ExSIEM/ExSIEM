@@ -309,7 +309,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
   if (!hunt) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-gray-500 gap-3">
-        <Crosshair className="h-12 w-12 text-gray-700" />
+        <Crosshair className="h-12 w-12 text-gray-700 dark:text-gray-300" />
         <p className="text-sm">Select a hunt from the library or create a new one.</p>
       </div>
     );

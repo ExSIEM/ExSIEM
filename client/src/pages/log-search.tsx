@@ -297,7 +297,7 @@ export default function LogSearchPage() {
       case "warn": return "text-yellow-600";
       case "info": return "text-blue-600";
       case "debug": return "text-gray-600";
-      default: return "text-gray-800";
+      default: return "text-gray-800 dark:text-gray-200";
     }
   };
 

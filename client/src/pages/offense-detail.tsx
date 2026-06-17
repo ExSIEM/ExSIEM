@@ -1162,7 +1162,7 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
                   <span className="text-xs text-gray-500">{log.source}</span>
                   {log.category && (
                     <>
-                      <span className="text-gray-700">·</span>
+                      <span className="text-gray-700 dark:text-gray-300">·</span>
                       <Badge variant="outline" className="text-xs px-1 py-0 border-gray-700 text-gray-400">
                         {log.category}
                       </Badge>

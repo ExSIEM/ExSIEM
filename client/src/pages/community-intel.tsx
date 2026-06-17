@@ -151,7 +151,7 @@ function IocTypeIcon({ type }: { type: string }) {
     case "hash_sha256": return <Hash className={cls + " text-orange-500"} />;
     case "email":       return <Mail className={cls + " text-pink-500"} />;
     case "cve":         return <AlertTriangle className={cls + " text-red-500"} />;
-    default:            return <Shield className={cls + " text-gray-400"} />;
+    default:            return <Shield className={cls + " text-muted-foreground"} />;
   }
 }
 
@@ -466,7 +466,7 @@ export default function CommunityIntel() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <div className="min-h-screen bg-background">
         <SIEMNavigation title="Community Threat Intelligence" icon={Globe} backTo="/" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">

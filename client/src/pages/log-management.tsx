@@ -96,7 +96,7 @@ const LOG_LEVELS = [
   { value: 'warn', label: 'Warning', color: 'bg-yellow-100 text-yellow-800' },
   { value: 'info', label: 'Info', color: 'bg-blue-100 text-blue-800' },
   { value: 'http', label: 'HTTP', color: 'bg-purple-100 text-purple-800' },
-  { value: 'debug', label: 'Debug', color: 'bg-gray-100 text-gray-800' }
+  { value: 'debug', label: 'Debug', color: 'bg-gray-100 text-gray-800 dark:text-gray-200' }
 ];
 
 const TIME_RANGES = [

@@ -234,7 +234,7 @@ export default function SavedSearchesPage() {
       case "critical": return "bg-red-100 text-red-800";
       case "high": return "bg-orange-100 text-orange-800";
       case "medium": return "bg-yellow-100 text-yellow-800";
-      default: return "bg-gray-100 text-gray-800";
+      default: return "bg-gray-100 text-gray-800 dark:text-gray-200";
     }
   };
 

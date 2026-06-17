@@ -143,7 +143,7 @@ export default function FileUpload() {
 
       <Collapsible open={showInstructions} onOpenChange={setShowInstructions}>
         <CollapsibleTrigger asChild>
-          <Button variant="ghost" size="sm" className="w-full text-xs text-gray-500 hover:text-gray-700">
+          <Button variant="ghost" size="sm" className="w-full text-xs text-gray-500 hover:text-gray-700 dark:text-gray-300">
             <HelpCircle className="w-3 h-3 mr-1" />
             {showInstructions ? 'Hide' : 'Show'} file format instructions
             {showInstructions ? <ChevronUp className="w-3 h-3 ml-1" /> : <ChevronDown className="w-3 h-3 ml-1" />}

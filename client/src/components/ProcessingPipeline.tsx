@@ -76,7 +76,7 @@ export default function ProcessingPipeline() {
                 {getStepIcon(step.status)}
               </div>
               <div className="flex-1">
-                <p className={`text-sm font-medium ${step.status === 'pending' ? 'text-gray-500' : 'text-gray-900'}`}>
+                <p className={`text-sm font-medium ${step.status === 'pending' ? 'text-gray-500' : 'text-gray-900 dark:text-gray-100'}`}>
                   {step.name}
                 </p>
                 <p className={`text-xs ${step.status === 'pending' ? 'text-gray-500 dark:text-gray-400' : 'text-gray-600 dark:text-gray-400'}`}>

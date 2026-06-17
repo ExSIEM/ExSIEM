@@ -31,9 +31,9 @@ export default function InsightsPanel() {
       case "medium":
         return "bg-yellow-100 text-yellow-800";
       case "low":
-        return "bg-gray-100 text-gray-800";
+        return "bg-gray-100 text-gray-800 dark:text-gray-200";
       default:
-        return "bg-gray-100 text-gray-800";
+        return "bg-gray-100 text-gray-800 dark:text-gray-200";
     }
   };
 
@@ -79,7 +79,7 @@ export default function InsightsPanel() {
                 </div>
                 <div className="flex-1">
                   <div className="flex items-center space-x-2 mb-1">
-                    <span className="text-sm font-medium text-gray-900 capitalize">
+                    <span className="text-sm font-medium text-gray-900 dark:text-gray-100 capitalize">
                       {insight.title}
                     </span>
                     <Badge className={`text-xs capitalize ${getSeverityColor(insight.severity)}`}>

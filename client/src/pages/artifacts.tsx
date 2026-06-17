@@ -201,7 +201,7 @@ export default function ArtifactsPage() {
     switch (status) {
       case "resolved": return <Badge className="bg-green-100 text-green-800"><CheckCircle className="h-3 w-3 mr-1" />Resolved</Badge>;
       case "closed": return <Badge className="bg-blue-100 text-blue-800"><Archive className="h-3 w-3 mr-1" />Closed</Badge>;
-      case "false_positive": return <Badge className="bg-gray-100 text-gray-800"><XCircle className="h-3 w-3 mr-1" />False Positive</Badge>;
+      case "false_positive": return <Badge className="bg-gray-100 text-gray-800 dark:text-gray-200"><XCircle className="h-3 w-3 mr-1" />False Positive</Badge>;
       default: return <Badge>{status}</Badge>;
     }
   };

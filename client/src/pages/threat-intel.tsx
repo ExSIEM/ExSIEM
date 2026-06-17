@@ -85,7 +85,7 @@ export default function ThreatIntelHub() {
     misp: "bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
     abusech: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
     otx: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
-    csv: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200",
+    csv: "bg-muted text-foreground",
     json: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
   };
 
@@ -100,7 +100,7 @@ export default function ThreatIntelHub() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-screen bg-background">
       <SIEMNavigation title="Threat Intelligence Hub" />
 
       <div className="container mx-auto py-6 px-4 space-y-6">
@@ -196,10 +196,10 @@ export default function ThreatIntelHub() {
               <CardContent className="py-4">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
-                    <div className={`p-2 rounded-lg ${feed.status === "active" ? "bg-green-100 dark:bg-green-900" : feed.status === "error" ? "bg-red-100 dark:bg-red-900" : "bg-gray-100 dark:bg-gray-800"}`}>
+                    <div className={`p-2 rounded-lg ${feed.status === "active" ? "bg-green-100 dark:bg-green-900" : feed.status === "error" ? "bg-red-100 dark:bg-red-900" : "bg-muted"}`}>
                       {feed.status === "active" ? <CheckCircle className="h-5 w-5 text-green-600" /> :
                        feed.status === "error" ? <XCircle className="h-5 w-5 text-red-600" /> :
-                       <Clock className="h-5 w-5 text-gray-500" />}
+                       <Clock className="h-5 w-5 text-muted-foreground" />}
                     </div>
                     <div>
                       <div className="flex items-center gap-2">

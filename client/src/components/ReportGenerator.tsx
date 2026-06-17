@@ -71,7 +71,7 @@ export default function ReportGenerator() {
       <CardContent>
         <div className="space-y-4">
           <div>
-            <Label className="text-sm font-medium text-gray-700 mb-2">Report Type</Label>
+            <Label className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Report Type</Label>
             <Select value={reportType} onValueChange={setReportType}>
               <SelectTrigger>
                 <SelectValue />
@@ -86,7 +86,7 @@ export default function ReportGenerator() {
           </div>
           
           <div>
-            <Label className="text-sm font-medium text-gray-700 mb-2">Date Range</Label>
+            <Label className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Date Range</Label>
             <Select value={dateRange} onValueChange={setDateRange}>
               <SelectTrigger>
                 <SelectValue />
@@ -101,7 +101,7 @@ export default function ReportGenerator() {
           </div>
 
           <div>
-            <Label className="text-sm font-medium text-gray-700 mb-2">Export Format</Label>
+            <Label className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Export Format</Label>
             <div className="grid grid-cols-2 gap-2">
               <Button
                 variant={format === "pdf" ? "default" : "outline"}
@@ -138,12 +138,12 @@ export default function ReportGenerator() {
           </Button>
 
           <div className="border-t pt-4">
-            <h4 className="text-sm font-medium text-gray-900 mb-2">Recent Reports</h4>
+            <h4 className="text-sm font-medium text-gray-900 dark:text-gray-100 mb-2">Recent Reports</h4>
             <div className="space-y-2">
               {reports.map((report) => (
                 <div key={report.id} className="flex items-center justify-between p-2 hover:bg-gray-50 rounded">
                   <div>
-                    <p className="text-sm text-gray-900">{report.title}</p>
+                    <p className="text-sm text-gray-900 dark:text-gray-100">{report.title}</p>
                     <p className="text-xs text-gray-500">{formatDate(report.generatedAt!)}</p>
                   </div>
                   <Button variant="ghost" size="sm" asChild>

@@ -216,7 +216,7 @@ export default function EdrIntegrations() {
       {!isLoading && collectors.length === 0 && (
         <Card className="bg-gray-900 border-gray-800">
           <CardContent className="py-12 text-center">
-            <Plug className="h-12 w-12 mx-auto mb-4 text-gray-700" />
+            <Plug className="h-12 w-12 mx-auto mb-4 text-gray-700 dark:text-gray-300" />
             <p className="text-gray-300 font-medium mb-1">No integrations configured</p>
             <p className="text-sm text-gray-500 mb-4">Click any platform card above to get started.</p>
           </CardContent>

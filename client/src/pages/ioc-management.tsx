@@ -282,7 +282,7 @@ export default function IOCManagement() {
       case 'high': return 'text-orange-600 bg-orange-50 dark:bg-orange-900/20';
       case 'medium': return 'text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20';
       case 'low': return 'text-green-600 bg-green-50 dark:bg-green-900/20';
-      default: return 'text-gray-600 bg-gray-50 dark:bg-gray-900/20';
+      default: return 'text-muted-foreground bg-muted';
     }
   };
 
@@ -291,8 +291,8 @@ export default function IOCManagement() {
       case 'red': return 'bg-red-600 text-white';
       case 'amber': return 'bg-amber-500 text-gray-900';
       case 'green': return 'bg-green-600 text-white';
-      case 'white': return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
-      default: return 'bg-gray-100 text-gray-800';
+      case 'white': return 'bg-muted text-foreground';
+      default: return 'bg-muted text-foreground';
     }
   };
 
@@ -479,9 +479,9 @@ export default function IOCManagement() {
 
   return (
     <RoleGuard minimum="analyst" fallback="page">
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-screen bg-background">
       {/* Header */}
-      <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
+      <header className="border-b bg-card shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
           <div className="flex items-center space-x-4">
             <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
@@ -490,7 +490,7 @@ export default function IOCManagement() {
             </Button>
             <div className="flex items-center space-x-2">
               <Target className="h-8 w-8 text-red-600" />
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+              <h1 className="text-2xl font-bold text-foreground">
                 IOC Management
               </h1>
             </div>
@@ -520,7 +520,7 @@ export default function IOCManagement() {
               <div className="flex items-center space-x-2">
                 <Target className="h-5 w-5 text-red-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Total IOCs</p>
+                  <p className="text-sm font-medium text-muted-foreground">Total IOCs</p>
                   <p className="text-lg font-bold text-red-600">{iocs.length}</p>
                 </div>
               </div>
@@ -532,7 +532,7 @@ export default function IOCManagement() {
               <div className="flex items-center space-x-2">
                 <CheckCircle className="h-5 w-5 text-green-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Active IOCs</p>
+                  <p className="text-sm font-medium text-muted-foreground">Active IOCs</p>
                   <p className="text-lg font-bold text-green-600">
                     {iocs.filter(ioc => ioc.isActive).length}
                   </p>
@@ -546,7 +546,7 @@ export default function IOCManagement() {
               <div className="flex items-center space-x-2">
                 <AlertTriangle className="h-5 w-5 text-orange-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Critical Level</p>
+                  <p className="text-sm font-medium text-muted-foreground">Critical Level</p>
                   <p className="text-lg font-bold text-orange-600">
                     {iocs.filter(ioc => ioc.threatLevel === 'critical').length}
                   </p>
@@ -560,7 +560,7 @@ export default function IOCManagement() {
               <div className="flex items-center space-x-2">
                 <Database className="h-5 w-5 text-blue-600" />
                 <div>
-                  <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Reference Sets</p>
+                  <p className="text-sm font-medium text-muted-foreground">Reference Sets</p>
                   <p className="text-lg font-bold text-blue-600">{refSets.length}</p>
                 </div>
               </div>
@@ -582,7 +582,7 @@ export default function IOCManagement() {
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div className="md:col-span-2">
                     <div className="relative">
-                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500 dark:text-gray-400" />
+                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                       <Input
                         placeholder="Search IOCs..."
                         value={searchQuery}
@@ -633,7 +633,7 @@ export default function IOCManagement() {
                   Failed to load indicators. Please try refreshing.
                 </div>
               ) : iocsLoading ? (
-                <div className="text-center py-8 text-gray-500">Loading indicators...</div>
+                <div className="text-center py-8 text-muted-foreground">Loading indicators...</div>
               ) : null}
               {!iocsLoading && !iocsError && filteredIOCs.map((ioc) => (
                 <Card key={ioc.id} className="hover:shadow-md transition-shadow">
@@ -662,12 +662,12 @@ export default function IOCManagement() {
                             )}
                           </div>
                           
-                          <h4 className="font-mono text-lg font-medium text-gray-900 dark:text-white mb-2">
+                          <h4 className="font-mono text-lg font-medium text-foreground mb-2">
                             {ioc.value}
                           </h4>
                           
                           {ioc.description && (
-                            <p className="text-sm text-gray-600 dark:text-gray-400 mb-3">
+                            <p className="text-sm text-muted-foreground mb-3">
                               {ioc.description}
                             </p>
                           )}
@@ -695,7 +695,7 @@ export default function IOCManagement() {
                                 </Badge>
                               ))}
                             </div>
-                            <div className="text-xs text-gray-500">
+                            <div className="text-xs text-muted-foreground">
                               <Clock className="h-3 w-3 inline mr-1" />
                               Last seen: {ioc.lastSeen && !isNaN(new Date(ioc.lastSeen).getTime()) ? new Date(ioc.lastSeen).toLocaleDateString() : "—"}
                             </div>
@@ -706,7 +706,7 @@ export default function IOCManagement() {
                       <div className="flex items-center space-x-2 ml-4">
                         <div className="text-right">
                           <div className="text-2xl font-bold text-red-600">{ioc.confidence}</div>
-                          <div className="text-xs text-gray-500">Confidence</div>
+                          <div className="text-xs text-muted-foreground">Confidence</div>
                         </div>
                         <div className="flex flex-col space-y-1">
                           <Button
@@ -736,11 +736,11 @@ export default function IOCManagement() {
               {!iocsLoading && !iocsError && filteredIOCs.length === 0 && (
                 <Card className="text-center py-12">
                   <CardContent>
-                    <Target className="h-12 w-12 text-gray-500 dark:text-gray-400 mx-auto mb-4" />
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+                    <Target className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+                    <h3 className="text-lg font-semibold text-foreground mb-2">
                       No IOCs Found
                     </h3>
-                    <p className="text-gray-600 dark:text-gray-400 mb-4">
+                    <p className="text-muted-foreground mb-4">
                       {searchQuery || typeFilter !== "all" || threatLevelFilter !== "all"
                         ? "No IOCs match your current filters."
                         : "No indicators of compromise have been added yet."}
@@ -759,7 +759,7 @@ export default function IOCManagement() {
             <div className="flex justify-between items-center">
               <div>
                 <h3 className="text-lg font-medium">MISP Configuration</h3>
-                <p className="text-sm text-gray-600 dark:text-gray-400">
+                <p className="text-sm text-muted-foreground">
                   Configure connections to MISP instances for automatic IOC synchronization
                 </p>
               </div>
@@ -783,8 +783,8 @@ export default function IOCManagement() {
               ) : mispLoading ? (
                 <div className="col-span-full text-center py-8">Loading MISP configurations...</div>
               ) : mispConfigs.length === 0 ? (
-                <div className="col-span-full text-center py-8 text-gray-500">
-                  <Settings className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-300" />
+                <div className="col-span-full text-center py-8 text-muted-foreground">
+                  <Settings className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
                   <h3 className="text-lg font-medium mb-2">No MISP Configurations</h3>
                   <p className="text-sm mb-4">Connect to MISP instances to automatically sync threat intelligence IOCs</p>
                 </div>
@@ -805,22 +805,22 @@ export default function IOCManagement() {
                     <CardContent>
                       <div className="space-y-3">
                         <div className="text-sm">
-                          <span className="text-gray-500">URL:</span>
+                          <span className="text-muted-foreground">URL:</span>
                           <span className="ml-2 font-mono text-xs" data-testid={`text-misp-url-${config.id}`}>
                             {config.url}
                           </span>
                         </div>
                         {config.description && (
                           <div className="text-sm">
-                            <span className="text-gray-500">Description:</span>
-                            <p className="mt-1 text-gray-700 dark:text-gray-300" data-testid={`text-misp-description-${config.id}`}>
+                            <span className="text-muted-foreground">Description:</span>
+                            <p className="mt-1 text-muted-foreground" data-testid={`text-misp-description-${config.id}`}>
                               {config.description}
                             </p>
                           </div>
                         )}
                         {config.lastSync && !isNaN(new Date(config.lastSync).getTime()) && (
                           <div className="text-sm">
-                            <span className="text-gray-500">Last Sync:</span>
+                            <span className="text-muted-foreground">Last Sync:</span>
                             <span className="ml-2" data-testid={`text-last-sync-${config.id}`}>
                               {config.lastSync && !isNaN(new Date(config.lastSync).getTime()) ? new Date(config.lastSync).toLocaleString() : "—"}
                             </span>
@@ -870,8 +870,8 @@ export default function IOCManagement() {
           <TabsContent value="refsets" className="space-y-6">
             <div className="flex justify-between items-center">
               <div>
-                <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Reference Sets</h2>
-                <p className="text-gray-600 dark:text-gray-400">Organize and share IOC collections</p>
+                <h2 className="text-xl font-semibold text-foreground">Reference Sets</h2>
+                <p className="text-muted-foreground">Organize and share IOC collections</p>
               </div>
               <Button onClick={() => setShowAddRefSet(true)}>
                 <Plus className="h-4 w-4 mr-2" />
@@ -901,7 +901,7 @@ export default function IOCManagement() {
                     </div>
                   </CardHeader>
                   <CardContent>
-                    <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                    <p className="text-sm text-muted-foreground mb-4">
                       {refSet.description}
                     </p>
                     
@@ -929,7 +929,7 @@ export default function IOCManagement() {
                         ))}
                       </div>
                       
-                      <div className="text-xs text-gray-500 pt-2 border-t">
+                      <div className="text-xs text-muted-foreground pt-2 border-t">
                         <div>Created: {refSet.createdAt && !isNaN(new Date(refSet.createdAt).getTime()) ? new Date(refSet.createdAt).toLocaleDateString() : "—"}</div>
                         <div>Updated: {refSet.updatedAt && !isNaN(new Date(refSet.updatedAt).getTime()) ? new Date(refSet.updatedAt).toLocaleDateString() : "—"}</div>
                       </div>
@@ -964,11 +964,11 @@ export default function IOCManagement() {
             {refSets.length === 0 && (
               <Card className="text-center py-12">
                 <CardContent>
-                  <Database className="h-12 w-12 text-gray-500 dark:text-gray-400 mx-auto mb-4" />
-                  <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+                  <Database className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+                  <h3 className="text-lg font-semibold text-foreground mb-2">
                     No Reference Sets
                   </h3>
-                  <p className="text-gray-600 dark:text-gray-400 mb-4">
+                  <p className="text-muted-foreground mb-4">
                     Create your first reference set to organize IOCs into collections.
                   </p>
                   <Button onClick={() => setShowAddRefSet(true)}>
@@ -1311,7 +1311,7 @@ export default function IOCManagement() {
                   className="font-mono text-sm"
                   data-testid="textarea-bulk-iocs"
                 />
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                <p className="text-xs text-muted-foreground mt-1">
                   Tip: You can paste directly from a spreadsheet or text file
                 </p>
               </div>
@@ -1406,7 +1406,7 @@ export default function IOCManagement() {
           <DialogContent className="max-w-6xl max-h-[90vh] overflow-hidden flex flex-col">
             <DialogHeader>
               <DialogTitle>Browse MISP Events - {selectedMispConfig?.name}</DialogTitle>
-              <p className="text-sm text-gray-500">
+              <p className="text-sm text-muted-foreground">
                 Search and selectively import IOCs from MISP events
               </p>
             </DialogHeader>
@@ -1619,8 +1619,8 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
             {isLoading ? (
               <div className="text-center py-8">Loading events...</div>
             ) : events.length === 0 ? (
-              <div className="text-center py-8 text-gray-500">
-                <FileText className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-300" />
+              <div className="text-center py-8 text-muted-foreground">
+                <FileText className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
                 <p>No events found</p>
                 <p className="text-sm">Try adjusting your search filters</p>
               </div>
@@ -1643,7 +1643,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
                           <h4 className="font-medium text-sm mb-1" data-testid={`text-event-info-${event.id}`}>
                             {event.info}
                           </h4>
-                          <div className="flex items-center gap-2 text-xs text-gray-500">
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
                             <span>ID: {event.id}</span>
                             <span>•</span>
                             <span>{event.attribute_count} attributes</span>
@@ -1691,14 +1691,14 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
           </CardHeader>
           <CardContent className="flex-1 overflow-y-auto">
             {!selectedEvent ? (
-              <div className="text-center py-8 text-gray-500">
-                <AlertCircle className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-300" />
+              <div className="text-center py-8 text-muted-foreground">
+                <AlertCircle className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
                 <p>Select an event to view attributes</p>
               </div>
             ) : isLoading ? (
               <div className="text-center py-8">Loading attributes...</div>
             ) : eventAttributes.length === 0 ? (
-              <div className="text-center py-8 text-gray-500">
+              <div className="text-center py-8 text-muted-foreground">
                 <p>No attributes found for this event</p>
               </div>
             ) : (
@@ -1738,7 +1738,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
                           {selectedAttributes.includes(attr.id) ? (
                             <CheckCircle className="h-4 w-4 text-green-500" />
                           ) : (
-                            <Circle className="h-4 w-4 text-gray-400 dark:text-gray-300" />
+                            <Circle className="h-4 w-4 text-muted-foreground" />
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -1755,7 +1755,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
                             {attr.value}
                           </p>
                           {attr.comment && (
-                            <p className="text-xs text-gray-500 mt-1">{attr.comment}</p>
+                            <p className="text-xs text-muted-foreground mt-1">{attr.comment}</p>
                           )}
                         </div>
                       </div>
@@ -1770,7 +1770,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
 
       {/* Action Buttons */}
       <div className="flex justify-between items-center pt-4 border-t">
-        <div className="text-sm text-gray-600">
+        <div className="text-sm text-muted-foreground">
           {selectedAttributes.length > 0 && (
             <span>{selectedAttributes.length} attribute(s) selected for import</span>
           )}
