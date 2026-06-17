@@ -146,6 +146,14 @@ else
     fail "source install: git fetch may run before the local-source check — could hit a private repo"
 fi
 
+# ── 1.11e  install.sh must REBUILD on update: rebuild when source is newer than
+#           dist, not skip whenever dist exists (else a re-run runs OLD code). ─
+if grep -qE '\-newer "\$INSTALL_DIR/dist/index.js"' "$INSTALL_SH"; then
+    pass "build: source-mtime-gated — a re-run rebuilds when source changed (real update)"
+else
+    fail "build: skips build whenever dist exists — install.sh re-run would not update the running code"
+fi
+
 # ── 1.12  Node.js symlinks into /usr/local/bin for sudo secure_path ───────
 if grep -q 'ln -sf.*node22.*usr/local/bin/node' "$INSTALL_SH"; then
     pass "Node.js: symlinks created in /usr/local/bin (sudo secure_path)"

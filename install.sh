@@ -1210,14 +1210,28 @@ setup_application() {
         fi
     fi
 
-    if [[ ! -f "$INSTALL_DIR/dist/index.js" ]]; then
-        print_status "Building..."
+    # Rebuild whenever the source is newer than the built artifact. THIS is what
+    # makes a re-run of install.sh a real UPDATE: setup_application rsyncs new
+    # source over the existing tree, and the old `dist exists → skip build`
+    # shortcut would otherwise leave the service running the OLD compiled code
+    # (only the schema would change). We skip the build only when dist is already
+    # current — i.e. a fresh install whose source shipped a matching prebuilt
+    # dist, or a re-run with no source changes.
+    local _needs_build=true
+    if [[ -f "$INSTALL_DIR/dist/index.js" ]] \
+       && [[ -z "$(find "$INSTALL_DIR/server" "$INSTALL_DIR/client" "$INSTALL_DIR/shared" \
+                        "$INSTALL_DIR/package.json" "$INSTALL_DIR/vite.config.ts" \
+                        -newer "$INSTALL_DIR/dist/index.js" -print -quit 2>/dev/null)" ]]; then
+        _needs_build=false
+    fi
+    if [[ "$_needs_build" == true ]]; then
+        print_status "Building (source is newer than dist)..."
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm run build 2>&1; then
             print_error "Build failed — see npm output above."
             exit 1
         fi
     else
-        print_status "Pre-built dist found — skipping build"
+        print_status "dist already current with source — skipping build"
     fi
 
     # Verify all build artifacts the service needs at runtime. Previously we
