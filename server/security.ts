@@ -158,12 +158,23 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
     return res.status(401).json({ error: "Authentication required" });
   }
 
-  // Superadmins can access all tenants — skip isolation
+  // Superadmins can access any tenant. There is no tenant-switcher UI, so
+  // leaving tenantId null made every `WHERE tenant_id = $1` read match zero
+  // rows — dashboards, lists and every feature page came up empty for the
+  // operator (and would do the same for real ingested data). Resolve to a
+  // CONCRETE tenant instead: an explicit ?tenantId / body.tenantId target when
+  // provided, otherwise the superadmin's own tenant — which is where their
+  // demo data and their API-key-ingested logs land. isSuperAdmin stays true so
+  // per-resource access checks (assertTenantAccess) still permit any tenant.
   const userRole = user.role || user.claims?.role;
   if (userRole === "superadmin") {
-    (req as any).tenantId = null;
     (req as any).isSuperAdmin = true;
     user.isSuperAdmin = true;
+    const requested = (req.query?.tenantId as string) || (req.body?.tenantId as string) || null;
+    const ownTenant = (user.claims?.tenant_id as string) || (user.tenantId as string) || null;
+    const resolved = requested || ownTenant || null;
+    (req as any).tenantId = resolved;
+    if (resolved) user.tenantId = resolved;
     return next();
   }
 
@@ -196,12 +207,14 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
 // ── Tenant access helpers ─────────────────────────────────────────────────────
 
 /**
- * Returns the effective tenantId for list queries.
- * Superadmins get null (no tenant filter — see all tenants).
- * Everyone else is scoped to their own tenant.
+ * Returns the effective tenantId for list queries. enforceTenantIsolation now
+ * resolves a concrete tenant for superadmins too (their own tenant, or an
+ * explicit ?tenantId target), so list queries scope to a real tenant instead
+ * of `null` (which matched zero rows). Returns null only if no tenant could be
+ * resolved at all.
  */
 export function getEffectiveTenantId(req: any): string | null {
-  return req.isSuperAdmin ? null : (req.tenantId || null);
+  return req.tenantId || null;
 }
 
 /**
