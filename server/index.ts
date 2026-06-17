@@ -134,6 +134,16 @@ async function startServer(): Promise<void> {
   db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT false"))
     .catch((e: any) => startLog.warn(`tenants mfa_required column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
+  // Ensure the canonical "default" tenant exists. It is the catch-all home for
+  // data that arrives without an explicit tenant (demo seed, ungated ingestion)
+  // and the tenant superadmins/unassigned users view by default, so ExSIEM works
+  // as a single org out of the box.
+  db.execute(sql`
+    INSERT INTO tenants (id, name, contact_email)
+    VALUES (${schema.DEFAULT_TENANT_ID}, 'Default Organization', 'admin@localhost')
+    ON CONFLICT (id) DO NOTHING
+  `).catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {
     clickhouse.initSchema().catch((err: any) => startLog.warn(`ClickHouse schema init failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));

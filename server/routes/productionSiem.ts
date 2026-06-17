@@ -300,12 +300,13 @@ router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (r
 
 router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const isSuperAdmin = (req as any).isSuperAdmin;
-    // Superadmins must specify the target tenant in the body; regular users use their session tenant
-    const tenantId = isSuperAdmin ? (req.body?.tenantId ?? null) : (req as any).tenantId;
+    // A superadmin may target a specific tenant via body.tenantId; otherwise the
+    // resolved session tenant is used (their selected tenant, or the default
+    // tenant where ungated data lives). Regular users always use their tenant.
+    const tenantId = (req.body?.tenantId as string) || (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
-      return res.status(400).json({ error: isSuperAdmin ? "tenantId is required for superadmin log source creation" : "Tenant context required" });
+      return res.status(400).json({ error: "Tenant context required" });
     }
     
     const validation = logSourceCreateSchema.safeParse(req.body);

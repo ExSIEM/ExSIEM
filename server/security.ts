@@ -3,6 +3,7 @@ import helmet from "helmet";
 import cors from "cors";
 import type { Express, Request, Response, NextFunction } from "express";
 import { tenantQuotaMiddleware } from "./tenantQuotas";
+import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 // Rate limiting configuration with proper IPv6 support
 export const createRateLimiter = (windowMs: number, max: number, message: string) => {
@@ -143,12 +144,15 @@ export const validateInput = (req: Request, res: Response, next: NextFunction) =
  * if truly no tenant context exists.
  */
 export function configTenantId(req: any): string | null {
+  // Writes always need a concrete tenant. Anything that can't be resolved lands
+  // in the shared default tenant so "data flowing in without a tenant" still has
+  // a home that the superadmin/unassigned users can see.
   return req.tenantId
     ?? req.body?.tenantId
     ?? req.query?.tenantId
     ?? req.user?.tenantId
     ?? req.user?.claims?.tenant_id
-    ?? null;
+    ?? DEFAULT_TENANT_ID;
 }
 
 export const enforceTenantIsolation = (req: Request, res: Response, next: NextFunction) => {
@@ -178,13 +182,15 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
     // single-admin deployment works with zero configuration.
     const headerSel = (req.headers["x-selected-tenant"] as string) || "";
     const sel = headerSel || (req.query?.tenantId as string) || (req.body?.tenantId as string) || "";
-    const ownTenant = (user.claims?.tenant_id as string) || (user.tenantId as string) || null;
     let resolved: string | null;
     if (sel === "all" || sel === "*") {
-      resolved = null;               // aggregate across every tenant
+      resolved = null;                       // aggregate across every tenant
       (req as any).viewAllTenants = true;
     } else {
-      resolved = sel || ownTenant || null;
+      // Default (no explicit selection) → the shared default tenant, where the
+      // demo seed and all ungated data live. So a superadmin sees everything on
+      // every page out of the box; picking a specific tenant scopes to it.
+      resolved = sel || DEFAULT_TENANT_ID;
     }
     (req as any).tenantId = resolved;
     if (resolved) user.tenantId = resolved;
@@ -192,8 +198,11 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
   }
 
   // Extract tenant context from user claims or user object (multiple auth strategies)
-  // Priority: claims.tenant_id > user.tenantId. Never fall back to user.id/sub (those are user UUIDs).
-  const userTenantId = user.claims?.tenant_id || user.tenantId;
+  // Priority: claims.tenant_id > user.tenantId. A user with no assigned tenant
+  // falls back to the shared default tenant (rather than null, which matched no
+  // rows) so unassigned users see the default domain — "viewable by all" until
+  // real tenants are created. Never fall back to user.id/sub (those are user UUIDs).
+  const userTenantId = user.claims?.tenant_id || user.tenantId || DEFAULT_TENANT_ID;
   const requestedTenantId = req.query.tenantId || req.body?.tenantId;
 
   // Reject explicit cross-tenant requests

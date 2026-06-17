@@ -309,7 +309,7 @@ function TenantSwitcher() {
 
   const label =
     selected === "all" ? "All tenants"
-    : selected === "" ? "My tenant"
+    : selected === "" ? "Default tenant"
     : (tenants.find((t) => t.id === selected)?.name ?? `Tenant ${selected.slice(0, 8)}`);
 
   return (
@@ -335,8 +335,8 @@ function TenantSwitcher() {
           {selected === "all" && <Check className="h-3.5 w-3.5" />}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply(""); }}>
-          <User className="h-3.5 w-3.5 mr-2" />
-          <span className="flex-1">My tenant</span>
+          <Building2 className="h-3.5 w-3.5 mr-2" />
+          <span className="flex-1">Default tenant</span>
           {selected === "" && <Check className="h-3.5 w-3.5" />}
         </DropdownMenuItem>
         {tenants.length > 0 && <DropdownMenuSeparator />}

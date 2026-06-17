@@ -10,6 +10,14 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
+// Canonical "default" tenant. ExSIEM works as a single organization out of the
+// box: until real tenants are created, all data that arrives without an
+// explicit tenant (the demo seeder, ungated ingestion, a superadmin/unassigned
+// user's writes) lands here, and superadmins / users without an assigned tenant
+// view this tenant — so everything is visible everywhere without any tenant
+// setup. Multi-tenant isolation becomes meaningful only once you create tenants.
+export const DEFAULT_TENANT_ID = "default";
+
 export const tenants = pgTable("tenants", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   name: text("name").notNull(),
