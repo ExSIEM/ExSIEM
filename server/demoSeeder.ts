@@ -15,10 +15,12 @@
  */
 
 import { db } from "./db";
-import { securityLogs, alerts, offenses, uebaAnomalies, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules } from "@shared/schema";
+import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
+import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
+import { runCausalityAnalysis } from "./causalityEngine";
 
 const log = createChildLogger("demo-seeder");
 
@@ -421,17 +423,65 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
     { category: "privilege", level: "warn", mitre: "T1548", threat: [5, 8], msg: (c) => `sudo: ${c.user} : COMMAND=${pick(["/bin/bash", "/usr/bin/passwd root", "/bin/su -"]) } on ${c.host}` },
   ];
 
-  const logs: any[] = [];
-  const count = randInt(220, 320);
+  // ── Malicious indicators seeded FIRST so we can embed them in real logs ─────
+  // These exact values are reused as log sourceIps/domains below, so the live
+  // IOC matcher produces genuine hits and threat hunters can pivot on them.
+  const badIps = Array.from({ length: 6 }, () => randExternalIp());
+  const iocRows: any[] = [];
+  const iocTypes = ["IP", "Domain", "URL", "Hash", "Email"] as const;
+  for (let i = 0; i < badIps.length; i++) {
+    iocRows.push({
+      tenantId, type: "IP", value: badIps[i], source: "demo-seed",
+      threatLevel: pick(["high", "critical"]), confidence: randInt(70, 99), isActive: true,
+      tags: ["demo", pick(["c2", "scanner", "tor-exit", "botnet"]) ],
+      detectionCount: randInt(3, 40), // shows as "IOC hits" in IOC Management
+      firstSeen: new Date(now - randInt(1, 7) * DAY), lastSeen: new Date(now - randInt(0, 6) * 3600000),
+    });
+  }
+  for (const d of domains) {
+    iocRows.push({
+      tenantId, type: "Domain", value: d, source: "demo-seed",
+      threatLevel: pick(["medium", "high", "critical"]), confidence: randInt(60, 98), isActive: true,
+      tags: ["demo", pick(["phishing", "c2", "malware"]) ],
+      detectionCount: randInt(1, 25),
+      firstSeen: new Date(now - randInt(1, 7) * DAY), lastSeen: new Date(now - randInt(0, 12) * 3600000),
+    });
+  }
+  for (let i = 0; i < randInt(4, 7); i++) {
+    const type = pick(["URL", "Hash", "Email"]);
+    const value = type === "URL" ? `https://${pick(domains)}/${pick(["payload.bin", "gate.php", "update.exe"]) }`
+      : type === "Hash" ? randHex(64)
+      : `${pick(["billing", "alert", "no-reply"]) }@${pick(domains)}`;
+    iocRows.push({
+      tenantId, type, value, source: "demo-seed",
+      threatLevel: pick(["medium", "high", "critical"]), confidence: randInt(55, 97), isActive: true,
+      tags: ["demo", pick(["malware", "phishing", "c2"]) ], detectionCount: randInt(0, 12),
+      firstSeen: new Date(now - randInt(1, 7) * DAY), lastSeen: new Date(now - randInt(0, DAY)),
+    });
+  }
+  await db.insert(iocEntries).values(iocRows as any).onConflictDoNothing();
+
+  // ── Generate logs and push them through the REAL ingestion pipeline ─────────
+  // batchLogWriter.enqueue() writes to Postgres (searchable in Log Search / ExQL
+  // threat hunting) AND fires the live correlation engine (onPreWrite) + IOC
+  // matcher (onFlush) in the running server, so alerts/offenses form organically.
+  const priorityFor = (score: number): LogPriority =>
+    score >= 8 ? "critical" : score >= 6 ? "high" : score >= 3 ? "medium" : "low";
+
+  const entries: BatchLogEntry[] = [];
+  const count = randInt(240, 340);
   for (let i = 0; i < count; i++) {
     const t = pick(templates);
+    // ~18% of network/dns/ids logs talk to a known-bad indicator → real IOC hits.
+    const useBad = chance(0.18) && (t.category === "network" || t.category === "ids" || t.category === "dns" || t.category === "web");
     const ctx = {
       user: pick(users),
       host: pick(hosts),
       int: randIp(pick(["10.0.1", "10.0.2", "10.0.3", "172.16.4", "192.168.10"])),
-      ext: randExternalIp(),
+      ext: useBad ? pick(badIps) : randExternalIp(),
     };
-    logs.push({
+    const score = randInt(t.threat[0], t.threat[1]);
+    entries.push({
       tenantId,
       timestamp: new Date(now - randInt(0, 2 * DAY)),
       source: ctx.host,
@@ -439,65 +489,132 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
       category: t.category,
       message: t.msg(ctx),
       sourceIp: t.category === "authentication" || t.category === "network" || t.category === "ids" ? ctx.ext : ctx.int,
-      destinationIp: chance(0.6) ? ctx.int : undefined,
+      destinationIp: chance(0.6) ? ctx.int : (useBad ? pick(badIps) : undefined),
       port: t.port,
       protocol: t.protocol,
       action: t.action,
       user: ctx.user,
-      threatScore: randInt(t.threat[0], t.threat[1]),
+      threatScore: score,
       iocs: t.mitre ? [t.mitre] : undefined,
+      priority: priorityFor(score),
     });
   }
-  await db.insert(securityLogs).values(logs);
+  const enq = batchLogWriter.enqueueMany(entries);
+  if (enq.dropped > 0) log.warn("Some demo logs dropped by batch writer backpressure", enq);
 
-  // A spread of standalone alerts across every category/severity.
+  // A spread of standalone alerts across every category/severity so the alerts
+  // grid, dashboards and MITRE coverage are populated even before correlation
+  // catches up. Some are tied to seeded IOC IPs so the IOC→alert pivot works.
   const alertCats = ["malware", "intrusion", "phishing", "dos", "data_exfil", "policy_violation", "reconnaissance", "other"] as const;
   const alertSevs = ["critical", "high", "medium", "low", "informational"] as const;
   const mitrePool = ["T1566.001", "T1078", "T1059.001", "T1110.001", "T1486", "T1071.001", "T1003", "T1046", "T1190", "T1530", "T1021.001", "T1548", "T1098"];
   const alertRows: any[] = [];
-  const numAlerts = randInt(10, 16);
+  const numAlerts = randInt(12, 18);
   for (let i = 0; i < numAlerts; i++) {
     const cat = pick(alertCats as unknown as string[]);
     const sev = pick(alertSevs as unknown as string[]);
     alertRows.push({
       tenantId,
       title: `${cat.replace("_", " ").toUpperCase()}: ${pick(["anomalous activity", "policy breach", "suspicious behavior", "threat detected", "correlation match"]) }`,
-      description: `Auto-generated demo alert (${cat}, ${sev}). Observed on ${pick(hosts)} involving ${pick(users)}.`,
+      description: `Demo alert (${cat}, ${sev}). Observed on ${pick(hosts)} involving ${pick(users)}.`,
       severity: sev,
       status: pick(["new", "acknowledged", "investigating", "resolved"]),
       category: cat,
-      sourceIp: randExternalIp(),
+      sourceIp: chance(0.5) ? pick(badIps) : randExternalIp(),
       mitreTechniqueIds: Array.from({ length: randInt(1, 3) }, () => pick(mitrePool)),
       threatScore: randInt(2, 10),
       confidenceScore: randInt(40, 99),
     });
   }
-  await db.insert(alerts).values(alertRows as any);
+  const insertedAlerts = await db.insert(alerts).values(alertRows as any).returning({ id: alerts.id });
 
-  // Random IOCs across every supported type.
-  const iocRows: any[] = [];
-  const iocTypes = ["IP", "Domain", "URL", "Hash", "Email"] as const;
-  const numIocs = randInt(12, 20);
-  for (let i = 0; i < numIocs; i++) {
-    const type = pick(iocTypes as unknown as string[]);
-    const value =
-      type === "IP" ? randExternalIp()
-      : type === "Domain" ? pick(domains)
-      : type === "URL" ? `https://${pick(domains)}/${pick(["payload.bin", "c2", "gate.php", "update.exe"]) }`
-      : type === "Hash" ? randHex(64)
-      : `${pick(["admin", "billing", "alert", "no-reply"]) }@${pick(domains)}`;
-    iocRows.push({
-      tenantId, type, value, source: "demo-seed",
-      threatLevel: pick(["low", "medium", "high", "critical"]),
-      confidence: randInt(50, 99), isActive: true,
-      tags: ["demo", pick(["c2", "phishing", "malware", "scanner", "tor-exit"]) ],
-      firstSeen: new Date(now - randInt(0, 7 * DAY)), lastSeen: new Date(now - randInt(0, DAY)),
+  // Group a few alerts into standalone offenses so the offenses list/causality
+  // have material beyond the three scripted scenarios.
+  let offenseCount = 0;
+  if (insertedAlerts.length >= 3) {
+    const numOff = randInt(2, 3);
+    for (let o = 0; o < numOff; o++) {
+      const sev = pick(["critical", "high", "medium"]);
+      const [off] = await db.insert(offenses).values({
+        tenantId,
+        title: `${pick(["Suspicious Activity Cluster", "Coordinated Attack Pattern", "Multi-stage Intrusion", "Anomalous Behavior Group"]) } (${pick(hosts)})`,
+        description: `Correlated demo offense grouping multiple alerts on ${pick(hosts)}. Generated by demo seeder for evaluation.`,
+        severity: sev,
+        status: pick(["open", "investigating"]),
+        source: pick(badIps),
+        category: pick(["intrusion", "malware", "reconnaissance", "data_breach"]),
+        riskScore: randInt(45, 95),
+        iocCount: randInt(1, 4),
+        logCount: randInt(5, 40),
+        artifactCount: 0,
+        firstSeen: new Date(now - randInt(1, 12) * 3600000),
+        lastUpdated: new Date(),
+      } as any).returning();
+      if (off) {
+        offenseCount++;
+        const linked = insertedAlerts.slice(o * 2, o * 2 + 2).map((a: { id: string }) => a.id);
+        for (const aid of linked) {
+          await db.update(alerts).set({ offenseId: off.id } as any).where(eq(alerts.id, aid));
+        }
+      }
+    }
+  }
+
+  // ── BLADE / UEBA: seed user risk profiles + anomalies deterministically ─────
+  // The UEBA engine only fires after a 14-day baseline forms, which can't happen
+  // in-request, so we seed its output tables so the BLADE/UEBA dashboards light up.
+  const profiledUsers = users.slice(0, 8);
+  const profileRows = profiledUsers.map((u) => {
+    const risk = randInt(15, 98);
+    return {
+      tenantId, userId: u, username: u, email: `${u}@corp.example`,
+      department: pick(["Finance", "Engineering", "Marketing", "IT", "HR", "Sales"]),
+      role: pick(["analyst", "engineer", "manager", "contractor", "admin"]),
+      riskScore: risk,
+      riskLevel: risk >= 80 ? "critical" : risk >= 60 ? "high" : risk >= 35 ? "medium" : "low",
+      behaviorBaselineComplete: true,
+      baselineStartDate: new Date(now - 30 * DAY), baselineEndDate: new Date(now - DAY),
+      lastActivityAt: new Date(now - randInt(0, 6) * 3600000),
+      lastAnomalyAt: new Date(now - randInt(0, 24) * 3600000),
+      anomalyCount30Days: randInt(0, 12),
+      isWatched: risk >= 75,
+    };
+  });
+  const insertedProfiles = await db.insert(uebaUserProfiles).values(profileRows as any).returning({ id: uebaUserProfiles.id });
+
+  const anomTypes: Array<[string, string]> = [
+    ["impossible_travel", "location"], ["unusual_hours", "timing"], ["excessive_access", "data"],
+    ["privilege_escalation", "privilege"], ["data_hoarding", "data"], ["new_device", "access"],
+    ["failed_auth_spike", "authentication"], ["lateral_movement", "access"], ["c2_beacon", "access"],
+  ];
+  const anomalyRows: any[] = [];
+  const numAnoms = randInt(14, 22);
+  for (let i = 0; i < numAnoms; i++) {
+    const [atype, acat] = pick(anomTypes);
+    const sev = pick(["critical", "high", "medium", "low"]);
+    anomalyRows.push({
+      tenantId,
+      userProfileId: insertedProfiles.length ? pick(insertedProfiles as { id: string }[]).id : null,
+      anomalyType: atype,
+      anomalyCategory: acat,
+      severity: sev,
+      riskContribution: randInt(10, 80),
+      description: `BLADE detected ${atype.replace(/_/g, " ")} by ${pick(profiledUsers)} (${sev}).`,
+      detectedAt: new Date(now - randInt(0, 2 * DAY)),
+      eventTimestamp: new Date(now - randInt(0, 2 * DAY)),
+      baselineDeviation: Number((Math.random() * 6 + 2).toFixed(2)),
+      sourceIp: chance(0.4) ? pick(badIps) : randIp("10.0.3"),
+      actionType: pick(["login", "file_access", "download", "upload", "delete", "share"]),
+      status: pick(["new", "investigating", "confirmed"]),
     });
   }
-  await db.insert(iocEntries).values(iocRows as any).onConflictDoNothing();
+  await db.insert(uebaAnomalies).values(anomalyRows as any);
 
-  log.info("Seeded random activity", { logs: logs.length, alerts: alertRows.length, iocs: iocRows.length });
-  return { logs: logs.length, alerts: alertRows.length, offenses: 0 };
+  log.info("Seeded random activity", {
+    logs: entries.length, accepted: enq.accepted, alerts: alertRows.length,
+    offenses: offenseCount, iocs: iocRows.length, profiles: profileRows.length, anomalies: anomalyRows.length,
+  });
+  return { logs: entries.length, alerts: alertRows.length, offenses: offenseCount };
 }
 
 /**
@@ -551,6 +668,16 @@ export async function seedDemoData(opts: SeedOptions): Promise<{
   await seedMitreTechniques();
   await seedComplianceFrameworks(opts.tenantId);
   await seedUebaRiskRules(opts.tenantId);
+
+  // Run the real causality/attack-chain engine over the freshly seeded alerts,
+  // anomalies and logs so attack chains and the unified timeline populate too.
+  // Best-effort — never fail the seed if the engine has nothing to chain yet.
+  try {
+    const causal = await runCausalityAnalysis(opts.tenantId);
+    log.info("Causality analysis over demo data", causal);
+  } catch (err: any) {
+    log.warn(`Causality analysis skipped: ${err?.message ?? String(err)}`);
+  }
 
   log.info("Demo data seeded", totals);
   return { scenarios, totals };
