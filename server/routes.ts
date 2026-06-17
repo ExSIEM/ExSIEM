@@ -3077,11 +3077,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { db } = await import("./db");
       const { sql } = await import("drizzle-orm");
       const startedAt = Date.now();
+      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
       const col = groupBy === "hour" ? sql`hour_bucket` : sql.raw(`"${groupBy}"`);
       const rows = await db.execute(sql`
         SELECT ${col} AS bucket, SUM(count)::int AS n
         FROM log_rollup_hourly
-        WHERE tenant_id = ${tenantId}
+        WHERE ${tFilter}
           AND hour_bucket >= NOW() - (${windowHours} || ' hours')::interval
         GROUP BY ${col}
         ORDER BY n DESC
@@ -3130,6 +3131,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const useExtension = isDistinctRollupExtensionActive();
       const startedAt = Date.now();
 
+      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
       const col = dim === "user" ? sql.raw("distinct_users_hll") : sql.raw("distinct_source_ips_hll");
       const groupCol = groupBy === "hour" ? sql.raw("hour_bucket") : sql.raw("source");
 
@@ -3140,7 +3142,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           SELECT ${groupCol} AS bucket,
                  hll_cardinality(hll_union_agg(${col}))::bigint AS distinct_count
           FROM log_rollup_distinct_hourly
-          WHERE tenant_id = ${tenantId}
+          WHERE ${tFilter}
             AND hour_bucket >= NOW() - (${windowHours} || ' hours')::interval
             AND ${col} IS NOT NULL
           GROUP BY ${groupCol}
@@ -3161,7 +3163,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rowsResult = await db.execute(sql`
         SELECT ${groupCol} AS bucket, ${col} AS sketch
         FROM log_rollup_distinct_hourly
-        WHERE tenant_id = ${tenantId}
+        WHERE ${tFilter}
           AND hour_bucket >= NOW() - (${windowHours} || ' hours')::interval
           AND ${col} IS NOT NULL
       `);
@@ -3205,7 +3207,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get(["/api/dashboard-stats", "/api/dashboard/stats"], isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
-      
+      // Superadmins have tenantId === null and see ALL tenants (matches
+      // storage.getOffenses(null)). For them, drop the tenant filter from the
+      // raw aggregation queries instead of `tenant_id = NULL` (matches nothing).
+      const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+
       // Get real offenses for threat feed
       const offenses = await storage.getOffenses(tenantId);
       
@@ -3231,7 +3237,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const sevRows: any = await db.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, status, COUNT(*)::int AS n
-          FROM offenses WHERE tenant_id = ${tenantId}
+          FROM offenses WHERE ${tFilter}
           GROUP BY COALESCE(severity,'low'), status
         `);
         for (const r of ((sevRows as any).rows ?? [])) {
@@ -3269,7 +3275,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let logSources: any[] = [];
       try {
         const lsResult = await db.execute(sql`
-          SELECT id FROM log_ingestion_sources WHERE tenant_id = ${tenantId}
+          SELECT id FROM log_ingestion_sources WHERE ${tFilter}
         `);
         logSources = lsResult.rows;
       } catch { /* ignore */ }
@@ -3278,7 +3284,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // large sets.
       let iocsCount = 0;
       try {
-        const icRows: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM ioc_entries WHERE tenant_id = ${tenantId}`);
+        const icRows: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM ioc_entries WHERE ${tFilter}`);
         iocsCount = Number(((icRows as any).rows ?? [])[0]?.n ?? 0);
       } catch { iocsCount = 0; }
 
@@ -3287,7 +3293,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const catRows: any = await db.execute(sql`
           SELECT COALESCE(category,'Unknown') AS category, COUNT(*)::int AS n
-          FROM offenses WHERE tenant_id = ${tenantId}
+          FROM offenses WHERE ${tFilter}
           GROUP BY COALESCE(category,'Unknown')
         `);
         for (const r of ((catRows as any).rows ?? [])) attackTypeMap[r.category] = Number(r.n) || 0;
@@ -3309,7 +3315,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                  EXTRACT(HOUR FROM hour_bucket)::int AS hr,
                  SUM(count)::int AS n
           FROM log_rollup_hourly
-          WHERE tenant_id = ${tenantId}
+          WHERE ${tFilter}
             AND hour_bucket >= ${heatmapSince}
           GROUP BY dow, hr
         `);
@@ -3321,7 +3327,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                    EXTRACT(HOUR FROM timestamp)::int AS hr,
                    COUNT(*)::int AS n
             FROM security_logs
-            WHERE tenant_id = ${tenantId}
+            WHERE ${tFilter}
               AND timestamp >= ${heatmapSince}
             GROUP BY dow, hr
           `);
@@ -8242,7 +8248,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Page + total in parallel — the count lets the UI surface "showing N of M".
         const [items, totalRows] = await Promise.all([
           storage.getIocEntries(tenantId, limit, offset),
-          db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable).where(eq(iocEntriesTable.tenantId, tenantId)),
+          // Superadmin (tenantId null) counts across all tenants — matches
+          // getIocEntries(null) returning all rows rather than `= NULL` → 0.
+          tenantId
+            ? db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable).where(eq(iocEntriesTable.tenantId, tenantId))
+            : db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable),
         ]);
         const total = Number((totalRows as any)[0]?.n ?? items.length);
         if (isDefaultPage) cache.set('ioc', cacheKey, { items, total });
