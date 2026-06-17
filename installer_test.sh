@@ -186,6 +186,24 @@ else
     fail "exsiem-update: SERVICE_USER may be hardcoded or missing"
 fi
 
+# ── 1.15b  exsiem-update supports --source for private/air-gapped updates ──
+#           When the repo is private, git fetch fails; the operator must be
+#           able to point the updater at a locally-downloaded source tree. ─
+if grep -q 'SRC_DIR' "$INSTALL_SH" \
+   && grep -qE '\-\-source\|-s\)' "$INSTALL_SH" \
+   && grep -qE 'rsync -a --delete' "$INSTALL_SH"; then
+    pass "exsiem-update: --source rsyncs a local download (works for private repo)"
+else
+    fail "exsiem-update: no --source path — a private repo can't be updated without GitHub"
+fi
+
+# ── 1.15c  The git-fetch failure must hint the --source escape hatch ──────
+if grep -q 'sudo exsiem-update --source' "$INSTALL_SH"; then
+    pass "exsiem-update: git-fetch failure tells the operator to use --source"
+else
+    fail "exsiem-update: git-fetch die message doesn't mention the --source fallback"
+fi
+
 step "Section 2 — uninstall.sh static analysis"
 
 # ── 2.1  rm -rf safety guard ──────────────────────────────────────────────

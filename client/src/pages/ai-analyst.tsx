@@ -7,8 +7,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Brain,
@@ -22,7 +25,9 @@ import {
   MessageSquare,
   BarChart,
   Zap,
-  Clock
+  Clock,
+  Check,
+  ChevronsUpDown
 } from "lucide-react";
 
 interface AnalysisRequest {
@@ -49,6 +54,7 @@ export default function AIAnalystPage() {
   const [analysisQuery, setAnalysisQuery] = useState("");
   const [analysisType, setAnalysisType] = useState<'offense' | 'log' | 'general'>('general');
   const [selectedOffense, setSelectedOffense] = useState<string>("");
+  const [offensePickerOpen, setOffensePickerOpen] = useState(false);
   const [currentResult, setCurrentResult] = useState<AnalysisResult | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -199,6 +205,10 @@ export default function AIAnalystPage() {
     });
   };
 
+  // Short, human-readable reference for an offense UUID (e.g. "a1b2c3d4").
+  const shortId = (id?: string) => (id ? `#${String(id).slice(0, 8)}` : "");
+  const selectedOffenseObj = offenses.find((o: any) => o.id === selectedOffense);
+
   const getSeverityColor = (severity: string) => {
     switch (severity) {
       case 'critical': return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300';
@@ -296,19 +306,71 @@ export default function AIAnalystPage() {
 
                     {analysisType === 'offense' && (
                       <div className="space-y-2">
-                        <label className="text-sm font-medium">Select Offense</label>
-                        <Select value={selectedOffense} onValueChange={setSelectedOffense}>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Choose an offense to analyze" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {offenses.map((offense: any) => (
-                              <SelectItem key={offense.id} value={offense.id}>
-                                {offense.title} - {offense.severity}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <label className="text-sm font-medium">Offense</label>
+                        <Popover open={offensePickerOpen} onOpenChange={setOffensePickerOpen}>
+                          <PopoverTrigger asChild>
+                            <Button
+                              variant="outline"
+                              role="combobox"
+                              aria-expanded={offensePickerOpen}
+                              className="w-full justify-between font-normal"
+                            >
+                              {selectedOffenseObj ? (
+                                <span className="truncate">
+                                  <span className="font-mono text-xs text-muted-foreground mr-2">{shortId(selectedOffenseObj.id)}</span>
+                                  {selectedOffenseObj.title}
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">Type an ID or title to find an offense…</span>
+                              )}
+                              <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                            </Button>
+                          </PopoverTrigger>
+                          <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+                            <Command
+                              filter={(value, search) =>
+                                value.toLowerCase().includes(search.toLowerCase()) ? 1 : 0
+                              }
+                            >
+                              <CommandInput placeholder="Search by ID or title…" />
+                              <CommandList>
+                                <CommandEmpty>No matching offense.</CommandEmpty>
+                                <CommandGroup>
+                                  {offenses.map((offense: any) => (
+                                    <CommandItem
+                                      key={offense.id}
+                                      // value is what CommandInput filters against — include id + title + severity
+                                      value={`${offense.id} ${shortId(offense.id)} ${offense.title} ${offense.severity}`}
+                                      onSelect={() => {
+                                        setSelectedOffense(offense.id);
+                                        setOffensePickerOpen(false);
+                                      }}
+                                    >
+                                      <Check
+                                        className={cn(
+                                          "mr-2 h-4 w-4",
+                                          selectedOffense === offense.id ? "opacity-100" : "opacity-0"
+                                        )}
+                                      />
+                                      <div className="flex flex-col min-w-0">
+                                        <span className="truncate">{offense.title}</span>
+                                        <span className="text-xs text-muted-foreground font-mono">
+                                          {shortId(offense.id)} · {offense.severity}
+                                        </span>
+                                      </div>
+                                    </CommandItem>
+                                  ))}
+                                </CommandGroup>
+                              </CommandList>
+                            </Command>
+                          </PopoverContent>
+                        </Popover>
+                        {selectedOffenseObj && (
+                          <p className="text-xs text-muted-foreground">
+                            Selected: <span className="font-mono">{shortId(selectedOffenseObj.id)}</span> — full ID{" "}
+                            <span className="font-mono break-all">{selectedOffenseObj.id}</span>
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>

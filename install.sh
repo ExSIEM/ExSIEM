@@ -2280,6 +2280,17 @@ die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
 [[ $EUID -ne 0 ]] && die "Run as root: sudo exsiem-update"
 [[ -d "$INSTALL_DIR" ]] || die "ExSIEM not found at $INSTALL_DIR"
 
+# Update from a locally-downloaded source tree instead of GitHub. Required when
+# the repository is private/unreachable: download the new release, extract it,
+# and run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main
+SRC_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --source|-s) SRC_DIR="${2:-}"; shift 2 ;;
+    *) if [[ -d "$1" && -f "$1/package.json" ]]; then SRC_DIR="$1"; fi; shift ;;
+  esac
+done
+
 echo -e "${BOLD}"
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        ExSIEM Safe Update                        ║"
@@ -2314,45 +2325,69 @@ fi
 log "Rollback point saved. To roll back: sudo exsiem-rollback $TIMESTAMP"
 echo "$TIMESTAMP" > /tmp/exsiem-last-update-timestamp
 
-# ── Step 2: Fetch new code without touching customer files ─────────────────────
-log "Fetching latest ExSIEM code..."
-cd "$INSTALL_DIR"
+# ── Step 2: Bring in new code without touching customer files ──────────────────
+if [[ -n "$SRC_DIR" ]]; then
+    # ---- Local source path (private repo / air-gapped) ----------------------
+    SRC_DIR="${SRC_DIR%/}"
+    [[ -d "$SRC_DIR" ]]                 || die "Source not found: $SRC_DIR"
+    [[ -f "$SRC_DIR/package.json" ]]    || die "Not an ExSIEM source tree (no package.json): $SRC_DIR"
+    if [[ ! -d "$SRC_DIR/server" || ! -d "$SRC_DIR/client" ]]; then
+        die "Doesn't look like an ExSIEM source tree (missing server/ or client/): $SRC_DIR"
+    fi
+    log "Updating from local source: $SRC_DIR"
+    # Sync code over the install dir. --delete removes files dropped upstream but
+    # we exclude all customer state (.env, logs, node_modules, .git, uploads).
+    rsync -a --delete \
+        --exclude='.git' \
+        --exclude='.env' \
+        --exclude='logs' \
+        --exclude='node_modules' \
+        --exclude='uploads' \
+        --exclude='backups' \
+        "$SRC_DIR/" "$INSTALL_DIR/" \
+        || die "Failed to copy source from $SRC_DIR"
+else
+    # ---- Git path (public repo) ---------------------------------------------
+    log "Fetching latest ExSIEM code from GitHub..."
+    cd "$INSTALL_DIR"
 
-# If installed from local source (rsync), the .git dir won't be present.
-# Initialize the repo and set the remote so git-based updates work.
-if [[ ! -d "$INSTALL_DIR/.git" ]]; then
-    warn "No git repo found in $INSTALL_DIR — initializing from GitHub..."
-    git init 2>/dev/null
-    git remote add origin "https://github.com/Arkus626/ExSIEM-fixed.git" 2>/dev/null || true
+    # If installed from local source (rsync), the .git dir won't be present.
+    # Initialize the repo and set the remote so git-based updates work.
+    if [[ ! -d "$INSTALL_DIR/.git" ]]; then
+        warn "No git repo found in $INSTALL_DIR — initializing from GitHub..."
+        git init 2>/dev/null
+        git remote add origin "https://github.com/Arkus626/ExSIEM-fixed.git" 2>/dev/null || true
+    fi
+
+    # Stash any local modifications (customer may have edited files)
+    STASHED=0
+    if ! git diff --quiet HEAD 2>/dev/null; then
+        warn "Local changes detected — stashing before update..."
+        git stash push -m "exsiem-update-${TIMESTAMP}" 2>/dev/null && STASHED=1 || \
+            warn "Could not stash local changes — continuing anyway"
+    fi
+
+    # Fetch and merge (not reset --hard — preserves any intentional local files)
+    git fetch origin main 2>/dev/null || die "Could not reach GitHub (the repo may be private). Download the new release and re-run:  sudo exsiem-update --source /path/to/ExSIEM-fixed-main"
+    git merge origin/main --no-edit 2>/dev/null || {
+        warn "Merge conflict detected. Attempting safe resolution..."
+        # Auto-resolve conflicts by preferring upstream for code files, keeping local .env
+        git checkout --theirs -- . 2>/dev/null || true
+        git checkout HEAD -- .env 2>/dev/null || true
+        git add -A 2>/dev/null || true
+        git commit -m "Update to latest ExSIEM (auto-resolved conflicts)" --no-edit 2>/dev/null || true
+    }
+
+    # Re-apply stash if we stashed
+    if [[ $STASHED -eq 1 ]]; then
+        git stash pop 2>/dev/null || warn "Could not re-apply local stash — check git stash list"
+    fi
 fi
 
-# Stash any local modifications (customer may have edited files)
-STASHED=0
-if ! git diff --quiet HEAD 2>/dev/null; then
-    warn "Local changes detected — stashing before update..."
-    git stash push -m "exsiem-update-${TIMESTAMP}" 2>/dev/null && STASHED=1 || \
-        warn "Could not stash local changes — continuing anyway"
-fi
-
-# Fetch and merge (not reset --hard — preserves any intentional local files)
-git fetch origin main 2>/dev/null || die "Network error: could not reach GitHub. Check internet connectivity."
-git merge origin/main --no-edit 2>/dev/null || {
-    warn "Merge conflict detected. Attempting safe resolution..."
-    # Auto-resolve conflicts by preferring upstream for code files, keeping local .env
-    git checkout --theirs -- . 2>/dev/null || true
-    git checkout HEAD -- .env 2>/dev/null || true
-    git add -A 2>/dev/null || true
-    git commit -m "Update to latest ExSIEM (auto-resolved conflicts)" --no-edit 2>/dev/null || true
-}
-
-# Restore .env (never let git overwrite it)
-cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
+# Restore .env (never let either path overwrite it) and fix ownership
+cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env" 2>/dev/null || true
+chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
-
-# Re-apply stash if we stashed
-if [[ $STASHED -eq 1 ]]; then
-    git stash pop 2>/dev/null || warn "Could not re-apply local stash — check git stash list"
-fi
 
 # ── Step 3: Install dependencies (only what changed) ──────────────────────────
 log "Updating dependencies..."

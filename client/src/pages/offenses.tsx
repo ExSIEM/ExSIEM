@@ -1252,8 +1252,17 @@ export default function OffensesPage() {
                       <div className="flex-1">
                         <div className="flex items-center gap-3 mb-2">
                           <h3 className="font-semibold text-lg">{offense.title}</h3>
-                          <Badge 
-                            variant="outline" 
+                          {offense.id && (
+                            <span
+                              className="font-mono text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground"
+                              title={`Offense ID: ${offense.id}`}
+                              onClick={(e) => { e.stopPropagation(); navigator.clipboard?.writeText(offense.id); }}
+                            >
+                              #{String(offense.id).slice(0, 8)}
+                            </span>
+                          )}
+                          <Badge
+                            variant="outline"
                             className={getSeverityColor(offense.severity)}
                           >
                             {(offense.severity || 'unknown').toUpperCase()}

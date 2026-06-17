@@ -4485,7 +4485,7 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
 // POST /api/sigma/import — import one or more Sigma rules from YAML
 router.post("/sigma/import", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -4529,7 +4529,7 @@ router.post("/sigma/preview", isAuthenticated, enforceTenantIsolation, async (re
 // GET /api/sigma/rules — list all sigma-imported correlation rules
 router.get("/sigma/rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -4544,7 +4544,7 @@ router.get("/sigma/rules", isAuthenticated, enforceTenantIsolation, async (req: 
 // DELETE /api/sigma/rules/:id — delete a sigma-imported rule
 router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });

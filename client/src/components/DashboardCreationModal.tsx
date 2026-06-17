@@ -546,7 +546,7 @@ export function DashboardCreationModal({
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="h-auto p-3 text-left text-xs justify-start"
+                          className="h-auto p-3 text-left text-xs justify-start items-start whitespace-normal break-words leading-snug"
                           onClick={() => useExamplePrompt(prompt)}
                           data-testid={`button-example-prompt-${index}`}
                         >
