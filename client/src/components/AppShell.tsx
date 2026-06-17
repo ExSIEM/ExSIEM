@@ -10,13 +10,14 @@ import {
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
   FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
-  Plug, Paintbrush, Crosshair, Moon, Sun,
+  Plug, Paintbrush, Crosshair, Moon, Sun, Check,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
 import { LiveEpsWidget } from "@/components/LiveEpsWidget";
+import { getSelectedTenant, setSelectedTenant } from "@/lib/queryClient";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -289,9 +290,71 @@ interface SystemStatus {
   recentAlerts: number;
 }
 
+// Superadmin-only tenant view switcher. Lets a superadmin scope the whole app
+// to a specific tenant, to their own tenant ("My tenant" — the default), or to
+// an aggregate "All tenants" view. The choice is persisted and sent as a header
+// on every request (see queryClient.withTenantHeader + enforceTenantIsolation).
+function TenantSwitcher() {
+  const [selected, setSelected] = useState<string>(() => getSelectedTenant());
+  const { data: tenants = [] } = useQuery<Array<{ id: string; name: string }>>({
+    queryKey: ["/api/tenants"],
+    staleTime: 300_000,
+    retry: false,
+  });
+
+  const apply = (value: string) => {
+    setSelected(value);
+    setSelectedTenant(value); // persists + invalidates all queries (refetch under new scope)
+  };
+
+  const label =
+    selected === "all" ? "All tenants"
+    : selected === "" ? "My tenant"
+    : (tenants.find((t) => t.id === selected)?.name ?? `Tenant ${selected.slice(0, 8)}`);
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 gap-1.5 px-2 text-xs text-gray-600 dark:text-slate-300 hover:text-gray-900 dark:hover:text-white max-w-[180px]"
+          title="Tenant view (superadmin)"
+        >
+          <Building2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{label}</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56 max-h-80 overflow-y-auto">
+        <div className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-slate-500">
+          Tenant view
+        </div>
+        <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply("all"); }}>
+          <Globe className="h-3.5 w-3.5 mr-2" />
+          <span className="flex-1">All tenants</span>
+          {selected === "all" && <Check className="h-3.5 w-3.5" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={(e) => { e.preventDefault(); apply(""); }}>
+          <User className="h-3.5 w-3.5 mr-2" />
+          <span className="flex-1">My tenant</span>
+          {selected === "" && <Check className="h-3.5 w-3.5" />}
+        </DropdownMenuItem>
+        {tenants.length > 0 && <DropdownMenuSeparator />}
+        {tenants.map((t) => (
+          <DropdownMenuItem key={t.id} onSelect={(e) => { e.preventDefault(); apply(t.id); }}>
+            <Building2 className="h-3.5 w-3.5 mr-2" />
+            <span className="flex-1 truncate">{t.name}</span>
+            {selected === t.id && <Check className="h-3.5 w-3.5" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
   const { user } = useAuth();
-  const { roleLabel } = useRole();
+  const { roleLabel, role } = useRole();
   const { theme, toggleTheme } = useTheme();
   const [location] = useLocation();
 
@@ -354,6 +417,9 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
       </Link>
 
       <div className="ml-auto flex items-center gap-3">
+        {/* Tenant view switcher (superadmin only) */}
+        {role === "superadmin" && <TenantSwitcher />}
+
         {/* Threat level */}
         <div className="flex items-center gap-1.5">
           <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", threat.dot)} />

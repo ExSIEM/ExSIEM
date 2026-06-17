@@ -170,9 +170,22 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
   if (userRole === "superadmin") {
     (req as any).isSuperAdmin = true;
     user.isSuperAdmin = true;
-    const requested = (req.query?.tenantId as string) || (req.body?.tenantId as string) || null;
+    // Tenant-view selection (from the top-bar switcher), in priority order:
+    //   header X-Selected-Tenant / ?tenantId / body.tenantId
+    // The sentinel "all" (or "*") means the aggregate cross-tenant view →
+    // tenantId null, which the read paths treat as "all tenants". An empty/
+    // absent selection scopes to the superadmin's OWN tenant, so a plain
+    // single-admin deployment works with zero configuration.
+    const headerSel = (req.headers["x-selected-tenant"] as string) || "";
+    const sel = headerSel || (req.query?.tenantId as string) || (req.body?.tenantId as string) || "";
     const ownTenant = (user.claims?.tenant_id as string) || (user.tenantId as string) || null;
-    const resolved = requested || ownTenant || null;
+    let resolved: string | null;
+    if (sel === "all" || sel === "*") {
+      resolved = null;               // aggregate across every tenant
+      (req as any).viewAllTenants = true;
+    } else {
+      resolved = sel || ownTenant || null;
+    }
     (req as any).tenantId = resolved;
     if (resolved) user.tenantId = resolved;
     return next();

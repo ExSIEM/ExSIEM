@@ -1,5 +1,32 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
 
+// ── Superadmin tenant view ────────────────────────────────────────────────
+// Superadmins may view a specific tenant or aggregate across all tenants.
+// The choice is persisted and sent as a header on every request; the server
+// (enforceTenantIsolation) honors it only for superadmins. Empty string means
+// "my own tenant" (the default — single-admin deployments just work).
+const SELECTED_TENANT_KEY = "exsiem-selected-tenant";
+
+export function getSelectedTenant(): string {
+  try { return localStorage.getItem(SELECTED_TENANT_KEY) || ""; } catch { return ""; }
+}
+
+export function setSelectedTenant(value: string): void {
+  try {
+    if (value) localStorage.setItem(SELECTED_TENANT_KEY, value);
+    else localStorage.removeItem(SELECTED_TENANT_KEY);
+  } catch { /* ignore */ }
+  // Re-fetch everything under the newly selected tenant scope.
+  queryClient.invalidateQueries();
+}
+
+/** Adds the selected-tenant header to a header bag when a non-default scope is set. */
+function withTenantHeader(headers: Record<string, string>): Record<string, string> {
+  const sel = getSelectedTenant();
+  if (sel) headers["X-Selected-Tenant"] = sel;
+  return headers;
+}
+
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
@@ -15,7 +42,7 @@ export async function apiRequest(
   // Mirror apiJson — always send X-Requested-With so the server can
   // distinguish XHR/fetch from a forged cross-origin form post (CSRF defense
   // layered on top of SameSite=Lax cookies).
-  const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+  const headers: Record<string, string> = withTenantHeader({ "X-Requested-With": "XMLHttpRequest" });
   if (data) headers["Content-Type"] = "application/json";
   const res = await fetch(url, {
     method,
@@ -43,7 +70,7 @@ export async function apiJson<T = unknown>(
   // without a CORS preflight, so requiring this on the server (any write
   // method) is a robust CSRF defense layered on top of SameSite=Lax. Cheap
   // here, valuable defense-in-depth on the server side.
-  const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+  const headers: Record<string, string> = withTenantHeader({ "X-Requested-With": "XMLHttpRequest" });
   if (data) headers["Content-Type"] = "application/json";
   const res = await fetch(url, {
     method,
@@ -99,6 +126,7 @@ export const getQueryFn: <T>(options: {
   ({ on401: unauthorizedBehavior }) =>
   async ({ queryKey }) => {
     const res = await fetch(queryKey.join("/") as string, {
+      headers: withTenantHeader({}),
       credentials: "include",
     });
 
