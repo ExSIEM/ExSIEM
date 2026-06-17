@@ -24,8 +24,16 @@ const log = createChildLogger("demo-seeder");
 
 interface SeedOptions {
   tenantId: string;
-  scenario?: "ssh_brute_force" | "ransomware" | "insider_threat" | "data_exfil" | "all";
+  scenario?: "ssh_brute_force" | "ransomware" | "insider_threat" | "data_exfil" | "random" | "all";
 }
+
+// ── Small RNG helpers (Math.random is fine for synthetic demo data) ───────────
+const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
+const randInt = (min: number, max: number): number => Math.floor(Math.random() * (max - min + 1)) + min;
+const chance = (p: number): boolean => Math.random() < p;
+const randIp = (base: string) => `${base}.${randInt(1, 254)}`;
+const randExternalIp = () => `${randInt(1, 223)}.${randInt(0, 255)}.${randInt(0, 255)}.${randInt(1, 254)}`;
+const randHex = (len: number) => Array.from({ length: len }, () => "0123456789abcdef"[randInt(0, 15)]).join("");
 
 /**
  * Generates a realistic SSH brute force attack scenario.
@@ -361,6 +369,138 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
 }
 
 /**
+ * Broad randomized activity — fills the platform with a diverse, randomized set
+ * of logs/alerts/IOCs spanning every major log category, source type, and MITRE
+ * tactic so that the whole UI (Log Search, dashboards, Alerts, IOC Management,
+ * MITRE coverage, UEBA) lights up. Each run produces a different mix.
+ */
+async function seedRandomActivity(tenantId: string): Promise<{ logs: number; alerts: number; offenses: number }> {
+  const now = Date.now();
+  const DAY = 24 * 60 * 60 * 1000;
+
+  const hosts = [
+    "web-prod-01", "web-prod-02", "db-prod-01", "dc-01", "dc-02", "firewall-edge-01",
+    "vpn-gw-01", "endpoint-finance-12", "endpoint-marketing-22", "mail-relay-01",
+    "proxy-01", "k8s-node-03", "app-api-01", "fileserver-01", "ids-sensor-01",
+    "aws-cloudtrail", "okta-idp", "o365-audit",
+  ];
+  const users = [
+    "j.smith", "k.harris", "a.patel", "m.jones", "svc_backup", "administrator",
+    "root", "l.chen", "d.garcia", "r.kim", "contractor01", "svc_jenkins",
+  ];
+  const domains = [
+    "update-microsoft-secure.com", "cdn-cloudflare-static.net", "login-okta-verify.com",
+    "paypa1-secure.com", "dropbox-share-files.net", "xn--80ak6aa92e.com", "k3rb3ros.ru",
+  ];
+
+  // Each template emits one log line. mitre lets MITRE-coverage light up.
+  type Tmpl = { category: string; level: "error" | "warn" | "info" | "debug"; mitre?: string; action?: string; port?: number; protocol?: string; threat: [number, number]; msg: (c: any) => string };
+  const templates: Tmpl[] = [
+    { category: "authentication", level: "warn", mitre: "T1110.001", action: "deny", port: 22, protocol: "tcp", threat: [4, 7], msg: (c) => `Failed password for ${c.user} from ${c.ext} port ${randInt(1024, 65535)} ssh2` },
+    { category: "authentication", level: "info", action: "allow", port: 22, protocol: "tcp", threat: [0, 2], msg: (c) => `Accepted publickey for ${c.user} from ${c.int} port ${randInt(1024, 65535)} ssh2` },
+    { category: "authentication", level: "warn", mitre: "T1110.003", action: "deny", threat: [3, 6], msg: (c) => `Okta: MFA challenge failed for ${c.user}@corp from ${c.ext}` },
+    { category: "authentication", level: "warn", mitre: "T1021.001", action: "allow", port: 3389, protocol: "tcp", threat: [3, 7], msg: (c) => `RDP logon (Type 10) for ${c.user} from ${c.ext} on ${c.host}` },
+    { category: "network", level: "warn", mitre: "T1046", action: "deny", protocol: "tcp", threat: [4, 7], msg: (c) => `Firewall DENY ${c.ext} -> ${c.int}:${pick([23, 445, 3389, 1433, 5900])} (port scan signature)` },
+    { category: "network", level: "info", action: "allow", protocol: "tcp", threat: [0, 2], msg: (c) => `Firewall ALLOW ${c.int} -> ${c.ext}:443 (established)` },
+    { category: "dns", level: "warn", mitre: "T1071", threat: [4, 8], msg: (c) => `DNS query for suspicious domain ${pick(domains)} from ${c.int}` },
+    { category: "dns", level: "info", threat: [0, 1], msg: (c) => `DNS A ${pick(["www.google.com", "github.com", "slack.com", "office.com"]) } from ${c.int}` },
+    { category: "web", level: "warn", mitre: "T1190", action: "block", port: 443, protocol: "https", threat: [5, 9], msg: (c) => `WAF blocked ${pick(["SQLi", "XSS", "path traversal", "RCE"]) } attempt: GET /app?id=${randInt(1, 999)}%27%20OR%201=1 from ${c.ext}` },
+    { category: "web", level: "info", action: "allow", port: 443, protocol: "https", threat: [0, 1], msg: (c) => `HTTP 200 GET /api/v1/${pick(["users", "orders", "health", "metrics"]) } from ${c.int}` },
+    { category: "process_execution", level: "warn", mitre: "T1059.001", threat: [5, 9], msg: (c) => `powershell.exe -enc ${randHex(40)} executed by ${c.user} on ${c.host}` },
+    { category: "process_execution", level: "warn", mitre: "T1059", threat: [4, 8], msg: (c) => `cmd.exe spawned by ${pick(["winword.exe", "excel.exe", "outlook.exe"]) } (suspicious parent) on ${c.host}` },
+    { category: "file_system", level: "warn", mitre: "T1486", threat: [6, 9], msg: (c) => `File renamed ${c.host}:/data/report_${randInt(1, 99)}.docx -> .${pick(["locked", "crypt", "enc"]) }` },
+    { category: "file_access", level: "info", threat: [0, 2], msg: (c) => `${c.user} read /shared/${pick(["hr", "finance", "eng"]) }/doc_${randInt(1, 500)}.pdf` },
+    { category: "command_execution", level: "warn", mitre: "T1003", threat: [6, 9], msg: (c) => `${c.user} executed: ${pick(["cat /etc/shadow", "reg save hklm\\sam", "mimikatz sekurlsa::logonpasswords", "dump lsass.exe"]) } on ${c.host}` },
+    { category: "email", level: "warn", mitre: "T1566.001", threat: [4, 8], msg: (c) => `Phishing email quarantined: "${pick(["Invoice overdue", "Your package", "Password expiry", "DocuSign"]) }" -> ${c.user} (sender spoofed ${pick(domains)})` },
+    { category: "cloud", level: "warn", mitre: "T1078", threat: [4, 7], msg: (c) => `AWS CloudTrail: ${pick(["ConsoleLogin", "CreateAccessKey", "PutBucketPolicy", "AuthorizeSecurityGroupIngress"]) } by ${c.user} from ${c.ext}` },
+    { category: "cloud", level: "warn", mitre: "T1098", threat: [5, 8], msg: (c) => `O365: ${pick(["Add member to role", "New-InboxRule (forward external)", "Disable MFA"]) } for ${c.user}` },
+    { category: "endpoint", level: "error", mitre: "T1486", action: "quarantine", threat: [7, 10], msg: (c) => `EDR: malware ${pick(["Emotet", "Cobalt Strike", "Mimikatz", "AgentTesla", "Qakbot"]) } detected on ${c.host} (${c.user})` },
+    { category: "ids", level: "warn", mitre: "T1071.001", threat: [5, 8], msg: (c) => `IDS sig ${randInt(2000000, 2099999)}: ${pick(["ET TROJAN C2 beacon", "ET SCAN Nmap", "ET EXPLOIT", "ET MALWARE DNS"]) } ${c.ext} -> ${c.int}` },
+    { category: "vpn", level: "info", action: "allow", threat: [0, 3], msg: (c) => `VPN session established for ${c.user} from ${c.ext} (geo: ${pick(["US", "DE", "BR", "RU", "CN", "NG"]) })` },
+    { category: "database", level: "warn", mitre: "T1530", threat: [4, 8], msg: (c) => `DB audit: ${c.user} ran SELECT * FROM ${pick(["customers", "payments", "ssn_records"]) } (${randInt(1000, 500000)} rows) on ${c.host}` },
+    { category: "privilege", level: "warn", mitre: "T1548", threat: [5, 8], msg: (c) => `sudo: ${c.user} : COMMAND=${pick(["/bin/bash", "/usr/bin/passwd root", "/bin/su -"]) } on ${c.host}` },
+  ];
+
+  const logs: any[] = [];
+  const count = randInt(220, 320);
+  for (let i = 0; i < count; i++) {
+    const t = pick(templates);
+    const ctx = {
+      user: pick(users),
+      host: pick(hosts),
+      int: randIp(pick(["10.0.1", "10.0.2", "10.0.3", "172.16.4", "192.168.10"])),
+      ext: randExternalIp(),
+    };
+    logs.push({
+      tenantId,
+      timestamp: new Date(now - randInt(0, 2 * DAY)),
+      source: ctx.host,
+      level: t.level,
+      category: t.category,
+      message: t.msg(ctx),
+      sourceIp: t.category === "authentication" || t.category === "network" || t.category === "ids" ? ctx.ext : ctx.int,
+      destinationIp: chance(0.6) ? ctx.int : undefined,
+      port: t.port,
+      protocol: t.protocol,
+      action: t.action,
+      user: ctx.user,
+      threatScore: randInt(t.threat[0], t.threat[1]),
+      iocs: t.mitre ? [t.mitre] : undefined,
+    });
+  }
+  await db.insert(securityLogs).values(logs);
+
+  // A spread of standalone alerts across every category/severity.
+  const alertCats = ["malware", "intrusion", "phishing", "dos", "data_exfil", "policy_violation", "reconnaissance", "other"] as const;
+  const alertSevs = ["critical", "high", "medium", "low", "informational"] as const;
+  const mitrePool = ["T1566.001", "T1078", "T1059.001", "T1110.001", "T1486", "T1071.001", "T1003", "T1046", "T1190", "T1530", "T1021.001", "T1548", "T1098"];
+  const alertRows: any[] = [];
+  const numAlerts = randInt(10, 16);
+  for (let i = 0; i < numAlerts; i++) {
+    const cat = pick(alertCats as unknown as string[]);
+    const sev = pick(alertSevs as unknown as string[]);
+    alertRows.push({
+      tenantId,
+      title: `${cat.replace("_", " ").toUpperCase()}: ${pick(["anomalous activity", "policy breach", "suspicious behavior", "threat detected", "correlation match"]) }`,
+      description: `Auto-generated demo alert (${cat}, ${sev}). Observed on ${pick(hosts)} involving ${pick(users)}.`,
+      severity: sev,
+      status: pick(["new", "acknowledged", "investigating", "resolved"]),
+      category: cat,
+      sourceIp: randExternalIp(),
+      mitreTechniqueIds: Array.from({ length: randInt(1, 3) }, () => pick(mitrePool)),
+      threatScore: randInt(2, 10),
+      confidenceScore: randInt(40, 99),
+    });
+  }
+  await db.insert(alerts).values(alertRows as any);
+
+  // Random IOCs across every supported type.
+  const iocRows: any[] = [];
+  const iocTypes = ["IP", "Domain", "URL", "Hash", "Email"] as const;
+  const numIocs = randInt(12, 20);
+  for (let i = 0; i < numIocs; i++) {
+    const type = pick(iocTypes as unknown as string[]);
+    const value =
+      type === "IP" ? randExternalIp()
+      : type === "Domain" ? pick(domains)
+      : type === "URL" ? `https://${pick(domains)}/${pick(["payload.bin", "c2", "gate.php", "update.exe"]) }`
+      : type === "Hash" ? randHex(64)
+      : `${pick(["admin", "billing", "alert", "no-reply"]) }@${pick(domains)}`;
+    iocRows.push({
+      tenantId, type, value, source: "demo-seed",
+      threatLevel: pick(["low", "medium", "high", "critical"]),
+      confidence: randInt(50, 99), isActive: true,
+      tags: ["demo", pick(["c2", "phishing", "malware", "scanner", "tor-exit"]) ],
+      firstSeen: new Date(now - randInt(0, 7 * DAY)), lastSeen: new Date(now - randInt(0, DAY)),
+    });
+  }
+  await db.insert(iocEntries).values(iocRows as any).onConflictDoNothing();
+
+  log.info("Seeded random activity", { logs: logs.length, alerts: alertRows.length, iocs: iocRows.length });
+  return { logs: logs.length, alerts: alertRows.length, offenses: 0 };
+}
+
+/**
  * Main seeding entry point
  */
 export async function seedDemoData(opts: SeedOptions): Promise<{
@@ -392,6 +532,17 @@ export async function seedDemoData(opts: SeedOptions): Promise<{
   if (which === "all" || which === "insider_threat") {
     const r = await seedInsiderThreat(opts.tenantId);
     scenarios.push("Insider Threat: Anomalous Data Access");
+    totals.logs += r.logs;
+    totals.alerts += r.alerts;
+    totals.offenses += r.offenses;
+  }
+
+  // Broad randomized noise so every page/engine has data. Seeded MITRE
+  // techniques must exist first for coverage mapping, so run after them below
+  // is not required — random alerts reference technique IDs by string.
+  if (which === "all" || which === "random") {
+    const r = await seedRandomActivity(opts.tenantId);
+    scenarios.push("Randomized Activity (broad coverage)");
     totals.logs += r.logs;
     totals.alerts += r.alerts;
     totals.offenses += r.offenses;

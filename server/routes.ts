@@ -11,7 +11,7 @@ const routeLog = createChildLogger("routes");
 import { setupLocalAuth, hashPassword, verifyPassword, isTotpReplayed, markTotpUsed } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, assertTenantAccess, getEffectiveTenantId } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
 import { z } from "zod";
 import { db } from "./db";
@@ -13473,7 +13473,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ─── Demo Data Seeder ─────────────────────────────────────────────────────
   app.post("/api/demo/seed", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      // Superadmins have req.tenantId === null; resolve their own tenant so the
+      // "Load Demo Data" button seeds into a real tenant instead of 400ing.
+      const tenantId = configTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       const scenario = req.body?.scenario || "all";
       routeLog.info("Demo seed requested", { tenantId, scenario });
@@ -13488,7 +13490,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ─── Full Integration Seeder ──────────────────────────────────────────────
   app.post("/api/integration/full-seed", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      const tenantId = configTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       const userId = (req as any).user?.id || (req as any).userId;
       routeLog.info("Full integration seed requested", { tenantId, userId });
