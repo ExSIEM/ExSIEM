@@ -10,10 +10,11 @@ import {
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
   FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
-  Plug, Paintbrush, Crosshair,
+  Plug, Paintbrush, Crosshair, Moon, Sun,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
+import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
 import { LiveEpsWidget } from "@/components/LiveEpsWidget";
 import {
@@ -291,6 +292,7 @@ interface SystemStatus {
 function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
   const { user } = useAuth();
   const { roleLabel } = useRole();
+  const { theme, toggleTheme } = useTheme();
   const [location] = useLocation();
 
   const { data: systemStatus } = useQuery<SystemStatus>({
@@ -421,6 +423,14 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
                   Settings
                 </a>
               </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              onSelect={(e) => { e.preventDefault(); toggleTheme(); }}
+              data-testid="theme-toggle-item"
+            >
+              {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {theme === "dark" ? "Light mode" : "Dark mode"}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
