@@ -16,6 +16,7 @@ import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
+import { seedDefaultRoles } from "./seedDefaultRoles";
 import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
@@ -142,7 +143,12 @@ async function startServer(): Promise<void> {
     INSERT INTO tenants (id, name, contact_email)
     VALUES (${schema.DEFAULT_TENANT_ID}, 'Default Organization', 'admin@localhost')
     ON CONFLICT (id) DO NOTHING
-  `).catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  `)
+    // Seed default RBAC roles for the default tenant (after the tenant row
+    // exists) so superadmins/unassigned users — who view the default tenant —
+    // get the standard admin/analyst/viewer roles out of the box.
+    .then(() => seedDefaultRoles(schema.DEFAULT_TENANT_ID))
+    .catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {
