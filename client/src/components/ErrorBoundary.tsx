@@ -5,6 +5,10 @@ import { Button } from "@/components/ui/button";
 interface Props {
   children: ReactNode;
   fallback?: ReactNode;
+  /** When this value changes (e.g. the route path), the boundary clears its
+   *  error state. Without it, a crash on one page leaves the fallback showing
+   *  for every page the user navigates to until a full reload. */
+  resetKey?: unknown;
 }
 
 interface State {
@@ -24,6 +28,14 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[ErrorBoundary]", error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: Props) {
+    // Recover automatically when the route changes so one crashed page can't
+    // wedge the entire SPA.
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, error: undefined });
+    }
   }
 
   render() {

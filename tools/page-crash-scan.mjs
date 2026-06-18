@@ -1,0 +1,87 @@
+/**
+ * Page crash scanner — logs in, visits every route in a headless browser, and
+ * records uncaught exceptions (white-screen crashes) and console errors per page.
+ * Usage: node tools/page-crash-scan.mjs <email> <password> <baseUrl>
+ */
+import puppeteer from "puppeteer";
+
+const EMAIL = process.argv[2] ?? "ui@test.com";
+const PASSWORD = process.argv[3] ?? "Sup3r!Pass23";
+const BASE = process.argv[4] ?? "http://localhost:5060";
+
+const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
+"/dashboard","/offenses","/siem-alerts","/attack-chains","/attack-path","/cases",
+"/threat-hunting","/hunt-workbench","/log-search","/live-logs","/log-sources","/log-management",
+"/ioc-management","/ioc-enrichment","/threat-intel","/community-intel","/dark-web-monitoring","/dark-web-monitor",
+"/mitre-coverage","/mitre-attack","/ueba","/entity-profiling","/network-flow","/network-baseline","/network-hierarchy",
+"/soc-dashboard","/soc-command-center","/soc-metrics","/soc-view","/security-dashboard","/executive-dashboard",
+"/operations-dashboard","/operations","/roi-dashboard","/fleet-dashboard","/backup-dashboard","/billing-dashboard","/billing",
+"/correlation-rules","/detection-rules","/sigma-rules","/suppression-rules","/playbooks","/soar-playbooks",
+"/zero-trust","/supply-chain","/purple-team","/deception","/breach-calculator","/compliance","/reports","/scheduled-reports",
+"/ai-analyst","/ai-harness","/ai-models","/ai-task-assignments","/agents","/edr-integrations",
+"/assets","/artifacts","/saved-searches","/exql","/exql-explorer","/federated-search","/observability",
+"/users","/roles","/api-keys","/integrations","/settings","/branding","/tenants","/notifications",
+"/audit-logs","/security-audit","/security-audit-logs","/ip-access-rules","/sla-config","/retention-settings",
+"/storage-settings","/data-export","/data-fields","/cluster-management","/update-center","/license",
+"/mobile","/api-documentation","/support","/about","/security","/soc",
+];
+
+const results = [];
+
+async function main() {
+  const browser = await puppeteer.launch({
+    headless: "new",
+    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+
+  // Establish session via in-page fetch (same-origin cookie).
+  await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+  const loginOk = await page.evaluate(async (email, pw) => {
+    const r = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+      body: JSON.stringify({ email, password: pw }),
+      credentials: "include",
+    });
+    return r.ok;
+  }, EMAIL, PASSWORD);
+  if (!loginOk) { console.error("LOGIN FAILED"); await browser.close(); process.exit(2); }
+
+  for (const route of ROUTES) {
+    const pageErrors = [];
+    const consoleErrors = [];
+    const onPageError = (err) => pageErrors.push(String(err?.message || err));
+    const onConsole = (msg) => { if (msg.type() === "error") consoleErrors.push(msg.text()); };
+    page.on("pageerror", onPageError);
+    page.on("console", onConsole);
+    let navErr = "";
+    try {
+      await page.goto(`${BASE}${route}`, { waitUntil: "domcontentloaded", timeout: 15000 });
+    } catch (e2) { navErr = String(e2?.message || e2); }
+    // Let React render + data-fetch effects run (catches async render crashes)
+    await new Promise((r) => setTimeout(r, 2500));
+    // Detect white screen: an empty / near-empty body usually means a crashed render
+    const bodyLen = await page.evaluate(() => document.body?.innerText?.trim().length ?? 0);
+    page.off("pageerror", onPageError);
+    page.off("console", onConsole);
+
+    const crashed = pageErrors.length > 0 || (bodyLen < 20 && !navErr);
+    results.push({ route, crashed, bodyLen, pageErrors, consoleErrors, navErr });
+    const tag = crashed ? "CRASH" : (consoleErrors.length ? "warn " : "ok   ");
+    console.log(`  [${tag}] ${route}  body=${bodyLen}${pageErrors.length ? "  ERR: " + pageErrors[0].slice(0, 140) : ""}${navErr ? "  NAV: " + navErr.slice(0,60) : ""}`);
+  }
+
+  await browser.close();
+
+  const crashes = results.filter((r) => r.crashed);
+  console.log(`\n===== SUMMARY: ${results.length} pages, ${crashes.length} CRASHED =====`);
+  for (const c of crashes) {
+    console.log(`\n### ${c.route}  (body=${c.bodyLen})`);
+    c.pageErrors.slice(0, 3).forEach((e) => console.log("   pageerror: " + e.slice(0, 220)));
+    if (!c.pageErrors.length) c.consoleErrors.slice(0, 3).forEach((e) => console.log("   console: " + e.slice(0, 220)));
+  }
+  process.exit(crashes.length > 0 ? 1 : 0);
+}
+main().catch((e) => { console.error(e); process.exit(3); });

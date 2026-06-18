@@ -719,28 +719,69 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
   await db.insert(networkAssets).values(assetRows as any).onConflictDoNothing();
 
   // ── attack_chains (SOC command center / attack-chain dashboard) ────────────
+  // observedTechniques and predictedNextTactics MUST be arrays of objects (the
+  // attack-chains UI reads tech.evidence / pred.defenseRecommendations) — not
+  // bare strings, or the page crashes.
+  const techMeta: Record<string, { tactic: string; name: string }> = {
+    "T1110.001": { tactic: "credential-access", name: "Password Guessing" },
+    "T1021.001": { tactic: "lateral-movement", name: "Remote Desktop Protocol" },
+    "T1566.001": { tactic: "initial-access", name: "Spearphishing Attachment" },
+    "T1059.001": { tactic: "execution", name: "PowerShell" },
+    "T1486":     { tactic: "impact", name: "Data Encrypted for Impact" },
+    "T1530":     { tactic: "collection", name: "Data from Cloud Storage" },
+    "T1052.001": { tactic: "exfiltration", name: "Exfiltration over USB" },
+    "T1071.001": { tactic: "command-and-control", name: "Web Protocols" },
+  };
+  const tacticNames: Record<string, string> = {
+    "privilege-escalation": "Privilege Escalation", "persistence": "Persistence",
+    "impact": "Impact", "exfiltration": "Exfiltration", "lateral-movement": "Lateral Movement",
+  };
+  const defensesFor: Record<string, string[]> = {
+    "privilege-escalation": ["Enforce least-privilege", "Monitor for token manipulation"],
+    "persistence": ["Audit scheduled tasks/services", "Alert on new autoruns"],
+    "impact": ["Verify offline backups", "Isolate affected hosts"],
+    "exfiltration": ["Enable DLP egress rules", "Throttle large outbound transfers"],
+    "lateral-movement": ["Segment the network", "Require MFA for RDP/SSH"],
+  };
   const chainDefs = [
-    { name: "SSH Brute Force → Lateral Movement", tactics: ["credential-access", "lateral-movement"], techs: ["T1110.001", "T1021.001"], profile: "opportunistic", progress: 40 },
-    { name: "Phishing → Ransomware Deployment", tactics: ["initial-access", "execution", "impact"], techs: ["T1566.001", "T1059.001", "T1486"], profile: "organized_crime", progress: 80 },
-    { name: "Insider Data Exfiltration", tactics: ["collection", "exfiltration"], techs: ["T1530", "T1052.001"], profile: "insider", progress: 60 },
-    { name: "C2 Beacon Cluster", tactics: ["command-and-control"], techs: ["T1071.001"], profile: "nation_state", progress: 30 },
+    { name: "SSH Brute Force → Lateral Movement", tactics: ["credential-access", "lateral-movement"], techs: ["T1110.001", "T1021.001"], next: ["privilege-escalation", "persistence"], profile: "opportunistic", progress: 40 },
+    { name: "Phishing → Ransomware Deployment", tactics: ["initial-access", "execution", "impact"], techs: ["T1566.001", "T1059.001", "T1486"], next: ["impact", "persistence"], profile: "organized_crime", progress: 80 },
+    { name: "Insider Data Exfiltration", tactics: ["collection", "exfiltration"], techs: ["T1530", "T1052.001"], next: ["exfiltration"], profile: "insider", progress: 60 },
+    { name: "C2 Beacon Cluster", tactics: ["command-and-control"], techs: ["T1071.001"], next: ["lateral-movement", "impact"], profile: "nation_state", progress: 30 },
   ];
-  const chainRows = chainDefs.map((c) => ({
-    tenantId,
-    chainName: c.name,
-    status: pick(["active", "monitoring"]) as "active" | "monitoring",
-    confidence: Number((Math.random() * 0.4 + 0.55).toFixed(2)),
-    observedTactics: c.tactics,
-    observedTechniques: c.techs,
-    predictedNextTactics: pick([["privilege-escalation"], ["persistence"], ["impact"], ["exfiltration"]]),
-    sourceIps: [randExternalIp(), randExternalIp()],
-    targetAssets: [pick(hosts), pick(hosts)],
-    alertIds: [],
-    attackerProfile: c.profile as any,
-    killChainProgress: c.progress,
-    firstObservedAt: new Date(now - randInt(2, 24) * 3600000),
-    lastActivityAt: new Date(now - randInt(0, 2) * 3600000),
-  }));
+  const chainRows = chainDefs.map((c) => {
+    const first = new Date(now - randInt(2, 24) * 3600000);
+    const last = new Date(now - randInt(0, 2) * 3600000);
+    return {
+      tenantId,
+      chainName: c.name,
+      status: pick(["active", "monitoring"]) as "active" | "monitoring",
+      confidence: Number((Math.random() * 0.4 + 0.55).toFixed(2)),
+      observedTactics: c.tactics,
+      observedTechniques: c.techs.map((t) => ({
+        tacticId: techMeta[t]?.tactic ?? "execution",
+        techniqueId: t,
+        techniqueName: techMeta[t]?.name ?? t,
+        firstSeen: first.toISOString(),
+        lastSeen: last.toISOString(),
+        evidence: [`demo:${t}:${randInt(1000, 9999)}`],
+      })),
+      predictedNextTactics: c.next.map((tac, i) => ({
+        tacticId: tac,
+        tacticName: tacticNames[tac] ?? tac,
+        probability: Math.max(15, 80 - i * 25),
+        reasoning: `Common follow-on after ${c.tactics[c.tactics.length - 1]}`,
+        defenseRecommendations: defensesFor[tac] ?? ["Review related detections"],
+      })),
+      sourceIps: [randExternalIp(), randExternalIp()],
+      targetAssets: [pick(hosts), pick(hosts)],
+      alertIds: [],
+      attackerProfile: c.profile as any,
+      killChainProgress: c.progress,
+      firstObservedAt: first,
+      lastActivityAt: last,
+    };
+  });
   try {
     await ensureAttackChainsTable(); // table is created lazily by the analyzer cycle
     await db.insert(attackChains).values(chainRows as any).onConflictDoNothing();

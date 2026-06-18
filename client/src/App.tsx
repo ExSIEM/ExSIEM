@@ -130,6 +130,7 @@ function SocRedirect() {
 
 function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
+  const [routerLocation] = useLocation();
   const userData = user as { id?: string; tenantId?: string; eulaAcceptedAt?: string | null; eulaVersion?: string | null } | undefined;
   const [eulaAccepted, setEulaAccepted] = useState<boolean | null>(null);
 
@@ -191,7 +192,7 @@ function Router() {
     )}
     <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
     <AppShell>
-    <ErrorBoundary>
+    <ErrorBoundary resetKey={routerLocation}>
     <Suspense fallback={<PageLoader />}>
     <Switch>
       <Route path="/" component={Home} />

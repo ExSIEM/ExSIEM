@@ -158,7 +158,9 @@ function KillChainBar({ observedTactics, predictedTactics }: {
 // ── Chain Card ────────────────────────────────────────────────────────────────
 
 function ChainCard({ chain, onViewDetails }: { chain: AttackChain; onViewDetails: (c: AttackChain) => void }) {
-  const topPredictions = (chain.predictedNextTactics ?? []).slice(0, 3);
+  const topPredictions = (chain.predictedNextTactics ?? [])
+    .filter((p): p is PredictedMove => !!p && typeof p === "object")
+    .slice(0, 3);
   const observedTacticNames = (chain.observedTactics ?? [])
     .map((id) => KILL_CHAIN_TACTICS.find((t) => t.id === id)?.name)
     .filter(Boolean) as string[];
@@ -241,7 +243,7 @@ function ChainCard({ chain, onViewDetails }: { chain: AttackChain; onViewDetails
                     </span>
                     <span className="font-medium">{pred.tacticName}</span>
                   </div>
-                  {pred.defenseRecommendations[0] && (
+                  {pred.defenseRecommendations?.[0] && (
                     <div className="text-muted-foreground pl-[38px] text-[10px] truncate">
                       Defense: {pred.defenseRecommendations[0]}
                     </div>
@@ -320,9 +322,11 @@ function ChainDetailDialog({ chain, open, onClose }: {
 
   if (!chain) return null;
 
-  const sortedTechniques = [...(chain.observedTechniques ?? [])].sort(
-    (a, b) => new Date(a.firstSeen).getTime() - new Date(b.firstSeen).getTime()
-  );
+  const sortedTechniques = [...(chain.observedTechniques ?? [])]
+    .filter((t): t is ObservedTechnique => !!t && typeof t === "object")
+    .sort((a, b) => new Date(a.firstSeen).getTime() - new Date(b.firstSeen).getTime());
+  const predictedMoves = (chain.predictedNextTactics ?? [])
+    .filter((p): p is PredictedMove => !!p && typeof p === "object");
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
@@ -362,7 +366,7 @@ function ChainDetailDialog({ chain, open, onClose }: {
                           {KILL_CHAIN_TACTICS.find((t) => t.id === tech.tacticId)?.name ?? tech.tacticId}
                         </Badge>
                       </div>
-                      {tech.evidence.length > 0 && (
+                      {(tech.evidence?.length ?? 0) > 0 && (
                         <div className="text-[10px] text-muted-foreground mt-1">
                           {tech.evidence.length} evidence item(s)
                         </div>
@@ -375,11 +379,11 @@ function ChainDetailDialog({ chain, open, onClose }: {
           </TabsContent>
 
           <TabsContent value="predictions" className="space-y-3 mt-3">
-            {(chain.predictedNextTactics ?? []).length === 0 ? (
+            {predictedMoves.length === 0 ? (
               <div className="text-center text-muted-foreground py-6 text-sm">No predictions available.</div>
             ) : (
               <div className="space-y-4">
-                {chain.predictedNextTactics.map((pred) => (
+                {predictedMoves.map((pred) => (
                   <Card key={pred.tacticId} className="border-orange-200 dark:border-orange-800">
                     <CardContent className="pt-3 pb-3">
                       <div className="flex items-center justify-between mb-2">
@@ -390,7 +394,7 @@ function ChainDetailDialog({ chain, open, onClose }: {
                       <div>
                         <div className="text-xs font-medium mb-1">Defense Recommendations:</div>
                         <ul className="space-y-1">
-                          {pred.defenseRecommendations.map((rec, i) => (
+                          {(pred.defenseRecommendations ?? []).map((rec, i) => (
                             <li key={`${rec.slice(0, 20)}-${i}`} className="text-xs text-muted-foreground flex items-start gap-1">
                               <Shield className="h-3 w-3 shrink-0 mt-0.5 text-blue-500" />
                               {rec}
