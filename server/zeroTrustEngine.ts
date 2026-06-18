@@ -145,14 +145,23 @@ async function countMatchingLogs(
   );
 
   try {
-    // Cap at 101 rows: all scoring thresholds top out at 100, stopping early
-    // reduces full-table-scan cost when patterns match.
+    // Bound the work to the most-recent 50k rows in the window (an index-driven
+    // scan on (tenant_id, timestamp)) BEFORE applying the un-indexable ILIKE
+    // filter. Without this bound, a tenant with millions of logs and few/no
+    // pattern matches forces a full seq-scan of the whole window — the query
+    // would blow past statement_timeout, never persist, and get re-triggered on
+    // every page load, saturating the connection pool. This is a heuristic
+    // maturity score, so "are there matches among recent activity" is sufficient.
     const result = await db.execute(sql`
       SELECT COUNT(*) AS cnt FROM (
-        SELECT 1 FROM security_logs
-        WHERE tenant_id = ${tenantId}
-          AND timestamp >= ${since}
-          AND (${sql.join(conditions, sql` OR `)})
+        SELECT 1 FROM (
+          SELECT message, source FROM security_logs
+          WHERE tenant_id = ${tenantId}
+            AND timestamp >= ${since}
+          ORDER BY timestamp DESC
+          LIMIT 50000
+        ) _recent
+        WHERE (${sql.join(conditions, sql` OR `)})
         LIMIT 101
       ) _zt_match
     `);

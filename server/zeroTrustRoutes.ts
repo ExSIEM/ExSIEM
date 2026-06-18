@@ -18,6 +18,38 @@ import { createChildLogger } from "./logger";
 
 const log = createChildLogger("zero-trust-routes");
 
+// Tracks tenants with an in-flight assessment so concurrent page loads (or
+// polling) never kick off more than one expensive (multi-second, log-scanning)
+// compute at a time.
+const assessmentsInFlight = new Set<string>();
+
+// Computes an assessment in the background (fire-and-forget), de-duplicated per
+// tenant. assessZeroTrust persists the result, so the next GET serves it fast.
+function triggerAssessmentInBackground(tenantId: string): void {
+  if (assessmentsInFlight.has(tenantId)) return;
+  assessmentsInFlight.add(tenantId);
+  assessZeroTrust(tenantId)
+    .catch((e: any) => log.warn(`background zero-trust assessment failed: ${e?.message ?? String(e)}`))
+    .finally(() => assessmentsInFlight.delete(tenantId));
+}
+
+// A valid, zeroed assessment returned immediately while the first real one is
+// still computing — keeps the page responsive instead of blocking for seconds.
+function pendingAssessment(tenantId: string): AssessmentResult & { pending: boolean } {
+  return {
+    id: "pending",
+    tenantId,
+    assessedAt: new Date(),
+    overallScore: 0,
+    maturityLevel: "initial",
+    pillarScores: { identity: 0, device: 0, network: 0, application: 0, data: 0, visibility: 0 },
+    gaps: [],
+    improvements: [],
+    createdAt: new Date(),
+    pending: true,
+  };
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function getTenantId(req: Request): string {
@@ -49,12 +81,17 @@ export function registerZeroTrustRoutes(app: Express): void {
     try {
       const tenantId = getTenantId(req);
 
-      let assessment = await getLatestAssessment(tenantId);
+      const assessment = await getLatestAssessment(tenantId);
 
-      // Auto-run if no assessment exists yet
+      // Never block the page on the first compute: assessZeroTrust scans
+      // security_logs (multi-second on large tenants) and would stall the UI.
+      // Serve the stored result if present; otherwise kick a background compute
+      // (de-duplicated) and return a fast "pending" placeholder. The next load
+      // serves the persisted result.
       if (!assessment) {
-        log.info("No prior assessment — running initial Zero Trust assessment", { tenantId });
-        assessment = await assessZeroTrust(tenantId);
+        log.info("No prior assessment — computing in background", { tenantId });
+        triggerAssessmentInBackground(tenantId);
+        return res.json(pendingAssessment(tenantId));
       }
 
       res.json(assessment);
