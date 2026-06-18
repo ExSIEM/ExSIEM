@@ -154,6 +154,12 @@ async function startServer(): Promise<void> {
 
   // Create node_metrics eagerly so the Fleet dashboard endpoints don't 500
   // during the ~60s before the (staggered) fleet monitor first runs.
+  // Migrate existing bootstrap superadmins (old per-user pattern: tenant_id ==
+  // own id) into the shared default tenant, so user management and their default
+  // view align with where demo/ungated data lives.
+  db.execute(sql`UPDATE users SET tenant_id = ${schema.DEFAULT_TENANT_ID} WHERE role = 'superadmin' AND tenant_id = id`)
+    .catch((e: any) => startLog.warn(`superadmin default-tenant migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
   ensureNodeMetricsTable().catch((e: any) => startLog.warn(`node_metrics ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
   // Same for attack_chains (created lazily by the attack-chain analyzer cycle).
   ensureAttackChainsTable().catch((e: any) => startLog.warn(`attack_chains ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));

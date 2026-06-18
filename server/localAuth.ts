@@ -6,7 +6,7 @@ import * as OTPAuth from 'otpauth';
 import { createHash, timingSafeEqual } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
-import { users, tenants } from '../shared/schema';
+import { users, tenants, DEFAULT_TENANT_ID } from '../shared/schema';
 import { eq, count, sql } from 'drizzle-orm';
 import { authLimiter as authRateLimiter } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
@@ -153,6 +153,11 @@ export function setupLocalAuth(app: Express) {
           lastName: lastName || null,
           companyName: companyName || null,
           passwordHash,
+          // The bootstrap operator joins the shared "default" tenant — the same
+          // tenant the demo seed and ungated data land in — so user management,
+          // dashboards and ingested data are all consistently visible. (Their
+          // superadmin role still grants cross-tenant access via the switcher.)
+          tenantId: DEFAULT_TENANT_ID,
           // The bootstrap account is a superadmin (cross-tenant operator), not a
           // tenant-scoped admin. This makes the MSSP workflow work out of the box:
           // tenants the operator creates are visible in /api/tenants and they can

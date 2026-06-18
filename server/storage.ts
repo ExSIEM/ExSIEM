@@ -771,16 +771,20 @@ export class DatabaseStorage implements IStorage {
   }
 
   async upsertUser(userData: UpsertUser): Promise<User> {
+    // Honor an explicitly-provided tenantId (e.g. the bootstrap superadmin joins
+    // the shared "default" tenant); otherwise fall back to a per-user tenant
+    // (the MSSP auto-provision pattern for OIDC logins).
+    const resolvedTenant = (userData as any).tenantId || (userData.id as string);
     // Ensure tenant exists before inserting user (tenant_id is a FK to tenants.id)
     await this.ensureTenantForUser(
-      userData.id as string,
+      resolvedTenant,
       (userData as any).firstName || (userData as any).email || userData.id as string,
       (userData as any).email || `${userData.id}@local`
     );
 
     const dataWithTenant = {
       ...userData,
-      tenantId: userData.id,
+      tenantId: resolvedTenant,
     };
 
     // First try upsert by id
@@ -792,7 +796,7 @@ export class DatabaseStorage implements IStorage {
           target: users.id,
           set: {
             ...userData,
-            tenantId: userData.id,
+            tenantId: resolvedTenant,
             updatedAt: new Date(),
           } as any,
         })
