@@ -28,6 +28,7 @@ FIXED=0
 
 pass()  { echo "  ✓ $1"; }
 fail()  { echo "  ❌ $1"; FAILS=$((FAILS + 1)); }
+warn()  { echo "  ⚠️  $1"; }
 fix()   { echo "  🔧 fixed: $1"; FIXED=$((FIXED + 1)); }
 section(){ echo ""; echo "─── $1 ───────────────────────────────────"; }
 
@@ -131,7 +132,7 @@ section "7. Service runtime"
 if curl -sf -m 3 "$APP_URL/api/health" | grep -q '"status":"healthy"'; then
   pass "$APP_URL/api/health returns healthy"
 else
-  fail "$APP_URL/api/health not healthy — check /var/log/exsiem/exsiem.log"
+  fail "$APP_URL/api/health not healthy — check: journalctl -u exsiem -n 100 (or /var/log/exsiem/ExSIEM-*.log)"
 fi
 
 # ── 8. Critical endpoints (unauthenticated paths only) ──────────
@@ -310,29 +311,47 @@ fi
 
 # ── 16. Service log error scan ──────────────────────────────────
 section "16. Service log error scan (since last start)"
-LOG=/var/log/exsiem/exsiem.log
-if [[ -f "$LOG" ]]; then
+# Resolve the ACTUAL log source. Under systemd the service logs to the journal
+# (StandardOutput=journal), and the app's winston logger writes date-stamped
+# files (ExSIEM-YYYY-MM-DD.log) — NOT a flat exsiem.log. A flat exsiem.log only
+# exists on the legacy non-systemd nohup start path. Check all three.
+SCANLOG=$(mktemp)
+LOG_SRC=""
+WINSTON_LATEST=$(ls -t /var/log/exsiem/ExSIEM-*.log 2>/dev/null | grep -v -- '-error-' | head -1)
+if [[ -f /var/log/exsiem/exsiem.log ]]; then
+  LOG_SRC="/var/log/exsiem/exsiem.log"
+  cat "$LOG_SRC" > "$SCANLOG" 2>/dev/null || true
+elif [[ -n "$WINSTON_LATEST" && -f "$WINSTON_LATEST" ]]; then
+  LOG_SRC="$WINSTON_LATEST"
+  cat "$LOG_SRC" > "$SCANLOG" 2>/dev/null || true
+elif command -v journalctl >/dev/null 2>&1 && journalctl -u exsiem -n 1 --no-pager >/dev/null 2>&1; then
+  LOG_SRC="journalctl -u exsiem"
+  journalctl -u exsiem --no-pager -n 2000 > "$SCANLOG" 2>/dev/null || true
+fi
+
+if [[ -z "$LOG_SRC" || ! -s "$SCANLOG" ]]; then
+  # No file and no journal entries — logs may be routed elsewhere. Don't hard
+  # fail the whole install over a log-location mismatch; the health check (§7)
+  # already proved the service is up.
+  warn "no readable service log found (journal empty + no /var/log/exsiem/*.log yet) — skipping error scan"
+else
   # Only scan lines emitted since the most recent "Worker N serving" marker
-  # (or logger init as fallback). The serving marker fires after every
-  # successful cluster-worker boot and is the most reliable "service is up"
-  # signal. Prevents historical bugs (already fixed) from polluting the result.
-  # Fall back to last 500 lines if no marker is present.
-  SLICE=$(awk '/Worker [0-9]+ serving on port|ExSIEM logger initialized/{found=NR} END{print found}' "$LOG")
+  # (or logger init as fallback). Falls back to last 500 lines if no marker.
+  SLICE=$(awk '/Worker [0-9]+ serving on port|ExSIEM logger initialized/{found=NR} END{print found}' "$SCANLOG")
   if [[ -n "$SLICE" && "$SLICE" -gt 0 ]]; then
-    RECENT=$(tail -n +"$SLICE" "$LOG" | grep -cE "uncaughtException|TypeError:|ReferenceError:|ECONNREFUSED" || true)
+    RECENT=$(tail -n +"$SLICE" "$SCANLOG" | grep -cE "uncaughtException|TypeError:|ReferenceError:|ECONNREFUSED" || true)
     SCOPE="since logger init (line $SLICE)"
   else
-    RECENT=$(tail -500 "$LOG" | grep -cE "uncaughtException|TypeError:|ReferenceError:|ECONNREFUSED" || true)
+    RECENT=$(tail -500 "$SCANLOG" | grep -cE "uncaughtException|TypeError:|ReferenceError:|ECONNREFUSED" || true)
     SCOPE="last 500 lines"
   fi
   if [[ "$RECENT" -eq 0 ]]; then
-    pass "no uncaught exceptions / TypeErrors ($SCOPE)"
+    pass "no uncaught exceptions / TypeErrors ($SCOPE) [source: $LOG_SRC]"
   else
-    fail "$RECENT uncaught/TypeError lines ($SCOPE) — tail $LOG"
+    fail "$RECENT uncaught/TypeError lines ($SCOPE) — inspect: $LOG_SRC"
   fi
-else
-  fail "$LOG missing"
 fi
+rm -f "$SCANLOG" 2>/dev/null || true
 
 # ── SUMMARY ─────────────────────────────────────────────────────
 echo ""
