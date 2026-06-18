@@ -15,7 +15,9 @@
  */
 
 import { db } from "./db";
-import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules, loginEvents, securityAuditEvents, logIngestionSources, networkAssets } from "@shared/schema";
+import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules, loginEvents, securityAuditEvents, logIngestionSources, networkAssets, savedHunts, savedSearches } from "@shared/schema";
+import { attackChains, ensureAttackChainsTable } from "./attackChainPredictor";
+import { cases } from "./caseRoutes";
 import { eq } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
@@ -716,8 +718,74 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
   }));
   await db.insert(networkAssets).values(assetRows as any).onConflictDoNothing();
 
+  // ── attack_chains (SOC command center / attack-chain dashboard) ────────────
+  const chainDefs = [
+    { name: "SSH Brute Force → Lateral Movement", tactics: ["credential-access", "lateral-movement"], techs: ["T1110.001", "T1021.001"], profile: "opportunistic", progress: 40 },
+    { name: "Phishing → Ransomware Deployment", tactics: ["initial-access", "execution", "impact"], techs: ["T1566.001", "T1059.001", "T1486"], profile: "organized_crime", progress: 80 },
+    { name: "Insider Data Exfiltration", tactics: ["collection", "exfiltration"], techs: ["T1530", "T1052.001"], profile: "insider", progress: 60 },
+    { name: "C2 Beacon Cluster", tactics: ["command-and-control"], techs: ["T1071.001"], profile: "nation_state", progress: 30 },
+  ];
+  const chainRows = chainDefs.map((c) => ({
+    tenantId,
+    chainName: c.name,
+    status: pick(["active", "monitoring"]) as "active" | "monitoring",
+    confidence: Number((Math.random() * 0.4 + 0.55).toFixed(2)),
+    observedTactics: c.tactics,
+    observedTechniques: c.techs,
+    predictedNextTactics: pick([["privilege-escalation"], ["persistence"], ["impact"], ["exfiltration"]]),
+    sourceIps: [randExternalIp(), randExternalIp()],
+    targetAssets: [pick(hosts), pick(hosts)],
+    alertIds: [],
+    attackerProfile: c.profile as any,
+    killChainProgress: c.progress,
+    firstObservedAt: new Date(now - randInt(2, 24) * 3600000),
+    lastActivityAt: new Date(now - randInt(0, 2) * 3600000),
+  }));
+  try {
+    await ensureAttackChainsTable(); // table is created lazily by the analyzer cycle
+    await db.insert(attackChains).values(chainRows as any).onConflictDoNothing();
+  } catch (e: any) { log.warn(`attack_chains seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── cases (case management) ────────────────────────────────────────────────
+  const caseRows = Array.from({ length: 6 }, (_, i) => {
+    const sev = pick(["critical", "high", "medium", "low"]);
+    return {
+      tenantId,
+      title: `${pick(["Investigate", "Triage", "Contain", "Review"]) } ${pick(["ransomware activity", "brute-force source", "insider access", "phishing campaign", "C2 traffic"]) } #${1000 + i}`,
+      description: "Demo case generated for evaluation.",
+      status: pick(["open", "in_progress", "pending", "resolved"]) as any,
+      priority: sev as any,
+      severity: sev as any,
+      category: pick(["malware", "intrusion", "data_breach", "policy"]),
+      tags: ["demo"],
+      evidenceCount: randInt(0, 8),
+      activityCount: randInt(1, 15),
+    };
+  });
+  try { await db.insert(cases).values(caseRows as any).onConflictDoNothing(); }
+  catch (e: any) { log.warn(`cases seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── saved hunts + saved searches (threat hunting) ──────────────────────────
+  const huntDefs = [
+    { name: "Failed logins then success from same IP", query: "authentication | stats count by sourceIp | where count > 10" },
+    { name: "Rare outbound ports", query: "network | where port not in (80,443,53) | stats count by destinationIp" },
+    { name: "Encoded PowerShell", query: "process_execution | search message=\"powershell* -enc*\"" },
+    { name: "Mass file rename (ransomware)", query: "file_system | search message=\"*.locked\" | stats count by source" },
+  ];
+  try {
+    await db.insert(savedHunts).values(huntDefs.map((h) => ({
+      tenantId, name: h.name, description: "Demo hunt", query: h.query,
+      tags: ["demo"], lastRunAt: new Date(now - randInt(1, 48) * 3600000), lastRunCount: randInt(0, 50), isActive: true,
+    })) as any).onConflictDoNothing();
+    await db.insert(savedSearches).values(huntDefs.map((h) => ({
+      tenantId, name: h.name, query: h.query, description: "Demo saved search",
+      tags: ["demo"], runCount: randInt(1, 30), lastRunAt: new Date(now - randInt(1, 48) * 3600000), lastRunResults: randInt(0, 200),
+    })) as any).onConflictDoNothing();
+  } catch (e: any) { log.warn(`hunts/searches seed skipped: ${e?.message ?? String(e)}`); }
+
   log.info("Seeded supporting telemetry", {
     logins: logins.length, audits: audits.length, sources: srcRows.length, assets: assetRows.length,
+    chains: chainRows.length, cases: caseRows.length, hunts: huntDefs.length,
   });
 }
 

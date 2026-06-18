@@ -6,7 +6,7 @@ const log = createChildLogger("fleet-monitor");
 
 // ── Table creation ─────────────────────────────────────────────────────────────
 
-async function ensureNodeMetricsTable(): Promise<void> {
+export async function ensureNodeMetricsTable(): Promise<void> {
   try {
     await db.execute(sql.raw(`
       CREATE TABLE IF NOT EXISTS node_metrics (

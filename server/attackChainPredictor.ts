@@ -580,35 +580,42 @@ export async function getAllChainsForTenant(tenantId: string): Promise<AttackCha
 const ANALYSIS_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 let analyzerTimer: NodeJS.Timeout | null = null;
 
+// Creates the attack_chains table if it doesn't exist. Exported so it can be
+// run eagerly at boot (so the attack-chain endpoints/seeder never hit a missing
+// table during the ~10s before the analyzer's first cycle).
+export async function ensureAttackChainsTable(): Promise<void> {
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS attack_chains (
+      id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
+      chain_name text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      confidence real NOT NULL DEFAULT 0,
+      observed_tactics jsonb NOT NULL DEFAULT '[]',
+      observed_techniques jsonb NOT NULL DEFAULT '[]',
+      predicted_next_tactics jsonb NOT NULL DEFAULT '[]',
+      source_ips jsonb NOT NULL DEFAULT '[]',
+      target_assets jsonb NOT NULL DEFAULT '[]',
+      first_observed_at timestamp DEFAULT now(),
+      last_activity_at timestamp DEFAULT now(),
+      resolved_at timestamp,
+      alert_ids jsonb NOT NULL DEFAULT '[]',
+      offense_id varchar,
+      attacker_profile text NOT NULL DEFAULT 'unknown',
+      kill_chain_progress integer NOT NULL DEFAULT 0,
+      created_at timestamp DEFAULT now(),
+      updated_at timestamp DEFAULT now()
+    )
+  `);
+}
+
 export function startAttackChainAnalyzer(): void {
   if (analyzerTimer) return;
 
   async function cycle() {
     try {
       // Create the table if it doesn't exist yet
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS attack_chains (
-          id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
-          tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
-          chain_name text NOT NULL,
-          status text NOT NULL DEFAULT 'active',
-          confidence real NOT NULL DEFAULT 0,
-          observed_tactics jsonb NOT NULL DEFAULT '[]',
-          observed_techniques jsonb NOT NULL DEFAULT '[]',
-          predicted_next_tactics jsonb NOT NULL DEFAULT '[]',
-          source_ips jsonb NOT NULL DEFAULT '[]',
-          target_assets jsonb NOT NULL DEFAULT '[]',
-          first_observed_at timestamp DEFAULT now(),
-          last_activity_at timestamp DEFAULT now(),
-          resolved_at timestamp,
-          alert_ids jsonb NOT NULL DEFAULT '[]',
-          offense_id varchar,
-          attacker_profile text NOT NULL DEFAULT 'unknown',
-          kill_chain_progress integer NOT NULL DEFAULT 0,
-          created_at timestamp DEFAULT now(),
-          updated_at timestamp DEFAULT now()
-        )
-      `);
+      await ensureAttackChainsTable();
 
       const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(100);
       for (const tenant of allTenants) {

@@ -17,6 +17,8 @@ import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
+import { ensureNodeMetricsTable } from "./fleetMonitor";
+import { ensureAttackChainsTable } from "./attackChainPredictor";
 import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
@@ -149,6 +151,12 @@ async function startServer(): Promise<void> {
     // get the standard admin/analyst/viewer roles out of the box.
     .then(() => seedDefaultRoles(schema.DEFAULT_TENANT_ID))
     .catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
+  // Create node_metrics eagerly so the Fleet dashboard endpoints don't 500
+  // during the ~60s before the (staggered) fleet monitor first runs.
+  ensureNodeMetricsTable().catch((e: any) => startLog.warn(`node_metrics ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  // Same for attack_chains (created lazily by the attack-chain analyzer cycle).
+  ensureAttackChainsTable().catch((e: any) => startLog.warn(`attack_chains ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {
