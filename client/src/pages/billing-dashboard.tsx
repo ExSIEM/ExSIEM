@@ -240,9 +240,7 @@ export default function BillingDashboard() {
                       <p className="text-sm text-gray-500 dark:text-gray-400">Estimated Total</p>
                       <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.estimatedTotal ?? 0)}</p>
                       <div className="flex items-center gap-1 mt-1">
-                        <TrendingUp className="h-3 w-3 text-green-400" />
-                        <span className="text-sm text-green-400">+8.5%</span>
-                        <span className="text-sm text-gray-500">vs last month</span>
+                        <span className="text-sm text-gray-500">per month</span>
                       </div>
                     </div>
                     <div className="p-3 bg-purple-500/20 rounded-lg">

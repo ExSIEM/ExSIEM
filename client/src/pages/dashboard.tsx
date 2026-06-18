@@ -1021,31 +1021,27 @@ export default function Dashboard() {
           {/* Top Metrics Row */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
             <MetricsCard
-              title="Threats Detected"
-              value={metrics?.threatsDetected?.toString() || '0'}
-              change="+12.5% vs last month"
-              positive={false}
+              title="Offenses"
+              value={(dashboardStats?.totalOffenses ?? 0).toLocaleString()}
+              subtitle={`${dashboardStats?.openOffenses ?? 0} open · ${dashboardStats?.resolvedOffenses ?? 0} resolved`}
               icon="🚨"
             />
             <MetricsCard
               title="Logs Processed"
-              value={metrics?.logsProcessed?.toLocaleString() || '0'}
-              change="+8.2% vs last month"
-              positive={true}
+              value={(((metrics as any)?.totalWritten ?? 0) as number).toLocaleString()}
+              subtitle={`${Math.round(((metrics as any)?.eps ?? 0) as number).toLocaleString()} events/sec`}
               icon="📄"
             />
             <MetricsCard
-              title="Security Insights"
-              value={metrics?.securityInsights?.toString() || '0'}
-              change="+15.3% vs last month"
-              positive={true}
+              title="Active IOCs"
+              value={(dashboardStats?.iocsCount ?? 0).toLocaleString()}
+              subtitle="threat indicators"
               icon="🛡️"
             />
             <MetricsCard
               title="Critical Alerts"
-              value={metrics?.criticalAlerts?.toString() || '0'}
-              change="+5.8% vs last month"
-              positive={false}
+              value={(dashboardStats?.severityDistribution?.critical ?? 0).toLocaleString()}
+              subtitle={`${dashboardStats?.severityDistribution?.high ?? 0} high severity`}
               icon="⚠️"
             />
           </div>
