@@ -15,7 +15,7 @@
  */
 
 import { db } from "./db";
-import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules } from "@shared/schema";
+import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules, loginEvents, securityAuditEvents, logIngestionSources, networkAssets } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
@@ -618,6 +618,110 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
 }
 
 /**
+ * Supporting telemetry so the security/auth, log-source and asset dashboard
+ * modules light up too: login events, security audit events, log ingestion
+ * sources and network assets. These live in their own tables (not security_logs)
+ * and would otherwise stay empty with only the scenario/random logs.
+ */
+async function seedSupportingTelemetry(tenantId: string): Promise<void> {
+  const now = Date.now();
+  const DAY = 24 * 60 * 60 * 1000;
+  const users = ["j.smith", "k.harris", "a.patel", "m.jones", "l.chen", "d.garcia", "r.kim", "administrator", "contractor01"];
+  const hosts = ["web-prod-01", "db-prod-01", "dc-01", "firewall-edge-01", "vpn-gw-01", "endpoint-finance-12", "fileserver-01", "k8s-node-03", "mail-relay-01"];
+
+  // ── login_events ──────────────────────────────────────────────────────────
+  const logins: any[] = [];
+  for (let i = 0; i < 80; i++) {
+    const success = chance(0.7);
+    const suspicious = !success && chance(0.4);
+    logins.push({
+      tenantId,
+      userId: pick(users),
+      email: `${pick(users)}@corp.example`,
+      ipAddress: success ? randIp("10.0.3") : randExternalIp(),
+      userAgent: pick(["Mozilla/5.0 (Windows NT 10.0)", "Mozilla/5.0 (Macintosh)", "curl/8.5.0"]),
+      success,
+      failureReason: success ? null : pick(["bad_password", "mfa_failed", "account_locked", "unknown_user"]),
+      authMethod: pick(["password", "oidc", "saml"]),
+      geoLocation: pick(["US-CA", "US-NY", "DE-BE", "BR-SP", "RU-MOW", "NG-LA"]),
+      suspicious,
+      suspiciousReasons: suspicious ? ["impossible_travel", "new_device"] : null,
+      createdAt: new Date(now - randInt(0, 2 * DAY)),
+    });
+  }
+  await db.insert(loginEvents).values(logins);
+
+  // ── security_audit_events ─────────────────────────────────────────────────
+  const audits: any[] = [];
+  const auditTypes: Array<[string, string]> = [
+    ["login_success", "low"], ["login_failure", "medium"], ["permission_change", "high"],
+    ["config_change", "medium"], ["mfa_enabled", "low"], ["api_key_created", "medium"],
+    ["user_created", "low"], ["role_assigned", "medium"], ["failed_access", "high"],
+    ["privilege_escalation", "critical"], ["data_export", "high"], ["account_locked", "high"],
+  ];
+  for (let i = 0; i < 60; i++) {
+    const [eventType, severity] = pick(auditTypes);
+    audits.push({
+      tenantId,
+      eventType,
+      severity,
+      source: pick(["auth", "rbac", "api", "admin-console"]),
+      description: `${eventType.replace(/_/g, " ")} by ${pick(users)}`,
+      userId: pick(users),
+      ipAddress: chance(0.5) ? randIp("10.0.3") : randExternalIp(),
+      resourceType: pick(["user", "role", "api_key", "tenant", "rule"]),
+      outcome: chance(0.8) ? "success" : "failure",
+      createdAt: new Date(now - randInt(0, 2 * DAY)),
+    });
+  }
+  await db.insert(securityAuditEvents).values(audits);
+
+  // ── log_ingestion_sources ─────────────────────────────────────────────────
+  const sources = [
+    { name: "Palo Alto Firewall", sourceType: "syslog_tcp" as const, parserType: "syslog_rfc5424" as const, port: 5514 },
+    { name: "Windows DC Event Forwarder", sourceType: "agent" as const, parserType: "json" as const, port: null },
+    { name: "AWS CloudTrail", sourceType: "cloud_api" as const, parserType: "json" as const, port: null },
+    { name: "Linux Syslog (RFC3164)", sourceType: "syslog_udp" as const, parserType: "syslog_rfc3164" as const, port: 5514 },
+    { name: "Okta System Log", sourceType: "webhook" as const, parserType: "json" as const, port: null },
+    { name: "Zeek Sensor", sourceType: "beats" as const, parserType: "json" as const, port: null },
+  ];
+  const srcRows = sources.map((s, i) => ({
+    tenantId,
+    name: s.name,
+    description: `${s.name} — demo source`,
+    sourceType: s.sourceType,
+    isEnabled: true,
+    listenPort: s.port,
+    parserType: s.parserType,
+    status: (i === 4 ? "error" : "active") as "active" | "error",
+    lastEventAt: new Date(now - randInt(0, 3600000)),
+    eventsReceived: randInt(5000, 5_000_000),
+    eventsDropped: randInt(0, 200),
+    errorMessage: i === 4 ? "TLS handshake failed (demo)" : null,
+  }));
+  await db.insert(logIngestionSources).values(srcRows as any).onConflictDoNothing();
+
+  // ── network_assets ────────────────────────────────────────────────────────
+  const assetRows = hosts.map((h, i) => ({
+    tenantId,
+    name: h,
+    assetType: pick(["server", "workstation", "firewall", "domain_controller", "database"]),
+    ipAddress: randIp("10.0." + (i % 3 + 1)),
+    hostname: `${h}.corp.example`,
+    operatingSystem: pick(["Ubuntu 22.04", "Windows Server 2022", "Windows 11", "RHEL 9"]),
+    criticality: pick(["low", "medium", "high", "critical"]),
+    status: "active",
+    department: pick(["Finance", "Engineering", "IT", "Marketing"]),
+    lastSeen: new Date(now - randInt(0, 3600000)),
+  }));
+  await db.insert(networkAssets).values(assetRows as any).onConflictDoNothing();
+
+  log.info("Seeded supporting telemetry", {
+    logins: logins.length, audits: audits.length, sources: srcRows.length, assets: assetRows.length,
+  });
+}
+
+/**
  * Main seeding entry point
  */
 export async function seedDemoData(opts: SeedOptions): Promise<{
@@ -668,6 +772,13 @@ export async function seedDemoData(opts: SeedOptions): Promise<{
   await seedMitreTechniques();
   await seedComplianceFrameworks(opts.tenantId);
   await seedUebaRiskRules(opts.tenantId);
+  // Login/audit events, log sources and assets so the security, source-health
+  // and asset dashboard modules light up too.
+  try {
+    await seedSupportingTelemetry(opts.tenantId);
+  } catch (err: any) {
+    log.warn(`Supporting telemetry seed skipped: ${err?.message ?? String(err)}`);
+  }
 
   // Run the real causality/attack-chain engine over the freshly seeded alerts,
   // anomalies and logs so attack chains and the unified timeline populate too.

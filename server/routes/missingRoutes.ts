@@ -25,7 +25,7 @@ import {
   securityAuditEvents, slaConfigurations,
   entityProfiles, entitySightings, entityProfilingConfigs,
   insertEntityProfilingConfigSchema,
-  sessionAudit,
+  sessionAudit, logIngestionSources,
 } from "@shared/schema";
 import { eq, and, desc, sql, count, gte, isNull } from "drizzle-orm";
 import os from "os";
@@ -632,9 +632,11 @@ router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Respo
 
 router.get("/source-health", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    // Summarize health from the log-sources table via storage (best available)
+    // Summarize health from the log_ingestion_sources table. Superadmin (null
+    // tenant) sees all sources; otherwise scope to the tenant.
     const tenantId = (req as any).tenantId;
-    const sources: any[] = await (storage as any).getLogSources?.(tenantId) || [];
+    const sources: any[] = await db.select().from(logIngestionSources)
+      .where(tenantId ? eq(logIngestionSources.tenantId, tenantId) : sql`TRUE`);
     const now = Date.now();
     const enriched = sources.map((s: any) => {
       const lastEventMs = s.lastEventAt ? new Date(s.lastEventAt).getTime() : 0;
