@@ -364,6 +364,30 @@ preflight_checks() {
         fi
     fi
 
+    # HTTP/HTTPS reverse-proxy port preflight (audit F3). The installer sets up
+    # Nginx on :80 (and :443 with TLS). If another web server (apache2, a
+    # container, a stray nginx from a different stack) already owns those ports,
+    # configure_nginx later fails in a confusing way. Detect it now. A
+    # pre-existing nginx is fine — the installer manages its own site config.
+    if command -v ss &>/dev/null; then
+        local _proxy_ports=(80)
+        [[ -n "$TLS_CERT_PATH" && -n "$TLS_KEY_PATH" ]] && _proxy_ports+=(443)
+        for _pp in "${_proxy_ports[@]}"; do
+            local _row _owner
+            _row=$(ss -tlnp 2>/dev/null | awk -v p=":${_pp}\$" '$4 ~ p {print $0}' | head -1)
+            [[ -z "$_row" ]] && continue
+            _owner=$(printf '%s' "$_row" | grep -oP 'users:\(\("\K[^"]+' | head -1)
+            if [[ "$_owner" == "nginx" ]]; then
+                print_status "Port ${_pp} already served by nginx — installer will update its config"
+            else
+                print_error "Port ${_pp} is already in use by '${_owner:-unknown}' (not nginx):"
+                print_error "  $_row"
+                print_error "  Stop that service (e.g. 'systemctl stop apache2') or free port ${_pp}, then re-run."
+                exit 1
+            fi
+        done
+    fi
+
     print_success "Pre-flight passed"
 }
 
@@ -552,6 +576,11 @@ _wait_for_dpkg_lock() {
 update_system() {
     print_step "System packages"
     _wait_for_dpkg_lock
+    # Recover from any half-configured dpkg state (e.g. an earlier interrupted
+    # tzdata/localtime config on minimal/container images — audit F4) so apt
+    # operations below don't fail mid-stream. Noninteractive is already exported
+    # globally so this can't prompt.
+    dpkg --configure -a 2>/dev/null || true
     apt-get update -qq || true
     # Capture the real exit code instead of `|| true`-swallowing it, so an
     # interrupted/killed upgrade (e.g. SIGTERM → 'Terminated', exit 143) is not
