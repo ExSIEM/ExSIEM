@@ -360,6 +360,11 @@ class BatchLogWriter {
                   .where(and(
                     eq(logIngestionSources.tenantId, tenantId),
                     inArray(logIngestionSources.sourceType as any, sourceTypes),
+                    // Never light up a DISABLED source (audit F8): a disabled
+                    // source must not transition to 'active' or accrue event
+                    // counters just because another source of the same type
+                    // ingested. Only enabled sources get health updates.
+                    eq(logIngestionSources.isEnabled, true),
                     sql`${logIngestionSources.status} != 'paused'`,
                   )),
               ];

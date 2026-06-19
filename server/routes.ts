@@ -1611,6 +1611,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ["/api/auth/ldap/sync",                 "/api/ldap/sync"],
       ["/api/auth/ldap/test",                 "/api/ldap/test"],
       ["/api/alerts",                         "/api/siem/alerts"],
+      // SOC/SIEM offense & alert aliases (audit F9): the UI references these
+      // spellings; alias them to the canonical handlers so they return data
+      // directly instead of 404ing or 307-redirecting.
+      ["/api/soc/offenses",                   "/api/offenses"],
+      ["/api/soc/alerts",                     "/api/siem/alerts"],
+      ["/api/siem/offenses",                  "/api/offenses"],
       ["/api/system/status",                  "/api/system-status"],
       ["/api/siem/logs/ingest",               "/api/logs/normalize-auto"],
       ["/api/setup/status",                   "/api/auth/setup-status"],
@@ -2025,18 +2031,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      const tenantId = (req as any).tenantId;
+      // Superadmins can create cross-tenant users, so by default they SEE all
+      // tenants' users (audit F5 — listing was wrongly scoped to one tenant).
+      // An explicit ?tenantId scopes the list; everyone else is locked to their
+      // own tenant regardless of query params.
+      const isSuper = currentUser?.role === 'superadmin';
+      const requestedTenant = req.query.tenantId ? String(req.query.tenantId) : null;
+      const listTenantId = isSuper ? (requestedTenant ?? undefined) : (req as any).tenantId;
       // Hard cap to keep tenants with very large directories from OOM-ing the
       // Node process. Default 1000 covers the vast majority of installs; admins
       // can page through with ?limit=N&offset=M up to a 5000-row ceiling.
       const _limit  = Math.max(1, Math.min(parseInt(String(req.query.limit  ?? "1000"), 10) || 1000, 5000));
       const _offset = Math.max(0, parseInt(String(req.query.offset ?? "0"), 10) || 0);
       const userCache = CacheService.getInstance();
-      const userCacheKey = `users:${tenantId}:${_limit}:${_offset}`;
+      const userCacheKey = `users:${listTenantId ?? 'all'}:${_limit}:${_offset}`;
       const cachedUsers = userCache.get<any[]>('query', userCacheKey);
       if (cachedUsers) return res.json(cachedUsers);
 
-      const allUsers = await storage.getAllUsers(tenantId);
+      const allUsers = await storage.getAllUsers(listTenantId);
       const totalCount = allUsers.length;
       const users = allUsers.slice(_offset, _offset + _limit);
       // Strip sensitive fields before returning user list
@@ -6270,11 +6282,8 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // ── Compatibility aliases (audit tools and docs may reference these paths) ───
-  // Forward to canonical endpoints rather than falling through to the SPA catch-all.
-  app.get("/api/siem/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    res.redirect(307, `/api/offenses${req.originalUrl.includes('?') ? '?' + req.originalUrl.split('?')[1] : ''}`);
-  });
+  // /api/siem/offenses (and /api/soc/offenses, /api/soc/alerts) are handled by
+  // the PREFIX_ALIASES path rewriter so they return data directly (no 307).
   app.post("/api/logs/search", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     res.redirect(307, '/api/logs/ai-search');
   });

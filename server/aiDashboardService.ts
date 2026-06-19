@@ -102,7 +102,7 @@ function selectWidgets(intent: DashboardIntent, dataCatalog: Record<string, any>
   }
   if (intent.focus.includes('compliance')) {
     addWidget('stat', 'Compliance Score', 'compliance');
-    addWidget('table', 'Audit Events', 'audit_logs', 12, 6);
+    addWidget('table', 'Audit Events', 'security_audit_events', 12, 6);
   }
 
   if (widgets.length === 0) {
