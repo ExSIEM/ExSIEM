@@ -240,23 +240,22 @@ export function errorSanitizer(req: Request, res: Response, next: NextFunction):
   (res as any).json = function (body: any) {
     // Only sanitize error responses in production
     if (process.env.NODE_ENV === "production" && res.statusCode >= 500 && body) {
-      if (body.error && typeof body.error === "string") {
-        // Log the real error
+      // A raw "Error: ..."/stack-style message is an internal leak regardless of
+      // status code — always sanitize that.
+      const looksLeaked =
+        (typeof body.message === "string" && body.message.includes("Error:")) ||
+        (typeof body.error === "string" && (body.error.includes("Error:") || /\n\s+at\s/.test(body.error)));
+      // Blanket-replace a string error body ONLY for an UNEXPECTED 500. Intentional
+      // 5xx responses (e.g. 503 "Log source is disabled", 502/504 gateway states)
+      // carry safe, user-facing messages that must be preserved (audit F7) — the
+      // previous `>= 500` rule clobbered them with "Internal server error".
+      if ((res.statusCode === 500 && typeof body.error === "string") || looksLeaked) {
         log.error("API error (sanitized for client)", {
           path: req.path,
           method: req.method,
           statusCode: res.statusCode,
-          originalError: body.error,
+          originalError: body.error ?? body.message,
           ip: req.ip,
-          requestId: (req as any).requestId,
-        });
-        // Return generic message to client
-        body = { error: "Internal server error", requestId: (req as any).requestId };
-      }
-      if (body.message && typeof body.message === "string" && body.message.includes("Error:")) {
-        log.error("API error (sanitized for client)", {
-          path: req.path,
-          originalMessage: body.message,
           requestId: (req as any).requestId,
         });
         body = { error: "Internal server error", requestId: (req as any).requestId };
