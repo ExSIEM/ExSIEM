@@ -56,6 +56,12 @@ CLUSTER_KEY=""
 DB_LOCATION="1"         # 1 = local, 2 = remote
 DB_HOST_REMOTE=""
 DB_PORT_REMOTE="5432"
+# Resolved DB connection (single source of truth). For a local install DB_PORT
+# is DISCOVERED from the running cluster (not assumed 5432) so .env, .pgpass,
+# the smoke test, and Drizzle all use the same port. For remote it is set from
+# DB_HOST_REMOTE/DB_PORT_REMOTE.
+DB_HOST="localhost"
+DB_PORT="5432"
 AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
@@ -858,7 +864,7 @@ PGCONF
     [[ -z "$local_ip" ]] && local_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     [[ -z "$local_ip" ]] && local_ip="<this-host-ip>"
 
-    print_success "Connection string: postgresql://${DB_USER}:${DB_PASSWORD}@${local_ip}:5432/${DB_NAME}"
+    print_success "Connection string: postgresql://${DB_USER}:${DB_PASSWORD}@${local_ip}:${DB_PORT}/${DB_NAME}"
 
     # Write a minimal .env so display_summary can read DB_PASSWORD
     mkdir -p "$INSTALL_DIR" 2>/dev/null || true
@@ -940,6 +946,16 @@ setup_database() {
         exit 1
     fi
 
+    # Discover the ACTUAL port of the cluster we're configuring (via the postgres
+    # superuser over the local socket). A second/non-default cluster commonly
+    # listens on 5433, not 5432; assuming 5432 is the #1 cause of a clean-install
+    # Drizzle/connection failure. Everything below (.pgpass, smoke test, .env,
+    # Drizzle) uses this resolved DB_HOST:DB_PORT.
+    DB_HOST="localhost"
+    DB_PORT="$(sudo -u postgres psql -tAc "SHOW port;" 2>/dev/null | tr -d '[:space:]')"
+    [[ "$DB_PORT" =~ ^[0-9]+$ ]] || DB_PORT="5432"
+    print_status "PostgreSQL cluster is on ${DB_HOST}:${DB_PORT}"
+
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
 
@@ -1006,10 +1022,10 @@ SQL
     local pgpass_file
     pgpass_file="${INSTALL_DIR}/.pgpass"  # service user home == INSTALL_DIR
     mkdir -p "$(dirname "$pgpass_file")" 2>/dev/null || true
-    printf 'localhost:5432:%s:%s:%s\n' "${DB_NAME}" "${DB_USER}" "${DB_PASSWORD}" \
+    printf '%s:%s:%s:%s:%s\n' "${DB_HOST}" "${DB_PORT}" "${DB_NAME}" "${DB_USER}" "${DB_PASSWORD}" \
         > "$pgpass_file"
     # Also include wildcard entry for pg_dump, drizzle-kit, etc.
-    printf 'localhost:5432:*:%s:%s\n' "${DB_USER}" "${DB_PASSWORD}" \
+    printf '%s:%s:*:%s:%s\n' "${DB_HOST}" "${DB_PORT}" "${DB_USER}" "${DB_PASSWORD}" \
         >> "$pgpass_file"
     chmod 600 "$pgpass_file"
     chown "${SERVICE_USER}:${SERVICE_USER}" "$pgpass_file" 2>/dev/null || true
@@ -1019,7 +1035,7 @@ SQL
     # writing .env and starting the service. Catches stale-credential failures
     # on reinstall before they surface as runtime auth errors.
     if PGPASSWORD="${DB_PASSWORD}" psql \
-        -h localhost -U "${DB_USER}" -d "${DB_NAME}" \
+        -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" \
         -c "SELECT 1;" -tAq 2>/dev/null | grep -q 1; then
         print_success "Database credential smoke test passed"
     else
@@ -1034,7 +1050,7 @@ SQL
             -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO ${DB_USER};" \
             2>/dev/null || true
         if PGPASSWORD="${DB_PASSWORD}" psql \
-            -h localhost -U "${DB_USER}" -d "${DB_NAME}" \
+            -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" \
             -c "SELECT 1;" -tAq 2>/dev/null | grep -q 1; then
             print_success "Database credential smoke test passed after privilege repair"
         else
@@ -1312,7 +1328,7 @@ create_env_config() {
             cat > "$INSTALL_DIR/.env" <<EOF
 NODE_ENV=production
 EXSIEM_MODE=standalone
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}
+DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
@@ -1431,7 +1447,7 @@ EOF
             if [[ "$DB_LOCATION" == "2" && -n "$DB_HOST_REMOTE" ]]; then
                 db_url="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST_REMOTE}:${DB_PORT_REMOTE}/${DB_NAME}"
             else
-                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}"
+                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
             fi
 
             cat > "$INSTALL_DIR/.env" <<EOF
@@ -1548,25 +1564,48 @@ init_database() {
     local pgpass_file
     pgpass_file="$INSTALL_DIR/.pgpass"
     if [[ ! -f "$pgpass_file" ]]; then
-        # Fallback: write an ephemeral .pgpass next to .env
-        printf 'localhost:5432:*:%s:%s\n' "${DB_USER}" "${DB_PASSWORD}" \
+        # Fallback: write an ephemeral .pgpass next to .env (resolved host/port)
+        printf '%s:%s:*:%s:%s\n' "${DB_HOST}" "${DB_PORT}" "${DB_USER}" "${DB_PASSWORD}" \
             > "$pgpass_file"
         chmod 600 "$pgpass_file"
         chown "${SERVICE_USER}:${SERVICE_USER}" "$pgpass_file" 2>/dev/null || true
     fi
 
+    # Redacted connection summary for diagnostics (never print the password).
+    local _redacted_url
+    _redacted_url=$(printf '%s' "$db_url" | sed -E 's#(postgresql://[^:]+:)[^@]*(@)#\1***\2#')
+
+    # ── Pre-flight: prove the EXACT DATABASE_URL works before Drizzle ──────────
+    # Catches port/password/host divergence with a clear message instead of an
+    # opaque drizzle hang/failure.
+    if ! sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" PGPASSFILE="$pgpass_file" \
+            psql "$db_url" -v ON_ERROR_STOP=1 -tAc "SELECT 1" >/tmp/db-smoke.log 2>&1; then
+        print_error "Cannot connect with the configured DATABASE_URL before schema init."
+        print_error "  DATABASE_URL : ${_redacted_url}"
+        print_error "  resolved DB  : host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}"
+        print_error "  pg_isready   : $(pg_isready -h "${DB_HOST}" -p "${DB_PORT}" 2>&1)"
+        print_error "  psql smoke   : $(tail -1 /tmp/db-smoke.log 2>/dev/null)"
+        print_error "Fix the DB connection (often a wrong port) and re-run. Logs: /tmp/db-smoke.log"
+        exit 1
+    fi
+
     # --force auto-approves sequence/table drop-recreate statements that drizzle-kit
     # flags as destructive when pushing to a partially-initialized or re-used database.
     # Use || to capture exit code — "cmd; rc=$?" silently drops rc under set -e.
+    print_status "Applying schema via drizzle-kit (this can take ~30-60s)..."
     local _dk_rc=0
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
         DATABASE_URL="$db_url" \
-        npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
+        timeout 300 npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
     cat /tmp/drizzle-push.log
     if [[ $_dk_rc -ne 0 ]]; then
-        print_error "drizzle-kit push failed (exit $_dk_rc) — see /tmp/drizzle-push.log"
+        print_error "drizzle-kit push failed (exit $_dk_rc)$( [[ $_dk_rc -eq 124 ]] && echo ' — TIMED OUT after 300s' )"
+        print_error "  DATABASE_URL : ${_redacted_url}"
+        print_error "  resolved DB  : host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}"
+        print_error "  pg_isready   : $(pg_isready -h "${DB_HOST}" -p "${DB_PORT}" 2>&1)"
+        print_error "  Drizzle log  : /tmp/drizzle-push.log"
         exit 1
     fi
     print_success "Schema applied"
@@ -2583,7 +2622,7 @@ display_summary() {
     # ── Database mode summary ────────────────────────────────────────────────
     if [[ "$DEPLOY_MODE" == "database" ]]; then
         local db_conn_str
-        db_conn_str="postgresql://${DB_USER}:${DB_PASSWORD}@${ip}:5432/${DB_NAME}"
+        db_conn_str="postgresql://${DB_USER}:${DB_PASSWORD}@${ip}:${DB_PORT}/${DB_NAME}"
 
         echo ""
         echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
