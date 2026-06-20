@@ -271,12 +271,17 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: dashboard, isLoading } = useQuery<CustomDashboard>({
+  const { data: dashboard, isLoading } = useQuery<CustomDashboard | null>({
     queryKey: ["/api/custom-dashboards", dashboardId],
-    queryFn: () =>
-      fetch(`/api/custom-dashboards/${dashboardId}`, { credentials: "include" }).then(
-        (r) => r.json()
-      ),
+    // A missing/forbidden dashboard (404/403 — e.g. a stale or shared link)
+    // resolves to null so the friendly "not found" empty state renders instead
+    // of trying to draw an error body as a dashboard.
+    queryFn: async () => {
+      const r = await fetch(`/api/custom-dashboards/${dashboardId}`, { credentials: "include" });
+      if (!r.ok) return null;
+      return r.json();
+    },
+    retry: false,
   });
 
   const updateDashboard = useMutation({

@@ -11,6 +11,7 @@ import {
   Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
   FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
   Plug, Paintbrush, Crosshair, Moon, Sun, Check, Workflow,
+  Boxes, TrendingUp, DollarSign, Bug, Radar,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -56,6 +57,8 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Shield,          label: "Security Offenses",  href: "/offenses", badge: "critical" },
       { icon: Radio,           label: "SOC Command Center", href: "/soc-command-center" },
       { icon: Bell,            label: "SIEM Alerts",        href: "/siem-alerts" },
+      { icon: TrendingUp,      label: "Executive Dashboard", href: "/executive-dashboard" },
+      { icon: DollarSign,      label: "ROI Dashboard",      href: "/roi-dashboard" },
     ],
   },
   {
@@ -66,6 +69,8 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: GitBranch,      label: "Attack Chains",      href: "/attack-chains" },
       { icon: Swords,         label: "Purple Team",        href: "/purple-team" },
       { icon: UserCheck,      label: "UEBA",               href: "/ueba" },
+      { icon: Lock,           label: "Zero Trust",         href: "/zero-trust" },
+      { icon: Bug,            label: "Deception",          href: "/deception" },
       { icon: Filter,         label: "Suppression Rules",  href: "/suppression-rules",  minRole: "analyst" as const },
     ],
   },
@@ -77,6 +82,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Crosshair,  label: "Hunt Workbench",          href: "/hunt-workbench" },
       { icon: FolderOpen, label: "Case Management",         href: "/cases" },
       { icon: Workflow,   label: "SOAR Playbooks",          href: "/soar-playbooks", minRole: "analyst" as const },
+      { icon: Search,     label: "Federated Search",        href: "/federated-search" },
       { icon: Bot,        label: "Autonomous Investigator", href: "/offenses" },
     ],
   },
@@ -88,6 +94,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Shield, label: "IOC Enrichment",   href: "/ioc-enrichment" },
       { icon: Map,    label: "MITRE Coverage",   href: "/mitre-coverage" },
       { icon: Eye,    label: "Dark Web Monitor", href: "/dark-web-monitoring" },
+      { icon: Boxes,  label: "Supply Chain",     href: "/supply-chain" },
     ],
   },
   {
@@ -98,6 +105,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Network,   label: "Network Flow",     href: "/network-flow" },
       { icon: Activity,  label: "Network Baseline", href: "/network-baseline" },
       { icon: Server,    label: "Assets",           href: "/assets" },
+      { icon: Radar,     label: "Fleet",            href: "/fleet-dashboard" },
     ],
   },
   {

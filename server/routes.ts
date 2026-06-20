@@ -9363,11 +9363,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!dashboard) {
         return res.status(404).json({ message: "Dashboard not found" });
       }
-
-      // Check access permissions
-      if (dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
-      }
+      // assertTenantAccess allows superadmins (cross-tenant) and returns a
+      // consistent 403 only on a genuine other-tenant access (audit F11).
+      if (!assertTenantAccess(req, res, dashboard.tenantId, "Dashboard")) return;
 
       res.json(dashboard);
     } catch (error: any) {
@@ -9814,11 +9812,12 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const { dashboardId } = req.params;
       
-      // Verify dashboard access
+      // Widget access mirrors dashboard read access (audit F11): a missing
+      // dashboard is 404 (not a permission error), and superadmins/own-tenant
+      // pass via assertTenantAccess.
       const dashboard = await storage.getCustomDashboard(dashboardId);
-      if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
-      }
+      if (!dashboard) return res.status(404).json({ message: "Dashboard not found" });
+      if (!assertTenantAccess(req, res, dashboard.tenantId, "Dashboard")) return;
 
       const widgets = await storage.getDashboardWidgets(dashboardId);
       res.json(widgets);
