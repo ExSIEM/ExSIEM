@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Browser crash/perf sweep is heavy (Chromium) — run it on demand only.
+  workflow_dispatch:
 
 # Least privilege: CI only needs to read the repo. (Release/CodeQL workflows
 # request their own broader scopes.)
@@ -284,3 +286,66 @@ jobs:
             echo "$tables" | grep -qw "$t" || { echo "::error::missing table/view: $t"; exit 1; }
           done
           echo "All 7 ClickHouse objects present"
+
+  # ── Browser crash + perf sweep (manual: workflow_dispatch) ─────────────────
+  # Heavy headless-Chromium sweep of every route for white-screen render
+  # crashes, detail-view (modal/drawer) crashes, and slow pages. Seeds a
+  # realistic instance with the e2e exerciser, boots the built server, then
+  # drives it with Puppeteer. On-demand only (Chromium download + run is slow).
+  browser-scan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: postgresql://exsiem_bs:exsiem_bs_pw@localhost:5432/exsiem_bs
+      SCAN_PORT: "8095"
+      SCAN_EMAIL: admin@e2e.test
+      SCAN_PASSWORD: E2ePassw0rd!23
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start the runner's preinstalled PostgreSQL and create a fresh DB
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_bs LOGIN PASSWORD 'exsiem_bs_pw';" \
+            -c "CREATE DATABASE exsiem_bs OWNER exsiem_bs;"
+      - run: npm ci
+      - name: Enable pg_trgm + apply schema
+        run: |
+          psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          npx drizzle-kit push --force
+      - name: Build the production artifact (client + server)
+        run: npm run build
+      - name: Seed a realistic instance (e2e exerciser populates data + admin@e2e.test)
+        run: npx tsx tests/e2e-full.ts
+      - name: Install Chromium for Puppeteer
+        run: npx puppeteer browsers install chrome
+      - name: Boot the built server against the seeded DB
+        run: |
+          NODE_ENV=production PORT="$SCAN_PORT" COOKIE_SECURE=false EXSIEM_OFFLINE=true \
+          CLUSTER_WORKERS=1 WEB_CONCURRENCY=1 \
+          SESSION_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef \
+          nohup node dist/index.js > /tmp/scan-server.log 2>&1 &
+          for i in $(seq 1 45); do
+            curl -sf "http://localhost:$SCAN_PORT/api/health" >/dev/null && { echo "server up"; exit 0; }
+            sleep 2
+          done
+          echo "::error::server did not come up"; tail -40 /tmp/scan-server.log; exit 1
+      - name: Page crash scan (white-screen render crashes)
+        run: node tools/page-crash-scan.mjs "$SCAN_EMAIL" "$SCAN_PASSWORD" "http://localhost:$SCAN_PORT"
+      - name: Detail-view click scan (modal/drawer render crashes)
+        run: node tools/detail-click-scan.mjs "$SCAN_EMAIL" "$SCAN_PASSWORD" "http://localhost:$SCAN_PORT"
+      - name: Page perf scan (slow pages — advisory, never blocks)
+        continue-on-error: true
+        run: node tools/page-perf-scan.mjs "$SCAN_EMAIL" "$SCAN_PASSWORD" "http://localhost:$SCAN_PORT"
+      - name: Server log tail (on failure)
+        if: failure()
+        run: tail -80 /tmp/scan-server.log || true
