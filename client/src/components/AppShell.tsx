@@ -16,6 +16,7 @@ import {
   ShieldCheck, MonitorCheck, SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints,
   ShieldAlert, Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
   FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen, LifeBuoy, DownloadCloud,
+  Smartphone,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -154,6 +155,7 @@ const NAV_SECTIONS: NavSection[] = [
     label: "SYSTEM",
     items: [
       { icon: BellRing,      label: "Notifications",  href: "/notifications" },
+      { icon: Smartphone,    label: "Mobile App",     href: "/mobile-app" },
       { icon: BookOpen,      label: "API Docs",       href: "/api-documentation" },
       { icon: LifeBuoy,      label: "Support",        href: "/support" },
       { icon: DownloadCloud, label: "Update Center",  href: "/update-center", minRole: "admin" },

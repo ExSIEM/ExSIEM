@@ -73,6 +73,7 @@ const Deception           = lazy(() => import("@/pages/deception"));
 const FederatedSearch     = lazy(() => import("@/pages/federated-search"));
 const MobileDashboard     = lazy(() => import("@/pages/mobile-dashboard"));
 const MobileInstall       = lazy(() => import("@/pages/mobile-install"));
+const MobileApp           = lazy(() => import("@/pages/mobile-app"));
 const AttackChains        = lazy(() => import("@/pages/attack-chains"));
 const ThreatHunting       = lazy(() => import("@/pages/threat-hunting"));
 const BreachCalculator    = lazy(() => import("@/pages/breach-calculator"));
@@ -258,6 +259,7 @@ function Router() {
       <Route path="/support" component={SupportPage} />
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
+      <Route path="/mobile-app" component={MobileApp} />
       <Route path="/soc-command-center" component={SocCommandCenter} />
       <Route path="/attack-chains" component={AttackChains} />
       <Route path="/purple-team" component={PurpleTeam} />
