@@ -288,6 +288,20 @@ async function main() {
     const otlpProto = await fetch(`${BASE}/v1/logs`, { method: "POST", headers: { "content-type": "application/x-protobuf", "x-api-key": "anything" }, body: "binary" });
     check(otlpProto.status === 415, "OTLP: protobuf content-type → 415 (JSON-only, clear error)", `got ${otlpProto.status}`);
 
+    // 15. Route manifest (audit F12) — every GET API path the frontend requests
+    //     on render must be a registered route. Catches the SAML/SOC/dashboard
+    //     class of "frontend calls an unregistered endpoint → 404" regressions.
+    const manifest = await new Promise<{ code: number; out: string }>((resolve) => {
+      const p = spawn("node", ["tools/route-manifest-check.mjs", ADMIN.email, ADMIN.password, BASE],
+        { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      p.stdout.on("data", (d) => (out += d));
+      p.stderr.on("data", (d) => (out += d));
+      p.on("close", (code) => resolve({ code: code ?? 1, out }));
+    });
+    check(manifest.code === 0, "Route manifest: every frontend GET route is registered",
+      manifest.out.replace(/\n+/g, " | ").slice(0, 300));
+
   } finally {
     shutdown();
   }
