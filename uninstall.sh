@@ -25,6 +25,11 @@ INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
 SERVICE_USER="${EXSIEM_SERVICE_USER:-exsiem}"
 DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
 DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
+# Track whether the DB identity was set explicitly (via env var now, or a CLI
+# flag in parse_uninstall_args). When it was, .env auto-detection must NOT
+# silently override the operator's explicit choice.
+DB_NAME_EXPLICIT=$([[ -n "${EXSIEM_DB_NAME:-}" ]] && echo true || echo false)
+DB_USER_EXPLICIT=$([[ -n "${EXSIEM_DB_USER:-}" ]] && echo true || echo false)
 LOG_DIR="/var/log/exsiem-installer"
 UNINSTALL_LOG="$LOG_DIR/uninstall.log"
 # Backup root tracks INSTALL_DIR so --dir /srv/exsiem installs use
@@ -45,7 +50,8 @@ INTERACTIVE=true
 log_message() {
     local level="$1"
     local message="$2"
-    local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    local timestamp
+    timestamp=$(date '+%Y-%m-%d %H:%M:%S')
     echo "[$timestamp] [$level] $message" >> "$UNINSTALL_LOG"
 }
 
@@ -148,8 +154,9 @@ detect_installed_config() {
             local detected_user detected_db
             detected_user=$(echo "$db_url" | sed 's|postgresql://||' | sed 's|:.*||' | sed 's|@.*||')
             detected_db=$(echo "$db_url" | sed 's|.*://[^/]*/||' | cut -d? -f1)
-            [[ -n "$detected_user" ]] && DB_USER="$detected_user"
-            [[ -n "$detected_db"   ]] && DB_NAME="$detected_db"
+            # Explicit operator choice (env/flag) wins over auto-detection.
+            [[ -n "$detected_user" && "$DB_USER_EXPLICIT" != true ]] && DB_USER="$detected_user"
+            [[ -n "$detected_db"   && "$DB_NAME_EXPLICIT" != true ]] && DB_NAME="$detected_db"
             print_info "Detected from .env: DB_USER=$DB_USER  DB_NAME=$DB_NAME"
         fi
     fi
@@ -190,10 +197,12 @@ parse_uninstall_args() {
                 ;;
             --db-name)
                 DB_NAME="$2"
+                DB_NAME_EXPLICIT=true
                 shift 2
                 ;;
             --db-user)
                 DB_USER="$2"
+                DB_USER_EXPLICIT=true
                 shift 2
                 ;;
             -h|--help)
@@ -251,8 +260,9 @@ confirm_uninstall() {
 create_final_backup() {
     if [[ "$KEEP_DATA" == true ]] || [[ "$KEEP_BACKUPS" == true ]]; then
         print_step "Creating final backup before uninstall..."
-        
-        local backup_timestamp=$(date +%Y%m%d-%H%M%S)
+
+        local backup_timestamp
+        backup_timestamp=$(date +%Y%m%d-%H%M%S)
         local final_backup_dir="$BACKUP_DIR/final-backup-$backup_timestamp"
         
         mkdir -p "$final_backup_dir"
@@ -279,7 +289,10 @@ create_final_backup() {
                 fi
             fi
             if [[ "$pg_dump_ok" == false ]]; then
-                # Fallback: run as postgres superuser
+                # Fallback: run the dump as the postgres superuser. The redirect
+                # is performed by this (root) shell, not by the dropped-privilege
+                # pg_dump, so the root-owned backup dir is writable — intentional.
+                # shellcheck disable=SC2024
                 sudo -u postgres pg_dump "$DB_NAME" \
                     > "$final_backup_dir/database.sql" 2>/dev/null && pg_dump_ok=true
             fi
@@ -686,6 +699,17 @@ remove_system_user() {
     log_message "SUCCESS" "System user removed"
 }
 
+# Protected PostgreSQL identities the uninstaller must NEVER drop — even if
+# .env auto-detection misfires or an operator passes `--db-user postgres`.
+# Dropping these would damage the cluster itself, not just the ExSIEM install.
+# Case-insensitive; an empty name is treated as protected (fail-safe).
+_is_protected_db_name() {
+    case "${1,,}" in ""|postgres|template0|template1) return 0 ;; *) return 1 ;; esac
+}
+_is_protected_role() {
+    case "${1,,}" in ""|postgres|root) return 0 ;; *) return 1 ;; esac
+}
+
 # Remove database
 remove_database() {
     if [[ "$KEEP_DATA" == true ]]; then
@@ -697,18 +721,22 @@ remove_database() {
     print_step "Removing database..."
     
     if command -v psql &>/dev/null; then
-        # Drop database
-        if sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -qw "$DB_NAME"; then
+        # Drop database (fixed-string match; never a protected/empty name)
+        if _is_protected_db_name "$DB_NAME"; then
+            print_warning "Refusing to drop protected/empty database name: '${DB_NAME}' — skipping"
+        elif sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -Fqw "$DB_NAME"; then
             print_info "Dropping database: $DB_NAME"
             sudo -u postgres dropdb "$DB_NAME" 2>/dev/null || print_warning "Failed to drop database"
         fi
-        
-        # Drop user
-        if sudo -u postgres psql -t -c '\du' | cut -d \| -f 1 | grep -qw "$DB_USER"; then
+
+        # Drop user (fixed-string match; never a protected/empty role)
+        if _is_protected_role "$DB_USER"; then
+            print_warning "Refusing to drop protected/empty database role: '${DB_USER}' — skipping"
+        elif sudo -u postgres psql -t -c '\du' | cut -d \| -f 1 | grep -Fqw "$DB_USER"; then
             print_info "Dropping database user: $DB_USER"
             sudo -u postgres dropuser "$DB_USER" 2>/dev/null || print_warning "Failed to drop database user"
         fi
-        
+
         print_success "Database and user removed"
     else
         print_warning "PostgreSQL not found - database removal skipped"
@@ -1100,10 +1128,11 @@ verify_removal() {
     # ── Service user ────────────────────────────────────────────────────────────────────
     check_removed "Service user ($SERVICE_USER)" "id '$SERVICE_USER' 2>/dev/null"
 
-    # ── Database (only if we were supposed to remove it) ────────────────────────────
-    if [[ "$KEEP_DATA" == false ]] && command -v psql &>/dev/null; then
+    # ── Database (only if we were supposed to remove it, and it wasn't a
+    #    protected name we deliberately refused to drop) ──────────────────────
+    if [[ "$KEEP_DATA" == false ]] && command -v psql &>/dev/null && ! _is_protected_db_name "$DB_NAME"; then
         check_removed "PostgreSQL database ($DB_NAME)" \
-            "sudo -u postgres psql -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw '$DB_NAME'"
+            "sudo -u postgres psql -lqt 2>/dev/null | cut -d'|' -f1 | grep -Fqw '$DB_NAME'"
     fi
 
     # ── Cron entries ──────────────────────────────────────────────────────────────────
