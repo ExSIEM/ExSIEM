@@ -12,18 +12,18 @@ const BASE = process.argv[4] ?? "http://localhost:5060";
 const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/dashboard","/offenses","/siem-alerts","/attack-chains","/attack-path","/cases",
 "/threat-hunting","/hunt-workbench","/log-search","/live-logs","/log-sources","/log-management",
-"/ioc-management","/ioc-enrichment","/threat-intel","/community-intel","/dark-web-monitoring","/dark-web-monitor",
-"/mitre-coverage","/mitre-attack","/ueba","/entity-profiling","/network-flow","/network-baseline","/network-hierarchy",
-"/soc-dashboard","/soc-command-center","/soc-metrics","/soc-view","/security-dashboard","/executive-dashboard",
-"/operations-dashboard","/operations","/roi-dashboard","/fleet-dashboard","/backup-dashboard","/billing-dashboard","/billing",
-"/correlation-rules","/detection-rules","/sigma-rules","/suppression-rules","/playbooks","/soar-playbooks",
-"/zero-trust","/supply-chain","/purple-team","/deception","/breach-calculator","/compliance","/reports","/scheduled-reports",
+"/ioc-management","/ioc-enrichment","/threat-intel","/community-intel","/dark-web-monitoring",
+"/mitre-coverage","/ueba","/entity-profiling","/network-flow","/network-baseline","/network-hierarchy",
+"/soc-command-center","/soc-metrics","/soc-view","/security-dashboard","/executive-dashboard",
+"/operations","/roi-dashboard","/fleet-dashboard","/backup-dashboard","/billing",
+"/correlation-rules","/detection-rules","/sigma-rules","/suppression-rules","/soar-playbooks",
+"/zero-trust","/supply-chain","/purple-team","/deception","/breach-calculator","/compliance","/scheduled-reports",
 "/ai-analyst","/ai-harness","/ai-models","/ai-task-assignments","/agents","/edr-integrations",
-"/assets","/artifacts","/saved-searches","/exql","/exql-explorer","/federated-search","/observability",
+"/assets","/artifacts","/saved-searches","/exql","/federated-search","/observability",
 "/users","/roles","/api-keys","/integrations","/settings","/branding","/tenants","/notifications",
-"/audit-logs","/security-audit","/security-audit-logs","/ip-access-rules","/sla-config","/retention-settings",
+"/security-audit-logs","/ip-access-rules","/sla-config","/retention-settings",
 "/storage-settings","/data-export","/data-fields","/cluster-management","/update-center","/license",
-"/mobile","/api-documentation","/support","/about","/security","/soc",
+"/mobile","/api-documentation","/support","/security","/soc",
 ];
 
 const results = [];

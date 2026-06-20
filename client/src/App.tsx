@@ -206,7 +206,6 @@ function Router() {
       <Route path="/log-search" component={LogSearch} />
       <Route path="/live-logs" component={LiveLogs} />
       <Route path="/exql" component={ExQLExplorer} />
-      <Route path="/exql-explorer" component={ExQLExplorer} />
       <Route path="/saved-searches" component={SavedSearchesPage} />
       <Route path="/threat-intel" component={ThreatIntelHub} />
       <Route path="/log-management" component={LogManagement} />
@@ -243,14 +242,12 @@ function Router() {
       <Route path="/dark-web-monitoring" component={DarkWebMonitoring} />
       <Route path="/ueba" component={Ueba} />
       <Route path="/billing" component={BillingDashboard} />
-      <Route path="/billing-dashboard" component={BillingDashboard} />
       <Route path="/security-audit-logs" component={SecurityAuditLogs} />
       <Route path="/api-keys" component={ApiKeys} />
       <Route path="/ip-access-rules" component={IpAccessRules} />
       <Route path="/backup-dashboard" component={BackupDashboard} />
       <Route path="/entity-profiling" component={EntityProfiling} />
       <Route path="/soc-view" component={SocDashboard} />
-      <Route path="/soc-dashboard" component={SocDashboard} />
       <Route path="/soc" component={SocRedirect} />
       <Route path="/cases" component={Cases} />
       <Route path="/cases/:id" component={CaseDetail} />
@@ -270,14 +267,7 @@ function Router() {
       <Route path="/soc-metrics" component={SOCMetrics} />
       <Route path="/community-intel" component={CommunityIntel} />
       <Route path="/mitre-coverage" component={MitreCoverage} />
-      <Route path="/mitre-attack" component={MitreCoverage} />
       <Route path="/settings" component={Integrations} />
-      <Route path="/reports" component={Compliance} />
-      <Route path="/playbooks" component={SoarPlaybooks} />
-      <Route path="/audit-logs" component={SecurityAuditLogs} />
-      <Route path="/security-audit" component={SecurityAuditLogs} />
-      <Route path="/dark-web-monitor" component={DarkWebMonitoring} />
-      <Route path="/operations-dashboard" component={OperationsDashboard} />
       <Route path="/executive-dashboard" component={ExecutiveDashboard} />
       <Route path="/supply-chain" component={SupplyChain} />
       <Route path="/zero-trust" component={ZeroTrust} />
@@ -292,7 +282,6 @@ function Router() {
       <Route path="/data-export" component={DataExport} />
       <Route path="/edr-integrations" component={EdrIntegrations} />
       <Route path="/branding" component={BrandingPage} />
-      <Route path="/about" component={UpdateCenter} />
       <Route path="/update-center" component={UpdateCenter} />
       <Route path="/license" component={LicensePage} />
       <Route component={NotFound} />

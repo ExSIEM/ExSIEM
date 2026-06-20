@@ -20,12 +20,12 @@ const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/dashboard","/offenses","/siem-alerts","/attack-chains","/cases","/threat-hunting","/hunt-workbench",
 "/log-search","/live-logs","/log-sources","/ioc-management","/ioc-enrichment","/threat-intel",
 "/mitre-coverage","/ueba","/entity-profiling","/network-flow","/network-baseline","/network-hierarchy",
-"/soc-dashboard","/soc-command-center","/soc-metrics","/security-dashboard","/executive-dashboard",
-"/operations-dashboard","/roi-dashboard","/fleet-dashboard","/zero-trust","/supply-chain","/purple-team",
-"/deception","/compliance","/reports","/ai-analyst","/ai-harness","/ai-models","/agents","/assets",
+"/soc-view","/soc-command-center","/soc-metrics","/security-dashboard","/executive-dashboard",
+"/operations","/roi-dashboard","/fleet-dashboard","/zero-trust","/supply-chain","/purple-team",
+"/deception","/compliance","/ai-analyst","/ai-harness","/ai-models","/agents","/assets",
 "/artifacts","/saved-searches","/exql","/federated-search","/users","/roles","/api-keys","/integrations",
-"/settings","/tenants","/notifications","/audit-logs","/correlation-rules","/detection-rules","/sigma-rules",
-"/suppression-rules","/playbooks","/cluster-management","/data-export","/billing-dashboard","/scheduled-reports",
+"/settings","/tenants","/notifications","/security-audit-logs","/correlation-rules","/detection-rules","/sigma-rules",
+"/suppression-rules","/soar-playbooks","/cluster-management","/data-export","/billing","/scheduled-reports",
 ];
 
 async function main() {

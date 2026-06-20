@@ -12,6 +12,7 @@ import {
   FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
   Plug, Paintbrush, Crosshair, Moon, Sun, Check, Workflow,
   Boxes, TrendingUp, DollarSign, Bug, Radar,
+  UserCog, KeyRound, Fingerprint, ScrollText, DatabaseBackup, Layers, HardDrive, Gauge, CreditCard,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -134,9 +135,17 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Clock,        label: "Retention",       href: "/retention-settings",   minRole: "admin" },
       { icon: Settings,     label: "Settings",        href: "/integrations",         minRole: "admin" },
       { icon: Users,        label: "Users",           href: "/users",                minRole: "admin" },
+      { icon: UserCog,      label: "Roles",           href: "/roles",                minRole: "admin" },
       { icon: Key,          label: "SSO / LDAP",      href: "/sso-config",           minRole: "admin" },
+      { icon: KeyRound,     label: "API Keys",        href: "/api-keys",             minRole: "admin" },
+      { icon: Fingerprint,  label: "IP Access Rules", href: "/ip-access-rules",      minRole: "admin" },
+      { icon: ScrollText,   label: "Security Audit Logs", href: "/security-audit-logs", minRole: "admin" },
+      { icon: Gauge,        label: "SLA Config",      href: "/sla-config",           minRole: "admin" },
+      { icon: HardDrive,    label: "Storage Settings", href: "/storage-settings",    minRole: "admin" },
+      { icon: DatabaseBackup, label: "Backup",        href: "/backup-dashboard",     minRole: "admin" },
+      { icon: Layers,       label: "Cluster Management", href: "/cluster-management", minRole: "admin" },
+      { icon: CreditCard,   label: "Billing",         href: "/billing",              minRole: "admin" },
       { icon: Paintbrush,   label: "Branding",        href: "/branding",             minRole: "admin" },
-      { icon: ClipboardCheck, label: "Compliance",    href: "/compliance",           minRole: "analyst" as const },
       { icon: Share2,       label: "Data Export",     href: "/data-export",          minRole: "admin" },
     ],
   },
