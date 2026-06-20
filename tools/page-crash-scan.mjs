@@ -20,10 +20,10 @@ const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/zero-trust","/supply-chain","/purple-team","/deception","/breach-calculator","/compliance","/scheduled-reports",
 "/ai-analyst","/ai-harness","/ai-models","/ai-task-assignments","/agents","/edr-integrations",
 "/assets","/artifacts","/saved-searches","/exql","/federated-search","/observability",
-"/users","/roles","/api-keys","/integrations","/settings","/branding","/tenants","/notifications",
+"/users","/roles","/api-keys","/integrations","/branding","/tenants","/notifications",
 "/security-audit-logs","/ip-access-rules","/sla-config","/retention-settings",
 "/storage-settings","/data-export","/data-fields","/cluster-management","/update-center","/license",
-"/mobile","/api-documentation","/support","/security","/soc",
+"/mobile","/mobile-app","/api-documentation","/support","/soc",
 ];
 
 const results = [];

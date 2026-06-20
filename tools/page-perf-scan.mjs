@@ -24,7 +24,7 @@ const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/operations","/roi-dashboard","/fleet-dashboard","/zero-trust","/supply-chain","/purple-team",
 "/deception","/compliance","/ai-analyst","/ai-harness","/ai-models","/agents","/assets",
 "/artifacts","/saved-searches","/exql","/federated-search","/users","/roles","/api-keys","/integrations",
-"/settings","/tenants","/notifications","/security-audit-logs","/correlation-rules","/detection-rules","/sigma-rules",
+"/tenants","/notifications","/security-audit-logs","/correlation-rules","/detection-rules","/sigma-rules",
 "/suppression-rules","/soar-playbooks","/cluster-management","/data-export","/billing","/scheduled-reports",
 ];
 

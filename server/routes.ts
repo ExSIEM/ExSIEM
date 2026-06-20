@@ -6197,7 +6197,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const msg = error?.message ?? String(error);
       const isConfigError = /PRIVATE_OBJECT_DIR|Object Storage|bucket/i.test(msg);
       if (isConfigError) {
-        return res.status(503).json({ message: "Object storage not configured", details: msg });
+        // "Object storage not configured" is actionable on its own; the raw
+        // exception (`msg`) can carry internal paths/config, so it is logged
+        // server-side only, never returned to the client.
+        routeLog.warn(`Object storage upload-URL unavailable (config): ${msg}`);
+        return res.status(503).json({ message: "Object storage not configured" });
       }
       routeLog.error(`Error getting upload URL: ${msg}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to get upload URL" });

@@ -17,7 +17,6 @@ import AppShell from "@/components/AppShell";
 import LicensePage from "@/pages/license";
 
 // All other pages are lazy-loaded — downloaded only when navigated to
-const UnifiedDashboard    = lazy(() => import("@/pages/unified-dashboard"));
 const Tenants             = lazy(() => import("@/pages/tenants"));
 const AiModels            = lazy(() => import("@/pages/ai-models"));
 const AiTaskAssignments   = lazy(() => import("@/pages/ai-task-assignments"));
@@ -198,7 +197,6 @@ function Router() {
     <Switch>
       <Route path="/" component={Home} />
       <Route path="/dashboard" component={Dashboard} />
-      <Route path="/security" component={UnifiedDashboard} />
       <Route path="/tenants" component={Tenants} />
       <Route path="/ai-models" component={AiModels} />
       <Route path="/ai-task-assignments" component={AiTaskAssignments} />
@@ -269,7 +267,6 @@ function Router() {
       <Route path="/soc-metrics" component={SOCMetrics} />
       <Route path="/community-intel" component={CommunityIntel} />
       <Route path="/mitre-coverage" component={MitreCoverage} />
-      <Route path="/settings" component={Integrations} />
       <Route path="/executive-dashboard" component={ExecutiveDashboard} />
       <Route path="/supply-chain" component={SupplyChain} />
       <Route path="/zero-trust" component={ZeroTrust} />

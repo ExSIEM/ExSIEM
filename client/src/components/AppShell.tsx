@@ -13,7 +13,7 @@ import {
   Plug, Paintbrush, Crosshair, Moon, Sun, Check, Workflow,
   Boxes, TrendingUp, DollarSign, Bug, Radar,
   UserCog, KeyRound, Fingerprint, ScrollText, DatabaseBackup, Layers, HardDrive, Gauge, CreditCard,
-  ShieldCheck, MonitorCheck, SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints,
+  MonitorCheck, SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints,
   ShieldAlert, Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
   FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen, LifeBuoy, DownloadCloud,
   Smartphone,
@@ -64,7 +64,6 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Bell,            label: "SIEM Alerts",        href: "/siem-alerts" },
       { icon: TrendingUp,      label: "Executive Dashboard", href: "/executive-dashboard" },
       { icon: DollarSign,      label: "ROI Dashboard",      href: "/roi-dashboard" },
-      { icon: ShieldCheck,     label: "Security Overview",  href: "/security" },
       { icon: MonitorCheck,    label: "SOC Dashboard",      href: "/soc-view" },
       { icon: SlidersHorizontal, label: "Operations",       href: "/operations" },
     ],
@@ -539,7 +538,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link href="/settings">
+              <Link href="/integrations">
                 <a className="flex items-center gap-2 cursor-pointer w-full">
                   <Settings className="h-3.5 w-3.5" />
                   Settings
