@@ -60,10 +60,19 @@ async function main() {
     try {
       await page.goto(`${BASE}${route}`, { waitUntil: "domcontentloaded", timeout: 15000 });
     } catch (e2) { navErr = String(e2?.message || e2); }
-    // Let React render + data-fetch effects run (catches async render crashes)
-    await new Promise((r) => setTimeout(r, 2500));
-    // Detect white screen: an empty / near-empty body usually means a crashed render
-    const bodyLen = await page.evaluate(() => document.body?.innerText?.trim().length ?? 0);
+    // Let React render + data-fetch effects run (catches async render crashes).
+    // Poll for content rather than measuring once: lazy-loaded (React.lazy) pages
+    // can sit on an empty Suspense fallback for a moment while their chunk loads,
+    // which a single early measurement misreads as a white-screen crash. A GENUINE
+    // crash (thrown error or a component that renders nothing) stays empty for the
+    // whole window; a slow render fills in and clears the flag.
+    const measure = () => page.evaluate(() => document.body?.innerText?.trim().length ?? 0);
+    let bodyLen = 0;
+    const deadline = Date.now() + 8000;
+    do {
+      await new Promise((r) => setTimeout(r, 500));
+      bodyLen = await measure();
+    } while (bodyLen < 20 && Date.now() < deadline);
     page.off("pageerror", onPageError);
     page.off("console", onConsole);
 

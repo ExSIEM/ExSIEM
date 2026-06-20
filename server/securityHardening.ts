@@ -240,16 +240,26 @@ export function errorSanitizer(req: Request, res: Response, next: NextFunction):
   (res as any).json = function (body: any) {
     // Only sanitize error responses in production
     if (process.env.NODE_ENV === "production" && res.statusCode >= 500 && body) {
-      // A raw "Error: ..."/stack-style message is an internal leak regardless of
-      // status code — always sanitize that.
-      const looksLeaked =
-        (typeof body.message === "string" && body.message.includes("Error:")) ||
-        (typeof body.error === "string" && (body.error.includes("Error:") || /\n\s+at\s/.test(body.error)));
-      // Blanket-replace a string error body ONLY for an UNEXPECTED 500. Intentional
-      // 5xx responses (e.g. 503 "Log source is disabled", 502/504 gateway states)
-      // carry safe, user-facing messages that must be preserved (audit F7) — the
-      // previous `>= 500` rule clobbered them with "Internal server error".
-      if ((res.statusCode === 500 && typeof body.error === "string") || looksLeaked) {
+      // A string carries an internal leak — and must be sanitized regardless of
+      // status code — if it looks like a raw exception/upstream error rather than
+      // a short, curated, user-facing message. Raw errors betray internals via
+      // stack frames, syscall/TLS codes, URLs, host/file paths, or sheer length.
+      const looksLikeLeak = (s: unknown): boolean =>
+        typeof s === "string" && (
+          s.length > 120 ||
+          s.includes("Error:") ||
+          /\n?\s+at\s/.test(s) ||                                  // stack frame
+          /https?:\/\//i.test(s) ||                                // embedded URL
+          /\b(?:E[A-Z]{3,}|ECONN|ETIMEDOUT|ENOTFOUND|ECONNRESET|EHOSTUNREACH|EAI_AGAIN|EPIPE)\b/.test(s) || // syscall codes
+          /\b(self[- ]signed|certificate|SSL routines|getaddrinfo|connect ECONN)\b/i.test(s) || // TLS/connect
+          /(?:\/home\/|\/var\/|\/usr\/|\/app\/|\/etc\/|\/opt\/|[A-Za-z]:\\)/.test(s) // host/file paths
+        );
+      // Sanitize when: an UNEXPECTED 500 carries any string error, OR any 5xx
+      // (incl. 502/503/504 gateway states) carries a string error/message that
+      // looks like a raw leak. Short curated messages — "Log source is disabled",
+      // "Object storage not configured" — are preserved (audit F7).
+      const leaked = looksLikeLeak(body.error) || looksLikeLeak(body.message);
+      if ((res.statusCode === 500 && typeof body.error === "string") || leaked) {
         log.error("API error (sanitized for client)", {
           path: req.path,
           method: req.method,
