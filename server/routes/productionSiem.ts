@@ -1866,21 +1866,35 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
     }
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 500);
     const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
+    const search = ((req.query.search as string) || "").trim();
+
+    // Optional case-insensitive search over name/description so the UI can find
+    // rules across the WHOLE set (server-side), not just the current page.
+    const whereClause = search
+      ? and(
+          eq(correlationRules.tenantId, tenantId),
+          or(
+            ilike(correlationRules.name, `%${search}%`),
+            ilike(correlationRules.description, `%${search}%`),
+          ),
+        )
+      : eq(correlationRules.tenantId, tenantId);
 
     const cache = CacheService.getInstance();
-    const cacheKey = `corrules:${tenantId}:${limit}:${offset}`;
+    const cacheKey = `corrules:${tenantId}:${limit}:${offset}:${search}`;
     const cached = cache.get<any>('query', cacheKey);
     if (cached) {
       res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
       return res.json(cached);
     }
 
+    // total reflects the (optionally search-filtered) set so the client can paginate
     const [{ total }] = await db.select({ total: sql<number>`count(*)::int` })
       .from(correlationRules)
-      .where(eq(correlationRules.tenantId, tenantId));
+      .where(whereClause);
 
     const rules = await db.select().from(correlationRules)
-      .where(eq(correlationRules.tenantId, tenantId))
+      .where(whereClause)
       .orderBy(desc(correlationRules.createdAt))
       .limit(limit)
       .offset(offset);

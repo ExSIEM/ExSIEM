@@ -198,10 +198,29 @@ export default function CorrelationRules() {
     }
   }, [initialMitre]);
 
-  const { data: rules = [], isLoading, isError: rulesError } = useQuery<any, Error, CorrelationRule[]>({
-    queryKey: ['/api/siem/correlation-rules'],
-    select: (data: any) => Array.isArray(data) ? data : (data?.rules ?? []),
+  // Server-side pagination + search. Previously this fetched the bare endpoint,
+  // which defaults to 50 rows — so installs with thousands of rules only ever
+  // showed the first 50. We now page through the full set and search server-side.
+  const PAGE_SIZE = 100;
+  const [page, setPage] = useState(0);
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedSearch(searchQuery.trim()); setPage(0); }, 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  const { data: rulesResp, isLoading, isError: rulesError } = useQuery<{ rules: CorrelationRule[]; total: number }>({
+    queryKey: ['/api/siem/correlation-rules', page, debouncedSearch],
+    queryFn: () => {
+      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+      if (debouncedSearch) qs.set('search', debouncedSearch);
+      return apiJson(`/api/siem/correlation-rules?${qs.toString()}`);
+    },
+    placeholderData: (prev) => prev, // keep the current page visible while the next loads
   });
+  const rules: CorrelationRule[] = rulesResp?.rules ?? [];
+  const totalRules = rulesResp?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(totalRules / PAGE_SIZE));
 
   const { data: mitreTechniques = [] } = useQuery<any[]>({
     queryKey: ['/api/siem/mitre-techniques'],
@@ -380,11 +399,6 @@ export default function CorrelationRules() {
     setTimeout(() => setCopiedExample(null), 2000);
   };
 
-  const filteredRules = rules.filter((rule: CorrelationRule) => {
-    return rule.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-           rule.description?.toLowerCase().includes(searchQuery.toLowerCase());
-  });
-
   const safeRules = Array.isArray(rules) ? rules : [];
   const activeRules = safeRules.filter((r: CorrelationRule) => r?.isEnabled).length;
 
@@ -477,7 +491,7 @@ export default function CorrelationRules() {
 
           <Card data-testid="card-rules-list">
             <CardHeader>
-              <CardTitle>Correlation Rules ({filteredRules.length})</CardTitle>
+              <CardTitle>Correlation Rules ({totalRules})</CardTitle>
               <CardDescription>Correlation rules for threat detection and alerting</CardDescription>
             </CardHeader>
             <CardContent>
@@ -489,7 +503,7 @@ export default function CorrelationRules() {
                 <div className="text-center py-12 text-red-500">
                   <p>Failed to load correlation rules. Please refresh the page.</p>
                 </div>
-              ) : filteredRules.length === 0 ? (
+              ) : rules.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
                   <GitBranch className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No correlation rules found</p>
@@ -499,8 +513,9 @@ export default function CorrelationRules() {
                   </Button>
                 </div>
               ) : (
+                <>
                 <div className="space-y-3">
-                  {filteredRules.map((rule: CorrelationRule) => (
+                  {rules.map((rule: CorrelationRule) => (
                     <div
                       key={rule.id}
                       className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
@@ -613,6 +628,25 @@ export default function CorrelationRules() {
                     </div>
                   ))}
                 </div>
+                {pageCount > 1 && (
+                  <div className="flex items-center justify-between mt-4 text-sm text-gray-600 dark:text-gray-400">
+                    <span data-testid="rules-page-info">
+                      Showing {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + rules.length} of {totalRules}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button variant="outline" size="sm" disabled={page === 0}
+                        onClick={() => setPage((p) => Math.max(0, p - 1))} data-testid="button-prev-page">
+                        Previous
+                      </Button>
+                      <span data-testid="rules-page-indicator">Page {page + 1} of {pageCount}</span>
+                      <Button variant="outline" size="sm" disabled={page + 1 >= pageCount}
+                        onClick={() => setPage((p) => p + 1)} data-testid="button-next-page">
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                </>
               )}
             </CardContent>
           </Card>
