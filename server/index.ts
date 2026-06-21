@@ -16,6 +16,7 @@ import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
+import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
 import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
@@ -319,6 +320,10 @@ async function startServer(): Promise<void> {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box SOAR playbooks`);
         if (skipped > 0) log(`Skipped ${skipped} playbooks (already exist)`);
       }).catch((err: any) => startLog.error(`[Seed] Playbook seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+
+      seedDefaultGateRules().then(({ seeded }) => {
+        if (seeded > 0) log(`Seeded ${seeded} default log-gate rules`);
+      }).catch((err: any) => startLog.error(`[Seed] Gate-rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       // Apply database performance optimizations once on startup
       optimizeDatabase().catch((err: any) => startLog.error(`[DB-Optimize] Error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
