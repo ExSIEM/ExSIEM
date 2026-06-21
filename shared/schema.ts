@@ -921,7 +921,7 @@ export const logAgentConfigs = pgTable("log_agent_configs", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   name: text("name").notNull(),
-  agentType: text("agent_type", { enum: ["bindplane", "fluentbit", "syslog", "custom"] }).notNull(),
+  agentType: text("agent_type", { enum: ["bindplane", "fluentbit", "opentelemetry", "syslog", "custom"] }).notNull(),
   
   // Connection settings
   ingestEndpoint: text("ingest_endpoint"), // TLS endpoint for log ingestion
@@ -1600,7 +1600,7 @@ export type InsertOnboardingProgress = z.infer<typeof insertOnboardingProgressSc
 export const agents = pgTable("agents", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   name: text("name").notNull(), // Human-readable name
-  type: text("type").notNull(), // 'fluentbit', 'bindplane', 'syslog', 'custom'
+  type: text("type").notNull(), // 'fluentbit', 'bindplane', 'opentelemetry', 'syslog', 'custom'
   apiKey: text("api_key").notNull().unique(), // Secure API key for authentication
   apiKeyHash: text("api_key_hash").notNull(), // Hashed version for storage
   tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),

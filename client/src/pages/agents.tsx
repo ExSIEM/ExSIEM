@@ -113,6 +113,7 @@ export default function AgentsPage() {
     switch (type) {
       case 'fluentbit': return '🚀';
       case 'bindplane': return '📡';
+      case 'opentelemetry': return '🛰️';
       case 'syslog': return '📋';
       case 'custom': return '🔧';
       default: return '📊';
@@ -189,6 +190,7 @@ export default function AgentsPage() {
                             <SelectContent>
                               <SelectItem value="fluentbit">Fluent Bit</SelectItem>
                               <SelectItem value="bindplane">BindPlane</SelectItem>
+                              <SelectItem value="opentelemetry">OpenTelemetry</SelectItem>
                               <SelectItem value="syslog">Syslog</SelectItem>
                               <SelectItem value="custom">Custom</SelectItem>
                             </SelectContent>
@@ -386,6 +388,35 @@ export default function AgentsPage() {
       tls         on
       tls.verify  on`}
                       </code>
+                    </div>
+                  )}
+
+                  {agent.type === 'opentelemetry' && (
+                    <div className="border rounded-lg p-4 bg-blue-50 dark:bg-blue-950">
+                      <Label className="text-sm font-medium mb-2 block">OpenTelemetry Collector Configuration</Label>
+                      <code className="text-xs bg-background p-3 rounded block whitespace-pre overflow-x-auto">
+  {`receivers:
+  filelog:
+    include: [ /var/log/*.log ]
+
+exporters:
+  otlphttp/exsiem:
+    logs_endpoint: https://your-exsiem-host.com/api/agents/logs
+    encoding: json
+    headers:
+      Authorization: "Bearer ${showApiKey === agent.id ? agent.apiKey : 'YOUR_API_KEY'}"
+    tls:
+      insecure: false
+
+service:
+  pipelines:
+    logs:
+      receivers: [ filelog ]
+      exporters: [ otlphttp/exsiem ]`}
+                      </code>
+                      <p className="text-xs text-muted-foreground mt-2">
+                        Ships logs to ExSIEM as OTLP/JSON — they're auto-parsed by the OpenTelemetry log parser.
+                      </p>
                     </div>
                   )}
 
