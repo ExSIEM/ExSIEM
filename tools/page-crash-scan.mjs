@@ -14,7 +14,7 @@ const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/threat-hunting","/hunt-workbench","/log-search","/live-logs","/log-sources","/log-management",
 "/ioc-management","/ioc-enrichment","/threat-intel","/community-intel","/dark-web-monitoring",
 "/mitre-coverage","/ueba","/entity-profiling","/network-flow","/network-baseline","/network-hierarchy",
-"/soc-command-center","/soc-metrics","/soc-view","/security-dashboard","/executive-dashboard",
+"/soc-command-center","/soc-metrics","/security-dashboard","/executive-dashboard",
 "/operations","/roi-dashboard","/fleet-dashboard","/backup-dashboard","/billing",
 "/correlation-rules","/detection-rules","/sigma-rules","/suppression-rules","/soar-playbooks",
 "/zero-trust","/supply-chain","/purple-team","/deception","/breach-calculator","/compliance","/scheduled-reports",
@@ -23,7 +23,7 @@ const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/users","/roles","/api-keys","/integrations","/branding","/tenants","/notifications",
 "/security-audit-logs","/ip-access-rules","/sla-config","/retention-settings",
 "/storage-settings","/data-export","/data-fields","/cluster-management","/update-center","/license",
-"/mobile","/mobile-app","/api-documentation","/support","/soc",
+"/mobile","/mobile-app","/api-documentation","/support",
 ];
 
 const results = [];

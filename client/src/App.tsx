@@ -91,7 +91,6 @@ const SocCommandCenter    = lazy(() => import("@/pages/soc-command-center"));
 const Dashboard           = lazy(() => import("@/pages/dashboard"));
 const OperationsDashboard = lazy(() => import("@/pages/operations-dashboard"));
 const RoiDashboard        = lazy(() => import("@/pages/roi-dashboard"));
-const SocDashboard        = lazy(() => import("@/pages/soc-dashboard"));
 const SigmaRules          = lazy(() => import("@/pages/sigma-rules"));
 const SuppressionRules    = lazy(() => import("@/pages/suppression-rules"));
 const SsoConfig           = lazy(() => import("@/pages/sso-config"));
@@ -106,24 +105,6 @@ function PageLoader() {
   return (
     <div className="flex items-center justify-center min-h-screen bg-[#060e1a]">
       <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-400" />
-    </div>
-  );
-}
-
-// Redirect component for /soc route to maintain backward compatibility
-function SocRedirect() {
-  const [, setLocation] = useLocation();
-
-  useEffect(() => {
-    setLocation('/soc-view');
-  }, [setLocation]);
-
-  return (
-    <div className="flex items-center justify-center min-h-screen bg-black text-white" data-testid="soc-redirect-loading">
-      <div className="text-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-400 mx-auto mb-4"></div>
-        <p className="text-gray-400">Redirecting to SOC Dashboard...</p>
-      </div>
     </div>
   );
 }
@@ -246,8 +227,6 @@ function Router() {
       <Route path="/ip-access-rules" component={IpAccessRules} />
       <Route path="/backup-dashboard" component={BackupDashboard} />
       <Route path="/entity-profiling" component={EntityProfiling} />
-      <Route path="/soc-view" component={SocDashboard} />
-      <Route path="/soc" component={SocRedirect} />
       <Route path="/cases" component={Cases} />
       <Route path="/cases/:id" component={CaseDetail} />
       <Route path="/network-flow" component={NetworkFlow} />

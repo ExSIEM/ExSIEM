@@ -418,8 +418,8 @@ while ((m = importRe.exec(appTsx)) !== null) {
 // Also detect lazy()-bound components: `const Foo = lazy(() => import("..."))`
 const lazyRe = /(?:const|let|var)\s+(\w+)\s*=\s*lazy\s*\(/g;
 while ((m = lazyRe.exec(appTsx)) !== null) imported.add(m[1]);
-// Components defined locally in App.tsx (e.g. SocRedirect — a small
-// redirect wrapper) count as available too.
+// Components defined locally in App.tsx (small inline wrappers) count as
+// available too.
 const localFnRe = /function\s+(\w+)\s*\(/g;
 while ((m = localFnRe.exec(appTsx)) !== null) imported.add(m[1]);
 const localConstRe = /(?:const|let)\s+(\w+)\s*=\s*\(/g;

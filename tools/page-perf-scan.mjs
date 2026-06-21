@@ -20,7 +20,7 @@ const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/dashboard","/offenses","/siem-alerts","/attack-chains","/cases","/threat-hunting","/hunt-workbench",
 "/log-search","/live-logs","/log-sources","/ioc-management","/ioc-enrichment","/threat-intel",
 "/mitre-coverage","/ueba","/entity-profiling","/network-flow","/network-baseline","/network-hierarchy",
-"/soc-view","/soc-command-center","/soc-metrics","/security-dashboard","/executive-dashboard",
+"/soc-command-center","/soc-metrics","/security-dashboard","/executive-dashboard",
 "/operations","/roi-dashboard","/fleet-dashboard","/zero-trust","/supply-chain","/purple-team",
 "/deception","/compliance","/ai-analyst","/ai-harness","/ai-models","/agents","/assets",
 "/artifacts","/saved-searches","/exql","/federated-search","/users","/roles","/api-keys","/integrations",
