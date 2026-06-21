@@ -28073,26 +28073,33 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         return { seeded: 0, skipped: 0 };
       }
 
-      // N+1 → 2 queries: one DISTINCT scan to find tenants that already
-      // have any correlation rule, set-subtract to compute the unseeded
-      // list, then one bulk INSERT with all rules × unseeded tenants.
-      // Previously: 2N round-trips (one SELECT then one INSERT per
-      // tenant) on every boot of the seeder.
+      // Top every tenant up to the FULL out-of-box ruleset. Previously this
+      // skipped any tenant that already had *any* correlation rule, so a tenant
+      // seeded with a small demo/integration set (≈50 rules) never received the
+      // full ~1,800-rule library — the "I only see 50 rules" gap. Now we insert
+      // only the rules each tenant is MISSING (matched by name): partially
+      // seeded tenants are completed, fully seeded tenants are a no-op.
       const tenantIds: string[] = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
-      const tenantsWithRules = await db
-        .selectDistinct({ tenantId: correlationRules.tenantId })
+      const existing = await db
+        .select({ tenantId: correlationRules.tenantId, name: correlationRules.name })
         .from(correlationRules)
         .where(inArray(correlationRules.tenantId, tenantIds));
-      const seededSet = new Set<string>();
-      for (const r of tenantsWithRules as Array<{ tenantId: string | null }>) {
-        if (r.tenantId) seededSet.add(r.tenantId);
+      const existingByTenant = new Map<string, Set<string>>();
+      for (const r of existing as Array<{ tenantId: string | null; name: string }>) {
+        if (!r.tenantId) continue;
+        let s = existingByTenant.get(r.tenantId);
+        if (!s) { s = new Set<string>(); existingByTenant.set(r.tenantId, s); }
+        s.add(r.name);
       }
-      const toSeed = (allTenants as Array<{ id: string; name?: string }>).filter(t => !seededSet.has(t.id));
-      skipped = (tenantIds.length - toSeed.length) * OUT_OF_BOX_RULES.length;
 
-      if (toSeed.length > 0) {
-        const ruleValues = toSeed.flatMap(tenant =>
-          OUT_OF_BOX_RULES.map(rule => ({
+      const ruleValues = (allTenants as Array<{ id: string }>).flatMap(tenant => {
+        const have = existingByTenant.get(tenant.id) ?? new Set<string>();
+        const seen = new Set<string>(); // also de-dupe any repeated names inside the library
+        const out: any[] = [];
+        for (const rule of OUT_OF_BOX_RULES) {
+          if (have.has(rule.name) || seen.has(rule.name)) continue;
+          seen.add(rule.name);
+          out.push({
             tenantId: tenant.id,
             name: rule.name,
             description: rule.description,
@@ -28106,11 +28113,21 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
             alertTitle: rule.alertTitle,
             mitreTactics: rule.mitreTactics,
             mitreTechniqueIds: rule.mitreTechniqueIds,
-          }))
-        );
-        await db.insert(correlationRules).values(ruleValues).onConflictDoNothing();
+          });
+        }
+        return out;
+      });
+      skipped = tenantIds.length * OUT_OF_BOX_RULES.length - ruleValues.length;
+
+      if (ruleValues.length > 0) {
+        // Chunk so each INSERT statement stays a sane size on a big top-up.
+        const CHUNK = 1000;
+        for (let i = 0; i < ruleValues.length; i += CHUNK) {
+          await db.insert(correlationRules).values(ruleValues.slice(i, i + CHUNK)).onConflictDoNothing();
+        }
         seeded = ruleValues.length;
-        rulesLog.info(`[Seed] Seeded ${OUT_OF_BOX_RULES.length} correlation rules across ${toSeed.length} tenants`);
+        const toppedTenants = new Set(ruleValues.map((r: any) => r.tenantId)).size;
+        rulesLog.info(`[Seed] Seeded/topped-up ${ruleValues.length} correlation rules across ${toppedTenants} tenant(s)`);
       }
     } finally {
       await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204669)`));

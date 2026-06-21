@@ -721,15 +721,33 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
     }
     if (ruleMatches.length > 0) {
       pipelineStats.correlationMatches += ruleMatches.length;
-      // Fire all threshold DB checks simultaneously — each serializes internally
-      // with SELECT FOR UPDATE SKIP LOCKED so cluster workers don't duplicate alerts
-      await Promise.allSettled(
-        ruleMatches.map(({ rule, log }) =>
-          fireIfThresholdMet(rule, log).catch((err: any) =>
-            plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
+      // Collapse matches to ONE threshold check per (rule, group) per batch.
+      // fireIfThresholdMet counts the whole time-window in the DB, so firing it
+      // once per matching log — potentially 100k+ times for a hot rule like SSH
+      // brute force across thousands of logs — is redundant AND fatal: each
+      // duplicate opens its own SELECT-FOR-UPDATE transaction, exhausting the
+      // connection pool ("timeout exceeded when trying to connect") so the alert
+      // is never written. One check per group covers every event in the window.
+      const dedup = new Map<string, { rule: CompiledRule; log: BatchLogEntry }>();
+      for (const m of ruleMatches) {
+        const groupVal = m.rule.groupByField ? String((m.log as any)[m.rule.groupByField] ?? "") : "";
+        const key = `${m.rule.id}|${groupVal}`;
+        if (!dedup.has(key)) dedup.set(key, m);
+      }
+      // Bound concurrency so even a wide fan-out of distinct groups can't open
+      // more transactions than the pool can serve (each serializes internally
+      // with SELECT FOR UPDATE SKIP LOCKED so cluster workers don't duplicate).
+      const checks = [...dedup.values()];
+      const CONCURRENCY = 15;
+      for (let i = 0; i < checks.length; i += CONCURRENCY) {
+        await Promise.allSettled(
+          checks.slice(i, i + CONCURRENCY).map(({ rule, log }) =>
+            fireIfThresholdMet(rule, log).catch((err: any) =>
+              plog.error(` Threshold check failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack })
+            )
           )
-        )
-      );
+        );
+      }
     }
   }
 
