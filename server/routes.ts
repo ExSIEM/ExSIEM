@@ -2763,8 +2763,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Modern secure log ingestion endpoint using API key authentication
-  app.post("/api/agents/logs", apiLimiter, isAuthenticated, async (req, res) => {
+  // Modern secure log ingestion endpoint using API key authentication.
+  // Machine endpoint — authenticated by the agent's Bearer API key inside the
+  // handler (getAgentByApiKey + active-status check), NOT a browser session.
+  // isAuthenticated must NOT gate this: remote agents have no session cookie, so
+  // it would 401 every real agent. Mirrors the OTLP /v1/logs endpoint.
+  app.post("/api/agents/logs", apiLimiter, async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -12908,7 +12912,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   //     URI   /api/logs/ingest
   //     Header Authorization Bearer <token>
   //     Format json_lines
-  app.post("/api/logs/ingest", apiLimiter, isAuthenticated, async (req: any, res) => {
+  // Machine endpoint — authenticated by the agent token / x-api-key inside the
+  // handler (returns 401 if neither resolves a tenant), NOT a browser session.
+  // isAuthenticated must NOT gate this or remote agents (no cookie) get 401.
+  app.post("/api/logs/ingest", apiLimiter, async (req: any, res) => {
     try {
       const authHeader = req.headers.authorization as string | undefined;
       const apiKeyHeader = req.headers["x-api-key"] as string | undefined;
