@@ -1440,41 +1440,50 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           let existingProfiles: any[] = [];
           let dupSet = new Set<string>();
           let profileMap = new Map<string, any>();
-          let profileIds: string[] = [];
 
           await db.transaction(async (tx: any) => {
             await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
 
-            // Step 4a: Upsert profiles inside the lock
-            await tx.insert(uebaUserProfiles)
-              .values(uniqueUsernames.map(username => ({
-                tenantId,
-                username,
-                riskScore: 0,
-                riskLevel: "low",
-              } as any)))
-              .onConflictDoNothing();
-
-            // Steps 4b–4c: Fetch profiles and build anomaly dedup set
+            // Step 4a: Resolve ONE stable profile per entity. ueba_user_profiles
+            // has no unique (tenant, username) constraint, so the old
+            // onConflictDoNothing() never conflicted — it inserted a fresh
+            // profile row every cycle. That bloated the table AND gave each
+            // cycle's anomalies a new userProfileId, silently defeating the dedup
+            // below. Fetch existing first (oldest wins for any legacy dups),
+            // insert only the usernames that are genuinely missing.
             existingProfiles = await tx.select().from(uebaUserProfiles)
               .where(and(
                 eq(uebaUserProfiles.tenantId, tenantId),
                 inArray(uebaUserProfiles.username, uniqueUsernames),
-              ));
-            for (const p of existingProfiles) profileMap.set(p.username, p);
+              ))
+              .orderBy(uebaUserProfiles.createdAt);
+            for (const p of existingProfiles) if (!profileMap.has(p.username)) profileMap.set(p.username, p);
 
-            profileIds = existingProfiles.map((p: any) => p.id);
+            const missingUsernames = uniqueUsernames.filter(u => !profileMap.has(u));
+            if (missingUsernames.length > 0) {
+              const inserted = await tx.insert(uebaUserProfiles)
+                .values(missingUsernames.map(username => ({
+                  tenantId, username, riskScore: 0, riskLevel: "low",
+                } as any)))
+                .returning();
+              for (const p of inserted) profileMap.set(p.username, p);
+            }
+
+            // Steps 4b–4c: Build the dedup set keyed on (entity, anomalyType) —
+            // NOT profileId — so one anomaly per entity per detector per analysis
+            // window holds even if legacy duplicate profiles exist for an entity.
             const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
-            const recentAnomalies = profileIds.length > 0
-              ? await tx.select({ profileId: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType })
+            const recentAnomalies = uniqueUsernames.length > 0
+              ? await tx.select({ username: uebaUserProfiles.username, type: uebaAnomalies.anomalyType })
                   .from(uebaAnomalies)
+                  .innerJoin(uebaUserProfiles, eq(uebaAnomalies.userProfileId, uebaUserProfiles.id))
                   .where(and(
                     eq(uebaAnomalies.tenantId, tenantId),
-                    inArray(uebaAnomalies.userProfileId, profileIds),
+                    inArray(uebaUserProfiles.username, uniqueUsernames),
                     gte(uebaAnomalies.detectedAt as any, cycleStart),
                   ))
               : [];
-            dupSet = new Set(recentAnomalies.map((r: any) => `${r.profileId}:${r.type}`));
+            dupSet = new Set(recentAnomalies.map((r: any) => `${r.username}:${r.type}`));
           });
 
           // Step 4d: Build and filter anomaly rows, accumulate risk deltas
@@ -1485,7 +1494,10 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           for (const anomaly of toWrite) {
             const profile = profileMap.get(anomaly.entityId);
             if (!profile) continue;
-            if (dupSet.has(`${profile.id}:${anomaly.detectorName}`)) continue;
+            if (dupSet.has(`${anomaly.entityId}:${anomaly.detectorName}`)) continue;
+            // Suppress repeats within this same batch too (defensive — two
+            // detectors could surface the same entity+type).
+            dupSet.add(`${anomaly.entityId}:${anomaly.detectorName}`);
 
             anomalyRows.push({
               tenantId,
