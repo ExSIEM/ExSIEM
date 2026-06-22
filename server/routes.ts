@@ -12647,6 +12647,23 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Run a BLADE/UEBA analysis cycle on demand for the caller's tenant. The
+  // engine otherwise runs every 5 minutes; this lets an analyst trigger
+  // behavioral detection immediately (e.g. during an investigation) and lets
+  // tests verify detector coverage deterministically. Builds baselines from the
+  // 14-day window and runs all detectors on the latest analysis window.
+  app.post("/api/ueba/analyze", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { runUebaAnalysis } = await import("./uebaEngine");
+      const result = await runUebaAnalysis(tenantId);
+      res.json({ ok: true, ...result });
+    } catch (error: any) {
+      routeLog.error(`Error running UEBA analysis: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to run UEBA analysis" });
+    }
+  });
+
   app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
