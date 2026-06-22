@@ -29,6 +29,7 @@ import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
 import { storage } from "./storage";
 import Piscina from "piscina";
 import type { WorkerEntry } from "./syslogWorker";
+import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 const SYSLOG_PORT   = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
 const FAST_LANE     = process.env.SYSLOG_FAST_LANE === "true";
@@ -134,7 +135,14 @@ async function resolveTenantId(): Promise<string | null> {
   try {
     const tenants = await (storage as any).getTenants?.();
     if (tenants && tenants.length > 0) {
-      cachedTenantId = tenants[0].id;
+      // Prefer the canonical default tenant — the documented home for ungated
+      // ingestion AND the tenant superadmins/unassigned users view by default.
+      // Using an arbitrary tenants[0] meant untenanted syslog landed in some
+      // other tenant, so a superadmin's default dashboard (scoped to the default
+      // tenant) showed zero while the logs sat elsewhere. Fall back to the first
+      // tenant only when no default row exists.
+      const def = (tenants as Array<{ id: string }>).find(t => t.id === DEFAULT_TENANT_ID);
+      cachedTenantId = def?.id ?? tenants[0].id;
       tenantCacheTs  = Date.now();
       return cachedTenantId;
     }
