@@ -611,8 +611,8 @@ export default function ZeroTrustPage() {
                             />
                             <Tooltip
                               contentStyle={{
-                                backgroundColor: "var(--background, #fff)",
-                                border: "1px solid var(--border, #e5e7eb)",
+                                backgroundColor: "hsl(var(--popover))",
+                                border: "1px solid hsl(var(--border))",
                                 borderRadius: "8px",
                                 fontSize: "12px",
                               }}

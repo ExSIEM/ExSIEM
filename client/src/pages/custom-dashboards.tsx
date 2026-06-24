@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { DashboardCreationModal } from "@/components/DashboardCreationModal";
 import { DashboardBuilder } from "@/components/DashboardBuilder";
+import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/hooks/use-toast";
 import type { CustomDashboard } from "@shared/schema";
 
@@ -320,10 +321,20 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
     return () => clearInterval(id);
   }, [refreshSeconds, refreshData]);
 
-  // Let the user know auto-refresh started for a freshly created dashboard.
+  // Prompt the user to load data on a freshly created dashboard. Auto-refresh
+  // (30s) is already running, but the popup gives them an immediate one-click
+  // refresh so they don't wait for the first tick.
   useEffect(() => {
     if (createdFresh) {
-      toast({ title: "Auto-refresh on", description: "New dashboard will refresh every 30s. Change or turn it off in the header." });
+      toast({
+        title: "Dashboard ready",
+        description: "Click Refresh to load your widgets' latest data. It also auto-refreshes every 30s.",
+        action: (
+          <ToastAction altText="Refresh now" onClick={() => void refreshData()}>
+            Refresh now
+          </ToastAction>
+        ),
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

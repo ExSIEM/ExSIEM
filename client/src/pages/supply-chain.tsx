@@ -494,8 +494,8 @@ export default function SupplyChainPage() {
                         <Tooltip
                           formatter={(value: any, name: any) => [value, name]}
                           contentStyle={{
-                            backgroundColor: "var(--background)",
-                            border: "1px solid var(--border)",
+                            backgroundColor: "hsl(var(--popover))",
+                            border: "1px solid hsl(var(--border))",
                             borderRadius: "6px",
                             fontSize: "12px",
                           }}
