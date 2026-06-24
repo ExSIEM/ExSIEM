@@ -2786,6 +2786,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(401).json({ message: "Agent access revoked or suspended" });
       }
 
+      // Bound per-request work. This endpoint is reachable with only a Bearer
+      // API key (no browser session), so cap the batch — otherwise a single
+      // 10 MB POST of tiny objects could enqueue ~1M entries and stringify the
+      // body repeatedly. Real agents batch hundreds–low thousands per push.
+      const MAX_LOGS_PER_REQUEST = 10_000;
+      if (Array.isArray(req.body) && req.body.length > MAX_LOGS_PER_REQUEST) {
+        return res.status(413).json({
+          message: `Too many log entries (${req.body.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
+        });
+      }
+      // Serialize once and reuse (was stringified 3× per request).
+      const bodyJson = JSON.stringify(req.body);
+
       // Update agent last seen
       await storage.updateAgentLastSeen(agent.id, req.ip);
 
@@ -2795,7 +2808,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         activityType: 'log_upload',
         ipAddress: req.ip || undefined,
         userAgent: req.headers['user-agent'] || undefined,
-        bytesTransferred: JSON.stringify(req.body).length,
+        bytesTransferred: bodyJson.length,
         status: 'success',
         logsProcessed: Array.isArray(req.body) ? req.body.length : 1,
       });
@@ -2804,7 +2817,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const fileData = {
         filename: `agent-logs-${agent.name}-${Date.now()}.json`,
         fileType: "application/json",
-        fileSize: JSON.stringify(req.body).length,
+        fileSize: bodyJson.length,
         tenantId: agent.tenantId,
         userId: null,
         status: "pending"
@@ -2812,10 +2825,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const uploadedFile = await storage.createUploadedFile(fileData);
       const tenant = await storage.getTenantById(agent.tenantId);
-      
+
       if (tenant) {
         // Use the existing AI processing pipeline
-        await performFluentbitLogProcessing(uploadedFile, tenant, Buffer.from(JSON.stringify(req.body)));
+        await performFluentbitLogProcessing(uploadedFile, tenant, Buffer.from(bodyJson));
       }
 
       res.status(201).json({
@@ -12995,6 +13008,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (contentType.includes("application/json") || contentType.includes("application/x-ndjson") || contentType.includes("application/nd-json")) {
         const body = req.body;
         const items = Array.isArray(body) ? body : [body];
+        // Bound per-request work — reachable with only an API key (no session),
+        // so a 10 MB array of tiny objects shouldn't enqueue ~1M entries at once.
+        const MAX_LOGS_PER_REQUEST = 10_000;
+        if (items.length > MAX_LOGS_PER_REQUEST) {
+          return res.status(413).json({
+            message: `Too many log entries (${items.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
+          });
+        }
         logs = items.map((item: any): LogEntry => ({
           timestamp: item.timestamp ? new Date(item.timestamp) : (item["@timestamp"] ? new Date(item["@timestamp"]) : new Date()),
           source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
@@ -13008,6 +13029,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Plain text / syslog lines
         const text = typeof req.body === "string" ? req.body : (req.body?.toString?.() ?? "");
         const lines = text.split(/\r?\n/).filter((l: string) => l.trim());
+        const MAX_LOGS_PER_REQUEST = 10_000;
+        if (lines.length > MAX_LOGS_PER_REQUEST) {
+          return res.status(413).json({
+            message: `Too many log lines (${lines.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
+          });
+        }
         for (const line of lines) {
           const rfc3164 = /^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$/.exec(line);
           if (rfc3164) {
@@ -13123,6 +13150,11 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
         }
         const total = countOtlpLogRecords(req.body);
+        // Bound per-request work — key-authenticated, no session.
+        const MAX_LOGS_PER_REQUEST = 10_000;
+        if (total > MAX_LOGS_PER_REQUEST) {
+          return res.status(413).json({ message: `Too many log records (${total}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller exports.` });
+        }
         let entries;
         try { entries = otlpLogsToEntries(req.body); }
         catch (e: any) { return res.status(400).json({ message: `Malformed OTLP logs payload: ${e?.message ?? String(e)}` }); }
