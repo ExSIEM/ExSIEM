@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRoute, useLocation } from "wouter";
@@ -25,6 +25,7 @@ import {
   Check,
   ArrowLeft,
   Save,
+  RefreshCw,
 } from "lucide-react";
 import { DashboardCreationModal } from "@/components/DashboardCreationModal";
 import { DashboardBuilder } from "@/components/DashboardBuilder";
@@ -264,12 +265,68 @@ function DashboardListView() {
 
 function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
   const [, navigate] = useLocation();
-  const [isEditing, setIsEditing] = useState(false);
+  // A freshly-created dashboard (manual or AI) lands here with ?edit=true.
+  // Open straight into edit mode and auto-start a refresh timer so the new
+  // widgets pull live data as it lands instead of waiting on a manual reload.
+  const createdFresh = (() => {
+    try {
+      return new URLSearchParams(window.location.search).get("edit") === "true";
+    } catch {
+      return false;
+    }
+  })();
+  const [isEditing, setIsEditing] = useState(createdFresh);
   const [editingName, setEditingName] = useState(false);
   const [nameValue, setNameValue] = useState("");
   const [copied, setCopied] = useState(false);
+  // Auto-refresh interval in seconds (null = off). Starts at 30s for a freshly
+  // created dashboard so its data populates without intervention.
+  const [refreshSeconds, setRefreshSeconds] = useState<number | null>(createdFresh ? 30 : null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  // Refresh every widget's *data* (not the layout/widgets-list query, which
+  // would clobber unsaved drag edits). Covers all widget data sources:
+  // dashboard-stats, offenses, the dashboard-data/* endpoints, and sessions.
+  const refreshData = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      await queryClient.invalidateQueries({
+        predicate: (q) => {
+          const k = q.queryKey?.[0];
+          return (
+            typeof k === "string" &&
+            (k.startsWith("/api/dashboard-data") ||
+              k === "/api/dashboard-stats" ||
+              k === "/api/offenses" ||
+              k.startsWith("/api/security/sessions"))
+          );
+        },
+      });
+      setLastRefreshed(new Date());
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [queryClient]);
+
+  // Auto-refresh ticker.
+  useEffect(() => {
+    if (!refreshSeconds) return;
+    const id = setInterval(() => {
+      void refreshData();
+    }, refreshSeconds * 1000);
+    return () => clearInterval(id);
+  }, [refreshSeconds, refreshData]);
+
+  // Let the user know auto-refresh started for a freshly created dashboard.
+  useEffect(() => {
+    if (createdFresh) {
+      toast({ title: "Auto-refresh on", description: "New dashboard will refresh every 30s. Change or turn it off in the header." });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const { data: dashboard, isLoading } = useQuery<CustomDashboard | null>({
     queryKey: ["/api/custom-dashboards", dashboardId],
@@ -399,6 +456,33 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Auto-refresh interval */}
+          <select
+            value={refreshSeconds ?? 0}
+            onChange={(e) => setRefreshSeconds(Number(e.target.value) || null)}
+            className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+            title="Auto-refresh interval"
+            data-testid="select-auto-refresh"
+          >
+            <option value={0}>Auto-refresh: Off</option>
+            <option value={30}>Every 30s</option>
+            <option value={60}>Every 1m</option>
+            <option value={300}>Every 5m</option>
+          </select>
+
+          {/* Manual refresh */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refreshData()}
+            disabled={isRefreshing}
+            title={lastRefreshed ? `Last refreshed ${lastRefreshed.toLocaleTimeString()}` : "Refresh widget data"}
+            data-testid="button-refresh-dashboard"
+          >
+            <RefreshCw className={`h-4 w-4 mr-1 ${isRefreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+
           <Button
             variant="outline"
             size="sm"
