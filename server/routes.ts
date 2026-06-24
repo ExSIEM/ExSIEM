@@ -9326,11 +9326,34 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Canonical data source for each widget type. `dataSource` is a NOT NULL
+  // column on dashboard_widgets; most widgets render from their own self-fetch,
+  // but every row still needs a valid source recorded (and the generic-fetch
+  // legacy widgets must hit a real endpoint), so map each known type here.
+  function dataSourceForWidget(widgetType: string): string {
+    switch (widgetType) {
+      case "logs-processed-metric":
+      case "active-sessions-metric":
+      case "security-posture":
+      case "metric_card":
+      case "category_donut_chart":
+        return "system-metrics";
+      case "security-logs-table":
+      case "network-activity-chart":
+      case "top-ips-table":
+      case "top_sources_bar_chart":
+        return "security-logs";
+      default:
+        // threat/alert/severity/timeline/vector/map/trend/mitre/recent-alerts
+        return "ai-insights";
+    }
+  }
+
   app.post("/api/custom-dashboards", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const userId = req.user?.claims?.sub;
-      
+
       if (!userId) {
         return res.status(401).json({ message: "User not authenticated" });
       }
@@ -9357,10 +9380,48 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const dashboard = await storage.createCustomDashboard(dashboardData);
 
+      // Persist any widgets embedded on the dashboard payload as real widget
+      // records. The AI generator (and any caller) returns its widgets inline,
+      // but widgets live in their own table — without this step they were
+      // silently dropped and the saved dashboard rendered empty.
+      let widgetsCreated = 0;
+      const embeddedWidgets = Array.isArray(req.body?.widgets) ? req.body.widgets : [];
+      for (const w of embeddedWidgets) {
+        const widgetType = w?.widgetType || w?.type;
+        if (!widgetType) continue;
+        const pos = w.position || {};
+        const parsed = insertDashboardWidgetSchema.safeParse({
+          dashboardId: dashboard.id,
+          widgetType,
+          title: w.title || widgetType,
+          dataSource: w.dataSource || dataSourceForWidget(widgetType),
+          position: {
+            x: Number(pos.x) || 0,
+            y: Number(pos.y) || 0,
+            width: Number(pos.width ?? pos.w) || 6,
+            height: Number(pos.height ?? pos.h) || 4,
+          },
+          configuration: w.configuration || w.config || {},
+          filters: w.filters ?? null,
+          refreshInterval: Number(w.refreshInterval) || 300,
+          isVisible: w.isVisible !== false,
+        });
+        if (!parsed.success) {
+          routeLog.warn(`Skipping invalid embedded widget on dashboard ${dashboard.id}: ${parsed.error.errors.map((e: any) => e.path.join(".")).join(", ")}`);
+          continue;
+        }
+        try {
+          await storage.createDashboardWidget(parsed.data);
+          widgetsCreated++;
+        } catch (e: any) {
+          routeLog.warn(`Failed to persist embedded widget on dashboard ${dashboard.id}: ${e?.message ?? e}`);
+        }
+      }
+
       await auditLog({
         event: SecurityEvents.DASHBOARD_CREATED,
         success: true,
-        details: `Created custom dashboard "${dashboard.name}"`,
+        details: `Created custom dashboard "${dashboard.name}"${widgetsCreated ? ` with ${widgetsCreated} widget(s)` : ""}`,
         userId,
         dashboardId: dashboard.id
       }, req);
@@ -9754,6 +9815,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
     }
 
+    // Every widget needs a valid (NOT NULL) data source so it persists, and so
+    // the generic-fetch widgets resolve a real endpoint instead of /undefined.
+    analysis.widgets = (analysis.widgets || []).map((w: any) => ({
+      ...w,
+      dataSource: w.dataSource || dataSourceForWidget(w.widgetType),
+    }));
+
     return analysis;
   }
 
@@ -10117,55 +10185,21 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Prompt too long. Maximum 1000 characters." });
       }
 
-      // Import the AI dashboard service
-      
-      
-      // Parse intent and build preview without saving
-      const { intent } = await aiDashboardService.parseIntent(prompt.trim());
-      const dataCatalog = await aiDashboardService.buildDataCatalog(tenantId);
-      const selectedWidgets = await aiDashboardService.selectWidgets(intent, dataCatalog);
-      const optimizedLayout = aiDashboardService.optimizeLayout(selectedWidgets);
-      
-      // Generate dashboard name and description for preview
-      const dashboardName = aiDashboardService.generateDashboardName(intent);
-      const dashboardDescription = aiDashboardService.generateDashboardDescription(intent, dataCatalog);
+      // Build the preview with the same generator the save path uses, so the
+      // preview reflects exactly what gets created (renderable widget types,
+      // each with a valid data source).
+      const analysis = await generateDashboardFromPrompt(prompt.trim(), tenantId);
 
       res.json({
         success: true,
         preview: {
-          name: dashboardName,
-          description: dashboardDescription,
-          tags: aiDashboardService.generateTags(intent),
-          widgets: optimizedLayout.widgets.map((w: any) => ({
-            type: w.type,
-            title: w.title,
-            dataSource: w.dataSource,
-            position: w.position,
-            config: w.config
-          })),
-          layout: {
-            totalHeight: optimizedLayout.totalHeight,
-            efficiency: optimizedLayout.efficiency
-          }
+          name: analysis.name,
+          description: analysis.description,
+          tags: analysis.tags,
+          widgets: analysis.widgets,
         },
-        intent: {
-          purpose: intent.purpose,
-          focus: intent.focus,
-          timeframe: intent.timeframe,
-          dataTypes: intent.dataTypes,
-          visualizationTypes: (intent as any).visualizationTypes,
-          complexity: (intent as any).complexity
-        },
-        dataCatalog: {
-          availableData: {
-            aiInsights: dataCatalog.aiInsights.count,
-            offenses: dataCatalog.offenses.count,
-            securityLogs: dataCatalog.securityLogs.count,
-            uploadedFiles: dataCatalog.uploadedFiles.count
-          },
-          recommendations: dataCatalog.aiInsights.count === 0 ? 
-            ["Upload security data to enable AI insights widgets"] : []
-        }
+        reasoning: analysis.reasoning,
+        dataSourcesUsed: analysis.dataSourcesUsed,
       });
 
     } catch (error: any) {

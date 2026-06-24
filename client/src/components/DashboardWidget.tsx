@@ -8,9 +8,12 @@ import {
   Trash2,
   RefreshCw,
   TrendingUp,
+  TrendingDown,
   AlertTriangle,
   Activity,
   Shield,
+  Globe,
+  Users,
 } from "lucide-react";
 import {
   LineChart as RechartsLineChart,
@@ -458,6 +461,271 @@ function MitreCoverageWidget() {
   );
 }
 
+// ─── Gap widget renderers (these types previously fell through to a generic
+//     "Widget: <type>" placeholder; each now self-fetches real data) ───────────
+
+function WidgetLoading() {
+  return (
+    <div className="flex items-center justify-center h-full text-muted-foreground">
+      <RefreshCw className="h-4 w-4 animate-spin mr-2" /> Loading...
+    </div>
+  );
+}
+
+function WidgetEmpty({ message, icon }: { message: string; icon?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center h-full gap-2 text-muted-foreground" data-testid="widget-empty">
+      {icon}
+      <span className="text-sm">{message}</span>
+    </div>
+  );
+}
+
+function fetchSecurityLogs(tag: string) {
+  return {
+    queryKey: ["/api/dashboard-data/security-logs", tag],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetch("/api/dashboard-data/security-logs?limit=500", { credentials: "include", signal }).then((r) =>
+        r.ok ? r.json() : [],
+      ),
+    select: (data: any) => (Array.isArray(data) ? data : []),
+  };
+}
+
+function ActiveSessionsWidget({ config }: { config: any }) {
+  const { data, isLoading, isError } = useQuery<any>({
+    queryKey: ["/api/security/sessions/active"],
+    retry: false,
+    refetchInterval: config?.autoRefresh ? (config.refreshInterval || 60) * 1000 : false,
+  });
+
+  if (isLoading) return <WidgetLoading />;
+
+  const count = isError
+    ? null
+    : Array.isArray(data)
+    ? data.length
+    : data?.sessions?.length ?? data?.count ?? data?.total ?? null;
+
+  return (
+    <div className="flex flex-col items-center justify-center h-full gap-1" data-testid="active-sessions-content">
+      <Users className="h-6 w-6 text-blue-500 mb-1" />
+      <div className="text-4xl font-bold text-blue-600 dark:text-blue-400">
+        {count != null ? Number(count).toLocaleString() : "—"}
+      </div>
+      <div className="text-sm text-muted-foreground">Active Sessions</div>
+    </div>
+  );
+}
+
+function AttackVectorsWidget({ config }: { config: any }) {
+  const limit: number = parseInt(config?.limit) || 8;
+  const { data: stats, isLoading } = useQuery<any>({ queryKey: ["/api/dashboard-stats"] });
+
+  if (isLoading) return <WidgetLoading />;
+
+  const dist: Record<string, number> = stats?.attackTypeDistribution || stats?.attackPatterns || {};
+  const chartData = Object.entries(dist)
+    .sort(([, a], [, b]) => (b as number) - (a as number))
+    .slice(0, limit)
+    .map(([name, value]) => ({
+      name: name.length > 16 ? name.slice(0, 16) + "…" : name,
+      count: value as number,
+    }));
+
+  if (chartData.length === 0) return <WidgetEmpty message="No attack-vector data" />;
+
+  return (
+    <div className="h-full p-1" data-testid="attack-vectors-content">
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsBarChart data={chartData} layout="vertical">
+          <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+          <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
+          <YAxis dataKey="name" type="category" tick={{ fontSize: 10 }} width={90} />
+          <Tooltip />
+          <Bar dataKey="count" radius={[0, 3, 3, 0]}>
+            {chartData.map((entry, i) => (
+              <Cell key={entry.name} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+            ))}
+          </Bar>
+        </RechartsBarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function NetworkActivityWidget() {
+  const { data: logs, isLoading } = useQuery<any[]>(fetchSecurityLogs("network-activity"));
+
+  if (isLoading) return <WidgetLoading />;
+
+  const now = Date.now();
+  const buckets: { label: string; events: number }[] = [];
+  const idx: Record<string, number> = {};
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date(now - i * 3600_000);
+    const label = d.toLocaleTimeString("en-US", { hour: "numeric" });
+    idx[`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}`] = buckets.length;
+    buckets.push({ label, events: 0 });
+  }
+  (logs || []).forEach((log: any) => {
+    const ts = new Date(log.timestamp || log.createdAt);
+    if (isNaN(ts.getTime())) return;
+    const key = `${ts.getFullYear()}-${ts.getMonth()}-${ts.getDate()}-${ts.getHours()}`;
+    if (key in idx) buckets[idx[key]].events += 1;
+  });
+
+  if (!buckets.some((b) => b.events > 0)) return <WidgetEmpty message="No recent network activity" />;
+
+  return (
+    <div className="h-full p-1" data-testid="network-activity-content">
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsLineChart data={buckets}>
+          <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+          <XAxis dataKey="label" tick={{ fontSize: 10 }} />
+          <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
+          <Tooltip />
+          <Line type="monotone" dataKey="events" stroke="#06b6d4" strokeWidth={2} dot={false} />
+        </RechartsLineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function TopIpsWidget({ config }: { config: any }) {
+  const limit: number = parseInt(config?.limit) || 8;
+  const { data: logs, isLoading } = useQuery<any[]>(fetchSecurityLogs("top-ips"));
+
+  if (isLoading) return <WidgetLoading />;
+
+  const counts: Record<string, number> = {};
+  (logs || []).forEach((log: any) => {
+    const ip = log.sourceIp || log.source_ip || log.srcIp || null;
+    if (ip) counts[ip] = (counts[ip] || 0) + 1;
+  });
+  const rows = Object.entries(counts).sort(([, a], [, b]) => b - a).slice(0, limit);
+
+  if (rows.length === 0) return <WidgetEmpty message="No source IP data" icon={<Globe className="h-8 w-8 opacity-40" />} />;
+
+  const max = rows[0][1];
+  return (
+    <div className="h-full overflow-auto p-1 space-y-1" data-testid="top-ips-content">
+      {rows.map(([ip, count]) => (
+        <div key={ip} className="flex items-center gap-2 text-xs">
+          <span className="font-mono w-32 truncate">{ip}</span>
+          <div className="flex-1 bg-gray-100 dark:bg-gray-800 rounded h-3 overflow-hidden">
+            <div className="h-full bg-indigo-500" style={{ width: `${(count / max) * 100}%` }} />
+          </div>
+          <span className="w-8 text-right font-medium">{count}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ThreatMapWidget() {
+  // Event geo-coordinates aren't captured, so this surfaces the top originating
+  // sources — the closest available proxy for a geographic threat map.
+  const { data: stats, isLoading } = useQuery<any>({ queryKey: ["/api/dashboard-stats"] });
+
+  if (isLoading) return <WidgetLoading />;
+
+  const events: any[] = Array.isArray(stats?.threatEvents) ? stats.threatEvents : [];
+  const counts: Record<string, number> = {};
+  events.forEach((e) => {
+    const src = e.source || "Unknown";
+    counts[src] = (counts[src] || 0) + 1;
+  });
+  const rows = Object.entries(counts).sort(([, a], [, b]) => b - a).slice(0, 8);
+
+  if (rows.length === 0) return <WidgetEmpty message="No geographic threat data" icon={<Globe className="h-8 w-8 opacity-40" />} />;
+
+  return (
+    <div className="h-full overflow-auto p-1" data-testid="threat-map-content">
+      <div className="flex items-center gap-1 text-xs text-muted-foreground mb-2">
+        <Globe className="h-3 w-3" /> Top threat origins
+      </div>
+      <div className="space-y-1">
+        {rows.map(([src, count]) => (
+          <div
+            key={src}
+            className="flex items-center justify-between text-xs p-1.5 rounded border border-gray-200 dark:border-gray-700"
+          >
+            <span className="font-mono truncate">{src}</span>
+            <Badge variant="outline" className="text-xs">{count}</Badge>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SecurityPostureWidget() {
+  const { data: stats, isLoading } = useQuery<any>({ queryKey: ["/api/dashboard-stats"] });
+
+  if (isLoading) return <WidgetLoading />;
+
+  const sev = stats?.severityDistribution || { critical: 0, high: 0, medium: 0, low: 0 };
+  const open = stats?.openOffenses ?? 0;
+  const penalty = sev.critical * 15 + sev.high * 7 + sev.medium * 3 + sev.low * 1;
+  const score = Math.max(0, Math.min(100, 100 - penalty));
+  const color = score >= 80 ? "text-green-600" : score >= 50 ? "text-yellow-600" : "text-red-600";
+  const label = score >= 80 ? "Healthy" : score >= 50 ? "At Risk" : "Critical";
+
+  return (
+    <div className="flex flex-col items-center justify-center h-full gap-2 p-2" data-testid="security-posture-content">
+      <Shield className={`h-6 w-6 ${color}`} />
+      <div className={`text-4xl font-bold ${color}`}>{score}</div>
+      <Badge variant={score >= 80 ? "default" : score >= 50 ? "secondary" : "destructive"}>{label}</Badge>
+      <div className="text-xs text-muted-foreground">
+        {Number(open).toLocaleString()} open offense{open !== 1 ? "s" : ""}
+      </div>
+    </div>
+  );
+}
+
+function TrendIndicatorWidget({ config }: { config: any }) {
+  const { data: offenses, isLoading } = useQuery<any[]>({
+    queryKey: ["/api/offenses"],
+    select: (data) => (Array.isArray(data) ? data : []),
+  });
+
+  if (isLoading) return <WidgetLoading />;
+
+  const now = Date.now();
+  const dayMs = 24 * 3600_000;
+  let cur = 0;
+  let prev = 0;
+  (offenses || []).forEach((o: any) => {
+    const t = new Date(o.createdAt).getTime();
+    if (isNaN(t)) return;
+    if (t >= now - dayMs) cur++;
+    else if (t >= now - 2 * dayMs) prev++;
+  });
+  const delta = cur - prev;
+  const pct = prev === 0 ? (cur > 0 ? 100 : 0) : Math.round((delta / prev) * 100);
+  const up = delta > 0;
+  // For offense volume, an upward trend is the bad direction.
+  const color = delta === 0 ? "text-muted-foreground" : up ? "text-red-600" : "text-green-600";
+  const Icon = up ? TrendingUp : TrendingDown;
+
+  return (
+    <div className="flex flex-col items-center justify-center h-full gap-1" data-testid="trend-indicator-content">
+      <div className={`flex items-center gap-1 ${color}`}>
+        <Icon className="h-6 w-6" />
+        <span className="text-3xl font-bold">
+          {pct > 0 ? "+" : ""}
+          {pct}%
+        </span>
+      </div>
+      <div className="text-sm text-muted-foreground">{config?.title || "Offense Trend"} (24h)</div>
+      <div className="text-xs text-muted-foreground">
+        {cur} now vs {prev} prior
+      </div>
+    </div>
+  );
+}
+
 // ─── New widget type set ──────────────────────────────────────────────────────
 
 const NEW_WIDGET_TYPES = new Set([
@@ -467,6 +735,15 @@ const NEW_WIDGET_TYPES = new Set([
   "category_donut_chart",
   "recent_alerts_list",
   "mitre_coverage_heatmap",
+  // Gap widget types — self-fetch their own data, so they skip the generic
+  // /api/dashboard-data/<source> query (which would otherwise be disabled-gated).
+  "active-sessions-metric",
+  "attack-vectors-chart",
+  "network-activity-chart",
+  "top-ips-table",
+  "threat-map",
+  "security-posture",
+  "trend-indicator",
 ]);
 
 // ─── Legacy renderers ─────────────────────────────────────────────────────────
@@ -683,6 +960,20 @@ export function DashboardWidget({
         return <RecentAlertsWidget config={widget.configuration} />;
       case "mitre_coverage_heatmap":
         return <MitreCoverageWidget />;
+      case "active-sessions-metric":
+        return <ActiveSessionsWidget config={widget.configuration} />;
+      case "attack-vectors-chart":
+        return <AttackVectorsWidget config={widget.configuration} />;
+      case "network-activity-chart":
+        return <NetworkActivityWidget />;
+      case "top-ips-table":
+        return <TopIpsWidget config={widget.configuration} />;
+      case "threat-map":
+        return <ThreatMapWidget />;
+      case "security-posture":
+        return <SecurityPostureWidget />;
+      case "trend-indicator":
+        return <TrendIndicatorWidget config={widget.configuration} />;
       default:
         break;
     }
