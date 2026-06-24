@@ -502,7 +502,8 @@ select_deployment_mode() {
             read -rp "  Enter Manager port [5000]: " MANAGER_PORT
             MANAGER_PORT="${MANAGER_PORT:-5000}"
 
-            local default_node_name="ingest-$(hostname -s)"
+            local default_node_name
+            default_node_name="ingest-$(hostname -s)"
             read -rp "  Enter a name for this ingest node [${default_node_name}]: " NODE_NAME
             NODE_NAME="${NODE_NAME:-$default_node_name}"
 
@@ -1215,12 +1216,16 @@ setup_application() {
         # invocation and the test (even shell internals) clobbers $?. Use the
         # `|| _npm_rc=$?` idiom and check the explicit variable.
         local _npm_rc=0
+        # Redirect is performed by this (root) shell, not the dropped-privilege
+        # npm, so the root-writable log path is fine — intentional.
         if [[ -f "$INSTALL_DIR/package-lock.json" ]]; then
+            # shellcheck disable=SC2024
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
                 npm ci --no-audit --no-fund \
                 >"$_npm_log" 2>&1 || _npm_rc=$?
         else
+            # shellcheck disable=SC2024
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
                 npm install --no-audit --no-fund \
@@ -1247,6 +1252,8 @@ setup_application() {
         local _rebuild_log="/tmp/exsiem-npm-rebuild.log"
         local _node_extra_ca=""
         [[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
+        # Redirect runs as this root shell, not the sudo'd user — log path writable; intentional.
+        # shellcheck disable=SC2024
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
                 npm install --prefer-offline --ignore-scripts --no-audit --no-fund \
@@ -1607,6 +1614,8 @@ init_database() {
     # ── Pre-flight: prove the EXACT DATABASE_URL works before Drizzle ──────────
     # Catches port/password/host divergence with a clear message instead of an
     # opaque drizzle hang/failure.
+    # Redirect runs as this root shell, not the sudo'd user — /tmp log writable; intentional.
+    # shellcheck disable=SC2024
     if ! sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" PGPASSFILE="$pgpass_file" \
             psql "$db_url" -v ON_ERROR_STOP=1 -tAc "SELECT 1" >/tmp/db-smoke.log 2>&1; then
         print_error "Cannot connect with the configured DATABASE_URL before schema init."
@@ -1623,6 +1632,8 @@ init_database() {
     # Use || to capture exit code — "cmd; rc=$?" silently drops rc under set -e.
     print_status "Applying schema via drizzle-kit (this can take ~30-60s)..."
     local _dk_rc=0
+    # Redirect runs as this root shell, not the sudo'd user — /tmp log writable; intentional.
+    # shellcheck disable=SC2024
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
@@ -1644,6 +1655,8 @@ init_database() {
     # GIN indexes can't be created and warm-tier text search falls back to
     # full-table seq-scan. Created at install time so the runtime ALTER in
     # dbOptimize is just a safety net, not load-bearing.
+    # Redirect runs as this root shell, not the sudo'd user — /tmp log writable; intentional.
+    # shellcheck disable=SC2024
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" PGPASSFILE="$pgpass_file" \
         DATABASE_URL="$db_url" psql "$db_url" -v ON_ERROR_STOP=0 -c "CREATE EXTENSION IF NOT EXISTS pg_trgm" \
         >/tmp/exsiem-pgtrgm.log 2>&1 || true
@@ -1755,7 +1768,10 @@ EOF
             print_warning "Mock AI server may not be ready yet"
         fi
     else
-        # No systemd — start it directly in the background
+        # No systemd — start it directly in the background.
+        # Redirect runs as this root shell, not the sudo'd user — log dir created
+        # by the installer (root); the service inherits the open fd — intentional.
+        # shellcheck disable=SC2024
         sudo -u "$SERVICE_USER" nohup "$node_bin" "$mock_src" \
             > /var/log/exsiem/mock-ai.log 2>&1 &
         # Give it up to 10 seconds to start
@@ -1952,6 +1968,9 @@ INITD
         print_status "Starting ExSIEM directly (no systemd)..."
         pkill -u "$SERVICE_USER" -f 'node.*dist/index\.js' 2>/dev/null || true
         sleep 1
+        # Redirect runs as this root shell, not the sudo'd user — log dir created
+        # by the installer (root); the service inherits the open fd — intentional.
+        # shellcheck disable=SC2024
         sudo -u "$SERVICE_USER" nohup "$node_bin" \
             --env-file="$INSTALL_DIR/.env" "$INSTALL_DIR/dist/index.js" \
             > /var/log/exsiem/exsiem.log 2>&1 &

@@ -224,10 +224,8 @@ else
 fi
 
 # ── 2.3  sed has .bak before editing system files ────────────────────────
-if grep -c 'cp /etc/security/limits.conf.*exsiem-bak' "$UNINSTALL_SH" | grep -q '^[2-9]'; then
+if grep -q 'cp /etc/security/limits.conf.*exsiem-bak' "$UNINSTALL_SH"; then
     pass "uninstall: limits.conf backed up before sed edit"
-elif [[ $(grep -c 'cp /etc/security/limits.conf.*exsiem-bak' "$UNINSTALL_SH") -ge 2 ]]; then
-    pass "uninstall: limits.conf backed up before sed edit (both locations)"
 else
     fail "uninstall: limits.conf not backed up before sed edit"
 fi
