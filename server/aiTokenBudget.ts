@@ -15,6 +15,7 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { sendBudgetAlertEmail } from "./emailService";
+import { sendNotificationToAllIntegrations } from "./integrationService";
 
 const log = createChildLogger("ai-token-budget");
 
@@ -172,13 +173,32 @@ async function maybeAlert(tenantId: string, period: string, used: number, alerte
       RETURNING alerted_pct`);
     if ((claim.rows ?? []).length === 0) return; // another call already alerted
 
+    const reached = threshold >= 100;
+    const pctRounded = Math.round(pct);
+
+    // Email the tenant contact.
     const tr: any = await db.execute(sql`SELECT name, contact_email, email_enabled FROM tenants WHERE id = ${tenantId}`);
     const tenant = (tr.rows ?? [])[0];
-    if (!tenant?.contact_email) return;
-    void sendBudgetAlertEmail(
-      { name: tenant.name, contactEmail: tenant.contact_email, emailEnabled: tenant.email_enabled },
-      { period, used, limit, pct: Math.round(pct), threshold },
-    );
+    if (tenant?.contact_email) {
+      void sendBudgetAlertEmail(
+        { name: tenant.name, contactEmail: tenant.contact_email, emailEnabled: tenant.email_enabled },
+        { period, used, limit, pct: pctRounded, threshold },
+      );
+    }
+
+    // Fan out to the tenant's notification channels (Slack, Teams, webhook, …).
+    const title = reached ? "AI token budget reached — AI calls paused" : `AI token budget at ${pctRounded}%`;
+    const message = reached
+      ? `Monthly AI token limit reached for ${period} (${used.toLocaleString()}/${limit.toLocaleString()} tokens). AI features are falling back to rule-based logic until the limit is raised or the month rolls over.`
+      : `AI token usage is at ${pctRounded}% for ${period} (${used.toLocaleString()}/${limit.toLocaleString()} tokens). Calls will pause automatically when the limit is reached.`;
+    void sendNotificationToAllIntegrations(tenantId, {
+      title,
+      message,
+      severity: reached ? "high" : "medium",
+      source: "ExSIEM Cost Controls",
+      timestamp: new Date().toISOString(),
+      metadata: { period, used, limit, pct: pctRounded, threshold },
+    }).catch(() => {});
   } catch (e: any) {
     log.warn(`maybeAlert failed: ${e?.message ?? String(e)}`);
   }
