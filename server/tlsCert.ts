@@ -149,15 +149,24 @@ export async function installCert(certPem: string, keyPem: string): Promise<Inst
     await fs.rename(certPath + ".tmp", certPath);
     await fs.rename(keyPath + ".tmp", keyPath);
     written = true;
-  } catch (e: any) {
-    return {
-      validated: true, written: false, reloaded: false, certPath, keyPath,
-      errors: [`Couldn't write the cert files directly (likely a permissions issue — the service runs as a non-root user). Run the one-line command below as root to finish.`],
-      warnings: v.warnings, manualCommand,
-    };
+  } catch {
+    // Direct write failed (the usual case — the service runs as a non-root
+    // user). Try the fixed, root-owned helper that `install.sh --enable-cert-ui`
+    // installs: it copies the staged files into place and reloads nginx. The
+    // sudoers entry permits ONLY this one command.
+    try {
+      const { stdout, stderr } = await pexec("sudo -n /usr/local/sbin/exsiem-apply-cert", { timeout: 15_000 });
+      return { validated: true, written: true, reloaded: true, certPath, keyPath, errors: [], warnings: v.warnings, reloadOutput: (stdout || stderr || "").trim() };
+    } catch (e: any) {
+      return {
+        validated: true, written: false, reloaded: false, certPath, keyPath,
+        errors: ["Couldn't apply the certificate automatically (the service runs as a non-root user). Re-run install.sh with --enable-cert-ui for one-click installs, or run the command below once as root."],
+        warnings: v.warnings, manualCommand,
+      };
+    }
   }
 
-  // Try to reload nginx so the new cert takes effect without a restart.
+  // Direct write worked — reload nginx so the new cert takes effect.
   let reloaded = false;
   let reloadOutput = "";
   for (const cmd of ["systemctl reload nginx", "nginx -s reload"]) {

@@ -606,6 +606,17 @@ remove_application() {
         fi
     done
 
+    # Remove the one-click cert-UI helper + scoped sudoers (install.sh
+    # --enable-cert-ui). Safe no-op if they were never installed.
+    if [[ -f /usr/local/sbin/exsiem-apply-cert ]]; then
+        rm -f /usr/local/sbin/exsiem-apply-cert
+        print_info "Removed /usr/local/sbin/exsiem-apply-cert"
+    fi
+    if [[ -f /etc/sudoers.d/exsiem-cert ]]; then
+        rm -f /etc/sudoers.d/exsiem-cert
+        print_info "Removed /etc/sudoers.d/exsiem-cert"
+    fi
+
     # Remove cold-tier data directory created by create_systemd_service
     # (/var/lib/exsiem/cold, owned by the service user). This holds tiered —
     # possibly encrypted-at-rest — event data, so honour --keep-data.

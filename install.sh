@@ -70,6 +70,9 @@ ASSUME_YES=false        # --yes skips all interactive prompts (use with --mode)
 TLS_CERT_PATH=""        # --tls-cert <path> enables HTTPS via nginx
 TLS_KEY_PATH=""         # --tls-key <path>  (paired with --tls-cert)
 TLS_SERVER_NAME=""      # --tls-server-name <hostname> (optional; defaults to "_")
+ENABLE_CERT_UI=false    # --enable-cert-ui installs a scoped sudoers helper so
+                        # admins can replace the TLS cert from the System Health
+                        # UI in one click (no SSH / nginx editing).
 
 # ── Argument parser ────────────────────────────────────────────────────────────
 parse_args() {
@@ -100,6 +103,7 @@ parse_args() {
             --tls-cert)      TLS_CERT_PATH="$2";     shift 2 ;;
             --tls-key)       TLS_KEY_PATH="$2";      shift 2 ;;
             --tls-server-name) TLS_SERVER_NAME="$2"; shift 2 ;;
+            --enable-cert-ui)  ENABLE_CERT_UI=true;  shift ;;
             --help|-h)
                 echo "Usage: sudo bash install.sh [options]"
                 echo ""
@@ -127,6 +131,8 @@ parse_args() {
                 echo "  --tls-cert <path>         Path to PEM-encoded X.509 server cert"
                 echo "  --tls-key  <path>         Path to PEM-encoded private key"
                 echo "  --tls-server-name <host>  ServerName for the HTTPS vhost (default: _)"
+                echo "  --enable-cert-ui          Allow admins to replace the TLS cert from the"
+                echo "                            System Health UI in one click (scoped sudoers helper)"
                 echo "  When --tls-cert and --tls-key are both set, nginx listens on 443,"
                 echo "  redirects HTTP -> HTTPS, and the app sets COOKIE_SECURE=true."
                 echo ""
@@ -1993,6 +1999,57 @@ INITD
     fi
 }
 
+# ── One-click TLS cert UI (opt-in) ──────────────────────────────────────────────
+# Installs a fixed, root-owned helper that applies a cert+key the app staged in
+# $INSTALL_DIR/tls-staging and reloads nginx, plus a tightly-scoped sudoers entry
+# letting the service user run ONLY that one command (no wildcards). This is what
+# turns the System Health "Install" button into a true one-click action instead
+# of a copy-paste command.
+setup_cert_ui() {
+    [[ "$ENABLE_CERT_UI" == "true" ]] || return 0
+    print_step "One-click TLS cert UI"
+
+    install -d -m 0755 /usr/local/sbin
+
+    cat > /usr/local/sbin/exsiem-apply-cert <<CERTHELPER
+#!/bin/bash
+# Installed by ExSIEM install.sh --enable-cert-ui. Applies the TLS cert+key the
+# app staged in a fixed dir, then reloads nginx. The ExSIEM service user may run
+# ONLY this command (see /etc/sudoers.d/exsiem-cert). It hardcodes both source
+# and destination, so the caller controls nothing but the staged file content
+# (which it already produced via the validated UI upload).
+set -euo pipefail
+STAGE_DIR="${INSTALL_DIR}/tls-staging"
+CERT_DST="/etc/exsiem/tls/server.crt"
+KEY_DST="/etc/exsiem/tls/server.key"
+[[ -f "\$STAGE_DIR/server.crt" && -f "\$STAGE_DIR/server.key" ]] || { echo "staged cert/key not found in \$STAGE_DIR"; exit 1; }
+grep -q "BEGIN CERTIFICATE" "\$STAGE_DIR/server.crt" || { echo "staged cert is not a PEM certificate"; exit 1; }
+grep -qE "BEGIN (RSA |EC )?PRIVATE KEY" "\$STAGE_DIR/server.key" || { echo "staged key is not a PEM private key"; exit 1; }
+install -d -o root -g root -m 0750 /etc/exsiem/tls
+install -o root -g root -m 0644 "\$STAGE_DIR/server.crt" "\$CERT_DST"
+install -o root -g root -m 0600 "\$STAGE_DIR/server.key" "\$KEY_DST"
+if systemctl reload nginx 2>/dev/null; then echo "nginx reloaded (systemctl)";
+elif nginx -s reload 2>/dev/null; then echo "nginx reloaded";
+else echo "cert installed; reload nginx manually"; fi
+echo "OK"
+CERTHELPER
+    chown root:root /usr/local/sbin/exsiem-apply-cert
+    chmod 0755 /usr/local/sbin/exsiem-apply-cert
+
+    cat > /etc/sudoers.d/exsiem-cert <<SUDOERS
+# ExSIEM: allow the service user to apply a staged TLS cert via the fixed helper.
+${SERVICE_USER} ALL=(root) NOPASSWD: /usr/local/sbin/exsiem-apply-cert
+SUDOERS
+    chmod 0440 /etc/sudoers.d/exsiem-cert
+
+    if visudo -cf /etc/sudoers.d/exsiem-cert >/dev/null 2>&1; then
+        print_success "Cert UI enabled — replace TLS certs from System Health in one click."
+    else
+        rm -f /etc/sudoers.d/exsiem-cert
+        print_warning "sudoers validation failed — cert UI disabled (UI install will fall back to a copy-paste command)."
+    fi
+}
+
 # ── Nginx proxy ────────────────────────────────────────────────────────────────
 configure_nginx() {
     print_step "Nginx reverse proxy"
@@ -3028,6 +3085,7 @@ main() {
     setup_mock_ai
     create_systemd_service
     configure_nginx
+    setup_cert_ui
     setup_log_rotation
     setup_backup
     create_update_script
