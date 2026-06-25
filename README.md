@@ -2489,6 +2489,35 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 - Toast notifications no longer render with a transparent background or a hidden/undismissable close button; fixed two transparent recharts tooltips
 - Installer test suite: shellcheck-clean `install.sh`, corrected a stale `limits.conf` backup check
 
+### v2.2.0 (2026-06-24)
+
+_Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versions were not separately tagged)._
+
+**Multi-tenant & onboarding**
+- Canonical **default tenant** so a fresh superadmin sees all data out of the box; superadmin resolves to a concrete tenant on every page; **tenant switcher** (own / specific / all tenants)
+- Bootstrap superadmin now joins the default tenant (fixes an empty `/api/users`); seed default **RBAC roles** for the default tenant
+- Demo seed populates security/auth, source-health, assets, attack-chains, cases and hunts modules; fixed Fleet 500s
+
+**Detection & correlation**
+- Seed the **full rule library per tenant** + fix correlation worker-pool exhaustion; default gate rule (VMware = authentication-only)
+- Correlation rules: server-side **pagination + search** (was capped at 50)
+- Agent management adds **OpenTelemetry** as an agent type; removed the legacy SOC View page
+
+**BLADE / ingestion**
+- Fixed BLADE profile bloat + broken anomaly dedup; added on-demand BLADE/UEBA analysis (`POST /api/ueba/analyze`)
+- Fixed remote log ingestion (agent-key / API-key auth without a session); route untenanted syslog to the default tenant
+- Hardened log-ingest endpoints with per-request entry caps (DoS bound)
+
+**Installer & audit findings**
+- Installer discovers the real PostgreSQL port and gives actionable schema-init failures; port 80/443 preflight + dpkg recovery; `validate-install` scans the real log source
+- `uninstall.sh` guards against dropping system DB roles/databases; errorSanitizer preserves intentional 5xx messages
+
+**Routes, navigation & UI**
+- Route cleanup: surfaced stranded admin / orphaned / URL-only pages in nav, dropped 11 dead aliases; added a **route-manifest check** in CI; Mobile App + SOAR Playbooks nav entries
+- Fixed object-storage 503 leak, attack-chains crash, and a Zero-Trust assessment that could stall the UI under volume; replaced faked dashboard stats with real data
+- Fixed transparent cards/popovers/tooltips (wrapped theme colors in `hsl()`)
+- Added crash/perf/soak test harnesses (detail-view, per-page latency, leak detection)
+
 ### v1.3.0 (2026-06-14)
 
 **Security hardening**
