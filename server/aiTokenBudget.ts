@@ -14,8 +14,12 @@
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { sendBudgetAlertEmail } from "./emailService";
 
 const log = createChildLogger("ai-token-budget");
+
+// Usage thresholds (% of limit) that trigger an email alert, high → low.
+const ALERT_THRESHOLDS = [100, 80];
 
 let _ready = false;
 async function ensureTables(): Promise<void> {
@@ -36,6 +40,10 @@ async function ensureTables(): Promise<void> {
         updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (tenant_id, period)
       )`);
+    // Highest budget-usage threshold (%) already emailed for this period, so we
+    // alert once per threshold rather than on every call. Added separately so
+    // existing deployments pick it up without a migration.
+    await db.execute(sql`ALTER TABLE ai_token_usage ADD COLUMN IF NOT EXISTS alerted_pct INTEGER NOT NULL DEFAULT 0`);
     _ready = true;
   } catch (e: any) {
     log.warn(`ensureTables failed: ${e?.message ?? String(e)}`);
@@ -113,6 +121,9 @@ export async function setMonthlyBudget(tenantId: string, limit: number): Promise
       INSERT INTO ai_token_budget (tenant_id, monthly_token_limit, updated_at)
       VALUES (${t}, ${lim}, NOW())
       ON CONFLICT (tenant_id) DO UPDATE SET monthly_token_limit = ${lim}, updated_at = NOW()`);
+    // Re-arm threshold alerts for the current period: a raised limit drops the
+    // usage % back below thresholds, so future crossings should alert again.
+    await db.execute(sql`UPDATE ai_token_usage SET alerted_pct = 0 WHERE tenant_id = ${t} AND period = ${currentPeriod()}`);
   } catch (e: any) {
     log.warn(`setMonthlyBudget failed: ${e?.message ?? String(e)}`);
   }
@@ -126,15 +137,50 @@ export async function recordUsage(tenantId: string | null | undefined, tokens: n
   const n = Math.ceil(tokens);
   try {
     await ensureTables();
-    await db.execute(sql`
+    const up: any = await db.execute(sql`
       INSERT INTO ai_token_usage (tenant_id, period, total_tokens, calls, updated_at)
       VALUES (${t}, ${period}, ${n}, 1, NOW())
       ON CONFLICT (tenant_id, period) DO UPDATE
         SET total_tokens = ai_token_usage.total_tokens + ${n},
             calls = ai_token_usage.calls + 1,
-            updated_at = NOW()`);
+            updated_at = NOW()
+      RETURNING total_tokens, alerted_pct`);
+    const row = (up.rows ?? [])[0];
+    if (row) await maybeAlert(t, period, Number(row.total_tokens) || 0, Number(row.alerted_pct) || 0);
   } catch (e: any) {
     log.warn(`recordUsage failed: ${e?.message ?? String(e)}`);
+  }
+}
+
+/**
+ * Email the tenant once when usage first crosses a threshold (80%, 100%). The
+ * "claim" UPDATE is conditional on alerted_pct < threshold so that, under
+ * concurrent calls, exactly one caller wins and sends the email.
+ */
+async function maybeAlert(tenantId: string, period: string, used: number, alertedPct: number): Promise<void> {
+  try {
+    const lr: any = await db.execute(sql`SELECT monthly_token_limit FROM ai_token_budget WHERE tenant_id = ${tenantId}`);
+    const limit = Number((lr.rows ?? [])[0]?.monthly_token_limit ?? 0) || 0;
+    if (limit <= 0) return; // unlimited — nothing to alert on
+    const pct = (used / limit) * 100;
+    const threshold = ALERT_THRESHOLDS.find((th) => pct >= th && alertedPct < th);
+    if (!threshold) return;
+
+    const claim: any = await db.execute(sql`
+      UPDATE ai_token_usage SET alerted_pct = ${threshold}
+      WHERE tenant_id = ${tenantId} AND period = ${period} AND alerted_pct < ${threshold}
+      RETURNING alerted_pct`);
+    if ((claim.rows ?? []).length === 0) return; // another call already alerted
+
+    const tr: any = await db.execute(sql`SELECT name, contact_email, email_enabled FROM tenants WHERE id = ${tenantId}`);
+    const tenant = (tr.rows ?? [])[0];
+    if (!tenant?.contact_email) return;
+    void sendBudgetAlertEmail(
+      { name: tenant.name, contactEmail: tenant.contact_email, emailEnabled: tenant.email_enabled },
+      { period, used, limit, pct: Math.round(pct), threshold },
+    );
+  } catch (e: any) {
+    log.warn(`maybeAlert failed: ${e?.message ?? String(e)}`);
   }
 }
 

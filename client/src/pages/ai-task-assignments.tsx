@@ -646,7 +646,8 @@ export default function AiTaskAssignmentsPage() {
             </CardTitle>
             <CardDescription>
               Cap total AI tokens per month for cost control on token-based API plans. When the cap is reached, AI
-              calls pause and features fall back to rule-based logic until the next month. 0 = unlimited.
+              calls pause and features fall back to rule-based logic until the next month. 0 = unlimited. An email
+              alert is sent to the tenant contact at 80% and 100% of the limit.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">

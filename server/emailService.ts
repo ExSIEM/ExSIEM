@@ -195,6 +195,73 @@ Please review these threats in your ExSIEM dashboard immediately.
   }
 }
 
+/**
+ * Notify a tenant that their monthly AI token budget crossed a threshold
+ * (warning at e.g. 80%, or fully reached at 100% when AI calls pause).
+ */
+export async function sendBudgetAlertEmail(
+  tenant: { name: string; contactEmail: string; emailEnabled?: boolean | null },
+  info: { period: string; used: number; limit: number; pct: number; threshold: number }
+): Promise<boolean> {
+  if (!process.env.SENDGRID_API_KEY) {
+    emailLog.info(`Email disabled — would alert ${tenant.contactEmail} at ${info.threshold}% AI token budget`);
+    return false;
+  }
+  if (tenant.emailEnabled === false || !tenant.contactEmail) return false;
+
+  const reached = info.threshold >= 100;
+  const accent = reached ? "#dc2626" : "#ca8a04";
+  const subject = reached
+    ? `⛔ ExSIEM: AI token budget reached — ${tenant.name}`
+    : `⚠️ ExSIEM: AI token budget at ${info.pct}% — ${tenant.name}`;
+  const headline = reached
+    ? "Monthly AI token budget reached — AI calls are paused"
+    : `Monthly AI token budget at ${info.pct}%`;
+  const body = reached
+    ? `Your tenant has reached its monthly AI token limit for ${escapeHtml(info.period)}. AI-powered features will fall back to rule-based logic until the limit is raised or the month rolls over.`
+    : `Your tenant has used ${info.pct}% of its monthly AI token limit for ${escapeHtml(info.period)}. AI calls will pause automatically when the limit is reached.`;
+
+  const html = `
+    <!DOCTYPE html><html><head><meta charset="utf-8"><title>ExSIEM Budget Alert</title></head>
+    <body style="font-family: Arial, sans-serif; line-height:1.6; color:#333;">
+      <div style="max-width:600px;margin:0 auto;padding:20px;">
+        <div style="background:${accent};color:#fff;padding:20px;text-align:center;border-radius:8px 8px 0 0;">
+          <h1 style="margin:0;">🛡️ ExSIEM</h1>
+          <h2 style="margin:8px 0 0;">${escapeHtml(headline)}</h2>
+        </div>
+        <div style="background:#f9fafb;padding:20px;border:1px solid #e5e7eb;">
+          <p>${body}</p>
+          <table style="margin:16px 0;border-collapse:collapse;">
+            <tr><td style="padding:4px 12px 4px 0;color:#6b7280;">Period</td><td><strong>${escapeHtml(info.period)}</strong></td></tr>
+            <tr><td style="padding:4px 12px 4px 0;color:#6b7280;">Used</td><td><strong>${info.used.toLocaleString()}</strong> tokens</td></tr>
+            <tr><td style="padding:4px 12px 4px 0;color:#6b7280;">Limit</td><td><strong>${info.limit.toLocaleString()}</strong> tokens</td></tr>
+            <tr><td style="padding:4px 12px 4px 0;color:#6b7280;">Usage</td><td><strong style="color:${accent};">${info.pct}%</strong></td></tr>
+          </table>
+          <p style="font-size:13px;color:#6b7280;">Adjust the limit under AI Models → AI Task Assignments → Monthly AI Token Budget.</p>
+        </div>
+        <div style="background:#374151;color:#fff;padding:15px;text-align:center;border-radius:0 0 8px 8px;font-size:12px;">
+          ExSIEM cost controls
+        </div>
+      </div>
+    </body></html>`;
+  const text = `${headline}\n\nPeriod: ${info.period}\nUsed: ${info.used.toLocaleString()} tokens\nLimit: ${info.limit.toLocaleString()} tokens\nUsage: ${info.pct}%\n\nAdjust the limit under AI Models → AI Task Assignments → Monthly AI Token Budget.`;
+
+  try {
+    await mailService.send({
+      to: tenant.contactEmail,
+      from: process.env.EMAIL_FROM || 'alerts@exsiem.io',
+      subject,
+      text,
+      html,
+    });
+    emailLog.info(`AI budget alert (${info.threshold}%) sent to ${tenant.contactEmail}`);
+    return true;
+  } catch (error) {
+    emailLog.error(`Failed to send AI budget alert email: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    return false;
+  }
+}
+
 export async function sendWeeklyThreatReport(
   tenant: Tenant,
   weeklyStats: {
