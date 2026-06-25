@@ -16,7 +16,7 @@
  *  - Fail-safe: a probe that throws is caught; a notification error never stops
  *    the cycle; the table is created with CREATE TABLE IF NOT EXISTS.
  */
-import { db } from "./db";
+import { db, pool } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { clickhouse } from "./clickhouseClient";
@@ -28,7 +28,7 @@ const log = createChildLogger("maintenance");
 
 type Status = "ok" | "warning" | "critical";
 interface ProbeResult { status: Status; title: string; message: string; details: Record<string, any> }
-interface Probe { key: string; run: () => Promise<ProbeResult> }
+interface Probe { key: string; label: string; run: () => Promise<ProbeResult> }
 
 let _ready = false;
 export async function ensureMaintenanceTable(): Promise<void> {
@@ -52,6 +52,12 @@ export async function ensureMaintenanceTable(): Promise<void> {
     // One OPEN alert per check at a time.
     await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_maint_open_key ON maintenance_alerts(check_key) WHERE resolved_at IS NULL`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_maint_created ON maintenance_alerts(created_at DESC)`);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS maintenance_check_config (
+        check_key  TEXT PRIMARY KEY,
+        enabled    BOOLEAN NOT NULL DEFAULT TRUE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
     _ready = true;
   } catch (e: any) {
     log.warn(`ensureMaintenanceTable failed: ${e?.message ?? String(e)}`);
@@ -63,6 +69,7 @@ export async function ensureMaintenanceTable(): Promise<void> {
 const PROBES: Probe[] = [
   {
     key: "database",
+    label: "Database connectivity",
     run: async () => {
       try {
         await db.execute(sql`SELECT 1`);
@@ -74,6 +81,7 @@ const PROBES: Probe[] = [
   },
   {
     key: "clickhouse",
+    label: "ClickHouse connectivity",
     run: async () => {
       if (!clickhouse.isEnabled) return { status: "ok", title: "ClickHouse", message: "Not configured", details: { enabled: false } };
       try {
@@ -88,6 +96,7 @@ const PROBES: Probe[] = [
   },
   {
     key: "disk",
+    label: "Disk space",
     run: async () => {
       try {
         const fsp = await import("fs");
@@ -110,6 +119,7 @@ const PROBES: Probe[] = [
   },
   {
     key: "ingestion",
+    label: "Log ingestion",
     run: async () => {
       try {
         const cur: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM security_logs WHERE timestamp >= NOW() - INTERVAL '10 minutes'`);
@@ -127,7 +137,47 @@ const PROBES: Probe[] = [
       }
     },
   },
+  {
+    key: "ai_failures",
+    label: "AI model health",
+    run: async () => {
+      try {
+        const r: any = await db.execute(sql`
+          SELECT COUNT(*) FILTER (WHERE error IS NOT NULL)::int AS errs, COUNT(*)::int AS total
+          FROM ai_inference_events WHERE created_at >= NOW() - INTERVAL '15 minutes'`);
+        const row = (r.rows ?? [])[0] ?? {};
+        const errs = Number(row.errs) || 0;
+        const total = Number(row.total) || 0;
+        const details = { errors: errs, total, windowMin: 15 };
+        if (total >= 3 && errs / total >= 0.5)
+          return { status: "warning", title: "AI model failures", message: `${errs}/${total} AI inferences failed in the last 15 min — check model endpoints / API keys`, details };
+        return { status: "ok", title: "AI models", message: total ? `${total - errs}/${total} ok in last 15 min` : "no recent inferences", details };
+      } catch (e: any) {
+        // ai_inference_events may not exist yet — treat as ok.
+        return { status: "ok", title: "AI models", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
+  {
+    key: "db_pool",
+    label: "Database connection pool",
+    run: async () => {
+      try {
+        const waiting = Number((pool as any)?.waitingCount ?? 0);
+        const total = Number((pool as any)?.totalCount ?? 0);
+        const details = { waiting, total };
+        if (waiting >= 10)
+          return { status: "warning", title: "Database pool saturated", message: `${waiting} queries waiting for a DB connection (pool size ${total}) — queries may be slow`, details };
+        return { status: "ok", title: "Database pool", message: `${waiting} waiting / ${total} open`, details };
+      } catch (e: any) {
+        return { status: "ok", title: "Database pool", message: `probe error: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
 ];
+
+/** The set of checks this engine runs (for the System Health UI). */
+export const MAINTENANCE_CHECKS = PROBES.map((p) => ({ key: p.key, label: p.label }));
 
 // ── Dispatch ────────────────────────────────────────────────────────────────
 
@@ -206,9 +256,42 @@ async function reconcile(r: ProbeResult & { key: string }): Promise<void> {
   }
 }
 
+/** Per-check enabled map (defaults to enabled for any check without a row). */
+export async function getCheckConfig(): Promise<Record<string, boolean>> {
+  await ensureMaintenanceTable();
+  const out: Record<string, boolean> = {};
+  for (const c of MAINTENANCE_CHECKS) out[c.key] = true;
+  try {
+    const r: any = await db.execute(sql`SELECT check_key, enabled FROM maintenance_check_config`);
+    for (const row of (r.rows ?? [])) out[row.check_key] = !!row.enabled;
+  } catch (e: any) {
+    log.warn(`getCheckConfig failed: ${e?.message ?? String(e)}`);
+  }
+  return out;
+}
+
+/** Enable/disable a check. Disabling resolves any open alert for it. */
+export async function setCheckEnabled(key: string, enabled: boolean): Promise<void> {
+  if (!MAINTENANCE_CHECKS.some((c) => c.key === key)) return;
+  await ensureMaintenanceTable();
+  try {
+    await db.execute(sql`
+      INSERT INTO maintenance_check_config (check_key, enabled, updated_at)
+      VALUES (${key}, ${enabled}, NOW())
+      ON CONFLICT (check_key) DO UPDATE SET enabled = ${enabled}, updated_at = NOW()`);
+    if (!enabled) {
+      await db.execute(sql`UPDATE maintenance_alerts SET resolved_at = NOW(), last_seen = NOW() WHERE check_key = ${key} AND resolved_at IS NULL`);
+    }
+  } catch (e: any) {
+    log.warn(`setCheckEnabled failed: ${e?.message ?? String(e)}`);
+  }
+}
+
 export async function runMaintenanceChecks(): Promise<void> {
   await ensureMaintenanceTable();
+  const cfg = await getCheckConfig();
   for (const probe of PROBES) {
+    if (cfg[probe.key] === false) continue; // muted
     let result: ProbeResult;
     try {
       result = await probe.run();

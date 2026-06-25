@@ -42,7 +42,7 @@ import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
 import { AI_TASK_TYPES } from '@shared/schema';
 import { clickhouse } from './clickhouseClient';
-import { ensureMaintenanceTable, runMaintenanceChecks } from './maintenanceMonitor';
+import { ensureMaintenanceTable, runMaintenanceChecks, MAINTENANCE_CHECKS, getCheckConfig, setCheckEnabled } from './maintenanceMonitor';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
 import integrationRoutes from './integrationRoutes';
@@ -1602,6 +1602,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (err: any) {
       routeLog.error(`POST /api/maintenance-alerts/run failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to run maintenance checks" });
+    }
+  });
+
+  // List all checks with their enabled state (the control surface).
+  app.get("/api/maintenance-alerts/config", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+    try {
+      const cfg = await getCheckConfig();
+      res.json({ checks: MAINTENANCE_CHECKS.map((c) => ({ ...c, enabled: cfg[c.key] !== false })) });
+    } catch (err: any) {
+      routeLog.error(`GET /api/maintenance-alerts/config failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to fetch maintenance config" });
+    }
+  });
+
+  // Enable/disable (mute) a check.
+  app.put("/api/maintenance-alerts/config/:key", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      await setCheckEnabled(req.params.key, req.body?.enabled !== false);
+      const cfg = await getCheckConfig();
+      res.json({ checks: MAINTENANCE_CHECKS.map((c) => ({ ...c, enabled: cfg[c.key] !== false })) });
+    } catch (err: any) {
+      routeLog.error(`PUT /api/maintenance-alerts/config/:key failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to update maintenance config" });
     }
   });
 

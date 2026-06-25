@@ -168,6 +168,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Bot,          label: "AI Models",       href: "/ai-models",            minRole: "admin" },
       { icon: ClipboardList,label: "AI Tasks",        href: "/ai-task-assignments",  minRole: "admin" },
       { icon: Cpu,          label: "AI Harness",      href: "/ai-harness",           minRole: "admin" },
+      { icon: Activity,     label: "System Health",   href: "/system-health",        minRole: "admin" },
       { icon: Clock,        label: "Retention",       href: "/retention-settings",   minRole: "admin" },
       { icon: Settings,     label: "Settings",        href: "/integrations",         minRole: "admin" },
       { icon: Users,        label: "Users",           href: "/users",                minRole: "admin" },

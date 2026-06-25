@@ -20,6 +20,7 @@ import LicensePage from "@/pages/license";
 const Tenants             = lazy(() => import("@/pages/tenants"));
 const AiModels            = lazy(() => import("@/pages/ai-models"));
 const AiTaskAssignments   = lazy(() => import("@/pages/ai-task-assignments"));
+const SystemHealth        = lazy(() => import("@/pages/system-health"));
 const LogSearch           = lazy(() => import("@/pages/log-search"));
 const LiveLogs            = lazy(() => import("@/pages/live-logs"));
 const ExQLExplorer        = lazy(() => import("@/pages/exql-explorer"));
@@ -181,6 +182,7 @@ function Router() {
       <Route path="/tenants" component={Tenants} />
       <Route path="/ai-models" component={AiModels} />
       <Route path="/ai-task-assignments" component={AiTaskAssignments} />
+      <Route path="/system-health" component={SystemHealth} />
       <Route path="/observability" component={Observability} />
       <Route path="/security-dashboard" component={SecurityDashboard} />
       <Route path="/log-search" component={LogSearch} />
