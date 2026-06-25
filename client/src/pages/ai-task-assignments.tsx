@@ -12,15 +12,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import { 
-  Brain, Plus, Trash2, Edit, ArrowLeft, Settings, Zap, 
+import {
+  Brain, Plus, Trash2, Edit, ArrowLeft, Settings, Zap,
   Shield, Search, AlertTriangle, FileCode, Target, Activity,
-  ChevronDown, ChevronRight, CheckCircle, XCircle
+  ChevronDown, ChevronRight, CheckCircle, XCircle, Info
 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface TaskType {
   id: string;
@@ -58,6 +59,96 @@ const categoryIcons: Record<string, any> = {
   'Compliance & Assessment': Target,
   'Incident Response': AlertTriangle,
   'Analysis': Activity,
+};
+
+// Plain-language explanation of what each AI task controls in the pipeline.
+// `controls` is the hover tooltip; the rest renders in the "Details" popup so
+// admins know exactly which behavior a model assignment drives.
+const TASK_DETAILS: Record<string, { phase?: string; controls: string; details: string; unassigned?: string }> = {
+  log_ingestion: {
+    phase: "Phase 1 — Identify logs",
+    controls: "AI parsing & identification of unknown logs during ingestion.",
+    details: "When the built-in parsers don't recognize an incoming log, the model assigned here parses it into structured fields and identifies its format/vendor. It powers the auto-normalizer, the ingestion AI gate (which can auto-promote a newly discovered format into a reusable parser), and the /api/logs/normalize-auto and /api/logs/identify endpoints.",
+    unassigned: "Ingestion still runs on the built-in rule-based parsers; truly unknown formats stay unparsed until a parser exists.",
+  },
+  log_search: {
+    phase: "Search",
+    controls: "Natural-language log search and query assistance.",
+    details: "Drives plain-English log search — turning questions into search criteria, suggesting time ranges and filters, and summarizing results with key insights.",
+    unassigned: "Search falls back to manual ExQL / filter queries.",
+  },
+  threat_analysis_low: {
+    phase: "Phase 2 — Analyze (low)",
+    controls: "AI triage of low-severity events.",
+    details: "Quick first-pass triage on low-severity events — checks for known false-positive patterns and flags anything worth escalating. A small/fast model is ideal here.",
+    unassigned: "Low-severity events are handled by rules/heuristics without AI commentary.",
+  },
+  threat_analysis_medium: {
+    phase: "Phase 2 — Analyze (medium)",
+    controls: "Standard AI investigation of medium-severity events.",
+    details: "Analyzes medium-severity events with surrounding context, related events, likely MITRE ATT&CK techniques, and recommended actions.",
+    unassigned: "Medium events rely on correlation-rule severity without AI enrichment.",
+  },
+  threat_analysis_high: {
+    phase: "Phase 2/3 — Analyze (high)",
+    controls: "Deep AI investigation; also powers the AI Analyst & threat-hunt analysis.",
+    details: "The workhorse model for serious events. Drives deep event analysis (attack chain, affected assets, MITRE mapping) AND the on-the-fly hunting paths — the agentic AI Analyst (/api/ai-analyst/investigate) and threat-hunt evidence analysis. Assign your most capable model here.",
+    unassigned: "Hunting and high-severity analysis fall back to rule-based summaries.",
+  },
+  threat_analysis_critical: {
+    phase: "Phase 2 — Analyze (critical)",
+    controls: "Critical-incident AI assessment & briefing.",
+    details: "Highest-stakes analysis: immediate severity confirmation, compromised-asset identification, containment recommendations, and an executive-level briefing for critical incidents.",
+    unassigned: "Critical events still raise alerts/offenses via rules, without an AI briefing.",
+  },
+  correlation_rule_generation: {
+    phase: "Rules & Automation",
+    controls: "AI authoring of correlation / detection rules.",
+    details: "Generates correlation and SIGMA-style detection rules from a described scenario — thresholds, time windows, MITRE tags, and tuning to cut false positives.",
+    unassigned: "Detection rules must be written by hand.",
+  },
+  rule_generation: {
+    phase: "Rules & Automation",
+    controls: "AI authoring of automation (SOAR) rules.",
+    details: "Builds automation rules — triggers, conditions, actions, and rate-limits — from analyst requirements.",
+    unassigned: "Automation rules must be configured manually.",
+  },
+  ioc_extraction: {
+    phase: "Enrichment",
+    controls: "AI extraction of IOCs from logs and events.",
+    details: "Scans logs/events for indicators of compromise (IPs, domains, hashes, URLs, emails), defangs and classifies them, and excludes internal ranges.",
+    unassigned: "IOC extraction relies on the built-in regex extractors only.",
+  },
+  anomaly_detection: {
+    phase: "Phase 2 — BLADE / UEBA",
+    controls: "AI triage of BLADE behavioral anomalies (threat vs. false-positive).",
+    details: "BLADE detects behavioral anomalies statistically; the model assigned here triages them — scoring threat vs. false-positive likelihood, explaining them in plain English, and recommending actions. It runs automatically on high/critical anomalies as they're detected, on-demand from the anomaly view, and powers per-detector tuning suggestions. It learns per-tenant from analyst verdicts.",
+    unassigned: "BLADE keeps detecting anomalies and creating offenses statistically — just without the AI triage/explanation.",
+  },
+  compliance_checking: {
+    phase: "Compliance & Assessment",
+    controls: "AI evaluation of controls against compliance frameworks.",
+    details: "Evaluates configurations/controls against PCI-DSS, HIPAA, SOC 2, etc., maps gaps to control IDs, and recommends remediation.",
+    unassigned: "Compliance checks run from static control mappings only.",
+  },
+  incident_response: {
+    phase: "Incident Response",
+    controls: "AI guidance through IR procedures and playbooks.",
+    details: "Guides analysts through containment/eradication steps, tracks the incident timeline and affected assets, and helps prepare reports.",
+    unassigned: "IR follows static playbooks without AI guidance.",
+  },
+  vulnerability_assessment: {
+    phase: "Compliance & Assessment",
+    controls: "AI analysis & prioritization of vulnerabilities.",
+    details: "Analyzes scan results, prioritizes by exploitability/risk, maps to CVE/CVSS, and recommends remediation timelines.",
+    unassigned: "Vulnerabilities are ranked by raw CVSS only.",
+  },
+  forensic_analysis: {
+    phase: "Analysis",
+    controls: "AI-assisted forensic timeline reconstruction.",
+    details: "Reconstructs attack timelines from artifacts/logs, identifies data access/exfiltration, and documents findings for legal/HR review.",
+    unassigned: "Forensic review is fully manual.",
+  },
 };
 
 // Pre-built prompt templates for each task type
@@ -305,7 +396,8 @@ export default function AiTaskAssignmentsPage() {
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set(['Threat Detection']));
   const [promptMode, setPromptMode] = useState<'template' | 'custom'>('template');
   const [selectedTemplate, setSelectedTemplate] = useState<string>("");
-  
+  const [detailsTask, setDetailsTask] = useState<TaskType | null>(null);
+
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -459,6 +551,7 @@ export default function AiTaskAssignmentsPage() {
   }, {});
 
   const isLoading = loadingTaskTypes || loadingModels || loadingAssignments;
+  const activeDetail = detailsTask ? TASK_DETAILS[detailsTask.id] : undefined;
 
   return (
     <RoleGuard minimum="admin" fallback="page">
@@ -551,6 +644,23 @@ export default function AiTaskAssignmentsPage() {
                                   ) : assignment ? (
                                     <XCircle className="h-4 w-4 text-red-500" />
                                   ) : null}
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <button
+                                        type="button"
+                                        onClick={() => setDetailsTask(task)}
+                                        className="text-gray-400 hover:text-purple-600 transition-colors"
+                                        aria-label={`What does ${task.name} control?`}
+                                        data-testid={`button-task-info-${task.id}`}
+                                      >
+                                        <Info className="h-4 w-4" />
+                                      </button>
+                                    </TooltipTrigger>
+                                    <TooltipContent className="max-w-xs">
+                                      <p className="text-xs">{TASK_DETAILS[task.id]?.controls || task.description}</p>
+                                      <p className="text-[10px] text-muted-foreground mt-1">Click for details</p>
+                                    </TooltipContent>
+                                  </Tooltip>
                                 </div>
                                 <p className="text-sm text-gray-600 dark:text-gray-400">{task.description}</p>
                                 
@@ -835,6 +945,42 @@ export default function AiTaskAssignmentsPage() {
                   {editingAssignment ? 'Update Assignment' : 'Create Assignment'}
                 </>
               )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* What-it-controls details popup */}
+      <Dialog open={!!detailsTask} onOpenChange={(open) => !open && setDetailsTask(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Info className="h-5 w-5 text-purple-600" />
+              {detailsTask?.name}
+            </DialogTitle>
+            {activeDetail?.phase && (
+              <Badge variant="outline" className="w-fit mt-1">{activeDetail.phase}</Badge>
+            )}
+            <DialogDescription className="pt-2">
+              {activeDetail?.controls || detailsTask?.description}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 text-sm">
+            <p className="text-gray-700 dark:text-gray-300">
+              {activeDetail?.details || "Controls which AI model handles this task."}
+            </p>
+            {activeDetail?.unassigned && (
+              <div className="rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-3">
+                <p className="text-xs font-medium text-amber-800 dark:text-amber-200">If no model is assigned</p>
+                <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{activeDetail.unassigned}</p>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDetailsTask(null)} data-testid="button-close-task-details">
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>
