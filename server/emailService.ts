@@ -262,6 +262,67 @@ export async function sendBudgetAlertEmail(
   }
 }
 
+/**
+ * Notify operators (superadmin/admin) of a platform maintenance alert —
+ * opened, escalated, or recovered. `recipients` is a list of operator emails.
+ */
+export async function sendMaintenanceAlertEmail(
+  recipients: string[],
+  alert: { checkKey: string; status: string; title: string; message: string; kind: "opened" | "escalated" | "resolved" }
+): Promise<boolean> {
+  if (!process.env.SENDGRID_API_KEY) {
+    emailLog.info(`Email disabled — would send maintenance alert "${alert.title}" to ${recipients.length} operator(s)`);
+    return false;
+  }
+  if (!recipients.length) return false;
+
+  const resolved = alert.kind === "resolved";
+  const critical = alert.status === "critical";
+  const accent = resolved ? "#16a34a" : critical ? "#dc2626" : "#ca8a04";
+  const tag = resolved ? "Recovered" : alert.kind === "escalated" ? "Escalated" : critical ? "Critical" : "Warning";
+  const icon = resolved ? "✅" : critical ? "⛔" : "⚠️";
+  const subject = `${icon} ExSIEM Maintenance [${tag}]: ${alert.title}`;
+
+  const html = `
+    <!DOCTYPE html><html><head><meta charset="utf-8"><title>ExSIEM Maintenance Alert</title></head>
+    <body style="font-family: Arial, sans-serif; line-height:1.6; color:#333;">
+      <div style="max-width:600px;margin:0 auto;padding:20px;">
+        <div style="background:${accent};color:#fff;padding:20px;text-align:center;border-radius:8px 8px 0 0;">
+          <h1 style="margin:0;">🛡️ ExSIEM</h1>
+          <h2 style="margin:8px 0 0;">Maintenance ${escapeHtml(tag)}</h2>
+        </div>
+        <div style="background:#f9fafb;padding:20px;border:1px solid #e5e7eb;">
+          <p style="font-size:16px;"><strong>${escapeHtml(alert.title)}</strong></p>
+          <p>${escapeHtml(alert.message)}</p>
+          <table style="margin:16px 0;border-collapse:collapse;">
+            <tr><td style="padding:4px 12px 4px 0;color:#6b7280;">Check</td><td><strong>${escapeHtml(alert.checkKey)}</strong></td></tr>
+            <tr><td style="padding:4px 12px 4px 0;color:#6b7280;">State</td><td><strong style="color:${accent};">${escapeHtml(resolved ? "resolved" : alert.status)}</strong></td></tr>
+          </table>
+          <p style="font-size:13px;color:#6b7280;">View all maintenance alerts in ExSIEM under System Health.</p>
+        </div>
+        <div style="background:#374151;color:#fff;padding:15px;text-align:center;border-radius:0 0 8px 8px;font-size:12px;">
+          ExSIEM platform health
+        </div>
+      </div>
+    </body></html>`;
+  const text = `ExSIEM Maintenance [${tag}]: ${alert.title}\n\n${alert.message}\n\nCheck: ${alert.checkKey}\nState: ${resolved ? "resolved" : alert.status}`;
+
+  try {
+    await mailService.send({
+      to: recipients,
+      from: process.env.EMAIL_FROM || "alerts@exsiem.io",
+      subject,
+      text,
+      html,
+    });
+    emailLog.info(`Maintenance alert (${alert.kind}) emailed to ${recipients.length} operator(s)`);
+    return true;
+  } catch (error) {
+    emailLog.error(`Failed to send maintenance alert email: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    return false;
+  }
+}
+
 export async function sendWeeklyThreatReport(
   tenant: Tenant,
   weeklyStats: {

@@ -42,6 +42,7 @@ import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
 import { AI_TASK_TYPES } from '@shared/schema';
 import { clickhouse } from './clickhouseClient';
+import { ensureMaintenanceTable, runMaintenanceChecks } from './maintenanceMonitor';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
 import integrationRoutes from './integrationRoutes';
@@ -1556,6 +1557,51 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ enabled: true, connected: alive });
     } catch (err: any) {
       res.json({ enabled: true, connected: false, error: "ClickHouse unreachable" });
+    }
+  });
+
+  // ── Maintenance / operational health alerts ──────────────────────────────
+  // Open + recently-resolved platform maintenance alerts (disk, DB, ClickHouse,
+  // ingestion, …). Admin-only; alerts are platform-level, not per-tenant.
+  app.get("/api/maintenance-alerts", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      await ensureMaintenanceTable();
+      const r: any = await db.execute(sql`
+        SELECT id, check_key, status, title, message, details, first_seen, last_seen,
+               resolved_at, acknowledged_at, acknowledged_by, created_at
+        FROM maintenance_alerts
+        WHERE resolved_at IS NULL OR last_seen >= NOW() - INTERVAL '7 days'
+        ORDER BY (resolved_at IS NULL) DESC, last_seen DESC
+        LIMIT 200`);
+      const rows = r.rows ?? [];
+      res.json({ alerts: rows, openCount: rows.filter((a: any) => !a.resolved_at).length });
+    } catch (err: any) {
+      routeLog.error(`GET /api/maintenance-alerts failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to fetch maintenance alerts" });
+    }
+  });
+
+  // Acknowledge an open maintenance alert.
+  app.post("/api/maintenance-alerts/:id/ack", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      await ensureMaintenanceTable();
+      const userId = req.user?.claims?.sub || req.user?.id || null;
+      await db.execute(sql`UPDATE maintenance_alerts SET acknowledged_at = NOW(), acknowledged_by = ${userId} WHERE id = ${req.params.id}`);
+      res.json({ ok: true });
+    } catch (err: any) {
+      routeLog.error(`POST /api/maintenance-alerts/:id/ack failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to acknowledge alert" });
+    }
+  });
+
+  // Run the health probes on demand (admin) — useful for testing notifications.
+  app.post("/api/maintenance-alerts/run", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+    try {
+      await runMaintenanceChecks();
+      res.json({ ok: true });
+    } catch (err: any) {
+      routeLog.error(`POST /api/maintenance-alerts/run failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to run maintenance checks" });
     }
   });
 

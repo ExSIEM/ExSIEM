@@ -20,6 +20,7 @@ import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
 import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
+import { ensureMaintenanceTable, startMaintenanceMonitor } from "./maintenanceMonitor";
 import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
@@ -164,6 +165,7 @@ async function startServer(): Promise<void> {
   ensureNodeMetricsTable().catch((e: any) => startLog.warn(`node_metrics ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
   // Same for attack_chains (created lazily by the attack-chain analyzer cycle).
   ensureAttackChainsTable().catch((e: any) => startLog.warn(`attack_chains ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  ensureMaintenanceTable().catch((e: any) => startLog.warn(`maintenance_alerts ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {
@@ -425,6 +427,10 @@ async function startServer(): Promise<void> {
 
       // Start artifact lifecycle engine (correlation 5min, relevance decay + retention hourly, max 1yr)
       _stagger(() => startArtifactLifecycle());
+
+      // Probe platform health (disk, DB, ClickHouse, ingestion) and alert
+      // operators on problems/recoveries via notification channels + email.
+      _stagger(() => startMaintenanceMonitor());
 
       // Auto-discover assets from ingested log IPs every 5 minutes
       _stagger(() => startAssetDiscovery(5 * 60 * 1000));
