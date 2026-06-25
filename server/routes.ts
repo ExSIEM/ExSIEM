@@ -43,6 +43,7 @@ import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
 import { AI_TASK_TYPES } from '@shared/schema';
 import { clickhouse } from './clickhouseClient';
 import { ensureMaintenanceTable, runMaintenanceChecks, MAINTENANCE_CHECKS, getCheckConfig, setCheckEnabled } from './maintenanceMonitor';
+import { validateCertKey, installCert, getInstalledCert } from './tlsCert';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
 import integrationRoutes from './integrationRoutes';
@@ -1625,6 +1626,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (err: any) {
       routeLog.error(`PUT /api/maintenance-alerts/config/:key failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to update maintenance config" });
+    }
+  });
+
+  // ── TLS certificate management (paste → validate → install) ───────────────
+  app.get("/api/system/tls-certificate", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+    try {
+      res.json(await getInstalledCert());
+    } catch (err: any) {
+      routeLog.error(`GET /api/system/tls-certificate failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to read certificate" });
+    }
+  });
+
+  // Validate a pasted cert+key — instant feedback, no writes.
+  app.post("/api/system/tls-certificate/validate", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      const { cert, key } = req.body || {};
+      if (typeof cert !== "string" || typeof key !== "string" || !cert.trim() || !key.trim()) {
+        return res.status(400).json({ valid: false, errors: ["Provide both 'cert' and 'key' as PEM strings."], warnings: [] });
+      }
+      res.json(validateCertKey(cert, key));
+    } catch (err: any) {
+      routeLog.error(`POST /api/system/tls-certificate/validate failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ valid: false, errors: ["Validation failed."], warnings: [] });
+    }
+  });
+
+  // Install the validated cert+key to the nginx paths and reload.
+  app.post("/api/system/tls-certificate/install", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      const { cert, key } = req.body || {};
+      if (typeof cert !== "string" || typeof key !== "string" || !cert.trim() || !key.trim()) {
+        return res.status(400).json({ validated: false, written: false, reloaded: false, errors: ["Provide both 'cert' and 'key' as PEM strings."], warnings: [] });
+      }
+      const userId = req.user?.claims?.sub || req.user?.id;
+      const result = await installCert(cert, key);
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { userId, action: "tls_certificate_install", written: result.written, reloaded: result.reloaded }, req);
+      res.json(result);
+    } catch (err: any) {
+      routeLog.error(`POST /api/system/tls-certificate/install failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ validated: false, written: false, reloaded: false, errors: ["Install failed."], warnings: [] });
     }
   });
 
