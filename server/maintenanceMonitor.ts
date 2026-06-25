@@ -23,6 +23,8 @@ import { clickhouse } from "./clickhouseClient";
 import { storage } from "./storage";
 import { sendNotificationToAllIntegrations } from "./integrationService";
 import { sendMaintenanceAlertEmail } from "./emailService";
+import { getBackupHistory } from "./backupService";
+import { getActiveLicense } from "./licenseService";
 
 const log = createChildLogger("maintenance");
 
@@ -171,6 +173,77 @@ const PROBES: Probe[] = [
         return { status: "ok", title: "Database pool", message: `${waiting} waiting / ${total} open`, details };
       } catch (e: any) {
         return { status: "ok", title: "Database pool", message: `probe error: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
+  {
+    key: "backups",
+    label: "Database backups",
+    run: async () => {
+      try {
+        const history = await getBackupHistory();
+        if (!Array.isArray(history) || history.length === 0)
+          return { status: "ok", title: "Backups", message: "No backups recorded yet", details: {} };
+        const byNewest = (a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
+        const latest: any = history.slice().sort(byNewest)[0];
+        const ageH = (Date.now() - new Date(latest.timestamp).getTime()) / 3_600_000;
+        const details = { latestStatus: latest.status, latestAt: latest.timestamp, ageHours: Math.round(ageH) };
+        if (latest.status === "failed")
+          return { status: "warning", title: "Backup failed", message: `The most recent database backup failed (${new Date(latest.timestamp).toLocaleString()})`, details };
+        const lastGood: any = history.filter((b: any) => b.status === "completed").sort(byNewest)[0];
+        if (lastGood) {
+          const goodAgeH = (Date.now() - new Date(lastGood.timestamp).getTime()) / 3_600_000;
+          if (goodAgeH > 48)
+            return { status: "warning", title: "Backup overdue", message: `No successful backup in ${Math.round(goodAgeH)}h`, details: { ...details, lastGoodAt: lastGood.timestamp } };
+        }
+        return { status: "ok", title: "Backups", message: `Last backup ${latest.status} ${Math.round(ageH)}h ago`, details };
+      } catch (e: any) {
+        return { status: "ok", title: "Backups", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
+  {
+    key: "license",
+    label: "License",
+    run: async () => {
+      try {
+        const lic = await getActiveLicense();
+        if (!lic || lic.type === "none" || !lic.expiresAt)
+          return { status: "ok", title: "License", message: lic?.expiresAt ? "valid" : "perpetual or unlicensed", details: { type: lic?.type ?? "none" } };
+        const daysLeft = (lic.expiresAt.getTime() - Date.now()) / 86_400_000;
+        const details = { type: lic.type, expiresAt: lic.expiresAt.toISOString(), daysLeft: Math.round(daysLeft) };
+        if (!lic.valid || daysLeft <= 0)
+          return { status: "critical", title: "License expired", message: `License expired on ${lic.expiresAt.toLocaleDateString()}`, details };
+        if (daysLeft <= 14)
+          return { status: "warning", title: "License expiring soon", message: `License expires in ${Math.ceil(daysLeft)} day(s) (${lic.expiresAt.toLocaleDateString()})`, details };
+        return { status: "ok", title: "License", message: `valid, ${Math.round(daysLeft)} days left`, details };
+      } catch (e: any) {
+        return { status: "ok", title: "License", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
+      }
+    },
+  },
+  {
+    key: "certificate",
+    label: "TLS certificate",
+    run: async () => {
+      const certPath = process.env.SSL_CERT_PATH;
+      if (!certPath)
+        return { status: "ok", title: "TLS certificate", message: "No SSL_CERT_PATH set (TLS terminated externally)", details: { configured: false } };
+      try {
+        const fsp = await import("fs");
+        const cryptoMod = await import("crypto");
+        const pem = await fsp.promises.readFile(certPath, "utf8");
+        const x509 = new (cryptoMod as any).X509Certificate(pem);
+        const validTo = new Date(x509.validTo);
+        const daysLeft = (validTo.getTime() - Date.now()) / 86_400_000;
+        const details = { subject: x509.subject, validTo: validTo.toISOString(), daysLeft: Math.round(daysLeft), path: certPath };
+        if (daysLeft <= 0)
+          return { status: "critical", title: "TLS certificate expired", message: `Certificate expired on ${validTo.toLocaleDateString()}`, details };
+        if (daysLeft <= 14)
+          return { status: "warning", title: "TLS certificate expiring", message: `Certificate expires in ${Math.ceil(daysLeft)} day(s) (${validTo.toLocaleDateString()})`, details };
+        return { status: "ok", title: "TLS certificate", message: `valid, ${Math.round(daysLeft)} days left`, details };
+      } catch (e: any) {
+        return { status: "ok", title: "TLS certificate", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },
