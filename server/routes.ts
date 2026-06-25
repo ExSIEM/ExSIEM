@@ -1758,6 +1758,53 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Normalization failed" });
     }
   });
+
+  // POST /api/logs/identify — Phase-1 log identification ONLY: returns the
+  // detected format/vendor (rule-based or AI fallback) without the full
+  // normalized field payload. Answers "what kind of log is this?" cheaply.
+  app.post("/api/logs/identify", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    const toIdentity = (r: any) => {
+      const src = typeof r?.source === "string" ? r.source : "";
+      const [vendor, product] = src.includes("|") ? src.split("|") : [src, ""];
+      const fmt = r?.detectedFormat ?? "unknown";
+      const conf = typeof r?.confidence === "number" ? r.confidence : 0;
+      return {
+        detectedFormat: fmt,
+        confidence: conf,
+        recognized: conf >= 0.5 && fmt !== "unknown",
+        vendor: vendor || undefined,
+        product: product || undefined,
+        eventType: r?.eventType || undefined,
+        sample: typeof r?.rawLine === "string" ? r.rawLine.slice(0, 200) : undefined,
+      };
+    };
+    try {
+      const { line, lines } = req.body;
+      const tenantId = (req as any).tenantId;
+      if (lines && Array.isArray(lines)) {
+        const MAX_LINES = 200;
+        if (lines.length > MAX_LINES) {
+          return res.status(413).json({ error: `Too many lines (${lines.length}); cap is ${MAX_LINES}.` });
+        }
+        if (lines.some((l: unknown) => typeof l !== "string")) {
+          return res.status(400).json({ error: "All items in 'lines' must be strings" });
+        }
+        const results = await autoNormalizeMany(lines, tenantId);
+        return res.json({ results: results.map(toIdentity), total: results.length });
+      }
+      if (typeof line === "string") {
+        if (line.length > 65536) {
+          return res.status(413).json({ error: "Line too large; cap is 64 KB" });
+        }
+        const result = await detectAndNormalize(line, tenantId);
+        return res.json(toIdentity(result));
+      }
+      return res.status(400).json({ error: "Provide 'line' (string) or 'lines' (string[])" });
+    } catch (err: any) {
+      routeLog.error(`POST /api/logs/identify failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: "Identification failed" });
+    }
+  });
   // Sub-routers are mounted AT THE END of registerRoutes (see below) so that
   // direct app.get/post/etc. registrations in this file win over any
   // accidentally-overlapping handler in a router. Several routers carried

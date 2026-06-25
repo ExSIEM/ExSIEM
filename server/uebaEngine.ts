@@ -40,13 +40,84 @@
 import { createHash } from "crypto";
 import { db } from "./db";
 import {
-  uebaUserProfiles, uebaAnomalies, securityLogs, tenants, alerts,
+  uebaUserProfiles, uebaAnomalies, securityLogs, tenants, alerts, offenses, logOffenseMapping,
 } from "@shared/schema";
 import { eq, and, desc, sql, gte, count, inArray } from "drizzle-orm";
+import { triageAnomaly } from "./bladeAI";
+import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("blade");
+
+/**
+ * Create an offense from a high/critical BLADE anomaly so the UEBA engine — like
+ * the correlation rules — produces offenses, not just alerts. Deduped against an
+ * open BLADE offense for the same entity+detector in the last 24h, enriched with
+ * the AI triage verdict, and queued for an AI incident narrative.
+ */
+async function createBladeOffense(anomaly: any, triage: any | null, tenantId: string): Promise<void> {
+  try {
+    const title = `BLADE: ${String(anomaly.detectorName).replace(/_/g, " ")} — ${anomaly.entityId}`;
+
+    // Dedup: reuse an open/investigating BLADE offense with the same title in 24h.
+    const existing: any = await db.execute(sql`
+      SELECT id FROM offenses
+      WHERE tenant_id = ${tenantId} AND source = 'blade_engine' AND title = ${title}
+        AND status IN ('open','investigating') AND last_updated >= NOW() - INTERVAL '24 hours'
+      LIMIT 1`);
+    if ((existing.rows ?? []).length > 0) {
+      await db.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count,0)+1, last_updated = NOW() WHERE id = ${existing.rows[0].id}`);
+      return;
+    }
+
+    const aiBlock = triage
+      ? `\n\nAI triage (${triage.verdict}, threat≈${Math.round((triage.threatLikelihood ?? 0) * 100)}%): ${triage.explanation}` +
+        (Array.isArray(triage.recommendations) && triage.recommendations.length
+          ? `\nRecommended: ${triage.recommendations.slice(0, 3).join("; ")}`
+          : "")
+      : "";
+    const description =
+      `Behavioral anomaly detected by BLADE (UEBA).\n` +
+      `Entity: ${anomaly.entityId}\nDetector: ${anomaly.detectorName}\n` +
+      `Tactic: ${anomaly.mitreTactic ?? "N/A"}  Technique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\n` +
+      `Deviation: ${anomaly.baselineDeviation != null ? anomaly.baselineDeviation.toFixed(1) + "σ" : "N/A"}\n\n` +
+      `${anomaly.description}${aiBlock}`;
+
+    const category = ["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic ?? "")
+      ? (anomaly.mitreTactic as string)
+      : "anomalous_behavior";
+
+    const [offense] = await db.insert(offenses).values({
+      tenantId,
+      title,
+      description,
+      severity: anomaly.severity,
+      status: "open",
+      source: "blade_engine",
+      category,
+      riskScore: anomaly.severity === "critical" ? 90 : 70,
+      logCount: Array.isArray(anomaly.relatedLogIds) ? anomaly.relatedLogIds.length || 1 : 1,
+      lastUpdated: new Date(),
+    } as any).returning();
+
+    if (!offense) return;
+
+    // Best-effort: link the related logs to the offense.
+    const logIds: string[] = Array.isArray(anomaly.relatedLogIds) ? anomaly.relatedLogIds.slice(0, 200) : [];
+    if (logIds.length) {
+      await db.insert(logOffenseMapping)
+        .values(logIds.map((logId) => ({ logId, offenseId: offense.id, relevance: "primary" as const, confidence: 70 })))
+        .onConflictDoNothing()
+        .catch(() => {});
+    }
+
+    // Phase-3 incident narrative (BLADE offenses here are always high/critical).
+    enqueueNarrativeGeneration(offense.id, tenantId);
+  } catch (e: any) {
+    log.warn(`createBladeOffense failed: ${e?.message ?? String(e)}`);
+  }
+}
 
 // ── Configuration ────────────────────────────────────────────────────────────
 
@@ -1489,6 +1560,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           // Step 4d: Build and filter anomaly rows, accumulate risk deltas
           const anomalyRows: any[] = [];
           const alertRows: any[] = [];
+          const escalate: Array<{ anomaly: any; row: any }> = [];
           const riskDeltas = new Map<string, { profileId: string; delta: number; profile: typeof existingProfiles[0] }>();
 
           for (const anomaly of toWrite) {
@@ -1499,7 +1571,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             // detectors could surface the same entity+type).
             dupSet.add(`${anomaly.entityId}:${anomaly.detectorName}`);
 
-            anomalyRows.push({
+            const arow: any = {
               tenantId,
               userProfileId: profile.id,
               anomalyType: anomaly.detectorName,
@@ -1518,9 +1590,11 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
               actionType: anomaly.detectorName,
               relatedLogIds: anomaly.relatedLogIds,
               status: "new",
-            });
+            };
+            anomalyRows.push(arow);
 
             if (anomaly.severity === "critical" || anomaly.severity === "high") {
+              escalate.push({ anomaly, row: arow });
               alertRows.push({
                 tenantId,
                 title: `BLADE: ${anomaly.detectorName.replace(/_/g, " ")}`,
@@ -1543,6 +1617,23 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             }
           }
 
+          // Step 4d-bis: AI-triage the high/critical anomalies and embed the
+          // verdict into evidenceData before insert (bounded + parallel; a no-op
+          // when no "anomaly_detection" model is assigned).
+          const triagePairs = escalate.slice(0, 12);
+          const triageResults = await Promise.all(triagePairs.map(async ({ anomaly, row }) => {
+            try {
+              const t = await triageAnomaly({
+                anomalyType: anomaly.detectorName, severity: anomaly.severity,
+                description: anomaly.description, baselineDeviation: anomaly.baselineDeviation,
+                evidenceData: anomaly.evidence,
+              }, tenantId);
+              if (t) row.evidenceData = { ...row.evidenceData, aiTriage: t };
+              return t;
+            } catch { return null; }
+          }));
+          const triageByAnomaly = new Map<any, any>(triagePairs.map((p, i) => [p.anomaly, triageResults[i]]));
+
           // Step 4e: Batch insert anomalies and alerts (2 queries)
           if (anomalyRows.length > 0) {
             await db.insert(uebaAnomalies).values(anomalyRows as any[]);
@@ -1552,6 +1643,12 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             await db.insert(alerts).values(alertRows as any[]).catch((alertErr: any) =>
               log.warn(`Failed to batch-insert BLADE alerts: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack })
             );
+          }
+
+          // Step 4e-bis: Create offenses (with AI narrative) for high/critical
+          // anomalies so BLADE produces offenses, not just alerts.
+          for (const { anomaly } of escalate) {
+            await createBladeOffense(anomaly, triageByAnomaly.get(anomaly) ?? null, tenantId);
           }
 
           // Step 4f: Apply risk score updates in parallel using atomic SQL arithmetic.
