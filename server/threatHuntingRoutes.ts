@@ -15,6 +15,7 @@ import { tenants, users, offenses, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { requireAnalyst } from "./rbac";
+import { aiModelProvider } from "./aiModelProvider";
 
 const log = createChildLogger("threat-hunting");
 
@@ -101,9 +102,10 @@ async function generateAiAnalysis(hunt: ThreatHunt): Promise<string> {
   const queries = (hunt.queries as any[]) ?? [];
   const hypothesis = hunt.hypothesis;
 
-  // Try Anthropic first, then OpenAI, then rule-based
-  const anthropicKey = process.env.ANTHROPIC_API_KEY;
-  const openaiKey = process.env.OPENAI_API_KEY;
+  // Use the model-phasing layer (aiModelProvider) so hunt analysis respects the
+  // tenant's configured model — DB-registered or env, cloud or local/Ollama —
+  // plus per-task assignment, ACLs and small-first escalation. Falls back to the
+  // rule-based summary below if no model is available or the call fails.
 
   const prompt = `You are a threat hunting analyst. Analyze the following hunt evidence and provide a structured security assessment.
 
@@ -126,55 +128,17 @@ Provide:
 5. Recommended next steps
 6. Verdict: True Positive, False Positive, or Needs More Investigation`;
 
-  if (anthropicKey) {
-    try {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": anthropicKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: "claude-3-5-haiku-20241022",
-          max_tokens: 1024,
-          messages: [{ role: "user", content: prompt }],
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
-
-      if (response.ok) {
-        const data = await response.json() as any;
-        return data.content?.[0]?.text ?? "";
-      }
-    } catch (err) {
-      log.warn(`Anthropic AI analysis failed, falling back to rule-based: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
-    }
-  }
-
-  if (openaiKey) {
-    try {
-      const response = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${openaiKey}`,
-        },
-        body: JSON.stringify({
-          model: "gpt-4o-mini",
-          max_tokens: 1024,
-          messages: [{ role: "user", content: prompt }],
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
-
-      if (response.ok) {
-        const data = await response.json() as any;
-        return data.choices?.[0]?.message?.content ?? "";
-      }
-    } catch (err) {
-      log.warn(`OpenAI analysis failed, falling back to rule-based: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
-    }
+  try {
+    const ai = await aiModelProvider.chat(
+      [
+        { role: "system", content: "You are a threat hunting analyst. Produce a concise, structured security assessment." },
+        { role: "user", content: prompt },
+      ],
+      { tenantId: (hunt as any).tenantId ?? null, taskType: "threat_analysis_high", temperature: 0.2, maxTokens: 1024 },
+    );
+    if (ai?.content) return ai.content;
+  } catch (err) {
+    log.warn(`AI hunt analysis failed, falling back to rule-based: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
   }
 
   // Rule-based fallback — single pass over evidence for both
