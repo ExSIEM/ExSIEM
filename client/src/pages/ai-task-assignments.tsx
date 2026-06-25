@@ -397,6 +397,7 @@ export default function AiTaskAssignmentsPage() {
   const [promptMode, setPromptMode] = useState<'template' | 'custom'>('template');
   const [selectedTemplate, setSelectedTemplate] = useState<string>("");
   const [detailsTask, setDetailsTask] = useState<TaskType | null>(null);
+  const [testingTask, setTestingTask] = useState<string | null>(null);
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -438,6 +439,25 @@ export default function AiTaskAssignmentsPage() {
     },
     onError: (error: any) => {
       toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
+    },
+  });
+
+  const testTaskMutation = useMutation({
+    mutationFn: async (taskType: string) => {
+      return apiJson<{ success: boolean; message: string; modelUsed?: string; latencyMs?: number }>(
+        `/api/siem/ai-task-assignments/${taskType}/test`, "POST", {});
+    },
+    onSuccess: (res) => {
+      toast({
+        title: res.success ? "Connection OK" : "Test failed",
+        description: res.message,
+        variant: res.success ? undefined : "destructive",
+      });
+      setTestingTask(null);
+    },
+    onError: (error: any) => {
+      toast({ title: "Test failed", description: error?.message || "Request failed", variant: "destructive" });
+      setTestingTask(null);
     },
   });
 
@@ -681,8 +701,23 @@ export default function AiTaskAssignmentsPage() {
                               <div className="flex items-center gap-2">
                                 {assignment ? (
                                   <>
-                                    <Button 
-                                      size="sm" 
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => { setTestingTask(task.id); testTaskMutation.mutate(task.id); }}
+                                      disabled={testingTask === task.id}
+                                      title="Send a tiny prompt to this task's assigned model to verify it answers"
+                                      data-testid={`button-test-${task.id}`}
+                                    >
+                                      {testingTask === task.id ? (
+                                        <Activity className="h-4 w-4 mr-1 animate-spin" />
+                                      ) : (
+                                        <Zap className="h-4 w-4 mr-1" />
+                                      )}
+                                      Test
+                                    </Button>
+                                    <Button
+                                      size="sm"
                                       variant="outline"
                                       onClick={() => openEditDialog(assignment)}
                                       data-testid={`button-edit-${task.id}`}

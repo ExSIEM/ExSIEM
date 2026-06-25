@@ -4004,6 +4004,51 @@ router.delete("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolatio
   }
 });
 
+// Test the model assigned to a specific AI task. Runs the real task→model
+// routing (the tenant's assignment, or the fallback model) with a tiny prompt,
+// so an admin can verify from the UI that the model/endpoint actually answers
+// for that task — whether it's a cloud API, a local runtime, or a remote GPU VM.
+router.post("/ai-task-assignments/:taskType/test", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const startedAt = Date.now();
+  try {
+    const { taskType } = req.params;
+    const tenantId = configTenantId(req);
+    const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
+
+    if (!(AI_TASK_TYPES as readonly string[]).includes(taskType)) {
+      return res.status(400).json({ success: false, message: `Unknown task type: ${taskType}` });
+    }
+
+    const result = await aiModelProvider.chat(
+      [{ role: "user", content: "Connectivity test. Reply with the single word: OK." }],
+      { tenantId, taskType: taskType as any, userId, maxTokens: 16, temperature: 0 },
+    );
+    const latencyMs = Date.now() - startedAt;
+
+    if (!result?.content) {
+      return res.json({
+        success: false,
+        latencyMs,
+        message: "No model answered for this task. Assign an enabled model, or check the endpoint / API key.",
+      });
+    }
+    return res.json({
+      success: true,
+      latencyMs,
+      modelUsed: result.modelUsed,
+      message: `Responded in ${latencyMs} ms via ${result.modelUsed}`,
+      sample: result.content.slice(0, 120),
+    });
+  } catch (error: any) {
+    siemLog.error(`Error testing AI task assignment: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    return res.json({
+      success: false,
+      latencyMs: Date.now() - startedAt,
+      message: `Test failed: ${error?.message ?? String(error)}`,
+    });
+  }
+});
+
 // Get available AI models for assignment
 router.get("/ai-models", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
