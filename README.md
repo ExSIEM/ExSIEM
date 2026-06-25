@@ -106,6 +106,7 @@ sudo bash install.sh [OPTIONS]
 | `--tls-cert <path>` | — | PEM-encoded X.509 server cert. Enables HTTPS on port 443 via nginx. |
 | `--tls-key <path>` | — | PEM-encoded private key paired with `--tls-cert`. |
 | `--tls-server-name <host>` | `_` | ServerName for the HTTPS vhost. |
+| `--enable-cert-ui` | `false` | Install a scoped sudoers helper so admins can replace the TLS cert from the **System Health** page in one click (no SSH / nginx editing). See [System Health & Maintenance Alerts](#system-health--maintenance-alerts). |
 | `--yes`, `-y` | `false` | Non-interactive: accept defaults / use `--mode` without prompting (CI/IaC). |
 
 When `--tls-cert` and `--tls-key` are both set, nginx listens on 443, redirects HTTP→HTTPS (except `/api/health` which stays plaintext for load-balancer probes), enables HSTS, and the app sets `COOKIE_SECURE=true` so session cookies are HTTPS-only.
@@ -373,6 +374,23 @@ After any AI-assisted analysis, analysts can rate results (correct / partial / i
 | Repeated invalid JSON from a model | Revise prompt for that task | 5 health events |
 
 View and approve/reject recommendations at `/ai-harness` or via `GET /api/ai/harness/recommendations`.
+
+### Per-task model assignment, testing & cost controls
+
+Open **PLATFORM → AI Tasks** to wire a model to each security task (log identification, severity scoring, BLADE anomaly triage, threat-hunt analysis, …). The page makes the control plane self-documenting and safe to run on a budget:
+
+- **What each task controls** — hover the ⓘ on any task for a one-line summary, or click it for a popup describing the phase it drives and what happens if no model is assigned.
+- **Per-task connection test** — a **Test** button on each assignment runs the real task → model routing with a tiny prompt and reports success, the model used, and round-trip latency. Works for cloud APIs, local runtimes (Ollama/vLLM/llamafile), and remote GPU VMs alike. Models also have their own connection test on the **AI Models** page (local runtimes are now actually contacted, not faked).
+- **Per-call token cap** — each assignment's *Max Tokens* limits output size per request.
+- **Monthly token budget** — set a per-tenant monthly token ceiling for cost control on token-based API plans. When usage reaches the cap, AI calls pause and features fall back to rule-based logic until the next month. Email + notification-channel alerts fire at **80 %** and **100 %** of the limit.
+
+ExSIEM runs the same AI control plane on-premise, in the cloud, or against **separate GPU AI VMs** — register a model with the VM's endpoint and assign tasks to it; ExSIEM ships the work out to it.
+
+### Three-phase AI pipeline
+
+- **Phase 1 — Identify logs.** Unknown logs that the built-in parsers miss are parsed and identified by the model assigned to `log_ingestion` (auto-normalizer + ingestion AI gate, which can auto-promote a discovered format into a reusable parser). `POST /api/logs/identify` returns just the detected format/vendor.
+- **Phase 2 — Severity & offenses.** Correlation rules and the BLADE/UEBA engine create offenses. BLADE now **auto-triages** high/critical anomalies with the LLM on detection (threat vs. false-positive + recommendations), creates offenses (not just alerts), and queues AI incident narratives for them.
+- **Phase 3 — On-the-fly hunting.** The agentic **AI Analyst** (`/ai-analyst`), threat hunts, and hunt workbench drive on-demand investigations; all hunting paths use the assigned model via the phasing layer.
 
 ---
 
@@ -745,6 +763,43 @@ ExSIEM can send alerts to:
 | **Custom Webhook** | Any HTTPS endpoint |
 
 Configure in **Settings → Notification Channels**. All outbound webhooks enforce SSRF protection — private/loopback addresses are blocked.
+
+---
+
+## System Health & Maintenance Alerts
+
+Commercial SIEMs alert well on *security* events but poorly on their own *operational* health. ExSIEM ships a maintenance-monitoring engine that probes the platform itself and pushes alerts to operators **remotely** — over the same email + notification channels (Slack, Teams, webhook, …) used for security alerts — so a stalled ingest, a full disk, or a dead database reaches you wherever you are.
+
+Open **PLATFORM → System Health** (admin) to view, acknowledge, mute, and test everything in one place.
+
+### Health probes
+
+The engine runs every ~3 minutes and alerts only on **state transitions** — opened, escalated (warning → critical), and **resolved** (recovery notice) — so channels are never spammed. Nine checks ship today:
+
+| Check | Alerts when |
+|---|---|
+| **Database connectivity** | PostgreSQL `SELECT 1` fails (critical) |
+| **ClickHouse connectivity** | ClickHouse unreachable when enabled (critical) |
+| **Disk space** | data partition < 10 % / < 5 GB free (warning), < 5 % / < 1 GB (critical) |
+| **Log ingestion** | platform was ingesting and stopped — 0 logs for 10 min (warning) |
+| **AI model health** | ≥ 50 % of AI inferences errored in the last 15 min (warning) |
+| **Database connection pool** | ≥ 10 queries waiting on a connection (warning) |
+| **Database backups** | most recent backup failed, or no successful backup in 48 h (warning) |
+| **License** | license expired (critical) or expiring within 14 days (warning) |
+| **TLS certificate** | cert expired (critical) or expiring within 14 days (warning) |
+
+Each check can be **muted** from the System Health page (its open alert is resolved). Alerts go to operators (superadmin/admin users) — their tenants' notification channels and their emails — never to customer tenants. Every probe fails *open*: a probe or notification error never blocks the platform.
+
+### Easy TLS certificate replacement
+
+Replacing the server certificate is normally an SSH-and-edit-nginx ordeal. On the System Health **TLS Certificate** card you:
+
+1. See the current cert — subject, SANs, issuer, expiry, days-left.
+2. Paste the new PEM certificate (full chain) and private key.
+3. **Validate** — instant feedback: confirms the private key matches the cert and surfaces subject/SANs/expiry; warns on expired / self-signed / soon-to-expire.
+4. **Install** — writes the validated pair to the nginx cert paths (`/etc/exsiem/tls/server.{crt,key}`, overridable via `SSL_CERT_PATH` / `SSL_KEY_PATH`), backs up the old files, and reloads nginx.
+
+Because the service runs as a non-root user, install either applies directly (when permitted) or returns **one copy-paste command** to finish as root. Run the installer with **`--enable-cert-ui`** to drop a tightly-scoped sudoers helper (one fixed, root-owned command — no wildcards) so the **Install** button becomes a true one-click action.
 
 ---
 
@@ -2330,6 +2385,24 @@ Error responses:
 | Batch ingest payload | 10 MB max per request |
 | Loopback / localhost | Exempt from all rate limits (CI, monitoring) |
 
+### System Health, AI cost controls & TLS (admin)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/maintenance-alerts` | Open + recently-resolved platform maintenance alerts |
+| `POST` | `/api/maintenance-alerts/:id/ack` | Acknowledge an alert |
+| `POST` | `/api/maintenance-alerts/run` | Run the health probes on demand (test notifications) |
+| `GET` | `/api/maintenance-alerts/config` | List checks with their enabled state |
+| `PUT` | `/api/maintenance-alerts/config/:key` | Enable/disable (mute) a check |
+| `GET` | `/api/system/tls-certificate` | Current installed certificate info |
+| `POST` | `/api/system/tls-certificate/validate` | Validate a pasted cert + key (key-match, expiry, SANs) |
+| `POST` | `/api/system/tls-certificate/install` | Install the validated cert + key and reload nginx |
+| `GET` | `/api/siem/ai-token-budget` | Monthly AI token limit + month-to-date usage |
+| `PUT` | `/api/siem/ai-token-budget` | Set the monthly token limit (`0` = unlimited) |
+| `POST` | `/api/siem/ai-task-assignments/:taskType/test` | Test the model assigned to a task (latency + model used) |
+| `POST` | `/api/ai-models/:id/test` | Test a model's connection (cloud API or local runtime) |
+| `POST` | `/api/logs/identify` | Identify a log's format/vendor (rule-based or AI fallback) |
+
 ---
 
 ## Configuration
@@ -2386,6 +2459,35 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.3.0 (2026-06-25)
+
+**System Health & maintenance alerting (new)**
+- New **System Health** page (`/system-health`, admin) — view/acknowledge/mute maintenance alerts, run probes on demand, and manage the TLS certificate in one place
+- Maintenance engine with **9 health probes** (database, ClickHouse, disk, ingestion stall, AI model failures, DB connection pool, backups, license expiry, TLS-cert expiry) that alert operators on **state transitions** (open / escalate / recover) via email **and** notification channels (Slack/Teams/webhook), never per-cycle
+- Per-check enable/disable; alerts target operators (superadmin/admin), not customer tenants; every probe fails open
+
+**Easy TLS certificates**
+- Paste → **validate** (confirms key matches cert, shows subject/SANs/expiry) → **install** (writes nginx cert paths, backs up old, reloads nginx) from System Health — no SSH / nginx editing
+- `install.sh --enable-cert-ui` drops a tightly-scoped sudoers helper (one fixed root command, no wildcards) so **Install** is one click; otherwise it returns a single copy-paste command. `uninstall.sh` removes both.
+
+**AI cost controls & operations**
+- **Monthly AI token budget** per tenant — AI pauses (falls back to rules) when the cap is hit; **email + notification-channel alerts at 80 % and 100 %**
+- **Per-task connection Test** button (runs the real task→model routing); **AI Models** test now actually contacts local runtimes (Ollama/vLLM/llamafile) instead of faking success
+- Per-task **ⓘ help** (hover tooltip + details popup) explaining what each AI task controls and its phase
+
+**AI pipeline**
+- BLADE/UEBA now **auto-triages** high/critical anomalies with the LLM on detection, **creates offenses** (not just alerts) with AI incident **narratives**
+- Threat-hunt AI analysis routed through the model-phasing layer (was hardcoded to a cloud model + env keys)
+- New `POST /api/logs/identify` (Phase-1 format/vendor identification)
+
+**Custom dashboards**
+- AI-generated dashboards now **persist their widgets** (were silently dropped) and **every widget type renders real data** (added 7 previously-placeholder renderers)
+- Dashboard **refresh button + auto-refresh** (auto-starts after creation) and a "click Refresh" prompt
+
+**UI fixes**
+- Toast notifications no longer render with a transparent background or a hidden/undismissable close button; fixed two transparent recharts tooltips
+- Installer test suite: shellcheck-clean `install.sh`, corrected a stale `limits.conf` backup check
 
 ### v1.3.0 (2026-06-14)
 
