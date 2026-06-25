@@ -344,9 +344,14 @@ async function testAiModel(model: any) {
         responseTime: testResult.responseTime,
         modelInfo: testResult.modelInfo
       };
-    } else if ((model.modelType === "custom_api" || model.modelType === "openai" || model.modelType === "openai_compatible") && model.endpoint) {
-      // SSRF guard: reject private/loopback addresses before making the request.
-      // custom_api is not a local AI type, so no exemption here.
+    } else if (model.endpoint) {
+      // Any model configured with an endpoint gets a real connectivity test —
+      // local runtimes (Ollama, vLLM, llamafile, …) AND endpoint-configured
+      // cloud APIs (OpenAI, Anthropic, Google, Azure, custom). Previously only
+      // custom_api/openai were tested, so local models silently "passed" without
+      // ever being contacted. The provider is auto-detected from the URL below.
+      // SSRF guard: reject private/loopback addresses — except for local AI
+      // model types, which legitimately run on the same host.
       if (!isAllowedFetchUrl(model.endpoint, model.modelType)) {
         return {
           success: false,
