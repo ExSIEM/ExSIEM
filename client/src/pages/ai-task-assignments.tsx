@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -414,6 +414,26 @@ export default function AiTaskAssignmentsPage() {
     queryKey: ["/api/siem/ai-task-assignments"],
   });
 
+  const { data: budget } = useQuery<{ limit: number; used: number; period: string; over: boolean; remaining: number }>({
+    queryKey: ["/api/siem/ai-token-budget"],
+  });
+  const [budgetInput, setBudgetInput] = useState<string>("0");
+  useEffect(() => {
+    if (budget) setBudgetInput(String(budget.limit ?? 0));
+  }, [budget]);
+
+  const setBudgetMutation = useMutation({
+    mutationFn: async (monthlyTokenLimit: number) =>
+      apiJson("/api/siem/ai-token-budget", "PUT", { monthlyTokenLimit }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/ai-token-budget"] });
+      toast({ title: "Budget saved", description: "Monthly AI token limit updated." });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error?.message || "Failed to save budget", variant: "destructive" });
+    },
+  });
+
   const createMutation = useMutation({
     mutationFn: async (data: any) => {
       return apiJson<TaskAssignment>("/api/siem/ai-task-assignments", "POST", data);
@@ -617,6 +637,73 @@ export default function AiTaskAssignmentsPage() {
             </CardContent>
           </Card>
         )}
+
+        {/* Monthly token budget */}
+        <Card className="mb-6">
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2">
+              <Zap className="h-5 w-5 text-purple-600" /> Monthly AI Token Budget
+            </CardTitle>
+            <CardDescription>
+              Cap total AI tokens per month for cost control on token-based API plans. When the cap is reached, AI
+              calls pause and features fall back to rule-based logic until the next month. 0 = unlimited.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {budget && budget.limit > 0 && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">{budget.period} usage</span>
+                  <span className={budget.over ? "text-red-600 font-medium" : ""}>
+                    {budget.used.toLocaleString()} / {budget.limit.toLocaleString()} tokens
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded bg-gray-100 dark:bg-gray-800 overflow-hidden">
+                  <div
+                    className={`h-full ${budget.over ? "bg-red-500" : "bg-purple-500"}`}
+                    style={{ width: `${Math.min(100, (budget.used / budget.limit) * 100)}%` }}
+                  />
+                </div>
+                {budget.over && (
+                  <p className="text-xs text-red-600">Budget reached — AI calls are paused until {budget.period} ends.</p>
+                )}
+              </div>
+            )}
+            {budget && budget.limit === 0 && (
+              <p className="text-sm text-muted-foreground">
+                No limit set — AI usage is unlimited.
+                {budget.used > 0 ? ` ${budget.used.toLocaleString()} tokens used this month.` : ""}
+              </p>
+            )}
+            <div className="flex items-end gap-2">
+              <div className="space-y-1">
+                <Label htmlFor="token-budget">Monthly token limit (0 = unlimited)</Label>
+                <Input
+                  id="token-budget"
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={budgetInput}
+                  onChange={(e) => setBudgetInput(e.target.value)}
+                  className="w-48"
+                  data-testid="input-token-budget"
+                />
+              </div>
+              <Button
+                onClick={() => setBudgetMutation.mutate(Math.max(0, parseInt(budgetInput) || 0))}
+                disabled={setBudgetMutation.isPending}
+                data-testid="button-save-token-budget"
+              >
+                {setBudgetMutation.isPending ? (
+                  <Activity className="h-4 w-4 mr-1 animate-spin" />
+                ) : (
+                  <CheckCircle className="h-4 w-4 mr-1" />
+                )}
+                Save Budget
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
 
         <div className="grid gap-6">
           {Object.entries(groupedTaskTypes).map(([category, tasks]) => {

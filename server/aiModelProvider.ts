@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { createHash } from 'crypto';
 import { createChildLogger } from "./logger";
+import { isOverBudget, recordUsage, estimateTokens } from "./aiTokenBudget";
 const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
 import { getAllowedModelIds } from './aiModelAcl';
@@ -401,6 +402,13 @@ export class AIModelProvider {
       throw new Error('No AI model available. Please configure an AI model or set ANTHROPIC_API_KEY environment variable.');
     }
 
+    // Monthly token budget: once the tenant hits its configured cap, stop
+    // calling the model out (graceful deny → callers fall back). Fails open.
+    if (options?.tenantId && await isOverBudget(options.tenantId)) {
+      aiLog.warn(`AI call skipped: tenant ${options.tenantId} is over its monthly token budget`);
+      return null;
+    }
+
     try {
       const finalMessages = [...messages];
 
@@ -437,6 +445,11 @@ export class AIModelProvider {
         });
 
         const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
+        if (options?.tenantId) {
+          const u = (response as any).usage;
+          const used = (Number(u?.input_tokens) || 0) + (Number(u?.output_tokens) || 0);
+          recordUsage(options.tenantId, used || estimateTokens(systemContent ?? '') + estimateTokens(content)).catch(() => {});
+        }
         return { content, modelUsed: config.modelName };
       } else {
         const response = await config.client.sdk.chat.completions.create({
@@ -446,10 +459,13 @@ export class AIModelProvider {
           temperature: options?.temperature ?? config.temperature
         });
 
-        return {
-          content: response.choices[0]?.message?.content || '',
-          modelUsed: config.modelName
-        };
+        const content = response.choices[0]?.message?.content || '';
+        if (options?.tenantId) {
+          const u = (response as any).usage;
+          const used = Number(u?.total_tokens) || ((Number(u?.prompt_tokens) || 0) + (Number(u?.completion_tokens) || 0));
+          recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(content)).catch(() => {});
+        }
+        return { content, modelUsed: config.modelName };
       }
     } catch (error: any) {
       if (error.status === 401) {

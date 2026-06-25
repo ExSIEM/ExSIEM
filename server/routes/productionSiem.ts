@@ -13,6 +13,7 @@ const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
+import { getBudgetStatus, setMonthlyBudget } from "../aiTokenBudget";
 import {
   logIngestionSources,
   alerts,
@@ -4046,6 +4047,40 @@ router.post("/ai-task-assignments/:taskType/test", isAuthenticated, requireAdmin
       latencyMs: Date.now() - startedAt,
       message: `Test failed: ${error?.message ?? String(error)}`,
     });
+  }
+});
+
+// Monthly AI token budget — current limit + usage for the tenant.
+router.get("/ai-token-budget", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = configTenantId(req);
+    res.json(await getBudgetStatus(tenantId));
+  } catch (error: any) {
+    siemLog.error(`Error fetching AI token budget: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to fetch token budget" });
+  }
+});
+
+// Set the tenant's monthly AI token limit (0 = unlimited).
+router.put("/ai-token-budget", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = configTenantId(req);
+    if (!tenantId) {
+      return res.status(400).json({ error: "A token budget can only be set for a specific tenant." });
+    }
+    const limit = Math.max(0, Math.floor(Number(req.body?.monthlyTokenLimit)));
+    if (!Number.isFinite(limit)) {
+      return res.status(400).json({ error: "monthlyTokenLimit must be a non-negative number (0 = unlimited)." });
+    }
+    await setMonthlyBudget(tenantId, limit);
+    const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
+    await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
+      userId, tenantId, action: "set_token_budget", monthlyTokenLimit: limit,
+    });
+    res.json(await getBudgetStatus(tenantId));
+  } catch (error: any) {
+    siemLog.error(`Error setting AI token budget: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to set token budget" });
   }
 });
 
