@@ -2931,9 +2931,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
       const { id } = req.params;
+      // Don't let the :id param swallow the literal /api/agents/recent-logs
+      // route (registered later in a mounted router) — fall through to it.
+      if (id === "recent-logs") return next();
       const agent = await storage.getAgentById(id);
       if (!agent) {
         return res.status(404).json({ message: "Agent not found" });
@@ -5493,10 +5496,13 @@ Be specific, actionable, and concise. Use security terminology.`;
   // v10 QA: previously missing — UI's report detail drawer had to filter
   // the full list client-side. Routed via the list query (no per-row
   // accessor in storage) since reports is small and tenant-scoped.
-  app.get("/api/reports/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/reports/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res, next) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
+      // Don't let the :id param swallow the literal /api/reports/history route
+      // (registered later) — fall through to it.
+      if (id === "history") return next();
       const all = await storage.getRecentReports(500, tenantId);
       const found = all.find((r: any) => r.id === id);
       if (!found) return res.status(404).json({ message: "Report not found" });
@@ -8510,8 +8516,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   // GET /api/iocs/:id — fetch a single IOC for detail view. The detail page
   // previously fell back to filtering the full list, which doesn't scale
   // past tens of thousands of IOCs.
-  app.get("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res, next) => {
     try {
+      // Don't let the :id param swallow the literal /api/iocs/export route
+      // (registered later in a mounted router) — fall through to it.
+      if (req.params.id === "export") return next();
       const ioc = await storage.getIocEntry(req.params.id);
       if (!ioc) return res.status(404).json({ message: "IOC not found" });
       if (!assertTenantAccess(req, res, (ioc as any).tenantId, "IOC")) return;

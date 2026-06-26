@@ -1818,19 +1818,24 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
         THEN EXTRACT(EPOCH FROM (${alerts.acknowledgedAt} - ${alerts.createdAt})) / 60.0 END), 0)`,
       avgResMin: sql<number>`COALESCE(AVG(CASE WHEN ${alerts.resolvedAt} IS NOT NULL
         THEN EXTRACT(EPOCH FROM (${alerts.resolvedAt} - ${alerts.createdAt})) / 60.0 END), 0)`,
+      // The threshold values are bound parameters; node-postgres sends them
+      // untyped, so Postgres infers them as `text` inside the CASE and the
+      // `numeric BETWEEN 0 AND <case>` comparison fails with
+      // "operator does not exist: numeric <= text". Cast each to int so the
+      // comparison stays numeric.
       ackCompliant: sql<number>`COUNT(CASE WHEN ${alerts.acknowledgedAt} IS NOT NULL
         AND EXTRACT(EPOCH FROM (${alerts.acknowledgedAt} - ${alerts.createdAt})) / 60.0 BETWEEN 0 AND
         CASE ${alerts.severity}
-          WHEN 'critical' THEN ${ackCrit} WHEN 'high' THEN ${ackHigh}
-          WHEN 'medium'   THEN ${ackMed}  WHEN 'low'  THEN ${ackLow}
-          ELSE ${ackInfo}
+          WHEN 'critical' THEN ${ackCrit}::int WHEN 'high' THEN ${ackHigh}::int
+          WHEN 'medium'   THEN ${ackMed}::int  WHEN 'low'  THEN ${ackLow}::int
+          ELSE ${ackInfo}::int
         END THEN 1 END)::int`,
       resCompliant: sql<number>`COUNT(CASE WHEN ${alerts.resolvedAt} IS NOT NULL
         AND EXTRACT(EPOCH FROM (${alerts.resolvedAt} - ${alerts.createdAt})) / 60.0 BETWEEN 0 AND
         CASE ${alerts.severity}
-          WHEN 'critical' THEN ${resCrit} WHEN 'high' THEN ${resHigh}
-          WHEN 'medium'   THEN ${resMed}  WHEN 'low'  THEN ${resLow}
-          ELSE ${resInfo}
+          WHEN 'critical' THEN ${resCrit}::int WHEN 'high' THEN ${resHigh}::int
+          WHEN 'medium'   THEN ${resMed}::int  WHEN 'low'  THEN ${resLow}::int
+          ELSE ${resInfo}::int
         END THEN 1 END)::int`,
     }).from(alerts)
       .where(and(

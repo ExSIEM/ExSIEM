@@ -43,6 +43,28 @@ booted server.
   search across all tenants by default (regular users stay locked to their own;
   an explicit `?tenantId` narrows scope). Verified: returns all-tenant logs.
 
+#### Full API sweep
+
+A live sweep of all 287 parameter-free `GET` endpoints (authenticated as
+superadmin) found two real defect classes; both fixed and re-verified:
+
+- **`GET /api/siem/alerts/sla/metrics` returned 500.** The SLA aggregation bound
+  its per-severity threshold values as untyped parameters; node-postgres sends
+  them without a type, so Postgres inferred them as `text` inside the
+  `CASE … END` and the `numeric BETWEEN 0 AND <case>` comparison failed with
+  *"operator does not exist: numeric <= text"*. Each threshold is now cast to
+  `int`. Verified: 200 with real metrics.
+- **Three literal routes were shadowed by `:id` params** —
+  `GET /api/reports/history`, `/api/iocs/export`, and `/api/agents/recent-logs`
+  were swallowed by `/api/reports/:id`, `/api/iocs/:id`, and `/api/agents/:id`
+  (registered earlier), so they returned the param handler's "not found" 404
+  instead of their real output. Each param handler now falls through (`next()`)
+  for its reserved sub-path. Verified: all three return 200.
+
+After the fixes, 277/287 endpoints are 200; the remainder are expected
+(conditional SSO/OIDC routes when SSO is unconfigured, the `?userId`-required
+lockouts validation, and held-open SSE streams).
+
 #### P2
 
 - **Disabled-source 503 no longer logged as an application error.** A paused
