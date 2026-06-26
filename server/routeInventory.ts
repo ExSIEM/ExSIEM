@@ -1,0 +1,61 @@
+/**
+ * Route inventory — walks the live Express router stack and returns every
+ * registered HTTP route (method + full path), including routes inside mounted
+ * sub-routers. This is the ground truth for the self-describing API endpoint
+ * (`GET /api/meta/routes`) and the OpenAPI generator (scripts/generate-openapi.ts),
+ * so the documentation can never drift from what the server actually serves.
+ *
+ * Express 4 stores mounted sub-routers as layers with a `handle.stack` and a
+ * `regexp` describing the mount prefix; direct routes carry the full path on
+ * `route.path`. We recurse, decoding each mount prefix back to a path string.
+ */
+import type { Express } from "express";
+
+export interface RouteInfo {
+  method: string;
+  path: string;
+}
+
+/** Decode a sub-router mount layer's regexp back to its path prefix. */
+function decodeMountPath(layer: any): string {
+  const re = layer?.regexp;
+  if (!re) return "";
+  if (re.fast_slash) return ""; // mounted at '/'
+  // e.g. source = "^\\/api\\/siem\\/?(?=\\/|$)" → "/api/siem"
+  let src: string = re.source;
+  src = src
+    .replace(/^\^/, "")
+    .replace(/\\\/\?\(\?=\\\/\|\$\)$/, "") // trailing "\/?(?=\/|$)"
+    .replace(/\(\?=\\\/\|\$\)$/, "")
+    .replace(/\\\/\?$/, "")
+    .replace(/\$$/, "")
+    .replace(/\\\//g, "/");
+  return src;
+}
+
+function walk(layers: any[], prefix: string, out: RouteInfo[], seen: Set<string>): void {
+  for (const layer of layers || []) {
+    if (layer.route) {
+      const path = (prefix + layer.route.path).replace(/\/{2,}/g, "/") || "/";
+      const methods = Object.keys(layer.route.methods || {})
+        .filter((m) => layer.route.methods[m] && m !== "_all")
+        .map((m) => m.toUpperCase());
+      for (const method of methods) {
+        const key = `${method} ${path}`;
+        if (!seen.has(key)) { seen.add(key); out.push({ method, path }); }
+      }
+    } else if (layer.name === "router" && layer.handle?.stack) {
+      const mount = decodeMountPath(layer);
+      walk(layer.handle.stack, prefix + mount, out, seen);
+    }
+  }
+}
+
+/** Every registered route on the app, sorted by path then method. */
+export function listRoutes(app: Express): RouteInfo[] {
+  const out: RouteInfo[] = [];
+  const stack = (app as any)._router?.stack ?? (app as any).router?.stack ?? [];
+  walk(stack, "", out, new Set<string>());
+  out.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)));
+  return out;
+}

@@ -89,6 +89,7 @@ import { detectionRules, correlationRules } from '@shared/schema';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
+import { listRoutes } from './routeInventory';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
@@ -1817,7 +1818,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       pathResolve(_serverDir, '..', '..', 'docs'),
     ].find((p) => existsSync(p));
     if (docsDir) {
-      app.use('/docs', express.static(docsDir, {
+      // Require authentication: the docs include a complete API map
+      // (openapi-spec.yaml / API_DOCUMENTATION.md) which is reconnaissance value
+      // for an attacker, so it must not be anonymously browsable on a security
+      // product. The in-app API Documentation page opens these in a new tab on
+      // the same origin, so a logged-in operator's session cookie is sent and
+      // access is seamless; anonymous requests get 401.
+      app.use('/docs', apiLimiter, isAuthenticated, express.static(docsDir, {
         index: false,
         setHeaders: (res, p) => {
           if (p.endsWith('.md') || p.endsWith('.yaml') || p.endsWith('.yml')) {
@@ -1825,7 +1832,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         },
       }));
-      routeLog.info(`Serving product documentation from ${docsDir} at /docs`);
+      routeLog.info(`Serving product documentation (authenticated) from ${docsDir} at /docs`);
     } else {
       routeLog.warn('docs/ directory not found — /docs documentation links will 404');
     }
@@ -14611,6 +14618,26 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (err: any) {
       routeLog.error(`GET /api/reports/history failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: 'Failed to fetch report history' });
+    }
+  });
+
+  // Self-describing API: list every route the server actually serves. Powers
+  // the OpenAPI generator (scripts/generate-openapi.ts) and lets operators /
+  // integrators discover the full surface from the running instance. Admin-only
+  // — the route map is sensitive reconnaissance for an attacker. Registered
+  // before the sub-router mounts so it isn't shadowed.
+  app.get('/api/meta/routes', apiLimiter, isAuthenticated, requireAdmin, (req: any, res) => {
+    try {
+      const routes = listRoutes(app).filter(r => r.path.startsWith('/api'));
+      const byTag: Record<string, number> = {};
+      for (const r of routes) {
+        const tag = r.path.split('/')[2] || 'root';
+        byTag[tag] = (byTag[tag] || 0) + 1;
+      }
+      res.json({ count: routes.length, groups: byTag, routes });
+    } catch (err: any) {
+      routeLog.error(`GET /api/meta/routes failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: 'Failed to enumerate routes' });
     }
   });
 

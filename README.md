@@ -857,11 +857,18 @@ Because the service runs as a non-root user, install either applies directly (wh
 
 ExSIEM exposes a comprehensive REST API covering every function available in the UI. All responses are JSON. The API is rate-limited and fully audited.
 
-> **Bundled documentation.** The full guide set and the OpenAPI spec ship with
-> the product and are served at **`/docs`** (e.g. `/docs/openapi-spec.yaml`,
-> `/docs/API_DOCUMENTATION.md`). The in-app **API Documentation** page links
-> straight to them, so the "OpenAPI Spec" / "Download Docs" / per-guide buttons
-> open real files rather than 404ing.
+> **Bundled documentation.** The full guide set and a complete, auto-generated
+> OpenAPI spec ship with the product and are served (authenticated) at **`/docs`**
+> (e.g. `/docs/openapi-spec.yaml`, `/docs/API_DOCUMENTATION.md`). The in-app
+> **API Documentation** page links straight to them. The spec covers **every**
+> route the server serves — it's generated from the live route table:
+> ```bash
+> curl -s -b cookies.txt http://localhost:5000/api/meta/routes > inv.json   # admin
+> npx tsx scripts/generate-openapi.ts inv.json                              # → docs/
+> ```
+> `GET /api/meta/routes` (admin) returns the live route inventory, so the docs
+> can never drift from what the server actually serves. `/docs` requires a
+> session because a full API map is reconnaissance value on a security product.
 
 ### Authentication
 
