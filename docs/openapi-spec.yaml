@@ -16370,6 +16370,37 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+    get:
+      tags:
+        - siem
+      summary: Get ai task assignment by id
+      operationId: get_api_siem_ai_task_assignments_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
     patch:
       tags:
         - siem
@@ -17244,6 +17275,37 @@ paths:
         - siem
       summary: Delete correlation rule by id
       operationId: delete_api_siem_correlation_rules_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    get:
+      tags:
+        - siem
+      summary: Get correlation rule by id
+      operationId: get_api_siem_correlation_rules_id
       responses:
         200:
           description: Success
@@ -18934,6 +18996,37 @@ paths:
           cookieAuth: []
         -
           apiKeyAuth: []
+    get:
+      tags:
+        - siem
+      summary: Get sla config by id
+      operationId: get_api_siem_sla_configs_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
   /api/siem/sla-metrics:
     get:
       tags:
@@ -19040,6 +19133,37 @@ paths:
         - siem
       summary: Delete suppression rule by id
       operationId: delete_api_siem_suppression_rules_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+    get:
+      tags:
+        - siem
+      summary: Get suppression rule by id
+      operationId: get_api_siem_suppression_rules_id
       responses:
         200:
           description: Success

@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.3.1 · 848 endpoints · generated from the live route table.
+> Version 2.3.1 · 852 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -125,7 +125,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [security-brief](#security-brief) (1)
 - [security-logs](#security-logs) (1)
 - [setup](#setup) (1)
-- [siem](#siem) (99)
+- [siem](#siem) (103)
 - [sla-configs](#sla-configs) (1)
 - [soar](#soar) (22)
 - [soc](#soc) (22)
@@ -1314,6 +1314,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/ai-task-assignments` | List ai task assignments |
 | `POST` | `/api/siem/ai-task-assignments` | Create ai task assignment |
 | `DELETE` | `/api/siem/ai-task-assignments/:id` | Delete ai task assignment by id |
+| `GET` | `/api/siem/ai-task-assignments/:id` | Get ai task assignment by id |
 | `PATCH` | `/api/siem/ai-task-assignments/:id` | Update ai task assignment |
 | `POST` | `/api/siem/ai-task-assignments/:taskType/test` | Test test |
 | `GET` | `/api/siem/ai-task-types` | List ai task types |
@@ -1344,6 +1345,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/correlation-rules` | List correlation rules |
 | `POST` | `/api/siem/correlation-rules` | Create correlation rule |
 | `DELETE` | `/api/siem/correlation-rules/:id` | Delete correlation rule by id |
+| `GET` | `/api/siem/correlation-rules/:id` | Get correlation rule by id |
 | `PATCH` | `/api/siem/correlation-rules/:id` | Update correlation rule |
 | `POST` | `/api/siem/correlation-rules/:id/backtest` | Backtest backtest |
 | `GET` | `/api/siem/correlation-rules/:id/stats` | Get stat stat |
@@ -1400,11 +1402,13 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/siem/sla-configs` | List sla configs |
 | `POST` | `/api/siem/sla-configs` | Create sla config |
 | `DELETE` | `/api/siem/sla-configs/:id` | Delete sla config by id |
+| `GET` | `/api/siem/sla-configs/:id` | Get sla config by id |
 | `GET` | `/api/siem/sla-metrics` | List sla metrics |
 | `GET` | `/api/siem/storage-backends` | List storage backends |
 | `GET` | `/api/siem/suppression-rules` | List suppression rules |
 | `POST` | `/api/siem/suppression-rules` | Create suppression rule |
 | `DELETE` | `/api/siem/suppression-rules/:id` | Delete suppression rule by id |
+| `GET` | `/api/siem/suppression-rules/:id` | Get suppression rule by id |
 | `POST` | `/api/siem/suppression-rules/suggest` | Suggest suggest |
 | `GET` | `/api/siem/system-health` | List system healths |
 

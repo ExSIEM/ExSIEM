@@ -5343,4 +5343,70 @@ router.post("/detection-rules/test-match", isAuthenticated, enforceTenantIsolati
   }
 });
 
+// ── Single-item reads (GET :id) ─────────────────────────────────────────────
+// REST symmetry: these resources already supported PATCH/DELETE by id but had no
+// single-item GET, so editing UIs had to pull the whole list and filter client-
+// side (the same gap the log-sources detail view hit). Registered at the END of
+// the router so literal sub-routes (/correlation-rules/stats, /noisy, …) match
+// first and are never shadowed by :id. All are tenant-scoped; none expose secrets.
+
+router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const where = isSuperAdmin
+      ? eq(correlationRules.id, req.params.id)
+      : and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId));
+    const [rule] = await db.select().from(correlationRules).where(where);
+    if (!rule) return res.status(404).json({ error: "Rule not found" });
+    res.json(rule);
+  } catch (error: any) {
+    siemLog.error(`GET /correlation-rules/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to fetch rule" });
+  }
+});
+
+router.get("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const where = isSuperAdmin
+      ? eq(slaConfigurations.id, req.params.id)
+      : and(eq(slaConfigurations.id, req.params.id), eq(slaConfigurations.tenantId, tenantId));
+    const [cfg] = await db.select().from(slaConfigurations).where(where);
+    if (!cfg) return res.status(404).json({ error: "SLA config not found" });
+    res.json(cfg);
+  } catch (error: any) {
+    siemLog.error(`GET /sla-configs/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to fetch SLA config" });
+  }
+});
+
+router.get("/suppression-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const rule = (await getSuppressionRules(tenantId)).find((r) => r.id === req.params.id);
+    if (!rule) return res.status(404).json({ error: "Suppression rule not found" });
+    res.json(rule);
+  } catch (error: any) {
+    siemLog.error(`GET /suppression-rules/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to fetch suppression rule" });
+  }
+});
+
+router.get("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = configTenantId(req);
+    const assignment = (await aiModelProvider.getTaskAssignments(tenantId)).find((a) => a.id === req.params.id);
+    if (!assignment) return res.status(404).json({ error: "Task assignment not found" });
+    res.json(assignment);
+  } catch (error: any) {
+    siemLog.error(`GET /ai-task-assignments/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to fetch task assignment" });
+  }
+});
+
 export default router;

@@ -80,6 +80,20 @@ lockouts validation, and held-open SSE streams).
   unexpected 404, and runs CRUD smoke flows — the automated form of the manual
   API sweep, so those regressions can't return silently.
 
+#### API expansion (REST symmetry)
+
+- Added single-item **`GET /:id`** reads for four `/api/siem` resources that
+  supported `PATCH`/`DELETE` by id but had no way to fetch one item (so editing
+  UIs had to pull the whole list and filter client-side — the same gap the
+  log-sources detail view hit): **correlation-rules**, **sla-configs**,
+  **suppression-rules**, **ai-task-assignments**. All tenant-scoped (superadmin
+  bypass where applicable), no secret exposure, registered after the literal
+  sub-routes so `/correlation-rules/stats` etc. are never shadowed.
+- **`docs/API_GAPS.md`** — a generated backlog of the remaining 36 resources
+  with the same asymmetry, flagged where a `GET /:id` would need secret masking,
+  to be added incrementally with per-resource security review rather than
+  bulk-generated blindly.
+
 #### Security (best-judgment hardening)
 
 - **`/docs` now requires authentication.** A complete API map is reconnaissance
