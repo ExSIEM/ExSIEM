@@ -335,6 +335,32 @@ Every AI task (log parsing, severity scoring, MITRE mapping, attack-chain reason
 4. If still insufficient → escalates to the next tier model
 5. Writes a full audit row to `ai_inference_events` (escalation chain, latency, confidence)
 
+### Self-Healing Production Front Door
+
+The real SIEM pipeline calls the model provider directly (`aiModelProvider.chat()`),
+and that path is now the single **instrumented, governed, self-healing** entry
+point for AI:
+
+- **Self-healing (opt-in).** Pass `selfHeal: true` and a failed inference (SDK
+  error, timeout, or empty response) **auto-escalates to the next enabled
+  model** — local-first, then by priority — instead of throwing and losing the
+  result. The chain is built from the tenant's own enabled, credentialed models
+  and respects the per-user model allowlist, so a down or flaky model never
+  takes a high-value task offline.
+- **Governed end to end.** Every attempt still passes the same per-user task
+  ACL, monthly token-budget check, per-task system prompt, and cybersecurity
+  domain lock as a single-shot call. Resilience, not an escape hatch around
+  governance.
+- **Hot paths stay single-shot.** `selfHeal` defaults off, so high-volume
+  per-log calls keep their original single-call cost and latency. It is enabled
+  only on structured, low-volume, high-value tasks — BLADE anomaly auto-triage,
+  incident narrative generation, and autonomous investigation.
+- **Full observability.** Every `chat()` call records an `ai_inference_events`
+  row (`strategy=single_shot`, or `strategy=self_heal` + `escalated=true` with
+  the failed models in `previousModels`). The harness dashboard, the analyst
+  feedback loop, and the maintenance **AI model health** probe are all driven by
+  this real production telemetry.
+
 ### Dashboard
 
 Navigate to `/ai-harness` in the UI to see:

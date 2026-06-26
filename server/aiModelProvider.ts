@@ -5,6 +5,8 @@ import { createChildLogger } from "./logger";
 import { isOverBudget, recordUsage, estimateTokens } from "./aiTokenBudget";
 const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
+import { db } from './db';
+import { aiInferenceEvents } from '@shared/schema';
 import { getAllowedModelIds } from './aiModelAcl';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
@@ -73,6 +75,57 @@ export const SECURITY_DOMAIN_DIRECTIVE =
 
 function _domainLockEnabled(): boolean {
   return process.env.EXSIEM_AI_DOMAIN_LOCK !== "false";
+}
+
+/**
+ * Fire-and-forget telemetry for direct chat() calls.
+ *
+ * The harness router (aiSmallFirstRouter) records ai_inference_events for the
+ * tasks it routes, but the REAL pipeline calls aiModelProvider.chat() directly
+ * — those calls were invisible to the harness dashboard, the analyst feedback
+ * loop, and the maintenance ai_failures probe. Recording every chat() here
+ * makes the whole harness observability surface reflect actual production usage.
+ *
+ * strategy="single_shot" / escalated=false distinguishes these rows from the
+ * router's adaptive small-first events. Never throws — telemetry must not break
+ * an inference.
+ */
+async function recordChatInference(row: {
+  tenantId?: string | null;
+  userId?: string | null;
+  taskType?: string | null;
+  selectedModel: string;
+  valid: boolean;
+  latencyMs: number;
+  inputHash?: string | null;
+  resultSummary?: string | null;
+  error?: string | null;
+  previousModels?: string[];
+  escalated?: boolean;
+  escalationReason?: string | null;
+  routingReason?: string | null;
+}): Promise<void> {
+  try {
+    await db.insert(aiInferenceEvents).values({
+      tenantId: row.tenantId ?? null,
+      userId: row.userId ?? null,
+      taskType: (row.taskType ?? 'general').slice(0, 50),
+      strategy: row.escalated ? 'self_heal' : 'single_shot',
+      inputHash: row.inputHash ?? null,
+      selectedModel: row.selectedModel,
+      previousModels: row.previousModels ?? [],
+      escalated: row.escalated ?? false,
+      escalationReason: row.escalationReason ?? null,
+      confidence: null,
+      valid: row.valid,
+      latencyMs: row.latencyMs,
+      routingReason: row.routingReason ?? 'single-shot (chat)',
+      resultSummary: row.resultSummary ? row.resultSummary.slice(0, 300) : null,
+      error: row.error ? row.error.slice(0, 500) : null,
+    });
+  } catch (err) {
+    aiLog.warn(`recordChatInference failed: ${(err as any)?.message ?? String(err)}`);
+  }
 }
 
 export class AIModelProvider {
@@ -370,6 +423,115 @@ export class AIModelProvider {
     }
   }
 
+  /**
+   * Assemble the final message array for a given client config: prepend the
+   * per-task/operator system prompt, then the cybersecurity domain lock so it is
+   * the FIRST thing the model reads. Pure — produces a fresh array.
+   */
+  private assembleMessages(
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    config: AIClientConfig,
+  ): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+    const finalMessages = [...messages];
+
+    if (config.systemPrompt && finalMessages[0]?.role === 'system') {
+      finalMessages[0] = { role: 'system', content: `${config.systemPrompt}\n\n${finalMessages[0].content}` };
+    } else if (config.systemPrompt) {
+      finalMessages.unshift({ role: 'system', content: config.systemPrompt });
+    }
+
+    if (_domainLockEnabled()) {
+      if (finalMessages[0]?.role === 'system') {
+        finalMessages[0] = { role: 'system', content: `${SECURITY_DOMAIN_DIRECTIVE}\n\n${finalMessages[0].content}` };
+      } else {
+        finalMessages.unshift({ role: 'system', content: SECURITY_DOMAIN_DIRECTIVE });
+      }
+    }
+    return finalMessages;
+  }
+
+  /**
+   * Execute exactly ONE inference against a resolved client config. Records the
+   * tenant's token usage. Returns the model content; throws on SDK error/timeout.
+   */
+  private async invokeOnce(
+    config: AIClientConfig,
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    options?: { tenantId?: string; maxTokens?: number; temperature?: number },
+  ): Promise<string> {
+    const finalMessages = this.assembleMessages(messages, config);
+
+    if (config.client.kind === 'anthropic') {
+      // Anthropic SDK: system message is a top-level field, not in messages array
+      const systemContent = finalMessages.find(m => m.role === 'system')?.content;
+      const nonSystemMessages = finalMessages.filter(m => m.role !== 'system');
+
+      const response = await config.client.sdk.messages.create({
+        model: config.model,
+        messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
+        max_tokens: options?.maxTokens || config.maxTokens,
+        ...(systemContent ? { system: systemContent } : {}),
+      });
+
+      const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
+      if (options?.tenantId) {
+        const u = (response as any).usage;
+        const used = (Number(u?.input_tokens) || 0) + (Number(u?.output_tokens) || 0);
+        recordUsage(options.tenantId, used || estimateTokens(systemContent ?? '') + estimateTokens(content)).catch(() => {});
+      }
+      return content;
+    }
+
+    const response = await config.client.sdk.chat.completions.create({
+      model: config.model,
+      messages: finalMessages,
+      max_tokens: options?.maxTokens || config.maxTokens,
+      temperature: options?.temperature ?? config.temperature,
+    });
+
+    const content = response.choices[0]?.message?.content || '';
+    if (options?.tenantId) {
+      const u = (response as any).usage;
+      const used = Number(u?.total_tokens) || ((Number(u?.prompt_tokens) || 0) + (Number(u?.completion_tokens) || 0));
+      recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(content)).catch(() => {});
+    }
+    return content;
+  }
+
+  /**
+   * Every enabled, credentialed model for a tenant as a ready client config, in
+   * the same local-first / priority order as getFallbackClient. Used to build
+   * the self-healing escalation chain in chat(). Honors the per-user allowlist.
+   */
+  async listEnabledConfigs(tenantId?: string, userId?: string | null): Promise<AIClientConfig[]> {
+    try {
+      const models = await storage.getAiModels(tenantId);
+      let enabled = models.filter(m => m.isEnabled && this.hasUsableCredentials(m));
+      const allowed = await getAllowedModelIds(userId);
+      if (allowed) enabled = enabled.filter(m => allowed.has(m.id));
+      const preferLocal = process.env.EXSIEM_PREFER_LOCAL_AI !== "false";
+      enabled.sort((a, b) => {
+        if (preferLocal) {
+          const aLocal = LOCAL_MODEL_TYPES.has(a.modelType) ? 0 : 1;
+          const bLocal = LOCAL_MODEL_TYPES.has(b.modelType) ? 0 : 1;
+          if (aLocal !== bLocal) return aLocal - bLocal;
+        }
+        return (a.priority || 999) - (b.priority || 999);
+      });
+      return enabled.map(m => ({
+        client: this.buildClient(m.apiKey, m.modelType, m.endpoint),
+        model: m.name,
+        maxTokens: m.maxTokens || 4096,
+        temperature: m.temperature || 0.7,
+        modelName: m.displayName,
+        modelType: m.modelType,
+      }));
+    } catch (error) {
+      aiLog.error(`listEnabledConfigs failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+      return [];
+    }
+  }
+
   async chat(
     messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
     options?: {
@@ -379,26 +541,33 @@ export class AIModelProvider {
       maxTokens?: number;
       temperature?: number;
       userId?: string | null;   // for per-user model access control
+      // Self-healing: when true and the resolved model fails (SDK error,
+      // timeout, or empty response), automatically escalate to the next enabled
+      // model instead of throwing. Opt-in — hot per-log paths leave it off to
+      // avoid multiplying calls; structured high-value tasks (BLADE triage,
+      // severity, MITRE) turn it on. Every attempt is still ACL/budget governed
+      // and recorded as an ai_inference_events row.
+      selfHeal?: boolean;
+      maxAttempts?: number;
     }
   ): Promise<{ content: string; modelUsed: string } | null> {
-    let config: AIClientConfig | null = null;
-
     // Per-user task access control: a restricted user may not invoke AI for a
     // task outside their grant. Return null (clean deny) — callers fall back.
     if (options?.userId && options?.taskType && !(await isTaskAllowedForUser(options.userId, options.taskType))) {
       return null;
     }
 
+    let primary: AIClientConfig | null = null;
     if (options?.tenantId && options?.taskType) {
-      config = await this.getClientForTask(options.tenantId, options.taskType, {
+      primary = await this.getClientForTask(options.tenantId, options.taskType, {
         threatScore: options.threatScore,
         userId: options.userId,
       });
     } else {
-      config = await this.getFallbackClient(options?.tenantId, options?.userId);
+      primary = await this.getFallbackClient(options?.tenantId, options?.userId);
     }
 
-    if (!config) {
+    if (!primary) {
       throw new Error('No AI model available. Please configure an AI model or set ANTHROPIC_API_KEY environment variable.');
     }
 
@@ -409,70 +578,86 @@ export class AIModelProvider {
       return null;
     }
 
-    try {
-      const finalMessages = [...messages];
-
-      if (config.systemPrompt && finalMessages[0]?.role === 'system') {
-        finalMessages[0] = {
-          role: 'system',
-          content: `${config.systemPrompt}\n\n${finalMessages[0].content}`
-        };
-      } else if (config.systemPrompt) {
-        finalMessages.unshift({ role: 'system', content: config.systemPrompt });
+    // Build the candidate chain. Single-shot by default (chain = [primary]);
+    // self-heal adds the remaining enabled models as escalation targets.
+    const candidates: AIClientConfig[] = [primary];
+    if (options?.selfHeal) {
+      const extra = await this.listEnabledConfigs(options.tenantId, options.userId);
+      for (const c of extra) {
+        if (c.model !== primary.model && !candidates.some(x => x.model === c.model)) candidates.push(c);
       }
-
-      // Prepend the cybersecurity domain lock so it is the FIRST thing the model
-      // reads, ahead of any task/caller prompt — keeps the AI scoped to security
-      // and resistant to injection from the data it analyses.
-      if (_domainLockEnabled()) {
-        if (finalMessages[0]?.role === 'system') {
-          finalMessages[0] = { role: 'system', content: `${SECURITY_DOMAIN_DIRECTIVE}\n\n${finalMessages[0].content}` };
-        } else {
-          finalMessages.unshift({ role: 'system', content: SECURITY_DOMAIN_DIRECTIVE });
-        }
-      }
-
-      if (config.client.kind === 'anthropic') {
-        // Anthropic SDK: system message is a top-level field, not in messages array
-        const systemContent = finalMessages.find(m => m.role === 'system')?.content;
-        const nonSystemMessages = finalMessages.filter(m => m.role !== 'system');
-
-        const response = await config.client.sdk.messages.create({
-          model: config.model,
-          messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
-          max_tokens: options?.maxTokens || config.maxTokens,
-          ...(systemContent ? { system: systemContent } : {}),
-        });
-
-        const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
-        if (options?.tenantId) {
-          const u = (response as any).usage;
-          const used = (Number(u?.input_tokens) || 0) + (Number(u?.output_tokens) || 0);
-          recordUsage(options.tenantId, used || estimateTokens(systemContent ?? '') + estimateTokens(content)).catch(() => {});
-        }
-        return { content, modelUsed: config.modelName };
-      } else {
-        const response = await config.client.sdk.chat.completions.create({
-          model: config.model,
-          messages: finalMessages,
-          max_tokens: options?.maxTokens || config.maxTokens,
-          temperature: options?.temperature ?? config.temperature
-        });
-
-        const content = response.choices[0]?.message?.content || '';
-        if (options?.tenantId) {
-          const u = (response as any).usage;
-          const used = Number(u?.total_tokens) || ((Number(u?.prompt_tokens) || 0) + (Number(u?.completion_tokens) || 0));
-          recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(content)).catch(() => {});
-        }
-        return { content, modelUsed: config.modelName };
-      }
-    } catch (error: any) {
-      if (error.status === 401) {
-        throw new Error(`Invalid API key for ${config.modelName}`);
-      }
-      throw error;
     }
+    const maxAttempts = Math.max(1, Math.min(options?.maxAttempts ?? candidates.length, candidates.length));
+
+    const _inputHash = createHash('sha256')
+      .update(messages.map(m => `${m.role}:${m.content}`).join('\n'))
+      .digest('hex')
+      .slice(0, 16);
+
+    const previousModels: string[] = [];
+    let lastError: any = null;
+
+    for (let i = 0; i < maxAttempts; i++) {
+      const config = candidates[i];
+      const escalated = i > 0;
+      const escalationReason = escalated ? lastError ?? 'previous model returned empty response' : null;
+      const start = Date.now();
+      try {
+        const content = await this.invokeOnce(config, messages, options);
+
+        // Empty response while self-healing with attempts remaining → escalate.
+        if (!content && options?.selfHeal && i < maxAttempts - 1) {
+          recordChatInference({
+            tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
+            selectedModel: config.modelName, valid: false, latencyMs: Date.now() - start,
+            inputHash: _inputHash, error: 'empty_response', previousModels: [...previousModels],
+            escalated, escalationReason: escalationReason ? String(escalationReason) : null,
+            routingReason: `self-heal attempt ${i + 1}/${maxAttempts}: empty response`,
+          });
+          previousModels.push(config.modelName);
+          lastError = 'empty_response';
+          continue;
+        }
+
+        recordChatInference({
+          tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
+          selectedModel: config.modelName, valid: true, latencyMs: Date.now() - start,
+          inputHash: _inputHash, resultSummary: content,
+          previousModels: [...previousModels], escalated,
+          escalationReason: escalationReason ? String(escalationReason) : null,
+          routingReason: escalated
+            ? `self-heal recovered on attempt ${i + 1}/${maxAttempts} (${config.modelName})`
+            : 'single-shot (chat)',
+        });
+        if (escalated) {
+          aiLog.warn(`AI self-heal: recovered on ${config.modelName} after ${previousModels.join(' → ')} failed`);
+        }
+        return { content, modelUsed: config.modelName };
+      } catch (error: any) {
+        lastError = error?.message ?? String(error);
+        recordChatInference({
+          tenantId: options?.tenantId, userId: options?.userId, taskType: options?.taskType,
+          selectedModel: config.modelName, valid: false, latencyMs: Date.now() - start,
+          inputHash: _inputHash, error: lastError, previousModels: [...previousModels],
+          escalated, escalationReason: escalationReason ? String(escalationReason) : null,
+          routingReason: options?.selfHeal ? `self-heal attempt ${i + 1}/${maxAttempts} failed` : 'single-shot (chat)',
+        });
+        previousModels.push(config.modelName);
+
+        // Not self-healing, or out of candidates: surface the error as before.
+        if (!options?.selfHeal || i === maxAttempts - 1) {
+          if (error?.status === 401) throw new Error(`Invalid API key for ${config.modelName}`);
+          throw error;
+        }
+        // Otherwise loop to the next candidate.
+      }
+    }
+
+    // Exhausted the chain without a usable response.
+    throw new Error(
+      `AI self-heal exhausted all ${maxAttempts} candidate model(s) for task ${options?.taskType ?? 'general'}. ` +
+      `Tried: ${previousModels.join(', ')}${lastError ? `. Last error: ${lastError}` : ''}`
+    );
   }
 
   /**

@@ -107,7 +107,11 @@ export async function triageAnomaly(anomaly: AnomalyInput, tenantId: string, use
   try {
     resp = await aiModelProvider.chat(
       [{ role: "system", content: sys }, { role: "user", content: userMsg }],
-      { tenantId, userId, taskType: "anomaly_detection", temperature: 0.1, maxTokens: 400 });
+      { tenantId, userId, taskType: "anomaly_detection", temperature: 0.1, maxTokens: 400,
+        // Per-anomaly, low-volume, high-value verdict: if the assigned model is
+        // down/flaky, auto-escalate to the next enabled model rather than losing
+        // the triage. Hot per-log paths intentionally leave selfHeal off.
+        selfHeal: true });
   } catch (e: any) { log.warn(`triage chat failed: ${e?.message ?? String(e)}`); return null; }
   if (!resp?.content) return null;
   const p = parseJsonish(resp.content);

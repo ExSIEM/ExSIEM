@@ -2,6 +2,88 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.3.0] - 2026-06-26
+
+### The AI harness, fully wired into the SIEM
+
+Prior releases shipped a capable adaptive AI harness — hardware-tier
+classification, small-first routing, confidence-based escalation, output
+validation, an analyst feedback loop — but it lived beside the real pipeline
+rather than inside it. The production code paths called the model provider
+directly and got none of the harness's self-healing or observability; the
+harness dashboard and the maintenance "AI model health" probe read from an
+`ai_inference_events` table that nothing in production ever wrote to. This
+release makes the model provider the single instrumented, governed,
+self-healing front door — without weakening any of the existing ACL,
+token-budget, custom-prompt, or domain-lock governance.
+
+#### Self-healing on the real path (new)
+
+- **`aiModelProvider.chat()` is now self-healing (opt-in).** When called with
+  `selfHeal: true`, a failed inference (SDK error, timeout, or empty response)
+  automatically escalates to the next enabled model — local-first, then by
+  priority — instead of throwing and losing the result. The escalation chain is
+  built from the tenant's own enabled, credentialed models and honors the
+  per-user model allowlist, so a flaky or down model never takes a high-value
+  task offline.
+- **Governed end to end.** Every attempt in the chain still passes the same
+  per-user task ACL, monthly token-budget check, per-task system prompt, and
+  cybersecurity domain lock as a single-shot call. Self-heal adds resilience,
+  not an escape hatch around governance.
+- **Hot paths stay single-shot.** `selfHeal` is opt-in and defaults off, so
+  per-log/high-volume calls keep their original single-call behavior and cost.
+  It is enabled only on structured, low-volume, high-value tasks:
+  - BLADE anomaly auto-triage (per-anomaly verdict)
+  - Incident narrative generation (per-offense)
+  - Autonomous investigation (per-investigation reasoning)
+
+#### Observability — the harness now reflects real usage (new)
+
+- **Every `chat()` call records an `ai_inference_events` row** (model, task,
+  latency, valid/error, escalation chain). The harness dashboard
+  (`/api/ai/harness/metrics`, `/inferences`), the analyst feedback loop, and the
+  maintenance **AI model health** probe were previously reading an empty table;
+  they now reflect actual production inference traffic.
+- Single-shot calls are tagged `strategy=single_shot`; a self-heal recovery is
+  tagged `strategy=self_heal`, `escalated=true`, with the failed models captured
+  in `previousModels` and a human-readable `routingReason` — so the audit trail
+  shows exactly which model answered and what it fell back from.
+- The maintenance health engine's **AI model health** probe (15-minute failure
+  window) is now driven by this real telemetry instead of a table that never
+  populated.
+
+#### Verified live
+
+- A live end-to-end test against the real database and provider stood up two
+  mock model endpoints (one returning 500, one healthy), confirmed self-heal
+  escalates past the down model and recovers on the healthy one, confirmed a
+  single-shot call still surfaces the failure (no silent escalation on hot
+  paths), and confirmed both the failed-attempt and self-heal-recovery telemetry
+  rows are written with the correct escalation metadata.
+- `npx tsc` clean; harness hardware/routing suite 94/94; production build green.
+
+### Also in 2.3.0
+
+This version also lands the operator-facing AI and reliability work built
+alongside the harness:
+
+- **AI dashboard** — persistent, refreshable AI widgets with dedicated
+  renderers for harness metrics, inference history, recommendations, and task
+  assignments.
+- **BLADE** — AI auto-triage of UEBA anomalies, offense generation, incident
+  narratives, and `/api/logs/identify`.
+- **AI task assignments** — per-task model assignment with per-task **Test**
+  buttons (cloud API, local runtime, and remote GPU VM endpoints), and
+  hover/details popups explaining what each pipeline phase controls.
+- **Token governance** — per-tenant monthly token budget with 80% / 100% email
+  and notification-channel alerts, enforced inside `chat()`.
+- **Maintenance health alerting** — a probe engine (DB, disk, AI model health,
+  license, TLS certificate expiry, and more) surfaced on a System Health UI page
+  with email/notification alerting.
+- **Easy TLS certificates** — paste → validate → install a cert from the UI,
+  plus an `--enable-cert-ui` installer flag, so adding a cert isn't the usual
+  multi-step ordeal.
+
 ## [2.2.0] - 2026-06-12
 
 ### Production Hardening — every fix validated by actually running the stack

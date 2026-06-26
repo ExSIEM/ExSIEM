@@ -4022,7 +4022,7 @@ router.post("/ai-task-assignments/:taskType/test", isAuthenticated, requireAdmin
 
     const result = await aiModelProvider.chat(
       [{ role: "user", content: "Connectivity test. Reply with the single word: OK." }],
-      { tenantId, taskType: taskType as any, userId, maxTokens: 16, temperature: 0 },
+      { tenantId: tenantId ?? undefined, taskType: taskType as any, userId, maxTokens: 16, temperature: 0 },
     );
     const latencyMs = Date.now() - startedAt;
 

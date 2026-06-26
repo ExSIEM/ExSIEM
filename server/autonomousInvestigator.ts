@@ -277,7 +277,10 @@ async function runAIAnalysis(
         { role: "system", content: INVESTIGATION_PROMPT },
         { role: "user", content: contextText },
       ],
-      { tenantId, taskType: "threat_analysis_high", temperature: 0.15, maxTokens: 2000 }
+      // Per-investigation, high-value reasoning — auto-escalate to the next
+      // enabled model on failure so an autonomous investigation isn't abandoned
+      // because one model is down.
+      { tenantId, taskType: "threat_analysis_high", temperature: 0.15, maxTokens: 2000, selfHeal: true }
     );
 
     if (!result?.content) return null;

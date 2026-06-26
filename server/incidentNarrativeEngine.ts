@@ -247,6 +247,10 @@ Respond with ONLY the JSON object, no markdown code fences.`;
         taskType: "incident_response",
         maxTokens: 2000,
         temperature: 0.2,
+        // Per-incident narrative — low-volume, high-value. Auto-escalate to the
+        // next enabled model if the assigned one fails rather than producing no
+        // narrative for the offense.
+        selfHeal: true,
       }
     );
 
