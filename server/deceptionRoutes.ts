@@ -102,7 +102,13 @@ export function registerDeceptionRoutes(app: Express): void {
   // ── Auth & tenant isolation applied inline per route ──────────────────────
 
   // GET /api/deception/honeypots
-  app.get("/api/deception/honeypots", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  // Admin-only: this lists every trap's path/type/response template. The whole
+  // value of deception is that ordinary users (and the insider threats these
+  // honeypots target) don't know where the traps are — so reading the trap
+  // configuration must be as privileged as creating it (POST/PATCH/DELETE are
+  // already requireAdmin). The deception UI is admin-gated, so nothing else
+  // consumes this.
+  app.get("/api/deception/honeypots", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const rows = await db
@@ -297,7 +303,10 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // GET /api/deception/honey-tokens
-  app.get("/api/deception/honey-tokens", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  // Admin-only for the same reason as the honeypot list: honey-tokens are decoy
+  // credentials/files planted to catch misuse; disclosing which tokens are
+  // canaries to ordinary users defeats them.
+  app.get("/api/deception/honey-tokens", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const rows = await db

@@ -105,6 +105,21 @@ lockouts validation, and held-open SSE streams).
   insider threats / API-key abuse) are filtered out of `GET /api/meta/routes`
   and the generated docs — listing a trap would tell an attacker it's a trap.
 - **`GET /api/meta/routes` is admin-only** for the same reason.
+- **Deception config reads are now admin-only.** `GET /api/deception/honeypots`
+  and `GET /api/deception/honey-tokens` were readable by any authenticated user
+  (analyst/viewer), even though create/edit/delete were already `requireAdmin` —
+  so an ordinary user (exactly the insider threat these traps target) could
+  enumerate every honeypot path and canary token and avoid them, defeating the
+  deception layer. Both now require admin, matching their mutation endpoints and
+  the admin-only deception UI. Trap-trigger *events*/*stats* stay visible to
+  analysts (those are detection results, not un-triggered trap locations).
+  Verified: admin 200, analyst 403, events still 200 for analysts.
+
+  An API-wide secret-masking audit confirmed the credential-bearing read
+  endpoints (AI models, MISP configs, storage buckets, API keys, webhooks,
+  notification channels, integrations, LDAP) already mask their secrets
+  (`***hidden***` / `***ENCRYPTED***` / omitted hashes / `bindPasswordSet`
+  boolean), and the four new `GET /:id` endpoints carry no secrets.
 
 #### P2
 
