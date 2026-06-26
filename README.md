@@ -857,6 +857,12 @@ Because the service runs as a non-root user, install either applies directly (wh
 
 ExSIEM exposes a comprehensive REST API covering every function available in the UI. All responses are JSON. The API is rate-limited and fully audited.
 
+> **Bundled documentation.** The full guide set and the OpenAPI spec ship with
+> the product and are served at **`/docs`** (e.g. `/docs/openapi-spec.yaml`,
+> `/docs/API_DOCUMENTATION.md`). The in-app **API Documentation** page links
+> straight to them, so the "OpenAPI Spec" / "Download Docs" / per-guide buttons
+> open real files rather than 404ing.
+
 ### Authentication
 
 Every endpoint (except health probes and the initial register/login calls) requires one of:
@@ -908,8 +914,16 @@ curl -H "X-API-Key: exs_xxxxxxxxxxxxxxxx" https://exsiem.example.com/api/offense
 | `POST` | `/api/auth/mfa-login-verify` | Public | Complete MFA/TOTP second-factor `{"tempToken","totp"}` |
 | `GET` | `/api/auth/user` | Session | Get current user profile |
 | `GET` | `/api/auth/me` | Session | Alias for `/api/auth/user` |
+| `GET` | `/api/user` | Session | Legacy/compat alias for `/api/auth/user` |
+| `POST` | `/api/auth/accept-eula` | Session | Record EULA acceptance `{"version"}` |
+| `POST` | `/api/auth/eula/accept` | Session | Compat alias for `/api/auth/accept-eula` |
 | `POST` | `/api/auth/change-password` | Session | Change own password `{"currentPassword","newPassword"}` |
 | `POST` | `/api/auth/logout` | Session | Invalidate session |
+
+> **Endpoint aliases.** `/api/user` and `/api/auth/eula/accept` are compatibility
+> aliases (verb-last / legacy forms) that share the same handlers as
+> `/api/auth/user` and `/api/auth/accept-eula` — added so older clients and docs
+> don't hit a 404.
 
 **Login example:**
 ```bash
@@ -962,6 +976,20 @@ ExSIEM enforces a four-tier role hierarchy on both the backend (Express middlewa
 | `PATCH` | `/api/tenants/:id` | Update tenant settings |
 | `GET` | `/api/tenants/:id` | Get tenant details |
 | `GET` | `/api/tenants/health` | Tenant health and ingestion metrics |
+
+> **New tenants are usable immediately.** Creating a tenant seeds its built-in
+> Administrator / Analyst / Viewer roles (idempotent) plus default detection
+> rules, so `/api/roles` and RBAC work for the new tenant without a manual seed
+> step.
+
+#### Superadmin tenant scope
+
+Superadmins operate across tenants. For consistency, both the **log-source
+listing** (`GET /api/siem/log-sources`), **single-source read**
+(`GET /api/siem/log-sources/:id`), and **log search** (`GET /api/siem/logs`)
+span **all tenants** by default for a superadmin; an explicit `?tenantId=<id>`
+narrows any of them to one tenant. Regular users are always locked to their own
+tenant regardless of query parameters.
 
 ---
 
@@ -1016,6 +1044,12 @@ curl -X POST /api/siem/logs/ingest/batch \
     {"source":"web-01","message":"GET /admin HTTP/1.1 401","level":"warning"}
   ]}'
 ```
+
+> **Paused / disabled sources.** Ingestion against a disabled log source is
+> rejected with **HTTP 503** (`Log source is disabled`). This is expected,
+> in-band control flow — it's recorded at `warn` level (service `http`), **not**
+> as an application error with a stack trace, so pausing a source doesn't look
+> like a crash in the logs. Genuine 5xx faults are still logged at `error`.
 
 #### ExQL — ExSIEM Query Language v3.3 (`/api/exql/...`)
 
@@ -2468,6 +2502,12 @@ SESSION_SECRET=<random 64-char hex>
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 OLLAMA_BASE_URL=http://localhost:11434
+
+# AI harness (all optional)
+EXSIEM_PREFER_LOCAL_AI=true              # prefer auto-discovered local models in the default fallback
+EXSIEM_AI_DOMAIN_LOCK=true               # prepend the cybersecurity-only domain lock to every AI call
+EXSIEM_AI_TELEMETRY_RETENTION_DAYS=30    # prune ai_inference_events / ai_health_events older than N days
+EXSIEM_HARDWARE_TIER_OVERRIDE=           # force a hardware tier (testing/CI), e.g. enterprise_large
 
 # Email notifications (optional)
 SENDGRID_API_KEY=SG...
