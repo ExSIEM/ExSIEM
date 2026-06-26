@@ -1113,7 +1113,7 @@ export default function OffensesPage() {
           icon={AlertTriangle}
           backTo="/"
         >
-          <Button onClick={() => setIsCreateModalOpen(true)}>
+          <Button onClick={() => setIsCreateModalOpen(true)} data-testid="button-create-offense">
             <Plus className="h-4 w-4 mr-2" />
             Create Offense
           </Button>

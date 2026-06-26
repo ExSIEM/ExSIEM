@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { apiLog, auditLog, securityLog, errorLog } from '../logger';
+import { apiLog, auditLog, securityLog, errorLog, createChildLogger } from '../logger';
 import { User } from '../../shared/schema';
+
+const auditMwLog = createChildLogger('http');
 
 // Extend Request interface to include audit context
 declare global {
@@ -119,7 +121,16 @@ export function auditMiddleware(req: Request, res: Response, next: NextFunction)
       };
 
       if (res.statusCode >= 500) {
-        errorLog(new Error(`HTTP ${res.statusCode}: ${req.method} ${req.path}`), errorData, req.user, req);
+        if (res.statusCode === 503) {
+          // 503 is used for EXPECTED, in-band control-flow rejections — a
+          // paused/disabled log source, writer-queue backpressure, maintenance
+          // mode. These are not application faults, so record them as warnings
+          // rather than "Application Error" entries with a synthetic stack trace
+          // (which made routine disabled-source rejections look like crashes).
+          auditMwLog.warn(`HTTP 503: ${req.method} ${req.path}`, errorData);
+        } else {
+          errorLog(new Error(`HTTP ${res.statusCode}: ${req.method} ${req.path}`), errorData, req.user, req);
+        }
       }
     }
   });

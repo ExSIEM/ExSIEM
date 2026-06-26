@@ -170,6 +170,7 @@ export default function LiveLogs() {
               size="sm"
               onClick={() => setIsPaused(p => !p)}
               className={isPaused ? "border-yellow-600 text-yellow-400" : ""}
+              data-testid="button-toggle-stream"
             >
               {isPaused ? <Play className="h-4 w-4 mr-1" /> : <Pause className="h-4 w-4 mr-1" />}
               {isPaused ? "Resume" : "Pause"}

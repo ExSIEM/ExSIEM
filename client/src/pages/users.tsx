@@ -321,7 +321,7 @@ export default function Users() {
       >
         <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
             <DialogTrigger asChild>
-              <Button className="flex items-center space-x-2">
+              <Button className="flex items-center space-x-2" data-testid="button-add-user">
                 <Plus className="h-4 w-4" />
                 <span>Add User</span>
               </Button>

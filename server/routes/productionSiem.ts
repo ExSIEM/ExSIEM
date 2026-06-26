@@ -283,8 +283,19 @@ router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (r
   try {
     const { id } = req.params;
     const tenantId = (req as any).tenantId;
-    const [source] = await db.select().from(logIngestionSources)
-      .where(and(eq(logIngestionSources.id, id), eq(logIngestionSources.tenantId, tenantId)));
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    if (!isSuperAdmin && !tenantId) {
+      return res.status(400).json({ error: "No tenant context" });
+    }
+    // A superadmin can read any source by id (matching the list/PATCH/DELETE/
+    // rotate/test handlers, which all bypass the tenant filter for superadmins).
+    // Previously this single-source read always applied the tenant filter, so a
+    // superadmin operating without a tenant context got a 404 for sources they
+    // could otherwise list and edit.
+    const whereClause = isSuperAdmin
+      ? eq(logIngestionSources.id, id)
+      : and(eq(logIngestionSources.id, id), eq(logIngestionSources.tenantId, tenantId));
+    const [source] = await db.select().from(logIngestionSources).where(whereClause);
     if (!source) return res.status(404).json({ error: "Log source not found" });
     // Match the list endpoint's masking — webhookToken authenticates inbound
     // pushes and pollCredentials holds cloud-API tokens; either lets an
@@ -992,10 +1003,19 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
 
 router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
-    if (!tenantId) {
+    if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
+    // Tenant scope: regular users are always locked to their own tenant.
+    // Superadmins search across ALL tenants by default — consistent with the
+    // all-tenant log-source listing — and may narrow to one tenant via
+    // ?tenantId. (Previously superadmin search silently scoped to the default
+    // tenant, returning none of another tenant's logs.)
+    const scopeTenant = isSuperAdmin
+      ? ((req.query.tenantId as string | undefined)?.trim() || undefined)
+      : tenantId;
 
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(500, Math.max(1, parseInt(req.query.limit as string) || 50));
@@ -1010,7 +1030,7 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
     const endDate   = _ed && !isNaN(_ed.getTime()) ? _ed : undefined;
     const sourceIp = req.query.sourceIp as string;
 
-    const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
+    const conditions: any[] = scopeTenant ? [eq(securityLogs.tenantId, scopeTenant)] : [];
 
     if (level && level !== "all") conditions.push(eq(securityLogs.level, level as any));
     if (source) conditions.push(ilike(securityLogs.source, `%${source}%`));

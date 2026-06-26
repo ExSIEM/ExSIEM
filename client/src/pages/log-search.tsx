@@ -633,10 +633,11 @@ export default function LogSearchPage() {
 
               {/* Search Button */}
               <div className="flex items-center justify-between">
-                <Button 
-                  onClick={handleSearch} 
+                <Button
+                  onClick={handleSearch}
                   disabled={searchMutation.isPending}
                   className="flex items-center gap-2"
+                  data-testid="button-search-logs"
                 >
                   {searchMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

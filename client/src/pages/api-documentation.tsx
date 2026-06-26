@@ -224,14 +224,14 @@ export default function APIDocumentation() {
     }
   };
 
+  // The server serves docs/ at /docs (see registerRoutes), so these open the
+  // real bundled documentation and OpenAPI spec in a new tab.
   const handleDownloadDocs = () => {
-    // In a real implementation, this would download the documentation files
-    window.open('/docs/API_DOCUMENTATION.md', '_blank');
+    window.open('/docs/API_DOCUMENTATION.md', '_blank', 'noopener');
   };
 
   const handleViewOpenAPI = () => {
-    // In a real implementation, this would open the OpenAPI spec
-    window.open('/docs/openapi-spec.yaml', '_blank');
+    window.open('/docs/openapi-spec.yaml', '_blank', 'noopener');
   };
 
   return (

@@ -2,6 +2,64 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.3.1] - 2026-06-26
+
+### Ubuntu 24 LTS audit remediation
+
+An independent installation/validation audit on a clean Ubuntu 24.04 LTS host
+confirmed the stack installs and the core SIEM workflows (auth, EULA, tenants,
+users, log sources, token rotation, ingestion, search, alerts, offenses) all
+work end to end. It also surfaced a set of API-consistency, tenant-scope, and UI
+defects. All of them are fixed here, and each fix was verified live against a
+booted server.
+
+#### P0
+
+- **Superadmin `GET /api/siem/log-sources/:id` returned 404.** The single-source
+  read applied the tenant filter unconditionally, unlike the neighboring
+  list/PATCH/DELETE/rotate/test handlers which bypass it for superadmins. It now
+  mirrors them (`isSuperAdmin ? eq(id) : and(eq(id), eq(tenantId))`) while still
+  masking `webhookToken` / `pollCredentials`. Verified: 200 with tokens masked.
+- **Root-route license wall (stale-bundle regression guard).** The audited
+  deployment showed an "Activate ExSIEM" page at `/` after login; the current
+  source already routes authenticated `/` to Home with no license gating (ExSIEM
+  is GPLv2 — core features are never license-gated). Added
+  `tests/no-license-wall.test.ts` to pin this: authenticated `/` must render Home
+  and `LicensePage` may exist only at `/license`, never as a conditional gate.
+
+#### P1
+
+- **Auth route aliases.** Added `/api/user` (→ the `/api/auth/user` handler) and
+  `POST /api/auth/eula/accept` (→ the `/api/auth/accept-eula` handler) so the
+  legacy/verb-last forms some clients expect no longer 404. Verified: both 200
+  with a session.
+- **New tenants now get default roles.** Tenant creation seeds the built-in
+  Administrator/Analyst/Viewer roles (idempotent) so `/api/roles` is populated
+  immediately for a new tenant instead of being empty. Verified: "Ensured 3
+  default roles" on create.
+- **Superadmin log search spans all tenants.** `GET /api/siem/logs` scoped a
+  superadmin to their own tenant by default while the log-source listing was
+  all-tenant — an inconsistency that hid other tenants' logs. Superadmins now
+  search across all tenants by default (regular users stay locked to their own;
+  an explicit `?tenantId` narrows scope). Verified: returns all-tenant logs.
+
+#### P2
+
+- **Disabled-source 503 no longer logged as an application error.** A paused
+  source's intentional `503` was recorded as an "Application Error" with a
+  synthetic stack trace, making routine control-flow rejections look like
+  crashes. 503 is now logged at `warn` (service `http`); genuine 5xx faults stay
+  at `error`. Verified: warn entry present, zero "Application Error" entries.
+- **API documentation links now resolve.** The docs toolbar opened `/docs/*.md`
+  and `/docs/openapi-spec.yaml`, which 404'd because nothing served them. The
+  bundled `docs/` directory (all guides + `openapi-spec.yaml`) is now served at
+  `/docs` as `text/plain` so the links open in-browser. Verified: 200
+  text/plain.
+- **Stable UI test ids.** Added `data-testid` to the primary action buttons the
+  audit found hard to target reliably — Create Offense, Add User, Search Logs,
+  and the Live Logs pause/resume toggle (Add Tenant already had one) — so
+  automated UI validation can target them by id instead of by position.
+
 ## [2.3.0] - 2026-06-26
 
 ### The AI harness, fully wired into the SIEM

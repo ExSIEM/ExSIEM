@@ -88,6 +88,7 @@ import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
+import { seedDefaultRoles } from './seedDefaultRoles';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
@@ -104,7 +105,9 @@ import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './ne
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
-import { resolve as pathResolve } from 'path';
+import { resolve as pathResolve, dirname as pathDirname } from 'path';
+import { existsSync } from 'fs';
+import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import { applySecurityMiddleware } from './securityHardening';
 import { syslogDropStats } from './syslogServer';
@@ -1800,9 +1803,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
   
   applySecurityMiddleware(app);
 
+  // Serve the bundled product documentation so the API Documentation page's
+  // "View Documentation" / "OpenAPI Spec" / per-guide links resolve to real
+  // files instead of 404ing. The docs/ markdown + openapi-spec.yaml ship with
+  // the repo; locate them across dev (repo/docs) and built (dist/../docs)
+  // layouts. Served as text/plain so they render in a browser tab rather than
+  // forcing a download. Mounted before the SPA catch-all so /docs/* wins.
+  {
+    const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+    const docsDir = [
+      pathResolve(process.cwd(), 'docs'),
+      pathResolve(_serverDir, '..', 'docs'),
+      pathResolve(_serverDir, '..', '..', 'docs'),
+    ].find((p) => existsSync(p));
+    if (docsDir) {
+      app.use('/docs', express.static(docsDir, {
+        index: false,
+        setHeaders: (res, p) => {
+          if (p.endsWith('.md') || p.endsWith('.yaml') || p.endsWith('.yml')) {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          }
+        },
+      }));
+      routeLog.info(`Serving product documentation from ${docsDir} at /docs`);
+    } else {
+      routeLog.warn('docs/ directory not found — /docs documentation links will 404');
+    }
+  }
+
   // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
   app.use('/api/siem', productionSiemRoutes);
-  
+
   // Mobile API Routes (optimized endpoints for mobile app consumption)
   // All mobile routes require authentication and tenant isolation
   app.use('/api/mobile', apiLimiter, isAuthenticated, enforceTenantIsolation, mobileRoutes);
@@ -2168,9 +2199,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
   app.get('/api/auth/user', apiLimiter, isAuthenticated, authUserHandler);
   app.get('/api/auth/me', apiLimiter, isAuthenticated, authUserHandler);
+  // Legacy/compat alias — some clients and older docs expect /api/user.
+  app.get('/api/user', apiLimiter, isAuthenticated, authUserHandler);
 
   // EULA acceptance endpoint
-  app.post('/api/auth/accept-eula', authLimiter, isAuthenticated, async (req: any, res) => {
+  const acceptEulaHandler = async (req: any, res: any) => {
     try {
       const userId = req.user?.claims?.sub || req.user?.id;
       const { version = '1.0' } = req.body;
@@ -2184,7 +2217,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.error(`Error recording EULA acceptance: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to record EULA acceptance" });
     }
-  });
+  };
+  app.post('/api/auth/accept-eula', authLimiter, isAuthenticated, acceptEulaHandler);
+  // Compat alias — the verb-last form some clients/docs expect.
+  app.post('/api/auth/eula/accept', authLimiter, isAuthenticated, acceptEulaHandler);
 
   // User management routes (admin only)
   app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
@@ -2588,6 +2624,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const tenantData = parsed.data;
       const tenant = await storage.createTenant(tenantData);
+      // Seed the built-in Administrator/Analyst/Viewer roles so a brand-new
+      // tenant has working RBAC immediately (previously roles existed only for
+      // the default tenant, so /api/roles was empty for new tenants). Idempotent.
+      seedDefaultRoles(tenant.id).catch((e: any) =>
+        routeLog.warn(`Role seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
+      );
       // Seed default detection rules for the new tenant (fire-and-forget)
       seedDefaultDetectionRules(tenant.id).catch((e: any) =>
         routeLog.warn(`Detection rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
