@@ -13,6 +13,7 @@ import { getTaskPolicy, AiTaskPolicy } from "./aiTaskPolicies";
 import { getHardwareProfile, tierIndex } from "./aiHarnessProfiler";
 import { validateOutput, buildSchemaRetryPrompt } from "./aiOutputValidator";
 import { aiModelProvider } from "./aiModelProvider";
+import { isOverBudget } from "./aiTokenBudget";
 import { createChildLogger } from "./logger";
 import type { AiModel } from "@shared/schema";
 
@@ -126,6 +127,17 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
   const policy = await getTaskPolicy(req.taskType);
   const hwProfile = await getHardwareProfile();
 
+  // Monthly token-budget gate — same governance chat() enforces. Once a tenant
+  // is over its cap, the router stops calling models out instead of bypassing
+  // the budget via chatWithModel. Fails open on lookup error.
+  if (req.tenantId && (await isOverBudget(req.tenantId))) {
+    throw new AiHarnessError(
+      `Tenant ${req.tenantId} is over its monthly AI token budget`,
+      req.taskType,
+      []
+    );
+  }
+
   const minTier = req.overrideMinTier ?? policy.minimumTier;
   // Clamp maxTier to hardware capability
   const policyMax = req.overrideMaxTier ?? policy.maxTier;
@@ -134,11 +146,14 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
       ? policyMax
       : hwProfile.recommendedTier;
 
+  // getModelsForTask applies the per-user model allowlist (ACL) when userId is
+  // supplied, so a restricted user can't route to a model outside their grant.
   const candidates = await aiModelProvider.getModelsForTask(
     req.taskType,
     minTier,
     maxTier,
-    req.tenantId
+    req.tenantId,
+    req.userId
   );
 
   if (candidates.length === 0) {
@@ -191,6 +206,7 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
       } else {
         const result = await aiModelProvider.chatWithModel(model, messages, {
           timeoutMs: policy.timeoutSeconds * 1000,
+          tenantId: req.tenantId,
         });
         rawOutput = result.content;
       }
@@ -212,6 +228,7 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
               ? await aiModelProvider.chat(retryMessages, { tenantId: req.tenantId })
               : await aiModelProvider.chatWithModel(model, retryMessages, {
                   timeoutMs: policy.timeoutSeconds * 1000,
+                  tenantId: req.tenantId,
                 });
           const retriedOutput = retried?.content ?? "";
           const retryValidation = validateOutput(req.taskType, retriedOutput, policy);

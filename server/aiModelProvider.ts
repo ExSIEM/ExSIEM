@@ -668,16 +668,21 @@ export class AIModelProvider {
     taskType: string,
     minTier: string,
     maxTier: string,
-    tenantId?: string
+    tenantId?: string,
+    userId?: string | null
   ): Promise<AiModel[]> {
     try {
       const models = await storage.getAiModels(tenantId);
       const minIdx = tierIndex(minTier);
       const maxIdx = tierIndex(maxTier);
+      // Per-user model allowlist (same ACL chat() honors): a restricted user
+      // can only route to models in their grant.
+      const allowed = await getAllowedModelIds(userId);
 
       return models
         .filter((m) => {
           if (!m.isEnabled) return false;
+          if (allowed && !allowed.has(m.id)) return false;
           const effectiveTier = m.tier ?? "remote_managed";
           // remote_managed = cloud API — always reachable regardless of local hw tier
           if (effectiveTier !== "remote_managed") {
@@ -695,11 +700,36 @@ export class AIModelProvider {
     }
   }
 
-  /** Call a specific model by DB id — used by the harness router. */
+  /**
+   * Prepend the cybersecurity domain lock to a raw messages array (no per-task
+   * system prompt — that's resolved in chat()). Used by chatWithModel so the
+   * harness router gets the same injection-resistant scoping as chat().
+   */
+  private applyDomainLock(
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  ): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+    if (!_domainLockEnabled()) return messages;
+    const out = [...messages];
+    if (out[0]?.role === 'system') {
+      out[0] = { role: 'system', content: `${SECURITY_DOMAIN_DIRECTIVE}\n\n${out[0].content}` };
+    } else {
+      out.unshift({ role: 'system', content: SECURITY_DOMAIN_DIRECTIVE });
+    }
+    return out;
+  }
+
+  /**
+   * Call a specific model by DB id — used by the harness router.
+   *
+   * Governed like chat(): the cybersecurity domain lock is always applied, and
+   * when a tenantId is supplied the call's token usage is recorded against the
+   * tenant's monthly budget. (The router enforces the budget gate and per-user
+   * model ACL before selecting candidates — see aiSmallFirstRouter.routeTask.)
+   */
   async chatWithModel(
     model: AiModel,
     messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
-    options?: { maxTokens?: number; temperature?: number; timeoutMs?: number }
+    options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; tenantId?: string }
   ): Promise<{ content: string; modelUsed: string }> {
     if (!this.hasUsableCredentials(model)) {
       throw new Error(`Model ${model.name} has no API key or local endpoint`);
@@ -714,10 +744,12 @@ export class AIModelProvider {
       ? model.apiKey
       : 'local-no-auth';
 
+    const lockedMessages = this.applyDomainLock(messages);
+
     if (model.modelType === 'anthropic' && !model.endpoint) {
       const client = this.createAnthropicClient(effectiveKey);
-      const systemContent = messages.find(m => m.role === 'system')?.content;
-      const nonSystemMessages = messages.filter(m => m.role !== 'system');
+      const systemContent = lockedMessages.find(m => m.role === 'system')?.content;
+      const nonSystemMessages = lockedMessages.filter(m => m.role !== 'system');
 
       const response = await Promise.race([
         client.messages.create({
@@ -729,10 +761,13 @@ export class AIModelProvider {
         timeout,
       ]);
 
-      return {
-        content: response.content[0]?.type === 'text' ? response.content[0].text : '',
-        modelUsed: model.displayName ?? model.name,
-      };
+      const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
+      if (options?.tenantId) {
+        const u = (response as any).usage;
+        const used = (Number(u?.input_tokens) || 0) + (Number(u?.output_tokens) || 0);
+        recordUsage(options.tenantId, used || estimateTokens(systemContent ?? '') + estimateTokens(content)).catch(() => {});
+      }
+      return { content, modelUsed: model.displayName ?? model.name };
     }
 
     // OpenAI and OpenAI-compatible providers (Google, custom endpoints, local)
@@ -742,7 +777,7 @@ export class AIModelProvider {
     const response = await Promise.race([
       client.chat.completions.create({
         model: model.name,
-        messages,
+        messages: lockedMessages,
         max_tokens: options?.maxTokens ?? model.maxTokens ?? 2048,
         temperature: options?.temperature ?? model.temperature ?? 0.3,
         stream: false,
@@ -750,10 +785,13 @@ export class AIModelProvider {
       timeout,
     ]);
 
-    return {
-      content: response.choices[0]?.message?.content ?? "",
-      modelUsed: model.displayName ?? model.name,
-    };
+    const content = response.choices[0]?.message?.content ?? "";
+    if (options?.tenantId) {
+      const u = (response as any).usage;
+      const used = Number(u?.total_tokens) || ((Number(u?.prompt_tokens) || 0) + (Number(u?.completion_tokens) || 0));
+      recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(lockedMessages)) + estimateTokens(content)).catch(() => {});
+    }
+    return { content, modelUsed: model.displayName ?? model.name };
   }
 
   async getAvailableModels(tenantId: string): Promise<AiModel[]> {

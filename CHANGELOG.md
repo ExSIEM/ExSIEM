@@ -52,6 +52,34 @@ token-budget, custom-prompt, or domain-lock governance.
   window) is now driven by this real telemetry instead of a table that never
   populated.
 
+#### Governance, retention & a closed feedback loop (new)
+
+- **Telemetry retention.** Because every inference now writes a row — including
+  the per-log LLM-parse fallback — the retention engine prunes
+  `ai_inference_events` / `ai_health_events` on a fixed window (default 30 days,
+  `EXSIEM_AI_TELEMETRY_RETENTION_DAYS`), in batches, hourly. Bounds the tables at
+  any ingest volume; recent data stays intact so the 15-min probe and 24h
+  dashboard are unaffected.
+- **Second router no longer bypasses governance.** The tier-based
+  `aiSmallFirstRouter` previously called `chatWithModel()` directly, skipping the
+  ACL, budget, and domain-lock checks that `chat()` enforces. Now: the
+  cybersecurity domain lock is always applied in `chatWithModel`, its token usage
+  is recorded against the tenant budget, and `routeTask` gates on the monthly
+  budget and filters candidate models through the per-user model allowlist. One
+  governed path, no side door.
+- **Feedback loop closed.** Harness recommendations can now be **applied**, not
+  just approved/rejected: `POST /api/ai/harness/recommendations/:id/apply`
+  (admin) turns a `use_stronger_model` / `use_weaker_model` recommendation into a
+  real task-assignment change (next-tier-up or the named model), takes effect on
+  the next inference, and marks the recommendation `applied`. Non-model
+  recommendations (prompt/threshold edits) are reported as manual instead of
+  silently doing nothing.
+- **Self-heal is visible.** The AI Harness dashboard adds **Self-Heal
+  Recoveries** and **Failed Inferences** (24h) tiles, an **Apply** button on
+  applicable recommendations, and a per-inference status column that shows
+  *Recovered* / *Escalated* / *Failed* with the fallback chain (`from: A → B`)
+  and reason on hover.
+
 #### Verified live
 
 - A live end-to-end test against the real database and provider stood up two
@@ -60,6 +88,13 @@ token-budget, custom-prompt, or domain-lock governance.
   single-shot call still surfaces the failure (no silent escalation on hot
   paths), and confirmed both the failed-attempt and self-heal-recovery telemetry
   rows are written with the correct escalation metadata.
+- A second live test confirmed the follow-ups against the real database: an
+  ancient telemetry row is pruned while a recent one is kept; applying a
+  `use_stronger_model` recommendation creates a task assignment pointing at the
+  higher-tier model and marks the recommendation `applied`, while a
+  prompt-revision recommendation is reported as manual; and an over-budget tenant
+  routed through the harness fails cleanly, attributed to the budget, without
+  calling a model.
 - `npx tsc` clean; harness hardware/routing suite 94/94; production build green.
 
 ### Also in 2.3.0

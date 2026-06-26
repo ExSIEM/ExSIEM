@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { Cpu, Zap, RefreshCw, CheckCircle, XCircle, AlertTriangle, TrendingUp } from "lucide-react";
+import { Cpu, Zap, RefreshCw, CheckCircle, XCircle, AlertTriangle, TrendingUp, Wand2, RotateCcw } from "lucide-react";
 import { RoleGuard } from "@/components/RoleGuard";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
@@ -97,6 +97,26 @@ export default function AiHarnessPage() {
       toast({ title: "Error", description: error?.message || "Failed to update recommendation", variant: "destructive" });
     },
   });
+
+  const applyMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/api/ai/harness/recommendations/${id}/apply`, "POST").then((r) => r.json()),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/ai/harness/recommendations"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/ai/harness/metrics"] });
+      toast({
+        title: data?.applied ? "Recommendation applied" : "Marked for manual action",
+        description: data?.detail,
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error?.message || "Failed to apply recommendation", variant: "destructive" });
+    },
+  });
+
+  // Model-routing recommendations can be applied automatically (a task-
+  // assignment change); others need a manual prompt/threshold edit.
+  const isApplicable = (t?: string) => t === "use_stronger_model" || t === "use_weaker_model";
 
   const hw = hwQuery.data;
   const policies: any[] = configQuery.data?.policies ?? [];
@@ -250,7 +270,7 @@ export default function AiHarnessPage() {
           <TrendingUp className="h-4 w-4" />
           Performance Metrics (last 24h)
         </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-4">
           <MetricCard
             label="Total Inferences"
             value={metrics?.totalInferences24h ?? "—"}
@@ -259,6 +279,16 @@ export default function AiHarnessPage() {
             label="Escalation Rate"
             value={metrics ? `${(metrics.escalationRate * 100).toFixed(1)}%` : "—"}
             sub={`${metrics?.escalations24h ?? 0} escalations`}
+          />
+          <MetricCard
+            label="Self-Heal Recoveries"
+            value={metrics?.selfHealRecoveries24h ?? "—"}
+            sub="auto-recovered from a failing model"
+          />
+          <MetricCard
+            label="Failed Inferences"
+            value={metrics?.failedInferences24h ?? "—"}
+            sub="no valid result"
           />
           <MetricCard
             label="Avg Confidence"
@@ -283,24 +313,54 @@ export default function AiHarnessPage() {
                       <TableHead>Time</TableHead>
                       <TableHead>Task</TableHead>
                       <TableHead>Model</TableHead>
-                      <TableHead>Escalated</TableHead>
+                      <TableHead>Status</TableHead>
                       <TableHead>Confidence</TableHead>
                       <TableHead>Latency</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {metrics.recent.map((ev: any) => (
-                      <TableRow key={ev.id} className={ev.escalated ? "bg-amber-50 dark:bg-amber-900/10" : ""}>
+                    {metrics.recent.map((ev: any) => {
+                      const recovered = ev.escalated && ev.valid && ev.strategy === "self_heal";
+                      const failed = ev.valid === false;
+                      const prev = Array.isArray(ev.previousModels) ? ev.previousModels.filter(Boolean) : [];
+                      const rowClass = failed
+                        ? "bg-red-50 dark:bg-red-900/10"
+                        : recovered
+                          ? "bg-blue-50 dark:bg-blue-900/10"
+                          : ev.escalated
+                            ? "bg-amber-50 dark:bg-amber-900/10"
+                            : "";
+                      return (
+                      <TableRow key={ev.id} className={rowClass}>
                         <TableCell className="text-xs text-muted-foreground">
                           {ev.createdAt && !isNaN(new Date(ev.createdAt).getTime()) ? new Date(ev.createdAt).toLocaleTimeString() : "—"}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{ev.taskType}</TableCell>
-                        <TableCell className="text-xs">{ev.selectedModel}</TableCell>
+                        <TableCell className="text-xs">
+                          {ev.selectedModel}
+                          {prev.length > 0 && (
+                            <span className="block text-[10px] text-muted-foreground" title={ev.routingReason ?? ""}>
+                              from: {prev.join(" → ")}
+                            </span>
+                          )}
+                        </TableCell>
                         <TableCell>
-                          {ev.escalated ? (
-                            <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                          {failed ? (
+                            <span className="inline-flex items-center gap-1 text-xs text-red-600" title={ev.error ?? "no valid result"}>
+                              <XCircle className="h-3.5 w-3.5" /> Failed
+                            </span>
+                          ) : recovered ? (
+                            <span className="inline-flex items-center gap-1 text-xs text-blue-600" title={ev.routingReason ?? "self-healed"}>
+                              <RotateCcw className="h-3.5 w-3.5" /> Recovered
+                            </span>
+                          ) : ev.escalated ? (
+                            <span className="inline-flex items-center gap-1 text-xs text-amber-600" title={ev.routingReason ?? "escalated"}>
+                              <AlertTriangle className="h-3.5 w-3.5" /> Escalated
+                            </span>
                           ) : (
-                            <CheckCircle className="h-3.5 w-3.5 text-green-500" />
+                            <span className="inline-flex items-center gap-1 text-xs text-green-600">
+                              <CheckCircle className="h-3.5 w-3.5" /> OK
+                            </span>
                           )}
                         </TableCell>
                         <TableCell className="text-xs">
@@ -310,7 +370,8 @@ export default function AiHarnessPage() {
                           {ev.latencyMs != null ? `${ev.latencyMs}ms` : "—"}
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>
@@ -382,7 +443,25 @@ export default function AiHarnessPage() {
                     </span>
                   </div>
                   <p className="text-sm">{rec.reason}</p>
-                  <div className="flex gap-2">
+                  {isApplicable(rec.recommendationType) && (
+                    <p className="text-xs text-muted-foreground flex items-center gap-1">
+                      <Wand2 className="h-3 w-3" />
+                      Apply will reassign the model for <span className="font-mono">{rec.taskType}</span> automatically.
+                    </p>
+                  )}
+                  <div className="flex gap-2 flex-wrap">
+                    <Button
+                      size="sm"
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                      onClick={() => applyMutation.mutate(rec.id)}
+                      disabled={applyMutation.isPending}
+                      title={isApplicable(rec.recommendationType)
+                        ? "Reassign the task to the recommended model"
+                        : "This recommendation needs a manual change; Apply will mark it approved"}
+                    >
+                      <Wand2 className="h-3.5 w-3.5 mr-1" />
+                      Apply
+                    </Button>
                     <Button
                       size="sm"
                       variant="outline"

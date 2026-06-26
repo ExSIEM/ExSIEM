@@ -127,8 +127,50 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   return results;
 }
 
+// Harness telemetry (ai_inference_events / ai_health_events) is operational
+// audit data, not tenant log data, so it isn't covered by retention_policies.
+// Every aiModelProvider.chat() call now writes an inference row — including the
+// per-log LLM-parse fallback — so at high ingest these tables can grow without
+// bound. Prune globally on a fixed window (default 30d, override with
+// EXSIEM_AI_TELEMETRY_RETENTION_DAYS). Recent data stays fully intact, so the
+// AI-health probe (15-min window) and harness dashboard (24h) are unaffected.
+async function pruneHarnessTelemetry(): Promise<void> {
+  const days = Math.max(1, Number(process.env.EXSIEM_AI_TELEMETRY_RETENTION_DAYS) || 30);
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  try {
+    let totalInf = 0, batch = BATCH_SIZE;
+    while (batch >= BATCH_SIZE) {
+      const r = await db.execute(sql`
+        DELETE FROM ai_inference_events
+        WHERE id IN (SELECT id FROM ai_inference_events WHERE created_at < ${cutoff} LIMIT ${BATCH_SIZE})
+      `);
+      batch = Number((r as any).rowCount ?? 0);
+      totalInf += batch;
+    }
+
+    let totalHealth = 0; batch = BATCH_SIZE;
+    while (batch >= BATCH_SIZE) {
+      const r = await db.execute(sql`
+        DELETE FROM ai_health_events
+        WHERE id IN (SELECT id FROM ai_health_events WHERE created_at < ${cutoff} LIMIT ${BATCH_SIZE})
+      `);
+      batch = Number((r as any).rowCount ?? 0);
+      totalHealth += batch;
+    }
+
+    if (totalInf > 0 || totalHealth > 0) {
+      rlog.info(`Harness telemetry pruned (>${days}d): ai_inference_events=${totalInf}, ai_health_events=${totalHealth}`);
+    }
+  } catch (err: any) {
+    rlog.error(`Harness telemetry prune error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  }
+}
+
 async function runRetentionEnforcement(): Promise<void> {
   try {
+    // Operational AI telemetry — global, not per-tenant.
+    await pruneHarnessTelemetry();
+
     // Get all tenants
     const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
 
@@ -189,4 +231,4 @@ export function stopRetentionEnforcement(): void {
   if (retentionTimer) { clearInterval(retentionTimer); retentionTimer = null; }
 }
 
-export { runRetentionEnforcement };
+export { runRetentionEnforcement, pruneHarnessTelemetry };

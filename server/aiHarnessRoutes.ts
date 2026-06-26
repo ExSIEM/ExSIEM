@@ -17,6 +17,7 @@ import {
   submitFeedback,
   getPendingRecommendations,
   updateRecommendationStatus,
+  applyRecommendation,
   getFeedbackStats,
 } from "./aiFeedbackService";
 import { createChildLogger } from "./logger";
@@ -118,6 +119,31 @@ export function registerAiHarnessRoutes(
         )
         .groupBy(aiInferenceEvents.taskType);
 
+      // Self-healing recoveries: escalated calls that ultimately produced a
+      // valid result — i.e. a model went down/flaky and the harness recovered.
+      const [selfHealRow] = await db
+        .select({ cnt: count() })
+        .from(aiInferenceEvents)
+        .where(
+          and(
+            eq(aiInferenceEvents.tenantId, tenantId),
+            eq(aiInferenceEvents.escalated, true),
+            eq(aiInferenceEvents.valid, true),
+            gte(aiInferenceEvents.createdAt, since)
+          )
+        );
+
+      const [failuresRow] = await db
+        .select({ cnt: count() })
+        .from(aiInferenceEvents)
+        .where(
+          and(
+            eq(aiInferenceEvents.tenantId, tenantId),
+            eq(aiInferenceEvents.valid, false),
+            gte(aiInferenceEvents.createdAt, since)
+          )
+        );
+
       const recent = await db
         .select()
         .from(aiInferenceEvents)
@@ -132,6 +158,8 @@ export function registerAiHarnessRoutes(
         totalInferences24h: total,
         escalations24h: escalated,
         escalationRate: total > 0 ? escalated / total : 0,
+        selfHealRecoveries24h: selfHealRow?.cnt ?? 0,
+        failedInferences24h: failuresRow?.cnt ?? 0,
         avgConfidence: Number(avgRow?.avgConf ?? 0),
         avgLatencyMs: Number(avgRow?.avgLatency ?? 0),
         byTask,
@@ -168,6 +196,23 @@ export function registerAiHarnessRoutes(
     } catch (err) {
       log.error(`recommendations patch error: ${(err as Error)?.message ?? String((err as Error))}`, { stack: (err as Error)?.stack });
       res.status(500).json({ error: "Failed to update recommendation" });
+    }
+  });
+
+  // ── POST /api/ai/harness/recommendations/:id/apply  (admin only) ──────────
+  // Close the feedback loop: turn a model-routing recommendation into a real
+  // task-assignment change. Privileged — it alters live AI routing.
+  router.post("/recommendations/:id/apply", ...adminMw, async (req: any, res: any) => {
+    try {
+      const { id } = req.params;
+      const userId: string = req.user?.claims?.sub ?? "unknown";
+      const result = await applyRecommendation(id, req.tenantId, userId);
+      res.json(result);
+    } catch (err) {
+      const msg = (err as Error)?.message ?? String(err);
+      log.error(`recommendation apply error: ${msg}`, { stack: (err as Error)?.stack });
+      const notFound = /not found|already actioned/i.test(msg);
+      res.status(notFound ? 404 : 500).json({ error: notFound ? msg : "Failed to apply recommendation" });
     }
   });
 

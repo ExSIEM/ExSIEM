@@ -360,14 +360,38 @@ point for AI:
   the failed models in `previousModels`). The harness dashboard, the analyst
   feedback loop, and the maintenance **AI model health** probe are all driven by
   this real production telemetry.
+- **Bounded telemetry.** The retention engine prunes `ai_inference_events` /
+  `ai_health_events` older than `EXSIEM_AI_TELEMETRY_RETENTION_DAYS` (default 30)
+  hourly, in batches — so per-log inference logging can't grow the tables without
+  bound. Recent data is untouched, so the probe (15 min) and dashboard (24h)
+  stay accurate.
+- **One governed path.** The tier-based router (`aiSmallFirstRouter`, behind the
+  admin `/api/ai/harness/route` endpoint) is held to the same governance as
+  `chat()`: domain lock applied, token usage recorded against the tenant budget,
+  monthly-budget gate, and per-user model-allowlist filtering of candidates.
+
+### Closing the loop — applying recommendations
+
+Harness recommendations aren't just advisory. From `/ai-harness` (or
+`POST /api/ai/harness/recommendations/:id/apply`, admin), a `use_stronger_model`
+or `use_weaker_model` recommendation can be **applied** in one click — it
+reassigns the task to the next-tier-up enabled model (or the named model) by
+writing a task assignment that takes effect on the next inference and marks the
+recommendation `applied`. Recommendations that need a human prompt/threshold
+edit (`add_context`, `revise_prompt`, `adjust_threshold`) are reported as manual
+rather than silently doing nothing.
 
 ### Dashboard
 
 Navigate to `/ai-harness` in the UI to see:
 - Detected hardware profile and tier badge
 - Per-task routing policy table (strategy, min/max tier, confidence threshold)
-- 24h performance metrics (total inferences, escalation rate, avg confidence/latency)
-- Analyst feedback stats and pending improvement recommendations
+- 24h performance metrics (total inferences, escalation rate, **self-heal
+  recoveries**, **failed inferences**, avg confidence/latency)
+- Recent inferences with a per-call status (OK / Escalated / **Recovered** /
+  Failed) and the fallback chain (`from: A → B`)
+- Analyst feedback stats and pending recommendations, each with **Apply** /
+  Approve / Reject
 
 ### Mock Hardware (Testing & CI)
 

@@ -7,8 +7,11 @@
  */
 
 import { db } from "./db";
-import { aiFeedbackEvents, aiImprovementRecommendations, aiInferenceEvents, aiHealthEvents } from "@shared/schema";
+import { aiFeedbackEvents, aiImprovementRecommendations, aiInferenceEvents, aiHealthEvents, aiModels, aiTaskAssignments } from "@shared/schema";
+import type { AiModel } from "@shared/schema";
 import { eq, and, sql, count, avg, gte } from "drizzle-orm";
+import { storage } from "./storage";
+import { tierIndex } from "./aiHarnessProfiler";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("ai-feedback");
@@ -389,6 +392,126 @@ export async function updateRecommendationStatus(
       eq(aiImprovementRecommendations.id, id),
       eq(aiImprovementRecommendations.tenantId, tenantId)
     ));
+}
+
+// Task types that map to an assignable model slot (ai_task_assignments enum).
+// A recommendation whose taskType isn't here can't be auto-applied as a model
+// reassignment — it's surfaced for manual action instead.
+const ASSIGNABLE_TASK_TYPES = new Set<string>([
+  "log_ingestion", "log_search",
+  "threat_analysis_low", "threat_analysis_medium", "threat_analysis_high", "threat_analysis_critical",
+  "ioc_extraction", "rule_generation", "report_generation", "anomaly_detection",
+  "misp_correlation", "triage", "incident_response", "entity_profiling",
+]);
+
+function modelHasCreds(m: AiModel): boolean {
+  return Boolean((m.apiKey && m.apiKey.length > 0) || (m.endpoint && m.endpoint.length > 0));
+}
+
+export interface ApplyRecommendationResult {
+  applied: boolean;
+  manual: boolean;
+  detail: string;
+  taskType?: string;
+  modelAssigned?: string;
+}
+
+/**
+ * Close the feedback loop: turn a model-routing recommendation into a real
+ * task-assignment change.
+ *
+ * - use_weaker_model  → assign the named model to the task (save compute)
+ * - use_stronger_model → assign the next-tier-up enabled model to the task
+ *
+ * Recommendations that aren't model reassignments (add_context, revise_prompt,
+ * adjust_threshold) can't be applied by a single DB write — they need a human
+ * prompt/threshold edit — so they're marked approved and reported as manual.
+ * Self-heal note: assignments created here feed the same governed, self-healing
+ * chat() path, so applying a recommendation immediately changes live routing.
+ */
+export async function applyRecommendation(
+  id: string,
+  tenantId: string,
+  reviewedBy: string,
+): Promise<ApplyRecommendationResult> {
+  const [rec] = await db
+    .select()
+    .from(aiImprovementRecommendations)
+    .where(and(
+      eq(aiImprovementRecommendations.id, id),
+      eq(aiImprovementRecommendations.tenantId, tenantId),
+      sql`${aiImprovementRecommendations.status} IN ('pending', 'approved')`,
+    ))
+    .limit(1);
+
+  if (!rec) throw new Error("Recommendation not found, not yours, or already actioned");
+
+  const type = rec.recommendationType ?? "";
+  const taskType = rec.taskType ?? "";
+
+  // Only model-routing recommendations are auto-applicable.
+  if (type !== "use_stronger_model" && type !== "use_weaker_model") {
+    await updateRecommendationStatus(id, "approved", reviewedBy, tenantId);
+    return { applied: false, manual: true, detail: `"${type}" needs a manual prompt/threshold change — marked approved.` };
+  }
+  if (!ASSIGNABLE_TASK_TYPES.has(taskType)) {
+    await updateRecommendationStatus(id, "approved", reviewedBy, tenantId);
+    return { applied: false, manual: true, detail: `Task "${taskType}" has no assignable model slot — marked approved for manual review.`, taskType };
+  }
+
+  const models = await storage.getAiModels(tenantId);
+  const enabled = models.filter((m) => m.isEnabled && modelHasCreds(m));
+
+  let target: AiModel | undefined;
+  if (type === "use_weaker_model") {
+    // recommendedValue is the specific model that already performs well.
+    target = enabled.find((m) => m.displayName === rec.recommendedValue || m.name === rec.recommendedValue);
+  } else {
+    // use_stronger_model: pick the smallest enabled model strictly above the
+    // current one's tier (remote_managed treated as the top tier).
+    const current = enabled.find((m) => m.displayName === rec.currentValue || m.name === rec.currentValue);
+    const curTier = tierIndex(current?.tier ?? "remote_managed");
+    target = enabled
+      .filter((m) => tierIndex(m.tier ?? "remote_managed") > curTier)
+      .sort((a, b) => tierIndex(a.tier ?? "remote_managed") - tierIndex(b.tier ?? "remote_managed"))[0];
+  }
+
+  if (!target) {
+    return {
+      applied: false,
+      manual: true,
+      detail: type === "use_weaker_model"
+        ? `Recommended model "${rec.recommendedValue}" isn't an enabled, credentialed model — assign one manually.`
+        : `No enabled model of a higher tier is available — add one, then re-apply.`,
+      taskType,
+    };
+  }
+
+  // Upsert the task assignment so the change takes effect on the next inference.
+  const existing = await storage.getAiTaskAssignments(tenantId, taskType);
+  if (existing.length > 0) {
+    await storage.updateAiTaskAssignment(existing[0].id, { modelId: target.id, isEnabled: true }, tenantId);
+  } else {
+    await storage.createAiTaskAssignment({
+      tenantId,
+      modelId: target.id,
+      taskType: taskType as any,
+      systemPrompt: `Auto-assigned from harness recommendation (${type}) on ${new Date().toISOString().slice(0, 10)}.`,
+      priority: 1,
+      isEnabled: true,
+    } as any);
+  }
+
+  await db
+    .update(aiImprovementRecommendations)
+    .set({ status: "applied", reviewedAt: new Date(), reviewedBy })
+    .where(and(
+      eq(aiImprovementRecommendations.id, id),
+      eq(aiImprovementRecommendations.tenantId, tenantId),
+    ));
+
+  log.info(`Applied recommendation ${id}: assigned ${target.displayName} to ${taskType}`, { tenantId });
+  return { applied: true, manual: false, detail: `Assigned "${target.displayName}" to ${taskType}.`, taskType, modelAssigned: target.displayName ?? target.name };
 }
 
 export async function getFeedbackStats(tenantId: string): Promise<{
