@@ -214,6 +214,19 @@ const BUILT_IN_TRAPS: TrapTemplate[] = [
 // Keyed by path → array so multiple tenants can each have a honeypot at the same path
 const activeRoutes = new Map<string, Array<{ honeypotId: string; tenantId: string }>>();
 
+// Built-in trap paths — always treated as decoys regardless of active state.
+const BUILT_IN_TRAP_PATHS = new Set<string>(BUILT_IN_TRAPS.map((t) => t.path));
+
+/**
+ * Is this path a deception decoy (honeypot)? Used to EXCLUDE honeypots from the
+ * route inventory and the generated API docs — listing a honeypot (e.g. the
+ * /api/v1/admin/export canary that targets insider threats / API-key abuse)
+ * would tell an attacker it's a trap and defeat its purpose.
+ */
+export function isDecoyPath(path: string): boolean {
+  return BUILT_IN_TRAP_PATHS.has(path) || activeRoutes.has(path);
+}
+
 // ── Attacker fingerprint ──────────────────────────────────────────────────────
 
 function fingerprintAttacker(ip: string, ua: string): string {

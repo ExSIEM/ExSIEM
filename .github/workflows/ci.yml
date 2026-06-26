@@ -123,6 +123,15 @@ jobs:
         run: npm run build
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)
         run: npx tsx tests/integration-http.test.ts
+      - name: API coverage (boots server, sweeps every GET endpoint + CRUD smoke)
+        # Logs in with the admin the integration test just registered, then hits
+        # every parameter-free GET from the live route inventory and asserts none
+        # 5xx / no unexpected 404 (catches server errors + missing/shadowed routes).
+        run: npx tsx tests/api-coverage.test.ts
+        env:
+          EXSIEM_TEST_EMAIL: integration@local.test
+          EXSIEM_TEST_PASSWORD: IntegTest1234!
+          EXSIEM_TEST_PORT: "5098"
       - name: Reset DB for E2E (the integration test already consumed first-user registration)
         run: |
           sudo -u postgres psql -v ON_ERROR_STOP=1 \

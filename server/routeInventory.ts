@@ -10,6 +10,7 @@
  * `route.path`. We recurse, decoding each mount prefix back to a path string.
  */
 import type { Express } from "express";
+import { isDecoyPath } from "./deceptionEngine";
 
 export interface RouteInfo {
   method: string;
@@ -36,13 +37,20 @@ function decodeMountPath(layer: any): string {
 function walk(layers: any[], prefix: string, out: RouteInfo[], seen: Set<string>): void {
   for (const layer of layers || []) {
     if (layer.route) {
-      const path = (prefix + layer.route.path).replace(/\/{2,}/g, "/") || "/";
+      // A route can be registered with multiple paths at once —
+      // app.get(["/a", "/b"], …) — in which case route.path is an array.
+      // Emit one entry per path (coercing the array to a string would produce
+      // a bogus comma-joined path that 404s).
+      const rawPaths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
       const methods = Object.keys(layer.route.methods || {})
         .filter((m) => layer.route.methods[m] && m !== "_all")
         .map((m) => m.toUpperCase());
-      for (const method of methods) {
-        const key = `${method} ${path}`;
-        if (!seen.has(key)) { seen.add(key); out.push({ method, path }); }
+      for (const rp of rawPaths) {
+        const path = (prefix + String(rp)).replace(/\/{2,}/g, "/") || "/";
+        for (const method of methods) {
+          const key = `${method} ${path}`;
+          if (!seen.has(key)) { seen.add(key); out.push({ method, path }); }
+        }
       }
     } else if (layer.name === "router" && layer.handle?.stack) {
       const mount = decodeMountPath(layer);
@@ -56,6 +64,9 @@ export function listRoutes(app: Express): RouteInfo[] {
   const out: RouteInfo[] = [];
   const stack = (app as any)._router?.stack ?? (app as any).router?.stack ?? [];
   walk(stack, "", out, new Set<string>());
-  out.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)));
-  return out;
+  // Never expose deception decoys (honeypots) in the inventory or generated docs —
+  // disclosing a trap defeats it.
+  const visible = out.filter((r) => !isDecoyPath(r.path));
+  visible.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)));
+  return visible;
 }

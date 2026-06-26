@@ -65,6 +65,33 @@ After the fixes, 277/287 endpoints are 200; the remainder are expected
 (conditional SSO/OIDC routes when SSO is unconfigured, the `?userId`-required
 lockouts validation, and held-open SSE streams).
 
+#### Self-describing API, generated docs, and automated coverage
+
+- **`GET /api/meta/routes` (admin)** walks the live Express router stack and
+  returns every route the server actually serves (~848). Ground truth for docs
+  and tooling; decoy/honeypot paths are excluded (see Security).
+- **`scripts/generate-openapi.ts`** turns that inventory into a complete
+  OpenAPI 3.0 spec (`docs/openapi-spec.yaml`) and a grouped Markdown reference
+  (`docs/API_DOCUMENTATION.md`) covering **every** endpoint — so the published
+  docs can't drift from reality. Fixed a route-array case where multi-path
+  registrations (`app.get(["/a","/b"], …)`) were mis-rendered.
+- **`tests/api-coverage.test.ts`** (wired into CI) boots the server, pulls the
+  live inventory, sweeps every parameter-free GET asserting none 5xx / no
+  unexpected 404, and runs CRUD smoke flows — the automated form of the manual
+  API sweep, so those regressions can't return silently.
+
+#### Security (best-judgment hardening)
+
+- **`/docs` now requires authentication.** A complete API map is reconnaissance
+  value on a security product; the bundled guides + OpenAPI spec are no longer
+  anonymously browsable. The in-app API Documentation page opens them
+  same-origin, so operators are unaffected; anonymous requests get 401.
+- **Deception decoys are excluded from the route inventory and docs.** The
+  honeypot endpoints (e.g. the `/api/v1/admin/export` canary that targets
+  insider threats / API-key abuse) are filtered out of `GET /api/meta/routes`
+  and the generated docs — listing a trap would tell an attacker it's a trap.
+- **`GET /api/meta/routes` is admin-only** for the same reason.
+
 #### P2
 
 - **Disabled-source 503 no longer logged as an application error.** A paused
