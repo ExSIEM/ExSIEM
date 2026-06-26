@@ -153,6 +153,7 @@ async function main() {
     await crudLogSource();
     await crudIoc();
     await crudCorrelationRule();
+    await apiKeyLifecycle();
 
     finish(server);
   } catch (e: any) {
@@ -202,6 +203,34 @@ async function crudCorrelationRule() {
   check([200, 404].includes(read.status), "correlation-rule get-by-id reachable", `got ${read.status}`);
   const del = await api(`/api/siem/correlation-rules/${id}`, { method: "DELETE", auth: true });
   check([200, 204].includes(del.status), "correlation-rule delete", `got ${del.status}`);
+}
+
+// Exercise the enterprise API-key lifecycle + scope enforcement.
+async function apiKeyLifecycle() {
+  const scopes = await api("/api/api-keys/scopes", { auth: true });
+  check(scopes.status === 200 && Array.isArray(scopes.json) && scopes.json.length >= 20,
+    "api-key scope catalog", `status=${scopes.status} count=${Array.isArray(scopes.json) ? scopes.json.length : "?"}`);
+
+  const create = await api("/api/api-keys", { auth: true, body: { name: `apicov-key-${Date.now()}`, scopes: ["read:logs"] } });
+  check(create.status === 201 && !!create.json?.rawKey, "api-key create returns secret once", `got ${create.status}`);
+  check(create.json && !("keyHash" in create.json), "api-key create does not leak hash");
+  const id = create.json?.id;
+  const rawKey = create.json?.rawKey;
+  if (!id || !rawKey) return;
+
+  // Scope enforcement: a read:logs key must be denied an unrelated scope.
+  const denied = await fetch(`${BASE}/api/siem/alerts`, { headers: { "x-api-key": rawKey } });
+  check(denied.status === 403, "api-key scope enforcement (read:logs → alerts = 403)", `got ${denied.status}`);
+
+  const rotate = await api(`/api/api-keys/${id}/rotate`, { auth: true, body: { graceHours: 0 } });
+  check(rotate.status === 201 && !!rotate.json?.rawKey, "api-key rotate issues a new secret", `got ${rotate.status}`);
+  // Old secret must be dead after rotation with no grace.
+  const oldDead = await fetch(`${BASE}/api/siem/logs`, { headers: { "x-api-key": rawKey } });
+  check(oldDead.status === 401, "api-key old secret revoked after rotate", `got ${oldDead.status}`);
+
+  const newId = rotate.json?.id ?? id;
+  const del = await api(`/api/api-keys/${newId}`, { method: "DELETE", auth: true });
+  check([200, 204].includes(del.status), "api-key revoke", `got ${del.status}`);
 }
 
 function finish(server: ChildProcess) {

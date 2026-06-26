@@ -21,6 +21,7 @@ import { seedDefaultRoles } from "./seedDefaultRoles";
 import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
 import { ensureMaintenanceTable, startMaintenanceMonitor } from "./maintenanceMonitor";
+import { ensureApiKeyColumns } from "./apiKeyService";
 import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
@@ -166,6 +167,9 @@ async function startServer(): Promise<void> {
   // Same for attack_chains (created lazily by the attack-chain analyzer cycle).
   ensureAttackChainsTable().catch((e: any) => startLog.warn(`attack_chains ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
   ensureMaintenanceTable().catch((e: any) => startLog.warn(`maintenance_alerts ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  // Enterprise API-key columns (allowlist, usage telemetry, rotation lineage) —
+  // idempotent ALTER so existing installs gain them without a manual migration.
+  ensureApiKeyColumns().catch((e: any) => startLog.warn(`api_keys columns ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {

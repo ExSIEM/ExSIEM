@@ -516,9 +516,21 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   if (rawApiKey) {
     try {
       const { createHash } = await import('crypto');
+      const { ipAllowed, recordApiKeyUsage } = await import('./apiKeyService');
       const hash = createHash('sha256').update(rawApiKey).digest('hex');
       const apiKey = await (storage as any).getApiKeyByHash?.(hash);
-      if (apiKey && apiKey.isActive && (!apiKey.expiresAt || apiKey.expiresAt > new Date())) {
+      if (apiKey && apiKey.isActive && !apiKey.revokedAt && (!apiKey.expiresAt || apiKey.expiresAt > new Date())) {
+        // Per-key source-IP allowlist — reject keys used from outside their
+        // permitted network even if the secret is valid (defense against a
+        // leaked key being replayed from an unexpected host).
+        const clientIp = (req.ip || (req.socket as any)?.remoteAddress || '').replace(/^::ffff:/, '');
+        if (!ipAllowed(apiKey.allowedIps, clientIp)) {
+          authLog.warn(`API key ${apiKey.keyPrefix} rejected: source ${clientIp} not in allowlist`);
+          auditLog(SecurityEvents.UNAUTHORIZED_ACCESS, {
+            reason: 'api_key_ip_not_allowed', apiKeyId: apiKey.id, sourceIp: clientIp, tenantId: apiKey.tenantId,
+          }, req);
+          return res.status(403).json({ message: 'API key not permitted from this IP address' });
+        }
         const dbUser = await storage.getUser(apiKey.userId);
         if (dbUser) {
           (req as any).user = {
@@ -529,6 +541,10 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
             claims: { sub: dbUser.id, email: dbUser.email, tenant_id: apiKey.tenantId },
             expires_at: Math.floor(Date.now() / 1000) + 3600,
           };
+          // Expose the authenticating key so requireScope() can enforce scopes.
+          (req as any).apiKey = apiKey;
+          (req as any).authMethod = 'api_key';
+          recordApiKeyUsage(apiKey.id, clientIp, req.headers['user-agent'] as string | undefined);
           performanceLog('auth_check', 0, { userId: dbUser.id, method: 'api_key' });
           return next();
         }

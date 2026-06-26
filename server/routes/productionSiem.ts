@@ -11,6 +11,7 @@ import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl } from "
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
+import { requireScope } from "../apiKeyService";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
 import { getBudgetStatus, setMonthlyBudget } from "../aiTokenBudget";
@@ -1001,7 +1002,7 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
 
 // ===== LOG SEARCH & RETRIEVAL =====
 
-router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
@@ -1098,7 +1099,7 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
 
 // ===== ALERTS WITH LIFECYCLE MANAGEMENT =====
 
-router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) {

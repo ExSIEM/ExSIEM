@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.3.1 · 852 endpoints · generated from the live route table.
+> Version 2.3.1 · 856 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -15,7 +15,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [ai-model-status](#ai-model-status) (1)
 - [ai-models](#ai-models) (4)
 - [alerts](#alerts) (6)
-- [api-keys](#api-keys) (3)
+- [api-keys](#api-keys) (7)
 - [artifacts](#artifacts) (1)
 - [assets](#assets) (3)
 - [attack-chains](#attack-chains) (5)
@@ -253,6 +253,10 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `GET` | `/api/api-keys` | List api keys |
 | `POST` | `/api/api-keys` | Create api key |
 | `DELETE` | `/api/api-keys/:id` | Delete api key by id |
+| `GET` | `/api/api-keys/:id` | Get api key by id |
+| `PATCH` | `/api/api-keys/:id` | Update api key |
+| `POST` | `/api/api-keys/:id/rotate` | Rotate rotate |
+| `GET` | `/api/api-keys/scopes` | List scopes |
 
 ## artifacts
 

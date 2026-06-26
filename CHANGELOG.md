@@ -2,6 +2,78 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.4.0] - 2026-06-26
+
+### Enterprise API key management
+
+A complete, security-first rebuild of API keys — from a name+scopes record into a
+governed credential with least-privilege scopes, network restrictions, rotation,
+and full telemetry.
+
+#### Permissions
+
+- **38-scope catalog across 10 groups** (Logs & Search, Alerts & Cases, Threat
+  Intelligence, Detection & Response, Analytics, Assets & Network, AI,
+  Compliance, Administration, Full Access), each with a human description. Served
+  at `GET /api/api-keys/scopes` so the UI and tooling always render the complete,
+  current set — `server/apiKeyService.ts` is the single source of truth.
+- **Scope enforcement on the data plane.** A `requireScope()` middleware enforces
+  the key's scopes for API-key-authenticated requests (session users are
+  unaffected). Wired onto the primary automation endpoints — log search, alerts,
+  offenses, and IOC read/write — e.g. a `read:logs`-only key gets
+  `403 insufficient_scope` on `/api/siem/alerts`. An empty scope list inherits
+  the owner's full access; `admin` grants everything. A key always authenticates
+  **as its owner**, so it can never exceed the owner's role.
+
+#### Security controls
+
+- **Per-key IP allowlist** (IPv4 + IPv6, plain IP or CIDR). A key used from
+  outside its allowlist is rejected `403` at authentication even with a valid
+  secret — containing a leaked key. Enforced via `ipaddr.js`.
+- **Rotation with grace window.** Issue a new secret while preserving
+  scopes/policy; the old secret is retired immediately or after a 0–168h grace
+  window for zero-downtime rollover. Rotation lineage (`rotatedFromId`) is
+  recorded.
+- **Expiry** enforced at auth, with "expiring soon" warnings (≤7 days) in the UI.
+- **Optional per-key rate limit** field.
+- **Secrets shown once.** 256-bit random secret, SHA-256-hashed at rest, returned
+  exactly once at creation/rotation; only a prefix is ever shown again. List/read
+  endpoints strip the hash.
+- **Full audit trail.** create / update / rotate / revoke and IP-allowlist
+  rejections are written to the security audit log with actor, IP, and tenant.
+
+#### Telemetry & ownership
+
+- Per-key **usage count, last-used time, source IP, and user-agent**, updated on
+  every authenticated call.
+- **Ownership model:** any authenticated user manages their own keys; admins see
+  and manage every key in the tenant.
+
+#### Lifecycle API
+
+- `GET /api/api-keys/scopes`, `GET/POST /api/api-keys`, `GET/PATCH/DELETE
+  /api/api-keys/:id`, `POST /api/api-keys/:id/rotate`. Schema gains
+  `description`, `allowedIps[]`, `rateLimitPerMin`, `lastUsedIp`,
+  `lastUsedUserAgent`, `usageCount`, `rotatedAt`, `rotatedFromId` (idempotent
+  `ALTER … IF NOT EXISTS` at startup, so existing installs upgrade with no manual
+  migration).
+
+#### UI
+
+- A rebuilt **API Keys** page: stats (total / active / expiring / revoked), a
+  create wizard with a searchable, grouped, described scope picker, IP-allowlist
+  and expiry inputs, one-time secret reveal with a copy button and a ready-to-run
+  `curl` example, and per-key rotate / edit / revoke with expiry warnings and
+  live usage. Available to all authenticated users for self-service.
+
+#### Verified live
+
+- Full-lifecycle test against a booted server: scope catalog (38); create with no
+  hash leakage; scope enforcement (`read:logs` → `/siem/logs` 200, `/siem/alerts`
+  403, `/iocs` 403); IP allowlist (key restricted to `10.0.0.0/8` rejected `403`
+  from loopback); usage tracking; edit (grant scope → 200); rotation (old secret
+  `401`, new `200`, lineage correct); revoke (`401`); audit events written.
+
 ## [2.3.1] - 2026-06-26
 
 ### Ubuntu 24 LTS audit remediation

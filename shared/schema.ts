@@ -3142,13 +3142,25 @@ export const apiKeys = pgTable("api_keys", {
   tenantId: varchar("tenant_id"),
   userId: varchar("user_id").notNull(),
   name: text("name").notNull(),
+  description: text("description"),
   keyHash: text("key_hash").notNull(),
   keyPrefix: text("key_prefix").notNull(),
   scopes: text("scopes").array().default([]),
+  // Per-key source-IP allowlist (CIDR or plain IP). Empty/null = any source.
+  allowedIps: text("allowed_ips").array().default([]),
+  // Optional per-key request budget (requests/minute). null = tenant default.
+  rateLimitPerMin: integer("rate_limit_per_min"),
   expiresAt: timestamp("expires_at"),
   lastUsedAt: timestamp("last_used_at"),
+  lastUsedIp: text("last_used_ip"),
+  lastUsedUserAgent: text("last_used_user_agent"),
+  usageCount: integer("usage_count").default(0).notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+  // Rotation lineage: when a key is rotated the new row records the id it
+  // replaced, so the audit trail and UI can show the chain.
+  rotatedAt: timestamp("rotated_at"),
+  rotatedFromId: varchar("rotated_from_id"),
   revokedAt: timestamp("revoked_at"),
   revokedBy: varchar("revoked_by"),
 }, (table) => [

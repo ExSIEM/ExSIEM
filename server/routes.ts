@@ -90,6 +90,7 @@ import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { listRoutes } from './routeInventory';
+import { requireScope } from './apiKeyService';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
@@ -6534,7 +6535,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Offense management API endpoints
-  app.get("/api/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/offenses", apiLimiter, isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // Pagination: ?limit (1..500, default 500) + ?offset (>=0). Previously
@@ -6576,7 +6577,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/offenses", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offenses", apiLimiter, isAuthenticated, requireScope("write:offenses"), requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Pre-fill sensible defaults for fields the QA frequently sees missing
       // on manual creation (category, source). The schema marks them
@@ -8516,7 +8517,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   }
 
-  app.get("/api/iocs", apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetIocs);
+  app.get("/api/iocs", apiLimiter, isAuthenticated, requireScope("read:ioc"), enforceTenantIsolation, handleGetIocs);
   // Alias for backwards-compat
   app.get("/api/ioc-entries", apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetIocs);
 
@@ -8538,7 +8539,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/iocs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/iocs", apiLimiter, isAuthenticated, requireScope("write:ioc"), requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       // The IOC `type` field is a Zod enum (`IP` / `Domain` / `URL` / `Hash`
       // / `Email` / `Registry` / `File`) — drop a naive `.toLowerCase()` that

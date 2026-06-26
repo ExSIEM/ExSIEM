@@ -886,8 +886,43 @@ TOKEN=$(curl -s -c cookies.txt -X POST https://exsiem.example.com/api/auth/login
   -d '{"email":"admin@example.com","password":"yourpassword"}' | jq -r '.token')
 
 # Example: API key auth (stateless, ideal for automation)
-curl -H "X-API-Key: exs_xxxxxxxxxxxxxxxx" https://exsiem.example.com/api/offenses
+curl -H "X-API-Key: exsiem_xxxxxxxxxxxxxxxx" https://exsiem.example.com/api/offenses
 ```
+
+---
+
+### API Keys — enterprise key management
+
+Manage programmatic access from **Settings → API Keys** (`/api-keys`). Every key
+is a 256-bit secret shown **once** at creation; only a SHA-256 hash + a display
+prefix are stored. A key authenticates **as its owner**, so it can never exceed
+the owner's role — scopes only restrict it further (least privilege).
+
+| Control | What it does |
+|---|---|
+| **Scopes** | 38 fine-grained permissions across 10 groups (Logs, Alerts & Cases, Threat Intel, Detection & Response, Analytics, Assets, AI, Compliance, Administration, Full). An empty scope set = inherit the owner's full access; `admin` = everything. Enforced on the data plane (e.g. a `read:logs`-only key gets `403 insufficient_scope` on `/api/siem/alerts`). |
+| **IP allowlist** | Per-key list of IPs/CIDRs (IPv4 + IPv6). A key used from outside its allowlist is rejected `403` even with a valid secret — defends against a leaked key replayed elsewhere. |
+| **Expiry** | Optional expiry, enforced at auth; the UI warns when a key is within 7 days of expiring. |
+| **Rotation** | Issue a new secret while preserving scopes/policy, with an optional grace window (0–168h) so callers roll over with zero downtime; rotation lineage is recorded. |
+| **Usage telemetry** | Per-key request count, last-used time, source IP, and user-agent. |
+| **Audit** | Create / update / rotate / revoke and IP-rejection are written to the security audit log with full actor context. |
+| **Ownership** | Any user manages their own keys; admins see and manage every key in the tenant. |
+
+The permission catalog is served at `GET /api/api-keys/scopes` (id, label,
+description, group), so tooling and the UI always show the current, complete set.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/api-keys/scopes` | The full permission catalog with descriptions |
+| `GET` | `/api/api-keys` | List your keys (admins: all tenant keys), secrets masked |
+| `POST` | `/api/api-keys` | Create a key `{"name","scopes":[…],"allowedIps":[…],"expiresAt","rateLimitPerMin","description"}` — returns the secret **once** |
+| `GET` | `/api/api-keys/:id` | Get one key (owner or admin) |
+| `PATCH` | `/api/api-keys/:id` | Update name/description/scopes/allowedIps/expiry/rate-limit/enabled |
+| `POST` | `/api/api-keys/:id/rotate` | Rotate the secret `{"graceHours":0–168}` |
+| `DELETE` | `/api/api-keys/:id` | Revoke immediately |
+
+Send the key as `X-API-Key: <key>` or `Authorization: Bearer exsiem_…`. Never put
+it in a URL. Store it in a secrets manager and rotate regularly.
 
 ---
 

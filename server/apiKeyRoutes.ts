@@ -4,69 +4,215 @@ const apiKeyLog = createChildLogger("apiKey");
 import { storage } from "./storage";
 import { createHash, randomBytes } from "crypto";
 import { requireAdmin } from "./rbac";
+import { db } from "./db";
+import { apiKeys } from "@shared/schema";
+import { eq, and, desc } from "drizzle-orm";
+import { auditLog, SecurityEvents } from "./security";
+import {
+  API_KEY_SCOPES, sanitizeScopes, generateApiKey, ipAllowed,
+  toSafeApiKey,
+} from "./apiKeyService";
+import ipaddr from "ipaddr.js";
+
+// Validate an allowlist entry is a plain IP or CIDR (IPv4/IPv6).
+function isValidIpOrCidr(s: string): boolean {
+  try {
+    if (s.includes("/")) { ipaddr.parseCIDR(s.trim()); return true; }
+    ipaddr.process(s.trim()); return true;
+  } catch { return false; }
+}
+
+// Is the caller an admin (sees/manages all tenant keys vs only their own)?
+function isAdminReq(req: any): boolean {
+  return ["admin", "superadmin"].includes(req.user?.role) || req.isSuperAdmin === true;
+}
+function callerId(req: any): string | undefined {
+  return req.user?.claims?.sub || req.user?.id;
+}
 
 export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
-  // API Key Management
+  // ── API Key Management (enterprise) ──────────────────────────────────────
+  // Ownership model: any authenticated user manages their OWN keys; admins see
+  // and manage every key in the tenant. A key authenticates AS its owner, so it
+  // can never exceed the owner's role; scopes further restrict it.
+
+  // Fetch one key scoped to the caller's visibility, or null.
+  async function fetchKey(req: any, id: string) {
+    const tenantId = req.tenantId;
+    const [row] = await db.select().from(apiKeys).where(and(eq(apiKeys.id, id), eq(apiKeys.tenantId, tenantId)));
+    if (!row) return null;
+    if (!isAdminReq(req) && row.userId !== callerId(req)) return null; // not yours
+    return row;
+  }
+
+  // Permission catalog — so the UI always renders every scope with its
+  // description, straight from the server's source of truth.
+  app.get("/api/api-keys/scopes", apiLimiter, isAuthenticated, async (_req: any, res: any) => {
+    res.json(API_KEY_SCOPES);
+  });
+
   app.get("/api/api-keys", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const keys = await storage.getApiKeys(tenantId);
-      const safeKeys = keys.map(k => { const { keyHash: _omit, ...safe } = k as any; return safe; });
-      res.json(safeKeys);
+      // Non-admins see only their own keys.
+      const visible = isAdminReq(req) ? keys : keys.filter((k: any) => k.userId === callerId(req));
+      res.json(visible.map(toSafeApiKey));
     } catch (error: any) {
       apiKeyLog.error(`Error fetching API keys: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch API keys" });
     }
   });
 
-  app.post("/api/api-keys", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
+  app.get("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const userId = req.user?.claims?.sub;
+      const row = await fetchKey(req, req.params.id);
+      if (!row) return res.status(404).json({ error: "API key not found" });
+      res.json(toSafeApiKey(row));
+    } catch (error: any) {
+      apiKeyLog.error(`Error fetching API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to fetch API key" });
+    }
+  });
+
+  // Create — available to any authenticated user (creates a key they own).
+  app.post("/api/api-keys", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const userId = callerId(req);
       const tenantId = req.tenantId;
-      const { name, scopes, expiresAt } = req.body;
-      if (!name) return res.status(400).json({ error: "Name is required" });
+      const { name, description, scopes, expiresAt, allowedIps, rateLimitPerMin } = req.body;
+      if (!name || typeof name !== "string" || !name.trim()) {
+        return res.status(400).json({ error: "Name is required" });
+      }
 
-      const VALID_SCOPES = ['read:logs', 'write:logs', 'read:alerts', 'write:alerts', 'read:ioc', 'write:ioc', 'manage:rules', 'manage:users', 'admin'] as const;
-      type ValidScope = typeof VALID_SCOPES[number];
-      const validatedScopes: ValidScope[] = Array.isArray(scopes)
-        ? (scopes as unknown[]).filter((s): s is ValidScope => typeof s === 'string' && (VALID_SCOPES as readonly string[]).includes(s))
+      const validatedScopes = sanitizeScopes(scopes);
+      const ips: string[] = Array.isArray(allowedIps)
+        ? allowedIps.filter((s: unknown) => typeof s === "string" && s.trim()).map((s: string) => s.trim())
         : [];
+      const badIp = ips.find((ip) => !isValidIpOrCidr(ip));
+      if (badIp) return res.status(400).json({ error: `Invalid IP/CIDR in allowlist: ${badIp}` });
 
-      const rawKey = `exsiem_${randomBytes(32).toString('hex')}`;
-      const keyHash = createHash('sha256').update(rawKey).digest('hex');
-      const keyPrefix = rawKey.substring(0, 12) + '...';
+      let expiry: Date | null = null;
+      if (expiresAt) {
+        const d = new Date(expiresAt);
+        if (isNaN(d.getTime())) return res.status(400).json({ error: "Invalid expiresAt" });
+        if (d.getTime() <= Date.now()) return res.status(400).json({ error: "expiresAt must be in the future" });
+        expiry = d;
+      }
+      const rateLimit = Number.isFinite(Number(rateLimitPerMin)) && Number(rateLimitPerMin) > 0
+        ? Math.min(Math.floor(Number(rateLimitPerMin)), 100000) : null;
 
-      const apiKey = await storage.createApiKey({
-        tenantId,
-        userId,
-        name,
-        keyHash,
-        keyPrefix,
+      const { rawKey, keyHash, keyPrefix } = generateApiKey();
+      const [created] = await db.insert(apiKeys).values({
+        tenantId, userId, name: name.trim(),
+        description: typeof description === "string" ? description.slice(0, 500) : null,
+        keyHash, keyPrefix,
         scopes: validatedScopes,
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
+        allowedIps: ips,
+        rateLimitPerMin: rateLimit,
+        expiresAt: expiry,
         isActive: true,
-        lastUsedAt: null,
-        revokedAt: null,
-        revokedBy: null,
-      });
+      } as any).returning();
 
-      const { keyHash: _omit, ...safeApiKey } = apiKey as any;
-      res.json({ ...safeApiKey, rawKey });
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "api_key_created", apiKeyId: created.id, name: created.name,
+        scopes: validatedScopes, hasIpAllowlist: ips.length > 0, expiresAt: expiry?.toISOString() ?? null,
+        userId, tenantId,
+      }, req);
+
+      // rawKey is returned exactly ONCE — it is never retrievable again.
+      res.status(201).json({ ...toSafeApiKey(created), rawKey });
     } catch (error: any) {
       apiKeyLog.error(`Error creating API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to create API key" });
     }
   });
 
-  app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
+  // Update metadata/policy (not the secret). Owner or admin.
+  app.patch("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const userId = req.user?.claims?.sub;
-      const tenantId = req.tenantId;
-      const keys = await storage.getApiKeys(tenantId);
-      if (!keys.some(k => k.id === req.params.id)) {
-        return res.status(404).json({ error: "API key not found" });
+      const row = await fetchKey(req, req.params.id);
+      if (!row) return res.status(404).json({ error: "API key not found" });
+
+      const { name, description, scopes, expiresAt, allowedIps, rateLimitPerMin, isActive } = req.body;
+      const patch: Record<string, any> = {};
+      if (name !== undefined) { if (!String(name).trim()) return res.status(400).json({ error: "Name cannot be empty" }); patch.name = String(name).trim(); }
+      if (description !== undefined) patch.description = description == null ? null : String(description).slice(0, 500);
+      if (scopes !== undefined) patch.scopes = sanitizeScopes(scopes);
+      if (allowedIps !== undefined) {
+        const ips: string[] = Array.isArray(allowedIps) ? allowedIps.filter((s: unknown) => typeof s === "string" && s.trim()).map((s: string) => s.trim()) : [];
+        const badIp = ips.find((ip) => !isValidIpOrCidr(ip));
+        if (badIp) return res.status(400).json({ error: `Invalid IP/CIDR in allowlist: ${badIp}` });
+        patch.allowedIps = ips;
       }
-      await storage.revokeApiKey(req.params.id, userId);
+      if (expiresAt !== undefined) {
+        if (expiresAt === null || expiresAt === "") patch.expiresAt = null;
+        else { const d = new Date(expiresAt); if (isNaN(d.getTime())) return res.status(400).json({ error: "Invalid expiresAt" }); patch.expiresAt = d; }
+      }
+      if (rateLimitPerMin !== undefined) {
+        patch.rateLimitPerMin = rateLimitPerMin == null ? null
+          : Number.isFinite(Number(rateLimitPerMin)) && Number(rateLimitPerMin) > 0 ? Math.min(Math.floor(Number(rateLimitPerMin)), 100000) : null;
+      }
+      if (isActive !== undefined) patch.isActive = !!isActive;
+      if (Object.keys(patch).length === 0) return res.json(toSafeApiKey(row));
+
+      const [updated] = await db.update(apiKeys).set(patch).where(eq(apiKeys.id, row.id)).returning();
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "api_key_updated", apiKeyId: row.id, fields: Object.keys(patch),
+        userId: callerId(req), tenantId: req.tenantId,
+      }, req);
+      res.json(toSafeApiKey(updated));
+    } catch (error: any) {
+      apiKeyLog.error(`Error updating API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to update API key" });
+    }
+  });
+
+  // Rotate — issue a NEW secret, preserve all metadata/policy, and retire the
+  // old secret (optionally after a grace window so callers can roll over).
+  app.post("/api/api-keys/:id/rotate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const row = await fetchKey(req, req.params.id);
+      if (!row) return res.status(404).json({ error: "API key not found" });
+      const graceHours = Math.min(Math.max(Number(req.body?.graceHours) || 0, 0), 168); // 0–7 days
+
+      const { rawKey, keyHash, keyPrefix } = generateApiKey();
+      const [created] = await db.insert(apiKeys).values({
+        tenantId: row.tenantId, userId: row.userId,
+        name: row.name, description: row.description,
+        keyHash, keyPrefix,
+        scopes: row.scopes ?? [], allowedIps: row.allowedIps ?? [],
+        rateLimitPerMin: row.rateLimitPerMin, expiresAt: row.expiresAt,
+        isActive: true, rotatedFromId: row.id, rotatedAt: new Date(),
+      } as any).returning();
+
+      // Retire the old secret: immediately, or let it expire after the grace window.
+      if (graceHours > 0) {
+        await db.update(apiKeys).set({ expiresAt: new Date(Date.now() + graceHours * 3600_000) }).where(eq(apiKeys.id, row.id));
+      } else {
+        await db.update(apiKeys).set({ isActive: false, revokedAt: new Date(), revokedBy: callerId(req) }).where(eq(apiKeys.id, row.id));
+      }
+
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "api_key_rotated", oldKeyId: row.id, newKeyId: created.id, graceHours,
+        userId: callerId(req), tenantId: req.tenantId,
+      }, req);
+      res.status(201).json({ ...toSafeApiKey(created), rawKey, graceHours });
+    } catch (error: any) {
+      apiKeyLog.error(`Error rotating API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to rotate API key" });
+    }
+  });
+
+  app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const row = await fetchKey(req, req.params.id);
+      if (!row) return res.status(404).json({ error: "API key not found" });
+      await storage.revokeApiKey(row.id, callerId(req) || "unknown");
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "api_key_revoked", apiKeyId: row.id, name: row.name,
+        userId: callerId(req), tenantId: req.tenantId,
+      }, req);
       res.json({ message: "API key revoked" });
     } catch (error: any) {
       apiKeyLog.error(`Error revoking API key: ${error?.message ?? String(error)}`, { stack: error?.stack });

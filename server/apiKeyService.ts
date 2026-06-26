@@ -1,0 +1,222 @@
+/**
+ * API Key Service — enterprise key management for ExSIEM.
+ *
+ * Single source of truth for:
+ *   - the full permission (scope) catalog, with human descriptions,
+ *   - secure key generation / hashing,
+ *   - per-key source-IP allowlist enforcement (CIDR, IPv4 + IPv6),
+ *   - usage / last-used telemetry,
+ *   - scope-enforcement middleware for API-key-authenticated requests.
+ *
+ * Security model:
+ *   - A key is a 256-bit random secret, shown ONCE at creation; only its
+ *     SHA-256 hash + a display prefix are stored (high-entropy secret → SHA-256
+ *     is appropriate; bcrypt is for low-entropy passwords).
+ *   - A key authenticates AS its owner, so it can never exceed the owner's role.
+ *   - Scopes further RESTRICT a key. An empty scope list means "inherit the
+ *     owner's full access" (back-compat); any explicit scope list limits the key
+ *     to those scopes. The `admin` scope is an explicit grant of everything.
+ *   - Per-key IP allowlist and expiry are enforced at authentication time.
+ */
+import type { Request, Response, NextFunction } from "express";
+import { createHash, randomBytes } from "crypto";
+import ipaddr from "ipaddr.js";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("api-keys");
+
+// ── Permission catalog ──────────────────────────────────────────────────────
+// Comprehensive, grouped, and self-documenting. The UI fetches this verbatim so
+// the permission picker always shows every scope with its description.
+export interface ApiScope {
+  id: string;
+  label: string;
+  description: string;
+  group: string;
+}
+
+export const API_KEY_SCOPES: ApiScope[] = [
+  // Logs & Search
+  { id: "read:logs", label: "Read logs", group: "Logs & Search", description: "Search and read security logs, live tail, and log analytics." },
+  { id: "write:logs", label: "Ingest logs", group: "Logs & Search", description: "Push log events into the pipeline (single, batch, agent, webhook)." },
+  { id: "read:search", label: "Run searches", group: "Logs & Search", description: "Execute ExQL queries and run saved searches." },
+  { id: "manage:search", label: "Manage saved searches", group: "Logs & Search", description: "Create, edit, and delete saved searches and learned queries." },
+
+  // Alerts, Offenses & Cases
+  { id: "read:alerts", label: "Read alerts", group: "Alerts & Cases", description: "View correlated SIEM alerts and their details." },
+  { id: "write:alerts", label: "Manage alerts", group: "Alerts & Cases", description: "Create, acknowledge, resolve, escalate, and annotate alerts." },
+  { id: "read:offenses", label: "Read offenses", group: "Alerts & Cases", description: "View security offenses, narratives, and linked evidence." },
+  { id: "write:offenses", label: "Manage offenses", group: "Alerts & Cases", description: "Create and update offenses, change status, assign owners." },
+  { id: "read:cases", label: "Read cases", group: "Alerts & Cases", description: "View incident cases, timelines, and evidence." },
+  { id: "write:cases", label: "Manage cases", group: "Alerts & Cases", description: "Create/update cases, upload evidence, manage SLAs." },
+
+  // Threat Intelligence
+  { id: "read:ioc", label: "Read IOCs", group: "Threat Intelligence", description: "View indicators of compromise and enrichment results." },
+  { id: "write:ioc", label: "Manage IOCs", group: "Threat Intelligence", description: "Create, import, update, and delete IOCs." },
+  { id: "read:threat-intel", label: "Read threat intel", group: "Threat Intelligence", description: "View threat-intel feeds, MISP data, and reputation lookups." },
+  { id: "manage:threat-intel", label: "Manage threat intel", group: "Threat Intelligence", description: "Configure feeds, MISP, dark-web monitoring, and community sharing." },
+
+  // Detection & Response
+  { id: "read:rules", label: "Read detection rules", group: "Detection & Response", description: "View correlation, detection, Sigma, and suppression/gate rules." },
+  { id: "manage:rules", label: "Manage detection rules", group: "Detection & Response", description: "Create, edit, test, and delete detection content." },
+  { id: "read:soar", label: "Read playbooks", group: "Detection & Response", description: "View SOAR playbooks and execution history." },
+  { id: "manage:soar", label: "Manage & run playbooks", group: "Detection & Response", description: "Create/edit playbooks and trigger SOAR response actions." },
+  { id: "respond:actions", label: "Active response", group: "Detection & Response", description: "Block/unblock IPs, isolate hosts, watch/unwatch users." },
+
+  // UEBA & Analytics
+  { id: "read:ueba", label: "Read UEBA", group: "Analytics", description: "View user/entity behavior anomalies and risk scores." },
+  { id: "manage:ueba", label: "Manage UEBA", group: "Analytics", description: "Tune UEBA detectors, risk rules, and entity profiles." },
+  { id: "read:analytics", label: "Read analytics", group: "Analytics", description: "View dashboards, SOC metrics, attack paths, and statistics." },
+  { id: "manage:reports", label: "Manage reports", group: "Analytics", description: "Generate, schedule, and manage reports and report templates." },
+
+  // Assets & Network
+  { id: "read:assets", label: "Read assets", group: "Assets & Network", description: "View asset inventory, network segments, and risk." },
+  { id: "write:assets", label: "Manage assets", group: "Assets & Network", description: "Create/update assets, network segments, and discovery." },
+  { id: "read:vulnerabilities", label: "Read vulnerabilities", group: "Assets & Network", description: "View vulnerability assessments and exposure data." },
+
+  // AI
+  { id: "read:ai", label: "Read AI config", group: "AI", description: "View AI harness status, models, task assignments, and metrics." },
+  { id: "use:ai", label: "Use AI analysis", group: "AI", description: "Invoke AI analyst, investigations, and AI-assisted search." },
+  { id: "manage:ai", label: "Manage AI", group: "AI", description: "Configure AI models, task assignments, budgets, and policies." },
+
+  // Compliance
+  { id: "read:compliance", label: "Read compliance", group: "Compliance", description: "View compliance frameworks, controls, and reports." },
+  { id: "manage:compliance", label: "Manage compliance", group: "Compliance", description: "Manage frameworks and generate compliance reports." },
+
+  // Administration
+  { id: "read:users", label: "Read users & roles", group: "Administration", description: "View users, roles, and access-control configuration." },
+  { id: "manage:users", label: "Manage users & roles", group: "Administration", description: "Create/update users, roles, and per-user access grants." },
+  { id: "read:config", label: "Read configuration", group: "Administration", description: "View system, tenant, integration, and storage settings." },
+  { id: "manage:config", label: "Manage configuration", group: "Administration", description: "Manage integrations, storage, notifications, and system settings." },
+  { id: "read:audit", label: "Read audit logs", group: "Administration", description: "View security audit logs and access history." },
+  { id: "manage:tenants", label: "Manage tenants", group: "Administration", description: "Create and manage tenants (multi-tenant administration)." },
+
+  // Full access
+  { id: "admin", label: "Full access", group: "Full Access", description: "Unrestricted access to every API the owner is permitted to call. Grant sparingly." },
+];
+
+export const VALID_SCOPE_IDS: ReadonlySet<string> = new Set(API_KEY_SCOPES.map((s) => s.id));
+
+/** Filter an arbitrary input list down to known, valid scope ids. */
+export function sanitizeScopes(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const out = input.filter((s): s is string => typeof s === "string" && VALID_SCOPE_IDS.has(s));
+  return Array.from(new Set(out));
+}
+
+// ── Key generation ──────────────────────────────────────────────────────────
+export interface GeneratedKey { rawKey: string; keyHash: string; keyPrefix: string; }
+
+export function generateApiKey(): GeneratedKey {
+  const rawKey = `exsiem_${randomBytes(32).toString("hex")}`; // 256-bit secret
+  const keyHash = createHash("sha256").update(rawKey).digest("hex");
+  // Show enough to identify the key in lists without revealing it.
+  const keyPrefix = rawKey.substring(0, 14) + "…";
+  return { rawKey, keyHash, keyPrefix };
+}
+
+export function hashApiKey(rawKey: string): string {
+  return createHash("sha256").update(rawKey).digest("hex");
+}
+
+// ── IP allowlist ────────────────────────────────────────────────────────────
+/**
+ * Is `clientIp` permitted by the key's allowlist? Empty/missing allowlist = any.
+ * Supports plain IPs and CIDR ranges, IPv4 and IPv6 (and IPv4-mapped IPv6).
+ */
+export function ipAllowed(allowedIps: string[] | null | undefined, clientIp: string | undefined): boolean {
+  if (!allowedIps || allowedIps.length === 0) return true; // no restriction
+  if (!clientIp) return false;
+  let addr: ipaddr.IPv4 | ipaddr.IPv6;
+  try {
+    addr = ipaddr.process(clientIp); // unwraps IPv4-mapped IPv6
+  } catch {
+    return false;
+  }
+  for (const entry of allowedIps) {
+    const e = entry.trim();
+    if (!e) continue;
+    try {
+      if (e.includes("/")) {
+        const parsed = ipaddr.parseCIDR(e); // [addr, bits]
+        if (parsed[0].kind() === addr.kind() && (addr as any).match(parsed)) return true;
+      } else {
+        const single = ipaddr.process(e);
+        if (single.kind() === addr.kind() && single.toNormalizedString() === addr.toNormalizedString()) return true;
+      }
+    } catch {
+      // malformed allowlist entry — skip it (fail closed for that entry)
+    }
+  }
+  return false;
+}
+
+// ── Scope checks ────────────────────────────────────────────────────────────
+/** Does a key grant a given scope? Empty scopes = full (owner-bounded); admin = all. */
+export function keyHasScope(scopes: string[] | null | undefined, required: string): boolean {
+  if (!scopes || scopes.length === 0) return true; // unrestricted key (bounded by owner role)
+  if (scopes.includes("admin")) return true;
+  return scopes.includes(required);
+}
+
+/**
+ * Express middleware: require a scope when the request is authenticated by an
+ * API KEY. Session-cookie requests are unaffected (the user's role governs).
+ * Relies on auth.ts setting `req.apiKey` to the authenticating key record.
+ */
+export function requireScope(required: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const apiKey = (req as any).apiKey;
+    if (!apiKey) return next(); // not key-auth → governed by role/session
+    if (keyHasScope(apiKey.scopes, required)) return next();
+    return res.status(403).json({
+      error: "insufficient_scope",
+      message: `This API key lacks the '${required}' scope.`,
+      requiredScope: required,
+    });
+  };
+}
+
+// ── Usage telemetry ─────────────────────────────────────────────────────────
+/** Fire-and-forget: record that a key was used (count, time, source IP, agent). */
+export function recordApiKeyUsage(id: string, ip?: string, userAgent?: string): void {
+  db.execute(sql`
+    UPDATE api_keys
+    SET usage_count = COALESCE(usage_count, 0) + 1,
+        last_used_at = NOW(),
+        last_used_ip = ${ip ?? null},
+        last_used_user_agent = ${userAgent ? userAgent.slice(0, 256) : null}
+    WHERE id = ${id}
+  `).catch((e: any) => log.warn(`recordApiKeyUsage failed: ${e?.message ?? String(e)}`));
+}
+
+// ── Schema bootstrap ────────────────────────────────────────────────────────
+/**
+ * Idempotently add the enterprise columns to api_keys so existing installs work
+ * without a manual migration (drizzle push adds them on fresh installs).
+ */
+export async function ensureApiKeyColumns(): Promise<void> {
+  try {
+    await db.execute(sql`
+      ALTER TABLE api_keys
+        ADD COLUMN IF NOT EXISTS description text,
+        ADD COLUMN IF NOT EXISTS allowed_ips text[] DEFAULT '{}',
+        ADD COLUMN IF NOT EXISTS rate_limit_per_min integer,
+        ADD COLUMN IF NOT EXISTS last_used_ip text,
+        ADD COLUMN IF NOT EXISTS last_used_user_agent text,
+        ADD COLUMN IF NOT EXISTS usage_count integer NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS rotated_at timestamp,
+        ADD COLUMN IF NOT EXISTS rotated_from_id varchar
+    `);
+  } catch (e: any) {
+    log.warn(`ensureApiKeyColumns failed (non-fatal): ${e?.message ?? String(e)}`);
+  }
+}
+
+/** Strip secret/internal fields before returning a key to a client. */
+export function toSafeApiKey<T extends Record<string, any>>(key: T): Omit<T, "keyHash"> {
+  const { keyHash: _omit, ...safe } = key as any;
+  return safe;
+}
