@@ -154,9 +154,9 @@ export default function ExQLExplorer() {
 
   const { data: syntax, isError: syntaxError } = useQuery<SyntaxHelp>({ queryKey: ["/api/exql/syntax"] });
 
-  const categories = syntax
-    ? Array.from(new Set(syntax.examples.map(e => e.category)))
-    : [];
+  const categories = Array.from(
+    new Set((syntax?.examples ?? []).map(e => e.category))
+  );
 
   const executeMutation = useMutation({
     mutationFn: async ({ q, off }: { q: string; off: number }) =>
@@ -216,10 +216,10 @@ export default function ExQLExplorer() {
   };
 
   // Group examples by category
-  const examplesByCategory = syntax?.examples.reduce<Record<string, typeof syntax.examples>>((acc, ex) => {
+  const examplesByCategory = (syntax?.examples ?? []).reduce<Record<string, SyntaxHelp["examples"]>>((acc, ex) => {
     (acc[ex.category] ||= []).push(ex);
     return acc;
-  }, {}) ?? {};
+  }, {});
 
   const filteredExamples = activeCategory ? (examplesByCategory[activeCategory] || []) : (syntax?.examples ?? []);
 
@@ -328,7 +328,7 @@ export default function ExQLExplorer() {
                 </TabsList>
 
                 <TabsContent value="shortcuts" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                  {syntax.shortcuts.map(s => (
+                  {(syntax.shortcuts ?? []).map(s => (
                     <div key={s.shortcut} className="flex gap-2 text-xs">
                       <code className="font-mono text-cyan-400 shrink-0 min-w-[160px]">{s.shortcut}</code>
                       <span className="text-slate-500">{s.description}</span>
@@ -337,7 +337,7 @@ export default function ExQLExplorer() {
                 </TabsContent>
 
                 <TabsContent value="pipes" className="mt-3 space-y-1.5">
-                  {syntax.pipes.map(p => (
+                  {(syntax.pipes ?? []).map(p => (
                     <div key={p.name} className="flex gap-3 text-xs">
                       <code className="font-mono text-emerald-400 shrink-0 w-[280px]">{p.syntax}</code>
                       <span className="text-slate-500">— {p.description}</span>
@@ -346,7 +346,7 @@ export default function ExQLExplorer() {
                 </TabsContent>
 
                 <TabsContent value="sources" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                  {syntax.sources.map(s => (
+                  {(syntax.sources ?? []).map(s => (
                     <div key={s.source} className="flex gap-2 text-xs">
                       <code className="font-mono text-violet-400 shrink-0 min-w-[140px]">{s.source}</code>
                       <span className="text-slate-500">{s.description}</span>
@@ -355,7 +355,7 @@ export default function ExQLExplorer() {
                 </TabsContent>
 
                 <TabsContent value="operators" className="mt-3 space-y-1.5">
-                  {syntax.operators.map(o => (
+                  {(syntax.operators ?? []).map(o => (
                     <div key={o.op} className="flex gap-2 text-xs">
                       <code className="font-mono text-amber-400 shrink-0 min-w-[120px]">{o.op}</code>
                       <span className="text-slate-500">— {o.description}</span>

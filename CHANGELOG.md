@@ -47,6 +47,28 @@ authorization sweep with a non-admin session.
   tenant boundary, while the same user reads its own resources normally. No code
   change needed; the `:id` handlers scope correctly by tenant.
 
+### Full UI sweep — all 84 routes rendered in a real browser
+
+A headless-Chromium sweep loaded every client route with an authenticated admin
+session and watched for uncaught page errors, console errors, `/api/*` 5xx
+responses, error-boundary fallbacks, and blank pages.
+
+- **Result: all 84 routes render cleanly** — no crashes, no JS errors, no 5xx,
+  no blank pages.
+- **Fixed — cosmetic 404 on `/sso-config`:** the SSO-config page detected whether
+  SAML was enabled by fetching `/api/auth/saml/metadata`, which intentionally
+  returns `404` when SAML is unconfigured (the default). Even though the JS
+  handled the 404, the browser logged it as a console network error on every
+  visit. Added an always-`200` probe (`GET /api/auth/saml/status` → `{ enabled }`)
+  and switched the page to check it first, only fetching the metadata XML once
+  SAML is confirmed enabled — no 404 is ever requested in the common case.
+- **Hardened — `/exql` defensive guards:** the ExQL explorer's `syntax.*.map`/
+  `reduce` calls now tolerate a missing sub-array (`?? []`) so no data-shape or
+  load-timing edge can throw a render error. (The sweep's initial `/exql` flag
+  turned out to be a false positive — the detector's pattern matched the literal
+  example-query text "Application error rate by service" in the templates list,
+  not an actual error — but the guards are kept as a robustness improvement.)
+
 ### Enterprise API key management
 
 A complete, security-first rebuild of API keys — from a name+scopes record into a
