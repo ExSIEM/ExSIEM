@@ -2,7 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
-## [2.4.0] - 2026-06-26
+## [2.4.0] - 2026-06-27
+
+### Full security scan — authorization gaps closed
+
+A full live scan (856 routes) ran a GET sweep, a secret-leakage scan, and an
+authorization sweep with a non-admin session.
+
+- **Clean:** every parameter-free GET returns 200/expected (no 5xx, no unexpected
+  404), and a scan of all 319 GET response bodies found **zero unmasked secrets**
+  — the credential-bearing endpoints all mask correctly.
+- **Fixed — admin config readable by non-admins:** `GET /api/ip-access-rules`
+  (network security ACLs) and `GET /api/storage/buckets` (storage infrastructure
+  config) were readable by any authenticated user even though their
+  create/update/delete are `requireAdmin` and their UIs are admin-only — letting
+  an analyst (or a compromised analyst account) read the network-security posture
+  and storage backends. Both reads now require admin. Verified: analyst 403,
+  admin 200.
+- **Noted:** `POST /api/integrations` is only `isAuthenticated` (not `requireAdmin`)
+  despite an admin-only UI — flagged for a follow-up auth review rather than
+  changed blindly, since collector/agent flows may depend on it.
 
 ### Enterprise API key management
 

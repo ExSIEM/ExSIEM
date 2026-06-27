@@ -221,7 +221,11 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
   });
 
   // IP Access Rules
-  app.get("/api/ip-access-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  // Admin-only: these are network security configuration (which sources are
+  // allowed/blocked). Exposing them to ordinary users hands an analyst — or a
+  // compromised analyst account — the network security posture. Matches the
+  // requireAdmin create/update/delete and the admin-only UI.
+  app.get("/api/ip-access-rules", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const rules = await storage.getIpAccessRules(tenantId);

@@ -4436,7 +4436,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Storage Bucket Management Routes (multi-bucket per tenant)
   
   // Get all storage buckets for tenant
-  app.get("/api/storage/buckets", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  // Admin-only: storage bucket configuration is infrastructure config (backends,
+  // endpoints, credential references). Matches the requireAdmin create/test and
+  // the admin-only Storage Settings UI; secrets are masked regardless.
+  app.get("/api/storage/buckets", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       
