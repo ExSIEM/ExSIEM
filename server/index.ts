@@ -187,6 +187,25 @@ async function startServer(): Promise<void> {
   }));
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ extended: false, limit: "10mb" }));
+  // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot
+  // store NUL in text/varchar, so an input containing one throws at insert time
+  // and surfaces as a 500 (found by input fuzzing). NUL is never legitimate in
+  // a JSON string here, so drop it before handlers/DB. Raw text bodies (log
+  // ingest) are objects-or-undefined here and left untouched.
+  app.use((req, _res, next) => {
+    const b: any = (req as any).body;
+    if (b && typeof b === "object") {
+      const strip = (v: any, depth: number): any => {
+        if (depth > 64) return v;
+        if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "") : v;
+        if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = strip(v[i], depth + 1); return v; }
+        if (v && typeof v === "object") { for (const k of Object.keys(v)) v[k] = strip(v[k], depth + 1); return v; }
+        return v;
+      };
+      try { strip(b, 0); } catch { /* defensive: never block a request on sanitisation */ }
+    }
+    next();
+  });
   // Accept plain text, syslog, and NDJSON as raw text so the ingest endpoint
   // can split NDJSON on newlines without the JSON parser eating only line 1.
   app.use(express.text({
