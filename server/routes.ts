@@ -9352,6 +9352,13 @@ Be specific, actionable, and concise. Use security terminology.`;
     res.type("application/xml").send(xml);
   });
 
+  // GET /api/auth/saml/status — lightweight enabled/disabled probe for the UI.
+  // Always 200 (so the SSO-config page can render its state without the
+  // browser logging a cosmetic 404 for the metadata endpoint when SAML is off).
+  app.get("/api/auth/saml/status", (req, res) => {
+    res.json({ enabled: isSamlEnabled() });
+  });
+
   // GET /api/auth/saml/config — return current SAML config (admin only)
   app.get("/api/auth/saml/config", apiLimiter, isAuthenticated, requireAdmin, (req, res) => {
     res.json(getSamlConfig());

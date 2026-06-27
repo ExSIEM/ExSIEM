@@ -36,23 +36,35 @@ export default function SsoConfig() {
   const [ldapResult, setLdapResult] = useState<any>(null);
   const { toast } = useToast();
 
-  // Fetch SAML metadata to check if SAML is enabled
-  const { data: metadataRaw, isLoading: metaLoading, error: metaError, refetch } = useQuery<string>({
-    queryKey: ["/api/auth/saml/metadata"],
+  // Probe SAML state via a status endpoint that always returns 200. This
+  // avoids the browser logging a cosmetic 404 for the metadata endpoint on
+  // every /sso-config visit when SAML is unconfigured (the common case).
+  const { data: status, isLoading: metaLoading, refetch } = useQuery<{ enabled: boolean }>({
+    queryKey: ["/api/auth/saml/status"],
     queryFn: async () => {
-      const res = await fetch("/api/auth/saml/metadata", { credentials: "include" });
-      // 404 is the backend's intentional "SAML not configured" signal, not a
-      // failure — return "" so the UI shows the disabled state instead of
-      // throwing (which surfaced a console error on every /sso-config visit).
-      if (res.status === 404) return "";
+      const res = await fetch("/api/auth/saml/status", { credentials: "include" });
       if (!res.ok) throw new Error(`${res.status}`);
-      return res.text();
+      return res.json();
     },
     retry: false,
     staleTime: 60_000,
   });
 
-  const samlEnabled = !metaError && !!metadataRaw;
+  const samlEnabled = !!status?.enabled;
+
+  // Only fetch the SP metadata XML once SAML is confirmed enabled, so the
+  // 404-on-disabled path is never exercised from the browser.
+  const { data: metadataRaw } = useQuery<string>({
+    queryKey: ["/api/auth/saml/metadata"],
+    enabled: samlEnabled,
+    queryFn: async () => {
+      const res = await fetch("/api/auth/saml/metadata", { credentials: "include" });
+      if (!res.ok) return "";
+      return res.text();
+    },
+    retry: false,
+    staleTime: 60_000,
+  });
 
   const ldapSyncMutation = useMutation({
     mutationFn: () =>
