@@ -30,6 +30,13 @@ authorization sweep with a non-admin session.
   Every other config mutation (users, tenants, storage, IP rules, notification
   channels, webhooks, MISP, AI models, correlation/detection/SLA/gate rules) was
   already correctly gated.
+- **Tenant isolation verified (no IDOR).** A cross-tenant probe — two
+  non-superadmin admins in two tenants, plus real default-tenant resource ids —
+  confirmed a user in one tenant cannot read or delete another tenant's
+  resources by id: log sources, IOCs, saved searches, API keys, correlation
+  rules, offenses, alerts, and detection rules all return 403/404 across the
+  tenant boundary, while the same user reads its own resources normally. No code
+  change needed; the `:id` handlers scope correctly by tenant.
 
 ### Enterprise API key management
 
