@@ -19,9 +19,17 @@ authorization sweep with a non-admin session.
   an analyst (or a compromised analyst account) read the network-security posture
   and storage backends. Both reads now require admin. Verified: analyst 403,
   admin 200.
-- **Noted:** `POST /api/integrations` is only `isAuthenticated` (not `requireAdmin`)
-  despite an admin-only UI — flagged for a follow-up auth review rather than
-  changed blindly, since collector/agent flows may depend on it.
+- **Fixed — non-admin could manage integrations:** a follow-up write-authorization
+  sweep (non-admin probing every config mutation) confirmed all admin-config
+  writes are gated *except* the `/api/siem/integrations` mutations — `POST`,
+  `PATCH`, `DELETE`, `from-provider`, and `:id/test` were only `isAuthenticated`,
+  so an analyst could create/modify/delete external connections (which carry
+  credentials and can exfiltrate data or pivot) despite the admin-only UI. All
+  five now require admin. The integrations page is the only caller and is
+  admin-gated, so nothing else breaks. Verified: analyst 403, admin reachable.
+  Every other config mutation (users, tenants, storage, IP rules, notification
+  channels, webhooks, MISP, AI models, correlation/detection/SLA/gate rules) was
+  already correctly gated.
 
 ### Enterprise API key management
 

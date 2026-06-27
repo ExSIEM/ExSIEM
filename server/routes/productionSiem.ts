@@ -3088,7 +3088,7 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
 });
 
 // Create integration from provider template
-router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
@@ -3187,7 +3187,10 @@ router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req:
   }
 });
 
-router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+// Admin-only: integrations are external connections that carry credentials and
+// can exfiltrate data or be used to pivot. Create/modify/delete/test must be
+// privileged, matching the admin-only Integrations UI. (Reads mask secrets.)
+router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
@@ -3240,7 +3243,7 @@ router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req
   }
 });
 
-router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = configTenantId(req);
@@ -3311,7 +3314,7 @@ router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, a
   }
 });
 
-router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
@@ -3346,7 +3349,7 @@ router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
-router.delete("/integrations/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = configTenantId(req);
     const userId = (req.user as any)?.id;
