@@ -80,29 +80,17 @@ export default function Users() {
   const { data: accessMatrix } = useQuery<any>({ queryKey: ["/api/ai/access-matrix"] });
   const accessByUser = new Map<string, any>((accessMatrix?.matrix ?? []).map((m: any) => [m.userId, m]));
 
-  if (usersError) {
-    if (isUnauthorizedError(usersError as Error)) {
-      setTimeout(() => { window.location.href = "/api/login"; }, 500);
-    } else {
-      return (
-        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
-          <Card className="max-w-md w-full">
-            <CardHeader>
-              <CardTitle className="text-red-600">Failed to Load Users</CardTitle>
-              <CardDescription>
-                {(usersError as Error)?.message || "An unexpected error occurred while fetching users."}
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Button onClick={() => window.location.reload()} className="w-full">
-                Retry
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-      );
+  // A session-expiry (401) redirect is handled in an effect below. The render
+  // path must NOT return early here: hooks are declared *after* this point, so
+  // an early return would change the hook count between renders (the /api/users
+  // query 403s for non-admins) and crash with React error #310. Error/role
+  // handling now happens after all hooks, inside <RoleGuard>.
+  useEffect(() => {
+    if (usersError && isUnauthorizedError(usersError as Error)) {
+      const t = setTimeout(() => { window.location.href = "/api/login"; }, 500);
+      return () => clearTimeout(t);
     }
-  }
+  }, [usersError]);
 
   const [showCreatePassword, setShowCreatePassword] = useState(false);
 
@@ -288,6 +276,31 @@ export default function Users() {
       role: (user.role || "analyst") as "admin" | "content_developer" | "analyst" | "viewer"
     });
   };
+
+  // Now that every hook has run, it's safe to short-circuit on a genuine load
+  // error. Wrapped in RoleGuard so a non-admin (whose /api/users request is
+  // forbidden) sees the standard access-denied page, not a scary error card.
+  if (usersError && !isUnauthorizedError(usersError as Error)) {
+    return (
+      <RoleGuard minimum="admin" fallback="page">
+        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+          <Card className="max-w-md w-full">
+            <CardHeader>
+              <CardTitle className="text-red-600">Failed to Load Users</CardTitle>
+              <CardDescription>
+                {(usersError as Error)?.message || "An unexpected error occurred while fetching users."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button onClick={() => window.location.reload()} className="w-full">
+                Retry
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      </RoleGuard>
+    );
+  }
 
   const filteredUsers = (users as UserWithRole[]).filter((user) => {
     if (!searchTerm) return true;

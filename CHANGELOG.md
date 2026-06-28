@@ -47,6 +47,32 @@ authorization sweep with a non-admin session.
   tenant boundary, while the same user reads its own resources normally. No code
   change needed; the `:id` handlers scope correctly by tenant.
 
+### Six-pass UI audit — responsive, theme, dialogs, roles, tabs
+
+A systematic six-dimension sweep of the whole UI (84 routes each), combining
+automated signals (horizontal-overflow detection, error-boundary body text,
+page errors) with visual montage review:
+
+1. **Responsive @ 1024px (tablet)** — 0 horizontal overflow; grids/sidebar
+   reflow cleanly. Clean.
+2. **Responsive @ 768px** — 0 overflow; content stacks correctly. Clean.
+3. **Dark theme** — every page (including previously light-only pages) flips to
+   dark with readable contrast; no invisible text. Clean.
+4. **Create/edit dialogs** — opened 32 Add/Create/Edit forms; all render with
+   complete fields, labels and actions; none broken or empty. Clean.
+5. **Non-admin (analyst) role** — **fixed a real crash:** the `/users` page threw
+   React error #310 ("rendered fewer hooks than expected") and showed the
+   error-boundary fallback for any non-admin. Cause: an early `return` on
+   `usersError` sat *above* several hooks (`useState`/`useForm`/`useMutation`),
+   so when the `/api/users` request 403'd for a non-admin the hook count changed
+   between renders. Moved the session-expiry redirect into a `useEffect` and
+   relocated the load-error branch below all hooks, wrapped in `RoleGuard` so a
+   non-admin now sees the standard "Access Restricted — requires Administrator"
+   page (verified). Every other admin page already gated correctly; the EULA
+   gate also correctly blocks brand-new accounts until accepted.
+6. **Tab panels** — clicked 91 secondary tabs across all multi-tab pages; no
+   crashes, no console/page errors. Clean.
+
 ### Visual UI audit — screenshot every page, fix what looks broken
 
 Error-sweeps come back clean, so this pass rendered all 84 routes in a real
