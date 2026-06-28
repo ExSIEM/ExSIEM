@@ -47,6 +47,33 @@ authorization sweep with a non-admin session.
   tenant boundary, while the same user reads its own resources normally. No code
   change needed; the `:id` handlers scope correctly by tenant.
 
+### Hardening sweep — security headers, cookies, rate-limiting, interactive UI
+
+A follow-up verification pass covering HTTP security headers, session-cookie
+flags, auth brute-force protection, and live UI interaction.
+
+- **Fixed — security headers + `X-Powered-By` bypassed on early routes.** The
+  global header/`X-Powered-By`-removal middleware was registered *inside*
+  `registerRoutes` (after ~15 routes were already mounted: `/api/health`,
+  `/health`, TLS-certificate install, software-update, and cluster-registry
+  routes), so those responses shipped without CSP, `X-Frame-Options`,
+  `nosniff`, `Referrer-Policy`, or HSTS — and leaked `X-Powered-By: Express`.
+  `securityHeaders` and `app.disable("x-powered-by")` now run as the **first**
+  middleware in `server/index.ts`, before any route is mounted. Verified: every
+  probed route (`/api/health`, `/health`, `/api/offenses`, `/api/version`,
+  `/api/cluster/nodes`, `/`) now carries the full header set and no response
+  leaks `X-Powered-By`.
+- **Verified — session cookies** are `HttpOnly; SameSite=Lax` (the `Secure`
+  flag is correctly added only behind TLS, gated on `COOKIE_SECURE`/HTTPS).
+- **Verified — auth rate-limiting** caps login at 5 attempts / 15 min, keyed on
+  the real TCP peer (not the spoofable `X-Forwarded-For`), with an intentional
+  loopback exemption for CI/local. A real remote attacker is throttled; the
+  exemption can't be triggered by header spoofing.
+- **Verified — interactive UI is crash-free.** A headless-browser pass clicked
+  425 non-destructive buttons/tabs across all 84 routes (skipping anything that
+  could mutate or destroy data) and observed **zero** handler crashes or console
+  errors — complementing the page-load sweep below.
+
 ### Full UI sweep — all 84 routes rendered in a real browser
 
 A headless-Chromium sweep loaded every client route with an authenticated admin

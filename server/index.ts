@@ -6,6 +6,7 @@ import { startCluster, workerId, reportWorkerStats } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
+import { securityHeaders } from "./securityHardening";
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
@@ -177,6 +178,14 @@ async function startServer(): Promise<void> {
   }
 
   const app = express();
+  // Security headers must apply to EVERY response, including routes registered
+  // early in registerRoutes (e.g. /api/health, TLS-cert install, update and
+  // cluster-registry routes) that would otherwise resolve before the later
+  // applySecurityMiddleware()/helmet registration and ship without headers
+  // (and leak X-Powered-By). Registering here — first — makes the CSP,
+  // X-Frame-Options, nosniff, Referrer-Policy, HSTS, etc. truly global.
+  app.disable("x-powered-by");
+  app.use(securityHeaders);
   app.use(compression({
     threshold: 1024,
     level: 6,
