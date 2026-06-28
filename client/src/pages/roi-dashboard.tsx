@@ -42,6 +42,7 @@ interface CostMetric {
   incidentsResolved: number;
   platformCostUsd: number;
   staffTimeSavedUsd: number;
+  grossValueDeliveredUsd?: number;
   totalRoiUsd: number;
   roiPercentage: number;
   dataSource?: string;
@@ -106,6 +107,7 @@ export default function RoiDashboardPage() {
     incidentsResolved: 0,
     platformCostUsd: 0,
     staffTimeSavedUsd: 0,
+    grossValueDeliveredUsd: 0,
     totalRoiUsd: 0,
     roiPercentage: 0,
   };
@@ -193,10 +195,12 @@ export default function RoiDashboardPage() {
                   <div>
                     <p className="text-sm text-green-700 dark:text-green-300">Total Value Delivered</p>
                     <p className="text-3xl font-bold text-green-800 dark:text-green-200">
-                      {formatCurrency(latestMetric.totalRoiUsd)}
+                      {/* Gross value delivered is never negative; fall back to a
+                          floored net for older payloads without the gross field. */}
+                      {formatCurrency(latestMetric.grossValueDeliveredUsd ?? Math.max(0, latestMetric.totalRoiUsd))}
                     </p>
                     <p className="text-sm text-green-600 dark:text-green-400 mt-1">
-                      {latestMetric.roiPercentage}% ROI
+                      {Math.max(0, latestMetric.roiPercentage)}% ROI
                     </p>
                   </div>
                   <DollarSign className="h-12 w-12 text-green-600 dark:text-green-400 opacity-80" />

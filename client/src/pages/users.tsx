@@ -466,7 +466,7 @@ export default function Users() {
                 <div>
                   <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Administrators</p>
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                    {(users as UserWithRole[]).filter((u) => u.role === 'admin').length}
+                    {(users as UserWithRole[]).filter((u) => u.role === 'admin' || u.role === 'superadmin').length}
                   </p>
                 </div>
               </div>
@@ -480,7 +480,7 @@ export default function Users() {
                 <div>
                   <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Non-Admin Users</p>
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                    {(users as UserWithRole[]).filter((u) => u.role !== 'admin').length}
+                    {(users as UserWithRole[]).filter((u) => u.role !== 'admin' && u.role !== 'superadmin').length}
                   </p>
                 </div>
               </div>
@@ -561,8 +561,8 @@ export default function Users() {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={user.role === 'admin' ? 'default' : user.role === 'content_developer' ? 'outline' : 'secondary'}>
-                          {user.role === 'admin' ? 'Administrator' : user.role === 'content_developer' ? 'Content Dev' : user.role === 'viewer' ? 'Viewer' : 'Analyst'}
+                        <Badge variant={user.role === 'admin' || user.role === 'superadmin' ? 'default' : user.role === 'content_developer' ? 'outline' : 'secondary'}>
+                          {user.role === 'superadmin' ? 'Super Admin' : user.role === 'admin' ? 'Administrator' : user.role === 'content_developer' ? 'Content Dev' : user.role === 'viewer' ? 'Viewer' : 'Analyst'}
                         </Badge>
                       </TableCell>
                       <TableCell>

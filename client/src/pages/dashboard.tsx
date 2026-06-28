@@ -959,7 +959,10 @@ export default function Dashboard() {
                   <User className="w-4 h-4 text-gray-600 dark:text-gray-300" />
                 </div>
                 <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                  {user ? `${(user as any).firstName} ${(user as any).lastName}` : 'User'}
+                  {/* Join only the present name parts — a template literal would
+                      stringify a missing lastName as "null" (rendered "Admin null"). */}
+                  {[ (user as any)?.firstName, (user as any)?.lastName ]
+                    .filter(Boolean).join(' ') || (user as any)?.email || 'User'}
                 </span>
               </div>
             </div>

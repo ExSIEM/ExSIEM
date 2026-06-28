@@ -12622,8 +12622,15 @@ Be specific, actionable, and concise. Use security terminology.`;
                                periodType === "quarterly" ? 90 : 365;
       const platformCostUsd = Math.round(500 * periodMultiplier);
       
+      const estimatedFinesPreventedUsd = Math.floor(resolvedOffenses.length * 0.15) * 30000;
+      // Gross value the platform delivered — damage avoided + staff time saved +
+      // fines avoided. This is what the "Total Value Delivered" card shows; it is
+      // never negative. `totalRoiUsd` below stays NET (value minus platform cost)
+      // for true ROI math, but a fresh install with no activity would otherwise
+      // render the green value card as a negative dollar amount (looked broken).
+      const grossValueDeliveredUsd = estimatedDamagePreventedUsd + staffTimeSavedUsd + estimatedFinesPreventedUsd;
       const totalRoiUsd = estimatedDamagePreventedUsd + staffTimeSavedUsd - platformCostUsd;
-      const roiPercentage = platformCostUsd > 0 ? 
+      const roiPercentage = platformCostUsd > 0 ?
         Math.round((totalRoiUsd / platformCostUsd) * 100) : 0;
       
       const metrics = {
@@ -12642,13 +12649,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         falsePositivesReduced,
         complianceAuditsSupported: Math.ceil(periodMultiplier / 90),
         complianceViolationsPrevented: Math.floor(resolvedOffenses.length * 0.15),
-        estimatedFinesPrevented: Math.floor(resolvedOffenses.length * 0.15) * 30000,
+        estimatedFinesPrevented: estimatedFinesPreventedUsd,
         logsProcessed: totalOffenses * 1000,
         alertsGenerated: totalOffenses,
         offensesInvestigated: periodOffenses.length,
         incidentsResolved: resolvedOffenses.length,
         platformCostUsd,
         staffTimeSavedUsd,
+        grossValueDeliveredUsd,
         totalRoiUsd,
         roiPercentage,
         dataSource: "calculated_from_platform_data",

@@ -47,6 +47,33 @@ authorization sweep with a non-admin session.
   tenant boundary, while the same user reads its own resources normally. No code
   change needed; the `:id` handlers scope correctly by tenant.
 
+### Visual UI audit — screenshot every page, fix what looks broken
+
+Error-sweeps come back clean, so this pass rendered all 84 routes in a real
+1440×900 browser and inspected the screenshots for layout/data/control/nav
+defects that JS-error sweeps can't see. Five real issues found and fixed:
+
+- **"Admin null" in the Dashboard header.** The name was built with a template
+  literal — `` `${firstName} ${lastName}` `` — which stringifies a missing
+  `lastName` as the text `"null"` (JSX `{lastName}` would render nothing). Now
+  joins only the present parts and falls back to email/"User".
+- **Invisible "SOC Center" button on the Operations home header.** The header
+  hardcodes a dark background, but the button used the theme-token `outline`
+  variant, so it rendered dark-on-dark (looked like an empty rectangle). Given
+  explicit light-on-dark colors.
+- **ROI dashboard showed "-$15,000 / -100% ROI" on a fresh install.** "Total
+  Value Delivered" rendered the *net* figure (gross value − platform cost), which
+  is negative when there's no activity yet. Added a non-negative
+  `grossValueDeliveredUsd` server metric for that card and floored the displayed
+  ROI % at 0. Empty install now reads "$0 / 0% ROI"; net ROI is still available.
+- **Security Dashboard "Event Breakdown by Type" was one giant bar.** A single
+  event category ballooned to fill the whole chart. Capped bar width
+  (`maxBarSize`) so bars stay readable at any category count.
+- **Users page mislabeled the superadmin.** It only recognized `role === 'admin'`,
+  so a `superadmin` showed as "Analyst", counted as 0 administrators / 1
+  non-admin. Now treats `superadmin` as an administrator (badge "Super Admin",
+  correct counts).
+
 ### Hardening sweep — security headers, cookies, rate-limiting, interactive UI
 
 A follow-up verification pass covering HTTP security headers, session-cookie

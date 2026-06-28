@@ -229,7 +229,13 @@ export default function Home() {
           </Link>
           <Link href="/soc-command-center">
             <a>
-              <Button size="sm" variant="outline" className="gap-1.5">
+              {/* Explicit colors: this header hardcodes a dark background, so the
+                  theme-token `outline` variant rendered dark-on-dark (invisible). */}
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1.5 bg-transparent border-white/15 text-slate-200 hover:bg-white/10 hover:text-white"
+              >
                 <Activity className="h-3.5 w-3.5" />
                 SOC Center
               </Button>

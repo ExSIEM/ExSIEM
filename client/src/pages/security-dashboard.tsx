@@ -450,7 +450,9 @@ export default function SecurityDashboard() {
                         color: "#e5e7eb",
                       }}
                     />
-                    <Bar dataKey="count" radius={[4, 4, 0, 0]}>
+                    {/* Cap bar width so a single event category doesn't balloon
+                        into one giant block spanning the whole chart. */}
+                    <Bar dataKey="count" radius={[4, 4, 0, 0]} maxBarSize={64}>
                       {summary.eventSummary.map((entry, index) => (
                         <Cell key={`cell-${index}`} fill={getSeverityColor(entry.severity)} />
                       ))}
