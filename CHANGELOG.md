@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### CRUD lifecycle audit — three broken mutations fixed
+
+Exercised create→edit→delete end-to-end across 12 core entities. Most were
+already solid (IOCs, saved searches, log sources, correlation/detection rules,
+notification channels, cases, API keys). Three real breakages found and fixed:
+
+- **Deleting an offense 500'd** whenever it had a correlated alert, UEBA anomaly,
+  or a linked case. Those three tables reference `offenses` with `NO ACTION`
+  (no cascade/set-null) — `cases.offense_id` via a raw migration, so it wasn't
+  even in the Drizzle schema. `deleteOffense` now detaches all three (sets the
+  links to NULL) in a transaction before removing the offense, so the offense
+  deletes while the independent alert/anomaly/case records are preserved.
+  Verified: an offense with a linked case now deletes (200) and the case
+  survives with `offense_id` nulled.
+- **Editing an SLA policy created a duplicate.** The SLA-config page has an Edit
+  dialog, but there was no `PATCH /api/siem/sla-configs/:id` route and the client
+  always POSTed. Added the PATCH route (partial update, tenant-scoped, admin) and
+  the page now PATCHes when editing instead of creating a second policy.
+- **Superadmins couldn't edit other tenants.** `PATCH /api/tenants/:id` allowed a
+  caller to modify only their own tenant (correct for regular admins), but a
+  superadmin manages every tenant from the Tenants page — they got a 403. The
+  same-tenant check is now skipped for superadmins.
+
 ### Non-admin assignee picker — analysts can assign cases again
 
 Fixed a real functional gap for the primary SIEM users. The Cases (and Offenses)

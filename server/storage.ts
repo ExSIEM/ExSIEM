@@ -1618,7 +1618,18 @@ export class DatabaseStorage implements IStorage {
     const whereClause = tenantId
       ? and(eq(offenses.id, id), eq(offenses.tenantId, tenantId))
       : eq(offenses.id, id);
-    await db.delete(offenses).where(whereClause);
+    // Three tables reference offenses WITHOUT onDelete cascade/set-null — alerts,
+    // ueba_anomalies and cases (the last added by a raw migration, so it isn't in
+    // the Drizzle schema). A bare delete of an offense that has any correlated
+    // alert, anomaly, or linked case therefore fails with a foreign-key violation
+    // (HTTP 500). Detach all three first, in a transaction (raw SQL so it also
+    // covers the non-Drizzle `cases` table), preserving those independent records.
+    await db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id = ${id}`);
+      await tx.execute(sql`UPDATE ueba_anomalies SET linked_offense_id = NULL WHERE linked_offense_id = ${id}`);
+      await tx.execute(sql`UPDATE cases SET offense_id = NULL WHERE offense_id = ${id}`);
+      await tx.delete(offenses).where(whereClause);
+    });
   }
 
   async getOffensesByThreatId(threatId: string, tenantId?: string): Promise<Offense[]> {

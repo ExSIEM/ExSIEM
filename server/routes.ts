@@ -2680,10 +2680,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/tenants/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
+      const currentUser = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
+      const isSuper = currentUser?.role === 'superadmin';
       // `current` is a convenience alias for the caller's own tenant.
       const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
-      // Tenants can only modify their own record
-      if (id !== (req as any).tenantId) {
+      // Regular admins may only modify their own tenant. Superadmins manage every
+      // tenant from the Tenants page (which PATCHes /api/tenants/:id), so they may
+      // edit any — without this they got a 403 editing other tenants.
+      if (!isSuper && id !== (req as any).tenantId) {
         return res.status(403).json({ message: "Access denied" });
       }
       // Whitelist mutable fields — prevent id/createdAt injection

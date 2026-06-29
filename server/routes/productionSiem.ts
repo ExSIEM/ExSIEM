@@ -3427,6 +3427,35 @@ router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolatio
   }
 });
 
+router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.id;
+    const { id } = req.params;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+
+    // Partial update — the SLA-config page's Edit dialog reuses the create form,
+    // so accept any subset of the create schema. Without this route, "Update
+    // Policy" fell through to POST and created a duplicate policy.
+    const validation = slaConfigSchema.partial().safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
+    }
+
+    const [updated] = await db.update(slaConfigurations)
+      .set({ ...validation.data, updatedAt: new Date() })
+      .where(and(eq(slaConfigurations.id, id), eq(slaConfigurations.tenantId, tenantId)))
+      .returning();
+    if (!updated) return res.status(404).json({ error: "SLA config not found" });
+
+    auditLog(userId, SecurityEvents.CONFIG_CHANGE, { action: 'sla_config_updated', configId: id, tenantId });
+    res.json(updated);
+  } catch (error: any) {
+    siemLog.error(`Error updating SLA config: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Failed to update SLA config" });
+  }
+});
+
 router.delete("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;

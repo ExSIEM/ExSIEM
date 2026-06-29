@@ -108,8 +108,12 @@ export default function SLAConfiguration() {
   );
 
   const createMutation = useMutation({
+    // PATCH the existing policy when editing; POST a new one otherwise. Without
+    // the PATCH branch, "Update Policy" created a duplicate instead of saving.
     mutationFn: async (data: typeof defaultForm) => {
-      return apiJson('/api/siem/sla-configs', 'POST', data);
+      return selectedConfig
+        ? apiJson(`/api/siem/sla-configs/${selectedConfig.id}`, 'PATCH', data)
+        : apiJson('/api/siem/sla-configs', 'POST', data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/sla-configs'] });
