@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Dark-theme contrast + popup visibility audit
+
+Follow-up to the dark-default switch: verified no page renders dark-on-dark
+(invisible) text and that popups/toasts stay visible.
+
+- **WCAG contrast probe across all 84 routes** (text color vs effective
+  background, including inside opened create/edit dialogs). Result: no persistent
+  low-contrast text. The one real hit — the "Not run" / results meta on the
+  Hunt Workbench used `text-gray-500`, which dropped to ~1.9:1 on the highlighted
+  (teal) hunt card — was bumped to `text-gray-400` (readable on both the normal
+  and selected card). Final re-scan: **0 low-contrast pages.**
+- **`text-black` audit:** every `text-black` in the client sits on a light/bright
+  badge background (`bg-yellow-500`, etc.) where black is the correct high-
+  contrast choice — none on dark/neutral surfaces, so nothing goes invisible in
+  dark mode.
+- **Popups/toasts verified visible in dark mode:** the toast, select, dropdown-
+  menu and popover primitives all carry `dark:` variants / theme tokens
+  (`bg-popover`/`text-popover-foreground`, `dark:bg-gray-800 dark:text-gray-100`).
+  Confirmed live: a destructive (red) validation toast, a default success toast,
+  an open Select menu and a create dialog all render with correct contrast.
+
 ### Theme consistency — unify the app on a single dark theme
 
 Fixed the most visible whole-app UI problem: the product was split between two

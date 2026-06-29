@@ -229,11 +229,11 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
                   )}
                 </div>
                 <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-xs text-gray-500">
+                  <span className="text-xs text-gray-400">
                     {hunt.lastRunAt ? `${timeAgo(hunt.lastRunAt)}` : "Not run"}
                   </span>
                   {hunt.lastRunAt && (
-                    <span className={`text-xs font-mono ${(hunt.lastRunCount ?? 0) > 0 ? "text-amber-400" : "text-gray-500"}`}>
+                    <span className={`text-xs font-mono ${(hunt.lastRunCount ?? 0) > 0 ? "text-amber-400" : "text-gray-400"}`}>
                       {hunt.lastRunCount ?? 0} results
                     </span>
                   )}
