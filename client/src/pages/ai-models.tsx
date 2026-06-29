@@ -747,6 +747,7 @@ export default function AiModelsPage() {
                             <Switch
                               checked={Boolean(field.value)}
                               onCheckedChange={field.onChange}
+                              aria-label="Enable model"
                             />
                           </FormControl>
                         </FormItem>
@@ -844,9 +845,10 @@ export default function AiModelsPage() {
 
                   {/* Actions */}
                   <div className="flex items-center justify-between pt-2 border-t">
-                    <Switch 
+                    <Switch
                       checked={Boolean(model.isEnabled)}
                       onCheckedChange={(checked) => toggleModelMutation.mutate({ id: model.id, enabled: checked })}
+                      aria-label={`${model.isEnabled ? 'Disable' : 'Enable'} ${model.displayName}`}
                     />
                     
                     <div className="flex gap-2">

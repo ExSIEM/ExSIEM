@@ -913,6 +913,7 @@ export default function MFASetup() {
                   onCheckedChange={(checked) => mfaPolicyMutation.mutate(checked)}
                   disabled={mfaPolicyMutation.isPending}
                   className="data-[state=checked]:bg-amber-600"
+                  aria-label="Require MFA for all users"
                 />
               </div>
             </CardContent>

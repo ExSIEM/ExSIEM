@@ -228,6 +228,7 @@ export default function ThreatIntelHub() {
                       onClick={() => deleteFeedMutation.mutate(feed.id)}
                       disabled={deleteFeedMutation.isPending && deleteFeedMutation.variables === feed.id}
                       className="text-red-600 hover:text-red-700"
+                      aria-label={`Delete feed ${feed.name || ''}`.trim()}
                     >
                       {deleteFeedMutation.isPending && deleteFeedMutation.variables === feed.id ? (
                         <Loader2 className="h-4 w-4 animate-spin" />

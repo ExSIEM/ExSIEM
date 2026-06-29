@@ -282,6 +282,7 @@ export default function SLAConfiguration() {
                           variant="ghost"
                           onClick={() => openEdit(config)}
                           data-testid={`btn-edit-${config.id}`}
+                          aria-label={`Edit ${config.name || 'SLA policy'}`}
                         >
                           <Edit className="h-4 w-4" />
                         </Button>
@@ -295,6 +296,7 @@ export default function SLAConfiguration() {
                             }
                           }}
                           data-testid={`btn-delete-${config.id}`}
+                          aria-label={`Delete ${config.name || 'SLA policy'}`}
                          disabled={deleteMutation.isPending}>
                           <Trash2 className="h-4 w-4" />
                         </Button>

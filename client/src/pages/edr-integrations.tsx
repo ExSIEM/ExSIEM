@@ -191,7 +191,7 @@ export default function EdrIntegrations() {
                     {c.lastPolledAt && !isNaN(new Date(c.lastPolledAt).getTime()) && <Badge className="bg-gray-800 text-gray-400 border-gray-700 text-xs"><Clock className="h-3 w-3 mr-1" />{new Date(c.lastPolledAt).toLocaleTimeString()}</Badge>}
                     {test && <Badge className={`text-xs ${test.ok ? "bg-green-900/40 text-green-400 border-green-800" : "bg-red-900/40 text-red-400 border-red-800"}`}>{test.msg.slice(0, 30)}</Badge>}
                   </div>
-                  <Switch checked={c.enabled} onCheckedChange={v => toggleMut.mutate({ id: c.id, enabled: v })} />
+                  <Switch checked={c.enabled} onCheckedChange={v => toggleMut.mutate({ id: c.id, enabled: v })} aria-label={`${c.enabled ? 'Disable' : 'Enable'} ${c.name || 'integration'}`} />
                   <div className="flex gap-1">
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-gray-400 hover:text-green-400" title="Test" onClick={() => handleTest(c.id)}><CheckCircle2 className="h-3.5 w-3.5" /></Button>
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-gray-400 hover:text-cyan-400" title="Poll now" onClick={() => pollMut.mutate(c.id)} disabled={pollMut.isPending}><Play className="h-3.5 w-3.5" /></Button>

@@ -877,7 +877,7 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                    assetListFilter === "all" ? "All Assets" :
                    assetListFilter === "online" ? "Online Assets" : "High Risk Assets"}
                 </span>
-                <Button variant="ghost" size="sm" onClick={() => setShowAssetList(false)}>
+                <Button variant="ghost" size="sm" onClick={() => setShowAssetList(false)} aria-label="Close asset list">
                   &times;
                 </Button>
               </CardTitle>

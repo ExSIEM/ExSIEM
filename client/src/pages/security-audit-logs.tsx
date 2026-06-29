@@ -395,6 +395,7 @@ export default function SecurityAuditLogs() {
                         onClick={() => setEventsPage((p) => Math.max(1, p - 1))}
                         disabled={eventsPage === 1}
                         className="border-gray-300 dark:border-gray-700"
+                        aria-label="Previous page"
                       >
                         <ChevronLeft className="h-4 w-4" />
                       </Button>
@@ -407,6 +408,7 @@ export default function SecurityAuditLogs() {
                         onClick={() => setEventsPage((p) => Math.min(totalEventsPages, p + 1))}
                         disabled={eventsPage === totalEventsPages}
                         className="border-gray-300 dark:border-gray-700"
+                        aria-label="Next page"
                       >
                         <ChevronRight className="h-4 w-4" />
                       </Button>
@@ -525,6 +527,7 @@ export default function SecurityAuditLogs() {
                         onClick={() => setLoginsPage((p) => Math.max(1, p - 1))}
                         disabled={loginsPage === 1}
                         className="border-gray-300 dark:border-gray-700"
+                        aria-label="Previous page"
                       >
                         <ChevronLeft className="h-4 w-4" />
                       </Button>
@@ -537,6 +540,7 @@ export default function SecurityAuditLogs() {
                         onClick={() => setLoginsPage((p) => Math.min(totalLoginsPages, p + 1))}
                         disabled={loginsPage === totalLoginsPages}
                         className="border-gray-300 dark:border-gray-700"
+                        aria-label="Next page"
                       >
                         <ChevronRight className="h-4 w-4" />
                       </Button>

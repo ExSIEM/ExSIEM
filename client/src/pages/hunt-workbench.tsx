@@ -452,6 +452,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
                 <Switch
                   checked={alertOnResults}
                   onCheckedChange={(v) => { setAlertOnResults(v); markDirty(); }}
+                  aria-label="Alert when results threshold met"
                 />
                 <span className="text-xs text-gray-400">Alert when results ≥</span>
                 <Input

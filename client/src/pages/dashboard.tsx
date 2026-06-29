@@ -951,7 +951,7 @@ export default function Dashboard() {
             </div>
             <div className="flex items-center space-x-4">
               <ThemeToggle />
-              <button className="p-2 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white">
+              <button className="p-2 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white" aria-label="Notifications">
                 <Bell className="w-4 h-4" />
               </button>
               <div className="flex items-center space-x-2">
