@@ -715,6 +715,8 @@ export default function Cases() {
                               variant="ghost"
                               size="sm"
                               className="text-red-500 hover:text-red-700 h-7 px-2"
+                              aria-label={`Delete case ${c.title}`}
+                              title={`Delete case ${c.title}`}
                               onClick={() => {
                                 if (confirm(`Delete case "${c.title}"?`)) {
                                   deleteMutation.mutate(c.id);

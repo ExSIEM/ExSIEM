@@ -550,6 +550,7 @@ export default function CorrelationRules() {
                             checked={rule.isEnabled}
                             onCheckedChange={(checked) => toggleMutation.mutate({ id: rule.id, isEnabled: checked })}
                             data-testid={`switch-enable-${rule.id}`}
+                            aria-label={`${rule.isEnabled ? 'Disable' : 'Enable'} rule ${rule.name}`}
                           />
                           <Button
                             size="sm"
@@ -592,6 +593,8 @@ export default function CorrelationRules() {
                               }
                             }}
                             data-testid={`btn-edit-${rule.id}`}
+                            aria-label={`Edit ${rule.name}`}
+                            title={`Edit ${rule.name}`}
                           >
                             <Edit className="h-4 w-4" />
                           </Button>
@@ -620,6 +623,8 @@ export default function CorrelationRules() {
                               }
                             }}
                             data-testid={`btn-delete-${rule.id}`}
+                            aria-label={`Delete ${rule.name}`}
+                            title={`Delete ${rule.name}`}
                            disabled={deleteMutation.isPending}>
                             <Trash2 className="h-4 w-4" />
                           </Button>

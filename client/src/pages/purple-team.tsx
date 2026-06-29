@@ -287,6 +287,7 @@ function PurpleTeamInner() {
                           <Checkbox
                             checked={isSelected}
                             onCheckedChange={() => toggleSelect(scenario.id)}
+                            aria-label={`Select scenario ${scenario.name}`}
                           />
 
                           {/* Result indicator */}

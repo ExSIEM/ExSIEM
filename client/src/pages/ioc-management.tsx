@@ -713,6 +713,8 @@ export default function IOCManagement() {
                             size="sm"
                             variant="outline"
                             onClick={() => copyIOC(ioc.value)}
+                            aria-label={`Copy indicator ${ioc.value}`}
+                            title="Copy indicator value"
                           >
                             <Copy className="h-3 w-3" />
                           </Button>
@@ -723,6 +725,8 @@ export default function IOCManagement() {
                               setEditingIOC(ioc);
                               setShowAddIOC(true);
                             }}
+                            aria-label={`Edit indicator ${ioc.value}`}
+                            title="Edit indicator"
                           >
                             <Edit className="h-3 w-3" />
                           </Button>

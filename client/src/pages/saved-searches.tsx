@@ -400,14 +400,17 @@ export default function SavedSearchesPage() {
                           onClick={() => runMutation.mutate(search.id)}
                           disabled={runningId === search.id}
                           data-testid={`btn-run-${search.id}`}
+                          aria-label={`Run ${search.name}`}
+                          title={`Run ${search.name}`}
                         >
                           {runningId === search.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                         </Button>
                         <Switch
                           checked={search.isEnabled}
                           onCheckedChange={(v) => toggleMutation.mutate({ id: search.id, isEnabled: v })}
+                          aria-label={`${search.isEnabled ? 'Disable' : 'Enable'} ${search.name}`}
                         />
-                        <Button size="sm" variant="ghost" onClick={() => openEdit(search)}>
+                        <Button size="sm" variant="ghost" onClick={() => openEdit(search)} aria-label={`Edit ${search.name}`} title={`Edit ${search.name}`}>
                           <Edit className="h-4 w-4" />
                         </Button>
                         <Button
@@ -415,6 +418,8 @@ export default function SavedSearchesPage() {
                           variant="ghost"
                           onClick={() => { if (confirm(`Delete "${search.name}"?`)) deleteMutation.mutate(search.id); }}
                           disabled={deleteMutation.isPending && deleteMutation.variables === search.id}
+                          aria-label={`Delete ${search.name}`}
+                          title={`Delete ${search.name}`}
                         >
                           {deleteMutation.isPending && deleteMutation.variables === search.id ? (
                             <Loader2 className="h-4 w-4 animate-spin text-red-500" />

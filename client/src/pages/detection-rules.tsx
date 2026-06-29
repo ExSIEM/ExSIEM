@@ -650,6 +650,7 @@ export default function DetectionRules() {
                                 checked={rule.isEnabled}
                                 onCheckedChange={v => toggleMutation.mutate({ id: rule.id, isEnabled: v })}
                                 onClick={e => e.stopPropagation()}
+                                aria-label={`${rule.isEnabled ? 'Disable' : 'Enable'} rule ${rule.name}`}
                               />
                               <Button
                                 variant="ghost"
@@ -680,7 +681,7 @@ export default function DetectionRules() {
                                 <Trash2 className="h-4 w-4" />
                               </Button>
                               <CollapsibleTrigger asChild>
-                                <Button variant="ghost" size="icon">
+                                <Button variant="ghost" size="icon" aria-expanded={isExpanded} aria-label={isExpanded ? `Collapse ${rule.name}` : `Expand ${rule.name}`} title={isExpanded ? "Collapse" : "Expand"}>
                                   {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                                 </Button>
                               </CollapsibleTrigger>

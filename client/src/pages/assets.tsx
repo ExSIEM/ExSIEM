@@ -1013,6 +1013,8 @@ export default function AssetsPage() {
                           variant="outline"
                           size="sm"
                           onClick={() => handleEditAsset(asset)}
+                          aria-label={`Edit ${asset.hostname || asset.ipAddress || 'asset'}`}
+                          title="Edit asset"
                         >
                           <Edit className="h-4 w-4" />
                         </Button>
@@ -1025,6 +1027,8 @@ export default function AssetsPage() {
                             }
                           }}
                           disabled={deleteAssetMutation.isPending}
+                          aria-label={`Delete ${asset.hostname || asset.ipAddress || 'asset'}`}
+                          title="Delete asset"
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
@@ -1091,6 +1095,8 @@ export default function AssetsPage() {
                           variant="outline"
                           size="sm"
                           onClick={() => handleEditSegment(segment)}
+                          aria-label={`Edit segment ${segment.name || ''}`.trim()}
+                          title="Edit segment"
                         >
                           <Edit className="h-4 w-4" />
                         </Button>
@@ -1103,6 +1109,8 @@ export default function AssetsPage() {
                             }
                           }}
                           disabled={deleteSegmentMutation.isPending}
+                          aria-label={`Delete segment ${segment.name || ''}`.trim()}
+                          title="Delete segment"
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>

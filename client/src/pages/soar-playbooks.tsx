@@ -1413,6 +1413,7 @@ export default function SoarPlaybooksPage() {
                           <Switch
                             checked={playbook.isEnabled}
                             onCheckedChange={(v) => toggleMutation.mutate({ id: playbook.id, isEnabled: v })}
+                            aria-label={`${playbook.isEnabled ? 'Disable' : 'Enable'} ${playbook.name}`}
                           />
                           <Button
                             variant="ghost"
@@ -1469,6 +1470,8 @@ export default function SoarPlaybooksPage() {
                               setSelectedPlaybook(playbook);
                               setIsEditOpen(true);
                             }}
+                            aria-label={`Edit ${playbook.name}`}
+                            title={`Edit ${playbook.name}`}
                           >
                             <Edit className="h-4 w-4" />
                           </Button>
@@ -1480,6 +1483,8 @@ export default function SoarPlaybooksPage() {
                                 deleteMutation.mutate(playbook.id);
                               }
                             }}
+                            aria-label={`Delete ${playbook.name}`}
+                            title={`Delete ${playbook.name}`}
                           >
                             <Trash2 className="h-4 w-4 text-red-600" />
                           </Button>

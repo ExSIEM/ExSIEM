@@ -543,6 +543,9 @@ export default function LogManagementPage() {
                               variant="ghost"
                               size="sm"
                               className="p-0 h-6 w-6"
+                              aria-expanded={expandedRows.has(log.id)}
+                              aria-label={expandedRows.has(log.id) ? "Collapse log row" : "Expand log row"}
+                              title={expandedRows.has(log.id) ? "Collapse" : "Expand"}
                             >
                               {expandedRows.has(log.id) ? (
                                 <ChevronDown className="h-4 w-4" />
@@ -593,6 +596,8 @@ export default function LogManagementPage() {
                                 setIsDetailOpen(true);
                               }}
                               data-testid={`button-view-details-${log.id}`}
+                              aria-label="View log details"
+                              title="View log details"
                             >
                               <Eye className="h-4 w-4" />
                             </Button>

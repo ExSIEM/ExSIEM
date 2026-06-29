@@ -508,6 +508,8 @@ export default function ArtifactsPage() {
                               variant="ghost"
                               onClick={() => handleEditArtifact(artifact)}
                               data-testid={`button-edit-artifact-${artifact.id}`}
+                              aria-label="Edit artifact"
+                              title="Edit artifact"
                             >
                               <Edit className="h-4 w-4" />
                             </Button>
@@ -521,6 +523,8 @@ export default function ArtifactsPage() {
                                 }
                               }}
                               data-testid={`button-delete-artifact-${artifact.id}`}
+                              aria-label="Delete artifact"
+                              title="Delete artifact"
                              disabled={deleteArtifactMutation.isPending}>
                               <Trash2 className="h-4 w-4" />
                             </Button>

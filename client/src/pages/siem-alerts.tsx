@@ -606,6 +606,8 @@ export default function SIEMAlerts() {
                                 setIsDetailOpen(true);
                               }}
                               data-testid={`btn-view-${alert.id}`}
+                              aria-label="View alert details"
+                              title="View alert details"
                             >
                               <Eye className="h-4 w-4" />
                             </Button>
@@ -613,6 +615,9 @@ export default function SIEMAlerts() {
                               size="sm"
                               variant="ghost"
                               onClick={() => setExpandedAlertId(expandedAlertId === alert.id ? null : alert.id)}
+                              aria-expanded={expandedAlertId === alert.id}
+                              aria-label={expandedAlertId === alert.id ? "Collapse alert" : "Expand alert"}
+                              title={expandedAlertId === alert.id ? "Collapse alert" : "Expand alert"}
                             >
                               {expandedAlertId === alert.id ? (
                                 <ChevronUp className="h-4 w-4" />

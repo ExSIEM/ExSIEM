@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Accessibility — icon-only controls labeled across the data tables
+
+Continued the a11y pass to the high-traffic data pages, adding `aria-label`
+(+`title`) to icon-only buttons, toggles and the row expand/collapse controls
+that screen readers previously announced as just "button"/"switch". Pages
+labeled: correlation-rules, siem-alerts (view/expand per alert), artifacts,
+log-management (row expand + view), assets (asset & segment edit/delete),
+ioc-management (copy/edit), offenses (status + note edit/delete), saved-searches
+(run/toggle/edit/delete), cases (delete), purple-team (scenario select),
+detection-rules (toggle/expand) and soar-playbooks (toggle/edit/delete).
+Together with the earlier shell + Log Sources work this took the app from
+**~2,125 unnamed interactive controls to ~144** (−93%); the small remainder
+(cases status selects, system-health, notifications, deception, tenants, roles)
+is the long tail.
+
 ### Accessibility audit — labels for icon-only controls
 
 Ran an automated a11y scan (accessible-name + form-label coverage) across all 84

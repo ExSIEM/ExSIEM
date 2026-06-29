@@ -1312,6 +1312,8 @@ export default function OffensesPage() {
                           <Button
                             variant="outline"
                             size="sm"
+                            aria-label={`Change status (currently ${offense.status}) of ${offense.title}`}
+                            title={offense.status === "open" ? "Mark investigating" : offense.status === "investigating" ? "Mark resolved" : "Reopen"}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleStatusChange(offense.id,
@@ -1765,6 +1767,8 @@ export default function OffensesPage() {
                                   variant="outline"
                                   onClick={() => handleEditNote(note)}
                                   data-testid={`button-edit-note-${note.id}`}
+                                  aria-label="Edit note"
+                                  title="Edit note"
                                 >
                                   <Pencil className="h-3 w-3" />
                                 </Button>
@@ -1774,6 +1778,8 @@ export default function OffensesPage() {
                                   onClick={() => handleDeleteNote(note.id)}
                                   className="text-red-600 hover:text-red-700"
                                   data-testid={`button-delete-note-${note.id}`}
+                                  aria-label="Delete note"
+                                  title="Delete note"
                                 >
                                   <Trash2 className="h-3 w-3" />
                                 </Button>
