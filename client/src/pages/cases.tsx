@@ -451,9 +451,11 @@ export default function Cases() {
     refetchInterval: 30000,
   });
 
+  // Use the assignable directory (id/name/email, any authenticated role) rather
+  // than the admin-only /api/users, so analysts can populate the assignee picker.
   const { data: usersData = [] as User[] } = useQuery<User[]>({
-    queryKey: ["/api/users"],
-    queryFn: () => apiJson<User[]>("/api/users"),
+    queryKey: ["/api/users/assignable"],
+    queryFn: () => apiJson<User[]>("/api/users/assignable"),
   });
 
   const deleteMutation = useMutation({

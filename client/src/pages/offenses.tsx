@@ -498,10 +498,6 @@ export default function OffensesPage() {
     refetchInterval: 30000,  // Auto-refresh every 30s
   });
 
-  const { data: users = [] } = useQuery({
-    queryKey: ["/api/users"],
-  });
-
   const { data: offenseArtifacts = [], isError: artifactsError } = useQuery<OffenseArtifact[]>({
     queryKey: ["/api/offense-artifacts", selectedOffense?.id],
     queryFn: async () => {

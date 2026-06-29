@@ -2271,6 +2271,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // GET /api/users/assignable — minimal directory for assignee pickers.
+  // Any authenticated user (within their tenant) may read it: analysts triage
+  // and assign cases/offenses, but they must NOT see the full admin user list
+  // (/api/users is admin-only). Returns only id + name + email — no roles, no
+  // sensitive fields — so it's least-privilege and safe for non-admins.
+  app.get("/api/users/assignable", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      const isSuper = currentUser?.role === 'superadmin';
+      const tenantId = isSuper ? undefined : (req as any).tenantId;
+      const all = await storage.getAllUsers(tenantId);
+      const assignable = all.map((u: any) => ({
+        id: u.id,
+        firstName: u.firstName ?? null,
+        lastName: u.lastName ?? null,
+        email: u.email ?? null,
+      }));
+      res.json(assignable);
+    } catch (error: any) {
+      routeLog.error(`Error fetching assignable users: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch assignable users" });
+    }
+  });
+
   app.post("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);

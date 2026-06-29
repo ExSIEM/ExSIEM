@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Non-admin assignee picker — analysts can assign cases again
+
+Fixed a real functional gap for the primary SIEM users. The Cases (and Offenses)
+assignee picker fetched the **admin-only** `/api/users`, which 403s for analysts
+and viewers — so a non-admin triaging a case got an empty "Assign To" list and
+could not assign work to anyone.
+
+- Added `GET /api/users/assignable` — a least-privilege directory any
+  authenticated user can read within their own tenant. It returns **only**
+  `id`, `firstName`, `lastName`, `email` (no roles, no `passwordHash`/`mfaSecret`/
+  other sensitive fields), so non-admins can populate an assignee dropdown
+  without gaining the full admin user-management view. Superadmins get the
+  cross-tenant list; everyone else is tenant-scoped.
+- Cases now reads `/api/users/assignable`; Offenses had a dead `/api/users`
+  query (fetched, never used) that only generated 403 noise — removed.
+- Verified: admin 200 (no sensitive fields), analyst 200 (was 403), the
+  full `/api/users` stays admin-only (analyst still 403), and the analyst's
+  Create-Case dialog populates the assignee list.
+
 ### Dark-theme contrast + popup visibility audit
 
 Follow-up to the dark-default switch: verified no page renders dark-on-dark
