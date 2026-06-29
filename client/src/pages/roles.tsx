@@ -504,11 +504,11 @@ export default function RolesPage() {
                           <CardDescription>{role.description}</CardDescription>
                         </div>
                         <div className="flex space-x-2">
-                          <Button variant="outline" size="sm" onClick={() => handleEditRole(role)} data-testid={`button-edit-role-${role.id}`}>
+                          <Button variant="outline" size="sm" onClick={() => handleEditRole(role)} data-testid={`button-edit-role-${role.id}`} aria-label={`Edit role ${role.displayName}`} title={`Edit role ${role.displayName}`}>
                             <Edit className="h-4 w-4" />
                           </Button>
                           {!role.isSystemRole && (
-                            <Button variant="outline" size="sm" onClick={() => handleDeleteRole(role.id)} disabled={deleteRoleMutation.isPending} data-testid={`button-delete-role-${role.id}`}>
+                            <Button variant="outline" size="sm" onClick={() => handleDeleteRole(role.id)} disabled={deleteRoleMutation.isPending} data-testid={`button-delete-role-${role.id}`} aria-label={`Delete role ${role.displayName}`} title={`Delete role ${role.displayName}`}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           )}

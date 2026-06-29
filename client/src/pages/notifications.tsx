@@ -301,6 +301,7 @@ export default function Notifications() {
                           isEnabled: enabled
                         });
                       }}
+                      aria-label={`${channel.isEnabled ? 'Disable' : 'Enable'} ${channel.name || getChannelTypeName(channel.type)} channel`}
                     />
                   </div>
                 </CardHeader>

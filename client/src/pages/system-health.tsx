@@ -184,6 +184,7 @@ export default function SystemHealthPage() {
                     checked={c.enabled}
                     onCheckedChange={(enabled) => toggleMutation.mutate({ key: c.key, enabled })}
                     data-testid={`switch-check-${c.key}`}
+                    aria-label={`${c.enabled ? 'Disable' : 'Enable'} ${c.label || c.key} health check`}
                   />
                 </div>
               ))}
