@@ -936,17 +936,17 @@ export default function Dashboard() {
       {/* Header Navigation */}
       <header className="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
         <div className="mx-auto px-6 py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-4">
+          <div className="flex flex-wrap items-center justify-between gap-y-2">
+            <div className="flex items-center space-x-4 min-w-0">
               <Button variant="ghost" size="sm" className="mr-4" onClick={() => window.history.back()}>
                 <ArrowLeft className="h-4 w-4 mr-2" />
                 Back to Home
               </Button>
-              <div className="flex items-center space-x-3">
-                <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
+              <div className="flex items-center space-x-3 min-w-0">
+                <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center shrink-0">
                   <Brain className="text-primary-foreground text-sm" />
                 </div>
-                <h1 className="text-xl font-bold text-gray-900 dark:text-white">Threat Analytics Dashboard</h1>
+                <h1 className="text-xl font-bold text-gray-900 dark:text-white truncate">Threat Analytics Dashboard</h1>
               </div>
             </div>
             <div className="flex items-center space-x-4">
@@ -970,9 +970,10 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <div className="flex">
-        {/* Sidebar */}
-        <aside className="w-64 bg-white dark:bg-gray-800 shadow-sm h-screen sticky top-0 border-r border-gray-200 dark:border-gray-700">
+      <div className="flex flex-col lg:flex-row">
+        {/* Sidebar — stacks above the main content below lg so it doesn't force
+            horizontal overflow alongside the global app sidebar on small screens. */}
+        <aside className="w-full lg:w-64 shrink-0 bg-white dark:bg-gray-800 shadow-sm lg:h-screen lg:sticky lg:top-0 border-b lg:border-b-0 lg:border-r border-gray-200 dark:border-gray-700">
           <div className="p-6">
             <div className="space-y-6">
               {/* File Upload Section */}

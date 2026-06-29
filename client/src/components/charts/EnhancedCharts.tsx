@@ -211,7 +211,7 @@ export function ThreatHeatmap({ data, title = "Threat Activity Heatmap" }: Threa
               <div key={day} className="h-4 flex items-center justify-end w-8">{day}</div>
             ))}
           </div>
-          <div className="flex-1 overflow-x-auto">
+          <div className="flex-1 min-w-0 overflow-x-auto">
             <div className="flex gap-0.5 min-w-max">
               {hours.map(hour => (
                 <div key={hour} className="flex flex-col gap-0.5">

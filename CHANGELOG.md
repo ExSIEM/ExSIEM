@@ -47,6 +47,33 @@ authorization sweep with a non-admin session.
   tenant boundary, while the same user reads its own resources normally. No code
   change needed; the `:id` handlers scope correctly by tenant.
 
+### Twelve-pass UI audit — anomalies, roles, mobile, interaction, lifecycle
+
+A further twelve-dimension sweep, each with an automated detector plus review:
+
+1. **Text-anomaly scan** (admin) — body text checked for `NaN`/`$NaN`/`undefined`/
+   `Invalid Date`/`[object Object]`/stray `null`. 0 across 84 routes (confirms the
+   "Admin null" fix holds).
+2. **Console errors + warnings** (admin) — 0.
+3. **Network failures** (admin) — 0 (no 4xx/5xx, no failed asset/chunk loads).
+4. **Viewer role** — no crashes/anomalies; admin-only pages 403 their data APIs
+   while showing the RoleGuard fallback (by design).
+5. **Content-developer role** — same; clean.
+6. **Mobile @ 390px** — **fixed real horizontal overflow on `/dashboard`** (the
+   only page that overflowed): its in-page `<aside>` now stacks below `lg` instead
+   of sitting beside the global sidebar; the activity-heatmap's scroll container
+   got `min-w-0` so it scrolls internally instead of forcing page width (flexbox
+   `min-width:auto` gotcha); and the page header wraps with a truncating title.
+   Re-scan: 0 overflow across all 84 routes.
+7. **Ultra-wide @ 1920px** — 0 overflow.
+8. **Unknown route** — renders the proper "404 Page Not Found" card, no crash.
+9. **Search/filter inputs** — typed into 18 inputs; no crashes.
+10. **Empty-form submit** — opened + submitted 30 create dialogs empty; validation
+    blocks them, no crashes.
+11. **Seeded-data render** — created a live IOC, saved-search and log-source; each
+    appears correctly on its list page.
+12. **Logout** — `POST /api/auth/logout` ends the session; `/api/user` then 401s.
+
 ### Six-pass UI audit — responsive, theme, dialogs, roles, tabs
 
 A systematic six-dimension sweep of the whole UI (84 routes each), combining
