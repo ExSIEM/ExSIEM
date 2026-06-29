@@ -108,6 +108,7 @@ export function NotificationSettings() {
               <Switch
                 checked={preferences.criticalAlerts}
                 onCheckedChange={(checked) => updatePreferences({ criticalAlerts: checked })}
+                aria-label="Critical alerts notifications"
                 disabled={permission !== 'granted'}
               />
             </div>
@@ -125,6 +126,7 @@ export function NotificationSettings() {
               <Switch
                 checked={preferences.highSeverityThreats}
                 onCheckedChange={(checked) => updatePreferences({ highSeverityThreats: checked })}
+                aria-label="High severity threats notifications"
                 disabled={permission !== 'granted'}
               />
             </div>
@@ -142,6 +144,7 @@ export function NotificationSettings() {
               <Switch
                 checked={preferences.playbookExecutions}
                 onCheckedChange={(checked) => updatePreferences({ playbookExecutions: checked })}
+                aria-label="Playbook executions notifications"
                 disabled={permission !== 'granted'}
               />
             </div>
@@ -159,6 +162,7 @@ export function NotificationSettings() {
               <Switch
                 checked={preferences.darkWebAlerts}
                 onCheckedChange={(checked) => updatePreferences({ darkWebAlerts: checked })}
+                aria-label="Dark web alerts notifications"
                 disabled={permission !== 'granted'}
               />
             </div>
@@ -176,6 +180,7 @@ export function NotificationSettings() {
               <Switch
                 checked={preferences.uebaAnomalies}
                 onCheckedChange={(checked) => updatePreferences({ uebaAnomalies: checked })}
+                aria-label="UEBA anomalies notifications"
                 disabled={permission !== 'granted'}
               />
             </div>
@@ -193,6 +198,7 @@ export function NotificationSettings() {
               <Switch
                 checked={preferences.systemHealth}
                 onCheckedChange={(checked) => updatePreferences({ systemHealth: checked })}
+                aria-label="System health alerts notifications"
                 disabled={permission !== 'granted'}
               />
             </div>
@@ -218,6 +224,7 @@ export function NotificationSettings() {
             <Switch
               checked={preferences.soundEnabled}
               onCheckedChange={(checked) => updatePreferences({ soundEnabled: checked })}
+              aria-label="Notification sound notifications"
               disabled={permission !== 'granted'}
             />
           </div>

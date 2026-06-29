@@ -505,6 +505,7 @@ export default function TenantsPage() {
                         <Switch
                           checked={Boolean(field.value)}
                           onCheckedChange={field.onChange}
+                          aria-label="Email notifications"
                         />
                       </FormControl>
                     </FormItem>
@@ -666,6 +667,7 @@ export default function TenantsPage() {
                 <Switch
                   checked={Boolean(tenant.emailEnabled)}
                   onCheckedChange={(checked) => toggleEmailNotifications(tenant.id, checked)}
+                  aria-label={`Email alerts for ${tenant.name}`}
                 />
               </div>
 
