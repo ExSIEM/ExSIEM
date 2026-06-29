@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Theme consistency — unify the app on a single dark theme
+
+Fixed the most visible whole-app UI problem: the product was split between two
+looks. The core operations surfaces (Operations Center, SOC Command Center,
+ExQL, threat hunting, network views) are hardcoded dark by design, while every
+other page is theme-aware and the global default was **light** — so navigating
+between, say, the Operations Center (dark) and the Dashboard, Billing or
+Branding (white) flipped the entire background. Nothing errored, but the app
+*looked* broken/unpolished.
+
+Because the theme-aware pages already render correctly in dark mode, the fix is
+a one-line default flip (`ThemeContext` now defaults to `dark` instead of
+`light`; an explicit user choice still wins). Verified across all 84 routes:
+every page's content background is now dark (automated luminance probe found 0
+light pages), and a six-page before/after comparison (Operations Center,
+Dashboard, SOC Command Center, Billing, ExQL, Branding) confirms a single,
+consistent dark UI end to end.
+
 ## [2.4.0] - 2026-06-27
 
 ### Full security scan — authorization gaps closed

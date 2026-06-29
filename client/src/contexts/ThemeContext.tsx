@@ -12,13 +12,14 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>(() => {
-    // v2: explicit user choice only — system dark-mode auto-detection removed.
-    // If user previously had 'dark' set by system detection (not by choice),
-    // reset them to 'light'. Only keep 'dark' if they also set theme-v2=dark.
+    // Default to dark. The core operations surfaces (Operations Center, SOC
+    // Command Center, ExQL, threat hunting, network views) are dark by design,
+    // and every other page is theme-aware — so a light default left the app
+    // visually split (dark ops pages next to light config pages). Defaulting to
+    // dark makes the whole product consistent. An explicit user choice still wins.
     const explicit = localStorage.getItem('theme-v2') as Theme | null;
     if (explicit === 'light' || explicit === 'dark') return explicit;
-    // First visit or legacy session — default to light
-    return 'light';
+    return 'dark';
   });
 
   useEffect(() => {
