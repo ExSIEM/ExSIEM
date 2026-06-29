@@ -1082,6 +1082,8 @@ export default function LogSources() {
                                 variant="outline"
                                 onClick={() => statusMutation.mutate({ id: source.id, status: 'paused' })}
                                 data-testid={`btn-pause-${source.id}`}
+                                aria-label={`Pause ${source.name}`}
+                                title={`Pause ${source.name}`}
                                disabled={statusMutation.isPending}>
                                 <Pause className="h-4 w-4" />
                               </Button>
@@ -1091,6 +1093,8 @@ export default function LogSources() {
                                 variant="outline"
                                 onClick={() => statusMutation.mutate({ id: source.id, status: 'active' })}
                                 data-testid={`btn-resume-${source.id}`}
+                                aria-label={`Resume ${source.name}`}
+                                title={`Resume ${source.name}`}
                                disabled={statusMutation.isPending}>
                                 <Play className="h-4 w-4" />
                               </Button>
@@ -1163,6 +1167,8 @@ export default function LogSources() {
                                 });
                               }}
                               data-testid={`btn-edit-${source.id}`}
+                              aria-label={`Edit ${source.name}`}
+                              title={`Edit ${source.name}`}
                             >
                               <Edit className="h-4 w-4" />
                             </Button>
@@ -1176,6 +1182,8 @@ export default function LogSources() {
                                 }
                               }}
                               data-testid={`btn-delete-${source.id}`}
+                              aria-label={`Delete ${source.name}`}
+                              title={`Delete ${source.name}`}
                              disabled={deleteMutation.isPending}>
                               <Trash2 className="h-4 w-4" />
                             </Button>

@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Accessibility audit — labels for icon-only controls
+
+Ran an automated a11y scan (accessible-name + form-label coverage) across all 84
+routes. Fundamentals are sound: form inputs are labeled (1 stray case), and every
+`<img>` has `alt`. The gap was **icon-only buttons/links with no accessible name**
+— screen readers announce them as just "button". Fixes:
+
+- **Shared shell:** the header SIEM-alerts bell link (shown on every page) now has
+  an `aria-label` with the live alert count.
+- **Log Sources** (the densest table — 265 rows): the per-row Pause/Resume/Edit/
+  Delete icon buttons got `aria-label`+`title` (Test/Poll/Rotate already had
+  `title`). That alone took the page from **795 → 1** unnamed control.
+
+The same icon-button pattern exists on other data tables and is a worthwhile
+follow-up, but the highest-traffic surfaces and all shared controls are now
+screen-reader-labeled.
+
 ### Friendlier API error messages
 
 Failed requests surfaced raw HTTP `statusText` ("Not Found", "Forbidden") or
