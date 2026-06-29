@@ -27,10 +27,47 @@ function withTenantHeader(headers: Record<string, string>): Record<string, strin
   return headers;
 }
 
+// Human-readable fallback for failed requests. Raw HTTP statusText ("Not Found",
+// "Forbidden", "Internal Server Error") is terse and occasionally flashes in the
+// UI; map status codes to friendly text instead.
+function friendlyStatus(status: number): string {
+  if (status === 401) return "Your session has expired. Please sign in again.";
+  if (status === 403) return "You don't have permission to perform this action.";
+  if (status === 404) return "The requested item could not be found.";
+  if (status === 408 || status === 504) return "The request timed out. Please try again.";
+  if (status === 409) return "That conflicts with the current state — refresh and try again.";
+  if (status === 413) return "That request was too large.";
+  if (status === 429) return "Too many requests — please slow down and try again.";
+  if (status >= 500) return "The server ran into a problem. Please try again in a moment.";
+  if (status >= 400) return "The request couldn't be completed.";
+  return "Request failed.";
+}
+
+// Bare HTTP reason phrases ("Not Found", "Forbidden", …) read as raw/unfriendly
+// even when they arrive in a response body, so treat them like statusText and
+// map to a friendly message — while still preferring any *curated* server text.
+const REASON_PHRASE = /^(not found|forbidden|unauthorized|bad request|internal server error|service unavailable|conflict|too many requests|method not allowed|gateway timeout|request timeout|payload too large)$/i;
+
+// Prefer a curated server message ({ message } / { error }); otherwise fall back
+// to a friendly status message rather than raw statusText or an HTML error page.
+async function extractMessage(res: Response): Promise<string> {
+  try {
+    const j: any = await res.clone().json();
+    const m = j?.message || j?.error;
+    if (m && typeof m === "string" && !REASON_PHRASE.test(m.trim())) return m;
+  } catch { /* body not JSON */ }
+  try {
+    const t = (await res.text())?.trim();
+    if (t && t.length <= 200 && !t.startsWith("<") && !REASON_PHRASE.test(t)) return t;
+  } catch { /* ignore */ }
+  return friendlyStatus(res.status);
+}
+
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
-    const text = (await res.text()) || res.statusText;
-    throw new Error(`${res.status}: ${text}`);
+    // Keep the `<status>: ` prefix so status-aware checks (isUnauthorizedError)
+    // keep working, but use a friendly message for the human-readable part.
+    throw new Error(`${res.status}: ${await extractMessage(res)}`);
   }
 }
 
@@ -79,21 +116,9 @@ export async function apiJson<T = unknown>(
     credentials: "include",
   });
 
-  // Handle non-OK responses with proper error extraction
+  // Handle non-OK responses with a curated/friendly message (never raw statusText).
   if (!res.ok) {
-    let errorMessage = res.statusText;
-    try {
-      const errorData = await res.json();
-      errorMessage = errorData.message || errorData.error || JSON.stringify(errorData);
-    } catch {
-      // If JSON parsing fails, try text
-      try {
-        errorMessage = await res.text() || res.statusText;
-      } catch {
-        // Keep statusText
-      }
-    }
-    throw new Error(errorMessage);
+    throw new Error(await extractMessage(res));
   }
 
   // Handle empty responses (204 No Content or empty body)

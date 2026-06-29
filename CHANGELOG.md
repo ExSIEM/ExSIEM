@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Friendlier API error messages
+
+Failed requests surfaced raw HTTP `statusText` ("Not Found", "Forbidden") or
+even an HTML body in toasts/error cards — terse and occasionally flashing in the
+UI. `queryClient` now extracts a *curated* server message (`{ message }`/
+`{ error }`) when present, and otherwise maps the status code to friendly text
+(401 → "Your session has expired…", 403 → "You don't have permission…",
+404 → "The requested item could not be found.", 429/5xx/etc.). Bare reason
+phrases that arrive in a body are mapped too, so "Not Found" never reaches the
+user. `isUnauthorizedError` was made robust to the new 401 wording so
+session-expiry redirects still fire.
+
 ### CRUD lifecycle audit — three broken mutations fixed
 
 Exercised create→edit→delete end-to-end across 12 core entities. Most were
