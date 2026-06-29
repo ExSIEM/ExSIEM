@@ -629,6 +629,7 @@ export default function Cases() {
                           <Checkbox
                             checked={selected.size === casesData.length && casesData.length > 0}
                             onCheckedChange={toggleAll}
+                            aria-label="Select all cases"
                           />
                         </TableHead>
                         <TableHead className="w-28">ID</TableHead>
@@ -653,6 +654,7 @@ export default function Cases() {
                             <Checkbox
                               checked={selected.has(c.id)}
                               onCheckedChange={() => toggleSelect(c.id)}
+                              aria-label={`Select case ${c.title}`}
                             />
                           </TableCell>
                           <TableCell className="font-mono text-xs text-muted-foreground">

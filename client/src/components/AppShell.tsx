@@ -496,11 +496,13 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 
         {/* Alert count */}
         {(systemStatus?.recentAlerts ?? 0) > 0 && (
-          <Link href="/siem-alerts">
-            <a className="relative flex items-center" aria-label={`SIEM alerts — ${systemStatus?.recentAlerts ?? 0} recent`}>
-              <Bell className="h-4 w-4 text-gray-400 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white transition-colors" />
-              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-500" />
-            </a>
+          <Link
+            href="/siem-alerts"
+            className="relative flex items-center"
+            aria-label={`SIEM alerts — ${systemStatus?.recentAlerts ?? 0} recent`}
+          >
+            <Bell className="h-4 w-4 text-gray-400 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white transition-colors" />
+            <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-500" />
           </Link>
         )}
 

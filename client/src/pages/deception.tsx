@@ -684,6 +684,7 @@ export default function DeceptionPage() {
                                       checked={hp.isActive}
                                       onCheckedChange={() => handleToggleActive(hp)}
                                       disabled={updateTrapMutation.isPending}
+                                      aria-label={`${hp.isActive ? 'Deactivate' : 'Activate'} ${hp.name || 'honeypot'}`}
                                     />
                                     <span className={`text-xs ${hp.isActive ? "text-green-600" : "text-gray-500 dark:text-gray-400"}`}>
                                       {hp.isActive ? "Active" : "Off"}
