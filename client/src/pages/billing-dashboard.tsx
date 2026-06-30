@@ -224,7 +224,7 @@ export default function BillingDashboard() {
                     <div>
                       <p className="text-sm text-gray-500 dark:text-gray-400">Current Charges</p>
                       <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.currentCharges ?? 0)}</p>
-                      <p className="text-sm text-gray-500 mt-1">Billing period to date</p>
+                      <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Billing period to date</p>
                     </div>
                     <div className="p-3 bg-blue-500/20 rounded-lg">
                       <DollarSign className="h-6 w-6 text-blue-400" />
@@ -240,7 +240,7 @@ export default function BillingDashboard() {
                       <p className="text-sm text-gray-500 dark:text-gray-400">Estimated Total</p>
                       <p className="text-3xl font-bold text-gray-900 dark:text-white">{formatCurrency(billingInfo?.pricePerMonth ?? billingInfo?.estimatedTotal ?? 0)}</p>
                       <div className="flex items-center gap-1 mt-1">
-                        <span className="text-sm text-gray-500">per month</span>
+                        <span className="text-sm text-gray-500 dark:text-gray-400">per month</span>
                       </div>
                     </div>
                     <div className="p-3 bg-purple-500/20 rounded-lg">
@@ -256,7 +256,7 @@ export default function BillingDashboard() {
                     <div>
                       <p className="text-sm text-gray-500 dark:text-gray-400">Active Tenants</p>
                       <p className="text-3xl font-bold text-gray-900 dark:text-white">{tenantUsage.length}</p>
-                      <p className="text-sm text-gray-500 mt-1">{usageMetrics?.activeUsers || 0} total users</p>
+                      <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{usageMetrics?.activeUsers || 0} total users</p>
                     </div>
                     <div className="p-3 bg-green-500/20 rounded-lg">
                       <Users className="h-6 w-6 text-green-400" />
@@ -275,7 +275,7 @@ export default function BillingDashboard() {
                           ? new Date(billingInfo.nextBillingDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
                           : "--"}
                       </p>
-                      <p className="text-sm text-gray-500 mt-1">{billingInfo?.billingCycle}</p>
+                      <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{billingInfo?.billingCycle}</p>
                     </div>
                     <div className="p-3 bg-orange-500/20 rounded-lg">
                       <Calendar className="h-6 w-6 text-orange-400" />

@@ -250,7 +250,7 @@ export default function AiHarnessPage() {
                         {p.isEnabled ? (
                           <Badge variant="outline" className="text-green-600 border-green-300">Enabled</Badge>
                         ) : (
-                          <Badge variant="outline" className="text-gray-500 border-gray-300">Disabled</Badge>
+                          <Badge variant="outline" className="text-gray-500 dark:text-gray-400 border-gray-300">Disabled</Badge>
                         )}
                       </TableCell>
                     </TableRow>

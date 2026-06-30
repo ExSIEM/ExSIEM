@@ -31,9 +31,9 @@ export default function InsightsPanel() {
       case "medium":
         return "bg-yellow-100 text-yellow-800";
       case "low":
-        return "bg-gray-100 text-gray-800 dark:text-gray-200";
+        return "bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200";
       default:
-        return "bg-gray-100 text-gray-800 dark:text-gray-200";
+        return "bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-200";
     }
   };
 
@@ -72,9 +72,9 @@ export default function InsightsPanel() {
       <CardContent>
         <div className="space-y-4">
           {insights.map((insight) => (
-            <div key={insight.id} className="p-4 bg-gray-50 rounded-lg">
+            <div key={insight.id} className="p-4 bg-gray-50 dark:bg-gray-800/60 rounded-lg">
               <div className="flex items-start space-x-3">
-                <div className="w-8 h-8 bg-purple-100 rounded-full flex items-center justify-center flex-shrink-0">
+                <div className="w-8 h-8 bg-purple-100 dark:bg-purple-900/40 rounded-full flex items-center justify-center flex-shrink-0">
                   {getCategoryIcon(insight.category)}
                 </div>
                 <div className="flex-1">
@@ -86,10 +86,10 @@ export default function InsightsPanel() {
                       {insight.severity} Severity
                     </Badge>
                   </div>
-                  <p className="text-sm text-gray-600 mb-2">
+                  <p className="text-sm text-gray-600 dark:text-gray-300 mb-2">
                     {insight.description}
                   </p>
-                  <div className="flex items-center space-x-4 text-xs text-gray-500">
+                  <div className="flex items-center space-x-4 text-xs text-gray-500 dark:text-gray-400">
                     <span className="flex items-center gap-1">
                       <Brain className="w-3 h-3" />
                       {getModelName(insight.aiModel)}
@@ -111,7 +111,7 @@ export default function InsightsPanel() {
           {insights.length === 0 && (
             <div className="text-center py-8">
               <Brain className="w-12 h-12 text-gray-500 dark:text-gray-300 mx-auto mb-4" />
-              <p className="text-gray-500">No insights available yet.</p>
+              <p className="text-gray-500 dark:text-gray-400">No insights available yet.</p>
               <p className="text-sm text-gray-500 dark:text-gray-400">Upload security logs to start generating threat insights.</p>
             </div>
           )}

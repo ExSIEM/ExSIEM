@@ -656,7 +656,7 @@ export default function AIAnalystPage() {
                       const top = Object.entries(catCounts).sort((a, b) => b[1] - a[1]).slice(0, 3);
                       const max = top[0]?.[1] || 1;
                       const colors = ["bg-red-600", "bg-orange-600", "bg-yellow-600"];
-                      if (top.length === 0) return <p className="text-sm text-gray-500">No analysis data yet.</p>;
+                      if (top.length === 0) return <p className="text-sm text-gray-500 dark:text-gray-400">No analysis data yet.</p>;
                       return (
                         <div className="space-y-2">
                           {top.map(([cat, count], i) => (

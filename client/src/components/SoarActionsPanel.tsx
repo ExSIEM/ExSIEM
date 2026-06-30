@@ -229,7 +229,7 @@ export function SoarActionsPanel({ alertId, offenseId, sourceIp, alertTitle }: S
         {/* Recent actions history */}
         {recentActions.length > 0 && (
           <div className="space-y-1">
-            <p className="text-xs text-gray-500 font-medium">Recent Actions</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">Recent Actions</p>
             {recentActions.slice(0, 3).map((action) => (
               <div key={action.id} className="flex items-center gap-2 text-xs">
                 <Badge

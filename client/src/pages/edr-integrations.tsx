@@ -173,7 +173,7 @@ export default function EdrIntegrations() {
 
       {collectors.length > 0 && (
         <div className="space-y-3">
-          <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Configured</h2>
+          <h2 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Configured</h2>
           {collectors.map(c => {
             const meta = PLATFORM_META[c.platform] ?? { label: c.platform, color: "text-gray-400" };
             const test = testResults[c.id];
@@ -183,7 +183,7 @@ export default function EdrIntegrations() {
                   <Shield className={`h-4 w-4 ${meta.color} shrink-0`} />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-white truncate">{c.name}</p>
-                    <p className="text-xs text-gray-500">{meta.label} · every {c.pollInterval}s</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{meta.label} · every {c.pollInterval}s</p>
                     {c.lastError && <p className="text-xs text-red-400 truncate mt-0.5">⚠ {c.lastError}</p>}
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
@@ -212,13 +212,13 @@ export default function EdrIntegrations() {
         </div>
       )}
 
-      {isLoading && <div className="text-center py-12 text-gray-500">Loading…</div>}
+      {isLoading && <div className="text-center py-12 text-gray-500 dark:text-gray-400">Loading…</div>}
       {!isLoading && collectors.length === 0 && (
         <Card className="bg-gray-900 border-gray-800">
           <CardContent className="py-12 text-center">
             <Plug className="h-12 w-12 mx-auto mb-4 text-gray-700 dark:text-gray-300" />
             <p className="text-gray-300 font-medium mb-1">No integrations configured</p>
-            <p className="text-sm text-gray-500 mb-4">Click any platform card above to get started.</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">Click any platform card above to get started.</p>
           </CardContent>
         </Card>
       )}

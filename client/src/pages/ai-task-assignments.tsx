@@ -774,7 +774,7 @@ export default function AiTaskAssignmentsPage() {
                                 <p className="text-sm text-gray-600 dark:text-gray-400">{task.description}</p>
                                 
                                 {assignment && (
-                                  <div className="mt-2 flex items-center gap-4 text-xs text-gray-500">
+                                  <div className="mt-2 flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
                                     <span className="flex items-center gap-1">
                                       <Brain className="h-3 w-3" />
                                       Model: {getModelName(assignment.modelId)}
@@ -927,7 +927,7 @@ export default function AiTaskAssignmentsPage() {
                   onChange={(e) => setPriority(parseInt(e.target.value) || 1)}
                   data-testid="input-priority"
                 />
-                <p className="text-xs text-gray-500">Higher priority models are used first</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Higher priority models are used first</p>
               </div>
 
               <div className="space-y-2">
@@ -1041,7 +1041,7 @@ export default function AiTaskAssignmentsPage() {
                     rows={8}
                     data-testid="textarea-system-prompt"
                   />
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
                     Define how the AI should behave for this specific task. Be specific about the expected output format, analysis depth, and any special considerations.
                   </p>
                 </div>

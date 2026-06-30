@@ -279,7 +279,7 @@ function CopyButton({ text }: { text: string }) {
   return (
     <button
       onClick={handleCopy}
-      className="text-gray-500 hover:text-gray-300 transition-colors"
+      className="text-gray-500 dark:text-gray-400 hover:text-gray-300 transition-colors"
       aria-label="Copy"
     >
       {copied ? (
@@ -326,8 +326,8 @@ function NodeStatusRow({
     icon = <XCircle className="w-4 h-4 text-red-400" />;
     statusColor = "text-red-400";
   } else {
-    icon = <span className="w-4 h-4 flex items-center justify-center text-gray-500">○</span>;
-    statusColor = "text-gray-500";
+    icon = <span className="w-4 h-4 flex items-center justify-center text-gray-500 dark:text-gray-400">○</span>;
+    statusColor = "text-gray-500 dark:text-gray-400";
   }
 
   return (
@@ -559,7 +559,7 @@ export default function UpdateCenter() {
             <div>
               <h1 className="text-2xl font-bold text-white">ExSIEM</h1>
               <p className="text-sm text-gray-400">Security Information and Event Management Platform</p>
-              <p className="text-xs text-gray-500 mt-0.5">Free, open-source — disrupting the SIEM market</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Free, open-source — disrupting the SIEM market</p>
             </div>
           </div>
 
@@ -624,7 +624,7 @@ export default function UpdateCenter() {
 
                   {/* Last checked */}
                   <div className="flex items-center gap-3 flex-wrap">
-                    <p className="text-xs text-gray-500">
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
                       Last checked:{" "}
                       <span className="text-gray-400">
                         {updateStatus ? relativeTime(updateStatus.checkedAt) : "—"}
@@ -794,7 +794,7 @@ export default function UpdateCenter() {
                 {/* Per-node statuses (cluster update) */}
                 {isClusterUpdate && (
                   <div className="rounded-lg border border-gray-700 bg-gray-900/60 px-4 py-2">
-                    <p className="text-xs text-gray-500 font-medium uppercase tracking-wider mb-2">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
                       Node Status
                     </p>
                     {Object.entries(nodeStatuses).map(([name, status]) => (
@@ -838,7 +838,7 @@ export default function UpdateCenter() {
                     <Download className="w-5 h-5 text-gray-400" />
                     Update History
                     <ChevronDown
-                      className={`w-4 h-4 text-gray-500 ml-auto transition-transform ${
+                      className={`w-4 h-4 text-gray-500 dark:text-gray-400 ml-auto transition-transform ${
                         historyOpen ? "rotate-180" : ""
                       }`}
                     />
@@ -853,7 +853,7 @@ export default function UpdateCenter() {
                       Loading history...
                     </div>
                   ) : !historyData ? (
-                    <p className="text-sm text-gray-500 py-4">No update history yet.</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400 py-4">No update history yet.</p>
                   ) : (
                     <div className="bg-gray-950 rounded-lg p-4 max-h-64 overflow-y-auto font-mono text-xs text-gray-400">
                       {historyData
@@ -881,21 +881,21 @@ export default function UpdateCenter() {
             </CardHeader>
             <CardContent className="space-y-4">
               <div>
-                <p className="text-xs text-gray-500 font-medium uppercase tracking-wider mb-2">
+                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
                   Single node
                 </p>
                 <CodeBlock code="exsiem-update" />
               </div>
 
               <div>
-                <p className="text-xs text-gray-500 font-medium uppercase tracking-wider mb-2">
+                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
                   Via Docker
                 </p>
                 <CodeBlock code="docker compose pull && docker compose up -d" />
               </div>
 
               <div>
-                <p className="text-xs text-gray-500 font-medium uppercase tracking-wider mb-2">
+                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider mb-2">
                   Rollback
                 </p>
                 <CodeBlock code="exsiem-rollback" />

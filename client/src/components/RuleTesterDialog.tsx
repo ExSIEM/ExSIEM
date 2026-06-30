@@ -160,7 +160,7 @@ export function RuleTesterDialog({ rule, open, onClose }: Props) {
               rows={5}
               className="font-mono text-sm"
             />
-            <p className="text-xs text-gray-500 mt-1">
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
               <code>key=value</code> pairs are extracted as fields. The full line is always the <code>message</code> field.
             </p>
           </div>

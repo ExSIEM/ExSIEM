@@ -504,7 +504,7 @@ export default function LogManagementPage() {
               <CardHeader>
                 <CardTitle className="flex items-center justify-between">
                   <span>Log Entries</span>
-                  <div className="flex items-center space-x-2 text-sm text-gray-500">
+                  <div className="flex items-center space-x-2 text-sm text-gray-500 dark:text-gray-400">
                     {isStreamingActive && (
                       <Badge variant="default" className="animate-pulse">
                         <Activity className="h-3 w-3 mr-1" />
@@ -526,7 +526,7 @@ export default function LogManagementPage() {
                     Failed to load logs. Please try refreshing.
                   </div>
                 ) : logs.length === 0 ? (
-                  <div className="text-center py-8 text-gray-500">
+                  <div className="text-center py-8 text-gray-500 dark:text-gray-400">
                     No logs found matching your criteria
                   </div>
                 ) : (
@@ -558,7 +558,7 @@ export default function LogManagementPage() {
                               {(log.level || 'info').toUpperCase()}
                             </Badge>
 
-                            <span className="text-sm text-gray-500 font-mono whitespace-nowrap">
+                            <span className="text-sm text-gray-500 dark:text-gray-400 font-mono whitespace-nowrap">
                               {formatTimestamp(log.timestamp)}
                             </span>
                             
@@ -573,7 +573,7 @@ export default function LogManagementPage() {
                                 {truncateMessage(log.message)}
                               </p>
                               {log.operation && (
-                                <p className="text-xs text-gray-500">
+                                <p className="text-xs text-gray-500 dark:text-gray-400">
                                   {log.operation} {log.duration && `(${formatDuration(log.duration)})`}
                                 </p>
                               )}
@@ -611,19 +611,19 @@ export default function LogManagementPage() {
                                 <h4 className="font-semibold mb-2">Log Details</h4>
                                 <dl className="space-y-1">
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">Service:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">Service:</dt>
                                     <dd className="font-mono">{log.service || '-'}</dd>
                                   </div>
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">Request ID:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">Request ID:</dt>
                                     <dd className="font-mono">{log.requestId || '-'}</dd>
                                   </div>
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">User ID:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">User ID:</dt>
                                     <dd className="font-mono">{log.userId || '-'}</dd>
                                   </div>
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">Tenant ID:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">Tenant ID:</dt>
                                     <dd className="font-mono">{log.tenantId || '-'}</dd>
                                   </div>
                                 </dl>
@@ -633,19 +633,19 @@ export default function LogManagementPage() {
                                 <h4 className="font-semibold mb-2">Request Details</h4>
                                 <dl className="space-y-1">
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">Method:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">Method:</dt>
                                     <dd className="font-mono">{log.method || '-'}</dd>
                                   </div>
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">Path:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">Path:</dt>
                                     <dd className="font-mono">{log.path || '-'}</dd>
                                   </div>
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">Status:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">Status:</dt>
                                     <dd className="font-mono">{log.statusCode || '-'}</dd>
                                   </div>
                                   <div className="flex justify-between">
-                                    <dt className="text-gray-500">IP Address:</dt>
+                                    <dt className="text-gray-500 dark:text-gray-400">IP Address:</dt>
                                     <dd className="font-mono">{log.ip || '-'}</dd>
                                   </div>
                                 </dl>
@@ -683,7 +683,7 @@ export default function LogManagementPage() {
               >
                 Previous
               </Button>
-              <span className="text-sm text-gray-500">
+              <span className="text-sm text-gray-500 dark:text-gray-400">
                 {query.offset + 1} – {query.offset + logs.length}
                 {logs.length < query.limit ? " (last page)" : ""}
               </span>
@@ -741,19 +741,19 @@ export default function LogManagementPage() {
                     <h3 className="font-semibold mb-3">System Information</h3>
                     <dl className="space-y-2 text-sm">
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">Service:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">Service:</dt>
                         <dd className="font-mono">{selectedLog.service || '-'}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">Component:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">Component:</dt>
                         <dd className="font-mono">{selectedLog.component || '-'}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">Operation:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">Operation:</dt>
                         <dd className="font-mono">{selectedLog.operation || '-'}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">Duration:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">Duration:</dt>
                         <dd className="font-mono">{formatDuration(selectedLog.duration)}</dd>
                       </div>
                     </dl>
@@ -763,23 +763,23 @@ export default function LogManagementPage() {
                     <h3 className="font-semibold mb-3">Request Information</h3>
                     <dl className="space-y-2 text-sm">
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">Request ID:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">Request ID:</dt>
                         <dd className="font-mono">{selectedLog.requestId || '-'}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">Correlation ID:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">Correlation ID:</dt>
                         <dd className="font-mono">{selectedLog.correlationId || '-'}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">User ID:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">User ID:</dt>
                         <dd className="font-mono">{selectedLog.userId || '-'}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">Tenant ID:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">Tenant ID:</dt>
                         <dd className="font-mono">{selectedLog.tenantId || '-'}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-gray-500">IP Address:</dt>
+                        <dt className="text-gray-500 dark:text-gray-400">IP Address:</dt>
                         <dd className="font-mono">{selectedLog.ip || '-'}</dd>
                       </div>
                     </dl>

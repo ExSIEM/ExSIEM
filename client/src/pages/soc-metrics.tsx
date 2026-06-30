@@ -250,7 +250,7 @@ function MyStatsCard({ myStats }: { myStats: MyStats }) {
                   }}
                 />
               </div>
-              <p className="text-xs text-gray-500 mt-1">{rank.progress}% to next rank</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{rank.progress}% to next rank</p>
             </div>
           </div>
 
@@ -435,7 +435,7 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
         </CardHeader>
         <CardContent>
           {history.length === 0 ? (
-            <div className="h-[180px] flex items-center justify-center text-gray-500 text-sm">No XP history yet</div>
+            <div className="h-[180px] flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">No XP history yet</div>
           ) : (
             <ResponsiveContainer width="100%" height={180}>
               <LineChart data={history}>
@@ -637,7 +637,7 @@ function AchievementsTab({
                       {achievement.iconEmoji}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className={`text-sm font-semibold truncate ${isUnlocked ? "text-white" : "text-gray-500"}`}>
+                      <p className={`text-sm font-semibold truncate ${isUnlocked ? "text-white" : "text-gray-500 dark:text-gray-400"}`}>
                         {achievement.achievementName}
                       </p>
                       <p className={`text-xs mt-0.5 ${isUnlocked ? "text-gray-300" : "text-gray-600"}`}>
@@ -719,7 +719,7 @@ function TeamPerformanceTab({ teamSummary }: { teamSummary: TeamSummary }) {
                 <div className="h-5 w-8" />
                 {hours.filter(h => h % 3 === 0).map(h => (
                   <div key={h} className="h-[calc(18px*3+2px*3)] flex items-start">
-                    <span className="text-xs text-gray-500 w-7 text-right">{h}:00</span>
+                    <span className="text-xs text-gray-500 dark:text-gray-400 w-7 text-right">{h}:00</span>
                   </div>
                 ))}
               </div>

@@ -257,7 +257,7 @@ function SkeletonCard({ height = "h-40" }: { height?: string }) {
 
 function DataUnavailableBadge() {
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 border border-gray-300 dark:border-gray-600">
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-300 dark:border-gray-600">
       <AlertCircle className="h-3 w-3" /> Data unavailable
     </span>
   );
@@ -535,7 +535,7 @@ export default function SocCommandCenter() {
                 {isInitialLoad ? (
                   <Skeleton className="h-48 w-full rounded-lg" />
                 ) : timelineData.length === 0 ? (
-                  <div className="h-48 flex items-center justify-center text-gray-500 text-sm">No offense data for the last 7 days</div>
+                  <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400 text-sm">No offense data for the last 7 days</div>
                 ) : (
                   <ResponsiveContainer width="100%" height={200}>
                     <AreaChart data={timelineData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
@@ -603,7 +603,7 @@ export default function SocCommandCenter() {
                   <div className="flex flex-col items-center justify-center py-12 text-center">
                     <CheckCircle2 className="h-10 w-10 text-green-400 mb-3" />
                     <p className="font-semibold text-green-400">All Clear</p>
-                    <p className="text-sm text-gray-500 mt-1">No open or investigating offenses</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">No open or investigating offenses</p>
                   </div>
                 ) : (
                   <div className="max-h-[460px] overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
@@ -648,7 +648,7 @@ export default function SocCommandCenter() {
                               </span>
                             </div>
                             <div className="flex items-center gap-2 mt-2">
-                              <span className="text-xs text-gray-500 w-14 flex-shrink-0">Risk {score}</span>
+                              <span className="text-xs text-gray-500 dark:text-gray-400 w-14 flex-shrink-0">Risk {score}</span>
                               <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                                 <div
                                   className={`h-full rounded-full transition-all ${riskScoreColor(score)}`}
@@ -685,7 +685,7 @@ export default function SocCommandCenter() {
                 {(breachLoading && !breachData) ? (
                   <Skeleton className="h-32 w-full rounded-lg" />
                 ) : breachError && !breachData ? (
-                  <div className="flex flex-col items-center py-8 text-center text-gray-500">
+                  <div className="flex flex-col items-center py-8 text-center text-gray-500 dark:text-gray-400">
                     <AlertCircle className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
                     <p className="text-sm">Breach likelihood data unavailable</p>
                   </div>
@@ -753,7 +753,7 @@ export default function SocCommandCenter() {
                   <div className="flex flex-col items-center justify-center py-10 text-center">
                     <CheckCircle2 className="h-10 w-10 text-green-400 mb-3" />
                     <p className="font-semibold text-green-400">No Active Chains</p>
-                    <p className="text-sm text-gray-500 mt-1">No kill chains detected</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">No kill chains detected</p>
                   </div>
                 ) : (
                   <div className="divide-y divide-gray-100 dark:divide-gray-800 max-h-[360px] overflow-y-auto">
@@ -776,7 +776,7 @@ export default function SocCommandCenter() {
                             </Badge>
                           </div>
                           <div className="mt-2 space-y-1.5">
-                            <div className="flex items-center gap-2 text-xs text-gray-500">
+                            <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                               <span>Stage {stage}/{stageCount}</span>
                               <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                                 <div
@@ -786,7 +786,7 @@ export default function SocCommandCenter() {
                               </div>
                               <span className="font-mono">{pct}%</span>
                             </div>
-                            <div className="flex items-center justify-between text-xs text-gray-500">
+                            <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
                               <span>{assetCount > 0 ? `${assetCount} asset${assetCount !== 1 ? "s" : ""}` : "No assets"}</span>
                               <span>{timeAgo(started)}</span>
                             </div>
@@ -845,7 +845,7 @@ export default function SocCommandCenter() {
               {isInitialLoad ? (
                 <Skeleton className="h-48 w-full rounded-lg" />
               ) : categoryData.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-10 text-gray-500">
+                <div className="flex flex-col items-center justify-center py-10 text-gray-500 dark:text-gray-400">
                   <BarChart2 className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
                   <p className="text-sm">No offense data to display</p>
                 </div>
@@ -1021,7 +1021,7 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
 
   if (rows.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-12 text-center text-gray-500">
+      <div className="flex flex-col items-center justify-center py-12 text-center text-gray-500 dark:text-gray-400">
         <Activity className="h-8 w-8 mb-2 text-gray-500 dark:text-gray-400" />
         <p className="text-sm font-medium">No attack source data</p>
         <p className="text-xs mt-1">Populate offense sources to see intelligence</p>
@@ -1046,12 +1046,12 @@ function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading
             <tr key={row.source} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
               <td className="px-3 py-2 font-mono text-gray-500 dark:text-gray-400">{row.rank}</td>
               <td className="px-3 py-2 font-mono text-gray-700 dark:text-gray-300 max-w-[140px] truncate">{row.source}</td>
-              <td className="px-3 py-2 capitalize text-gray-500">{row.type}</td>
+              <td className="px-3 py-2 capitalize text-gray-500 dark:text-gray-400">{row.type}</td>
               <td className="px-3 py-2 font-bold text-gray-800 dark:text-gray-200">{row.count}</td>
               <td className="px-3 py-2">
                 <Badge className={`text-xs border ${severityBg(row.severity)} capitalize`}>{row.severity}</Badge>
               </td>
-              <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{timeAgo(row.lastSeen)}</td>
+              <td className="px-3 py-2 text-gray-500 dark:text-gray-400 whitespace-nowrap">{timeAgo(row.lastSeen)}</td>
             </tr>
           ))}
         </tbody>
@@ -1071,7 +1071,7 @@ function AnalystWorkloadStrip({
 
   if (total === 0) {
     return (
-      <div className="flex items-center gap-2 text-sm text-gray-500">
+      <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
         <CheckCircle2 className="h-4 w-4 text-green-400" />
         No active offense assignments
       </div>

@@ -208,7 +208,7 @@ function KillChainStrip({ offense }: { offense: Offense }) {
                       ? `${sevColor} shadow-lg scale-105`
                       : isPast
                       ? "bg-green-900/40 text-green-400 border-green-700"
-                      : "bg-gray-800 text-gray-500 border-gray-700"
+                      : "bg-gray-800 text-gray-500 dark:text-gray-400 border-gray-700"
                   }`}
                 >
                   {isPast && !isActive && (
@@ -228,7 +228,7 @@ function KillChainStrip({ offense }: { offense: Offense }) {
             );
           })}
         </div>
-        <p className="text-xs text-gray-500 mt-2">Cyber Kill Chain — Active stage highlighted</p>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Cyber Kill Chain — Active stage highlighted</p>
       </CardContent>
     </Card>
   );
@@ -549,7 +549,7 @@ function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
   if (artifacts.length === 0) {
     return (
       <div className="h-[350px] rounded-lg border border-gray-800 bg-gray-950 flex items-center justify-center">
-        <div className="text-center text-gray-500">
+        <div className="text-center text-gray-500 dark:text-gray-400">
           <Network className="h-10 w-10 mx-auto mb-2 opacity-30" />
           <p className="text-sm">No artifacts mapped yet.</p>
           <p className="text-xs mt-1">Add artifacts to visualize the attack path.</p>
@@ -623,7 +623,7 @@ function ThreatBreakdownPie({ artifacts }: { artifacts: OffenseArtifact[] }) {
 
   if (data.length === 0) {
     return (
-      <div className="h-48 flex items-center justify-center text-gray-500">
+      <div className="h-48 flex items-center justify-center text-gray-500 dark:text-gray-400">
         <div className="text-center">
           <Shield className="h-8 w-8 mx-auto mb-2 opacity-40" />
           <p className="text-sm">No artifacts found</p>
@@ -728,7 +728,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
                 <Brain className="h-4 w-4 absolute inset-0 m-auto text-purple-300" />
               </div>
               <p className="text-sm text-purple-300 animate-pulse">Queued — narrative generating in background…</p>
-              <p className="text-xs text-gray-500 mt-1">This page will update in ~30 seconds</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">This page will update in ~30 seconds</p>
             </div>
           ) : (
             <div className="text-center py-4">
@@ -774,7 +774,7 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
               variant="ghost"
               onClick={() => generateNarrative.mutate()}
               disabled={generateNarrative.isPending}
-              className="text-gray-500 hover:text-gray-300 text-xs h-6 px-2"
+              className="text-gray-500 dark:text-gray-400 hover:text-gray-300 text-xs h-6 px-2"
               title="Regenerate narrative"
             >
               {generateNarrative.isPending ? (
@@ -786,13 +786,13 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
             </Button>
             <button
               onClick={() => setExpanded(!expanded)}
-              className="text-gray-500 hover:text-gray-300"
+              className="text-gray-500 dark:text-gray-400 hover:text-gray-300"
             >
               {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </button>
           </div>
         </CardTitle>
-        <p className="text-xs text-gray-500 mt-1">
+        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
           Generated {narrativeNote.createdAt && !isNaN(new Date(narrativeNote.createdAt).getTime()) ? new Date(narrativeNote.createdAt).toLocaleString() : "—"}
         </p>
       </CardHeader>
@@ -1046,7 +1046,7 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
 
   if (sorted.length === 0) {
     return (
-      <div className="py-8 text-center text-gray-500">
+      <div className="py-8 text-center text-gray-500 dark:text-gray-400">
         <Shield className="h-8 w-8 mx-auto mb-2 opacity-40" />
         <p className="text-sm">No IOC artifacts</p>
       </div>
@@ -1091,14 +1091,14 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <Progress value={confidencePct} className="h-1 flex-1" />
-                  <span className="text-xs text-gray-500 flex-shrink-0">{confidencePct}%</span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400 flex-shrink-0">{confidencePct}%</span>
                 </div>
               </div>
               <div className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
                 {copied === art.id ? (
                   <CheckCircle className="h-3.5 w-3.5 text-green-400" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5 text-gray-500" />
+                  <Copy className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400" />
                 )}
               </div>
             </div>
@@ -1139,7 +1139,7 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
 
   if (sorted.length === 0) {
     return (
-      <div className="py-12 text-center text-gray-500">
+      <div className="py-12 text-center text-gray-500 dark:text-gray-400">
         <Activity className="h-10 w-10 mx-auto mb-3 opacity-40" />
         <p className="text-sm font-medium">No contributing alerts</p>
         <p className="text-xs mt-1">Alerts associated with this offense will appear here</p>
@@ -1159,7 +1159,7 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
               <div className="flex-1 min-w-0">
                 <p className="text-xs text-gray-200 truncate">{log.message}</p>
                 <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-xs text-gray-500">{log.source}</span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">{log.source}</span>
                   {log.category && (
                     <>
                       <span className="text-gray-700 dark:text-gray-300">·</span>
@@ -1170,7 +1170,7 @@ function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
                   )}
                 </div>
               </div>
-              <span className="text-xs text-gray-500 flex-shrink-0">{timeAgo(log.timestamp)}</span>
+              <span className="text-xs text-gray-500 dark:text-gray-400 flex-shrink-0">{timeAgo(log.timestamp)}</span>
             </div>
           ))}
         </div>
@@ -1269,7 +1269,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
       )}
 
       {notes.length === 0 ? (
-        <div className="py-10 text-center text-gray-500">
+        <div className="py-10 text-center text-gray-500 dark:text-gray-400">
           <FileText className="h-10 w-10 mx-auto mb-3 opacity-40" />
           <p className="text-sm font-medium">No activity yet</p>
           <p className="text-xs mt-1">Add notes or perform actions to build the activity feed</p>
@@ -1295,7 +1295,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
                           {note.noteType}
                         </Badge>
                       )}
-                      <span className="text-xs text-gray-500 ml-auto">{timeAgo(note.createdAt)}</span>
+                      <span className="text-xs text-gray-500 dark:text-gray-400 ml-auto">{timeAgo(note.createdAt)}</span>
                     </div>
                     <p className="text-sm text-gray-300 leading-relaxed bg-gray-800/50 border border-gray-700/50 rounded-lg p-2.5">
                       {note.content}
@@ -1442,7 +1442,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="px-4 pb-4">
-          <p className="text-xs text-gray-500">No MITRE ATT&CK techniques associated with this offense — attribution unavailable.</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">No MITRE ATT&CK techniques associated with this offense — attribution unavailable.</p>
         </CardContent>
       </Card>
     );
@@ -1458,7 +1458,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="px-4 pb-4">
-          <p className="text-xs text-gray-500">
+          <p className="text-xs text-gray-500 dark:text-gray-400">
             {techniques.length} technique{techniques.length !== 1 ? "s" : ""} observed — no strong actor match found.
           </p>
         </CardContent>
@@ -1502,7 +1502,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
                     </Badge>
                   )}
                 </div>
-                <p className="text-xs text-gray-500 mt-0.5">
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
                   {m.actor.origin} · {m.actor.motivation.replace(/_/g, " ")}
                 </p>
               </div>
@@ -1510,9 +1510,9 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
               <div className="flex-shrink-0 text-right">
                 <div className="text-lg font-bold text-white leading-none">
                   {Math.round(m.score)}
-                  <span className="text-xs text-gray-500 font-normal">/100</span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400 font-normal">/100</span>
                 </div>
-                <div className="text-xs text-gray-500">match</div>
+                <div className="text-xs text-gray-500 dark:text-gray-400">match</div>
               </div>
             </div>
 
@@ -1533,7 +1533,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
               >
                 {m.confidence} confidence
               </Badge>
-              <span className="text-xs text-gray-500 ml-auto">
+              <span className="text-xs text-gray-500 dark:text-gray-400 ml-auto">
                 {m.matchingTechniques.length}/{m.actor.mitreTechniqueIds.length} TTPs matched
               </span>
             </div>
@@ -1553,7 +1553,7 @@ function ThreatAttributionCard({ offenseId }: { offenseId: string }) {
                   </a>
                 ))}
                 {m.matchingTechniques.length > 8 && (
-                  <span className="text-xs text-gray-500 px-1.5 py-0.5">
+                  <span className="text-xs text-gray-500 dark:text-gray-400 px-1.5 py-0.5">
                     +{m.matchingTechniques.length - 8} more
                   </span>
                 )}
@@ -1713,7 +1713,7 @@ export default function OffenseDetail() {
             </div>
 
             {/* Meta row */}
-            <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
+            <div className="flex items-center gap-4 mt-2 text-xs text-gray-500 dark:text-gray-400">
               <span>ID: <span className="text-gray-400 font-mono">{offense.id}</span></span>
               <span>Source: <span className="text-gray-400">{offense.source}</span></span>
               {offense.assignedTo && <span>Assigned: <span className="text-gray-400">{offense.assignedTo}</span></span>}
@@ -1740,7 +1740,7 @@ export default function OffenseDetail() {
           {/* ── MISP Tags ────────────────────────────────────────────────────── */}
           {offense.mispTags && offense.mispTags.length > 0 && (
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-gray-500">MISP Tags:</span>
+              <span className="text-xs text-gray-500 dark:text-gray-400">MISP Tags:</span>
               {offense.mispTags.map((tag) => (
                 <Badge key={tag} variant="outline" className="text-xs border-purple-800 text-purple-300 font-mono">
                   {tag}
@@ -1759,19 +1759,19 @@ export default function OffenseDetail() {
                   <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
                     <Activity className="h-4 w-4 text-blue-400" />
                     Attack Timeline
-                    <span className="ml-auto text-xs font-normal text-gray-500">48 × 30-min buckets</span>
+                    <span className="ml-auto text-xs font-normal text-gray-500 dark:text-gray-400">48 × 30-min buckets</span>
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="px-4 pb-4">
                   <AttackTimeline offense={offense} />
                   <div className="flex items-center gap-4 mt-2 justify-end">
-                    <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                    <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
                       <div className="w-3 h-1.5 rounded bg-red-500" />Critical
                     </div>
-                    <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                    <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
                       <div className="w-3 h-1.5 rounded bg-orange-500" />High
                     </div>
-                    <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                    <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
                       <div className="w-3 h-1.5 rounded bg-yellow-500" />Medium
                     </div>
                   </div>
@@ -1784,7 +1784,7 @@ export default function OffenseDetail() {
                   <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
                     <Network className="h-4 w-4 text-orange-400" />
                     Attack Path Graph
-                    <span className="ml-auto text-xs font-normal text-gray-500">
+                    <span className="ml-auto text-xs font-normal text-gray-500 dark:text-gray-400">
                       {artifacts.length > 0 ? `${artifacts.length} artifacts mapped` : "No artifacts yet"}
                     </span>
                   </CardTitle>
@@ -1827,7 +1827,7 @@ export default function OffenseDetail() {
                     {offense.impactAssessment && (
                       <>
                         <Separator className="my-3 bg-gray-800" />
-                        <p className="text-xs font-medium text-gray-500 mb-1">Impact Assessment</p>
+                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Impact Assessment</p>
                         <p className="text-sm text-gray-300">{offense.impactAssessment}</p>
                       </>
                     )}

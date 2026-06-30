@@ -374,7 +374,7 @@ export default function RetentionSettings() {
               <div className="text-center py-8">
                 <Archive className="h-12 w-12 mx-auto text-gray-600 mb-3" />
                 <h3 className="text-lg font-medium text-gray-600 dark:text-gray-400">No Retention Policies</h3>
-                <p className="text-sm text-gray-500 mt-1">
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
                   Create your first retention policy to manage data lifecycle
                 </p>
                 <Button 
@@ -414,7 +414,7 @@ export default function RetentionSettings() {
                             {policy.complianceMode}
                           </Badge>
                         ) : (
-                          <span className="text-gray-500">Custom</span>
+                          <span className="text-gray-500 dark:text-gray-400">Custom</span>
                         )}
                       </TableCell>
                       <TableCell className="text-gray-600 dark:text-gray-300">{formatDays(policy.iocRetentionDays || 90)}</TableCell>
@@ -424,7 +424,7 @@ export default function RetentionSettings() {
                         {policy.autoDeleteEnabled ? (
                           <CheckCircle className="h-4 w-4 text-green-400" />
                         ) : (
-                          <span className="text-gray-500">-</span>
+                          <span className="text-gray-500 dark:text-gray-400">-</span>
                         )}
                       </TableCell>
                       <TableCell>
@@ -538,7 +538,7 @@ export default function RetentionSettings() {
                 <div className="flex items-center justify-between p-4 bg-gray-100 dark:bg-gray-800 rounded-lg">
                   <div>
                     <Label className="text-gray-700 dark:text-gray-300">Set as Default</Label>
-                    <p className="text-xs text-gray-500">Use for all new data</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Use for all new data</p>
                   </div>
                   <Switch
                     checked={formData.isDefault}
@@ -549,7 +549,7 @@ export default function RetentionSettings() {
                 <div className="flex items-center justify-between p-4 bg-gray-100 dark:bg-gray-800 rounded-lg">
                   <div>
                     <Label className="text-gray-700 dark:text-gray-300">Auto-Delete</Label>
-                    <p className="text-xs text-gray-500">Purge expired data</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Purge expired data</p>
                   </div>
                   <Switch
                     checked={formData.autoDeleteEnabled}

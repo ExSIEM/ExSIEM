@@ -85,9 +85,9 @@ function MetricCard({ label, value, sub, icon: Icon, iconClass, href, pulse }: M
       href && "hover:border-white/[0.14] hover:bg-[#111d35] transition-colors cursor-pointer",
     )}>
       <div className="min-w-0">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">{label}</p>
         <p className="mt-1 text-2xl font-bold text-slate-100 font-mono leading-none">{value}</p>
-        {sub && <p className="mt-1 text-[11px] text-slate-500">{sub}</p>}
+        {sub && <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{sub}</p>}
       </div>
       <div className={cn("rounded-md p-2 bg-white/[0.04] shrink-0 relative", iconClass)}>
         <Icon className="h-5 w-5" />
@@ -112,13 +112,13 @@ function OffenseRow({ offense }: { offense: Offense }) {
           <p className="text-sm text-slate-200 truncate font-medium group-hover:text-sky-400 transition-colors">
             {offense.title}
           </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
             {offense.sourceIp ? `src: ${offense.sourceIp}` : "—"}
             {offense.eventCount ? ` · ${offense.eventCount} events` : ""}
           </p>
         </div>
         <div className="text-right shrink-0">
-          <p className="text-[11px] text-slate-500 font-mono">{timeAgo(offense.lastUpdatedTime || offense.startTime)}</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{timeAgo(offense.lastUpdatedTime || offense.startTime)}</p>
           {offense.status !== "open" && (
             <p className="text-[10px] text-slate-600 capitalize">{offense.status}</p>
           )}
@@ -210,7 +210,7 @@ export default function Home() {
       <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.06]">
         <div>
           <h1 className="text-base font-semibold text-slate-200">{greeting}</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
             {" · "}
             <span className={threatColor}>
@@ -411,7 +411,7 @@ export default function Home() {
               return (
                 <div key={sev} className="mb-2 last:mb-0">
                   <div className="flex items-center justify-between mb-0.5">
-                    <span className="text-[11px] uppercase text-slate-500 tracking-wide">{sev}</span>
+                    <span className="text-[11px] uppercase text-slate-500 dark:text-slate-400 tracking-wide">{sev}</span>
                     <span className="text-[11px] font-mono text-slate-400">{count}</span>
                   </div>
                   <div className="h-1 rounded-full bg-white/[0.05] overflow-hidden">
@@ -432,7 +432,7 @@ export default function Home() {
         <DialogContent className="sm:max-w-md bg-[#0d1525] border-white/[0.1]">
           <DialogHeader>
             <DialogTitle className="text-slate-200">Change password</DialogTitle>
-            <DialogDescription className="text-slate-500">
+            <DialogDescription className="text-slate-500 dark:text-slate-400">
               Enter your current password and choose a new one.
             </DialogDescription>
           </DialogHeader>
@@ -459,7 +459,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => setShowCurrent((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-300"
                 >
                   {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -477,7 +477,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => setShowNext((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-300"
                 >
                   {showNext ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>

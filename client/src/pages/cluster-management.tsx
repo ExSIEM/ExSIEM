@@ -221,7 +221,7 @@ function StatsCards({ status, aiPool }: { status: ClusterStatus; aiPool: AiPool 
               <p className="text-xs text-gray-400 font-medium uppercase tracking-wider">{card.label}</p>
             </div>
             <p className="text-2xl font-bold text-white tabular-nums">{card.value}</p>
-            {card.sub && <p className="text-xs text-gray-500 mt-1">{card.sub}</p>}
+            {card.sub && <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{card.sub}</p>}
           </CardContent>
         </Card>
       ))}
@@ -349,7 +349,7 @@ function AiPoolPanel({ pool, isLoading, isError, refetch }: {
             </Button>
           </div>
         ) : !pool || pool.endpoints.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-24 text-gray-500">
+          <div className="flex flex-col items-center justify-center h-24 text-gray-500 dark:text-gray-400">
             <WifiOff className="w-6 h-6 mb-2 opacity-40" />
             <p className="text-sm">No AI endpoints configured</p>
           </div>
@@ -446,11 +446,11 @@ function AddNodeCard() {
               <p>When prompted, enter:</p>
               <div className="mt-1 px-3 py-2 rounded bg-gray-900 border border-gray-700 text-xs font-mono space-y-1">
                 <p>
-                  <span className="text-gray-500">Manager URL: </span>
+                  <span className="text-gray-500 dark:text-gray-400">Manager URL: </span>
                   <span className="text-blue-300">http://&lt;this-server-ip&gt;:5000</span>
                 </p>
                 <p>
-                  <span className="text-gray-500">Cluster Key: </span>
+                  <span className="text-gray-500 dark:text-gray-400">Cluster Key: </span>
                   <span className="text-yellow-300">&lt;shown in Manager .env as CLUSTER_KEY&gt;</span>
                 </p>
               </div>
@@ -550,7 +550,7 @@ export default function ClusterManagement() {
               <Server className="w-4 h-4 text-gray-400" />
               Cluster Nodes
               {!nodesLoading && !nodesError && (
-                <span className="ml-1 text-gray-500 font-normal normal-case tracking-normal">
+                <span className="ml-1 text-gray-500 dark:text-gray-400 font-normal normal-case tracking-normal">
                   ({nodes.length} registered)
                 </span>
               )}
@@ -580,7 +580,7 @@ export default function ClusterManagement() {
               <p className="text-sm">Failed to load nodes</p>
             </div>
           ) : nodes.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-32 text-gray-500 gap-2 border border-dashed border-gray-700 rounded-xl">
+            <div className="flex flex-col items-center justify-center h-32 text-gray-500 dark:text-gray-400 gap-2 border border-dashed border-gray-700 rounded-xl">
               <Server className="w-7 h-7 opacity-30" />
               <p className="text-sm">No nodes registered yet</p>
             </div>

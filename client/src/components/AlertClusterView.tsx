@@ -107,17 +107,17 @@ function ClusterRow({ cluster }: { cluster: AlertCluster }) {
                   <Clock className="h-3 w-3" />
                   {relativeTime(cluster.lastSeen)}
                   {cluster.firstSeen !== cluster.lastSeen && (
-                    <span className="text-gray-500"> – {relativeTime(cluster.firstSeen)}</span>
+                    <span className="text-gray-500 dark:text-gray-400"> – {relativeTime(cluster.firstSeen)}</span>
                   )}
                 </span>
 
                 {/* Category */}
-                <span className="capitalize text-gray-500">{cluster.category.replace(/_/g, " ")}</span>
+                <span className="capitalize text-gray-500 dark:text-gray-400">{cluster.category.replace(/_/g, " ")}</span>
 
                 {/* Source IPs */}
                 {cluster.sourceIps.length > 0 && (
                   <span className="flex items-center gap-1">
-                    <span className="text-gray-500">{cluster.sourceIps.length} source IP{cluster.sourceIps.length !== 1 ? "s" : ""}:</span>
+                    <span className="text-gray-500 dark:text-gray-400">{cluster.sourceIps.length} source IP{cluster.sourceIps.length !== 1 ? "s" : ""}:</span>
                     {cluster.sourceIps.map((ip) => (
                       <span
                         key={ip}
@@ -176,7 +176,7 @@ function ClusterRow({ cluster }: { cluster: AlertCluster }) {
                     </p>
                   ))}
                   {cluster.count > cluster.sampleMessages.length && (
-                    <p className="text-xs text-gray-500">
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
                       …and {cluster.count - cluster.sampleMessages.length} more similar event{cluster.count - cluster.sampleMessages.length !== 1 ? "s" : ""}
                     </p>
                   )}
@@ -231,7 +231,7 @@ export function AlertClusterView({ severityFilter, hours = 1, limit = 50 }: Aler
 
   if (clusters.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 text-gray-500 gap-2">
+      <div className="flex flex-col items-center justify-center py-16 text-gray-500 dark:text-gray-400 gap-2">
         <Layers className="h-10 w-10" />
         <p className="text-sm">No alert clusters found in the last {hours === 1 ? "hour" : `${hours} hours`}.</p>
       </div>

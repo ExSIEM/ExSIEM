@@ -223,19 +223,19 @@ function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
                         {event.status || 'open'}
                       </Badge>
                     </div>
-                    <span className="text-xs text-gray-500">
+                    <span className="text-xs text-gray-500 dark:text-gray-400">
                       {event.timestamp && !isNaN(new Date(event.timestamp).getTime()) ? new Date(event.timestamp).toLocaleString() : "—"}
                     </span>
                   </div>
                   <h4 className="font-semibold text-sm text-gray-900 dark:text-white">{event.type}</h4>
                   <p className="text-xs text-gray-600 dark:text-gray-400 mb-2 line-clamp-2">{event.description}</p>
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-1 text-xs text-gray-500">
+                    <div className="flex items-center space-x-1 text-xs text-gray-500 dark:text-gray-400">
                       <Network className="h-3 w-3" />
                       <span>Source: {event.source}</span>
                     </div>
                     {event.destinationIp && (
-                      <div className="flex items-center space-x-1 text-xs text-gray-500">
+                      <div className="flex items-center space-x-1 text-xs text-gray-500 dark:text-gray-400">
                         <Target className="h-3 w-3" />
                         <span>Dest: {event.destinationIp}</span>
                       </div>
@@ -293,7 +293,7 @@ function AttackPatternChart({ stats }: { stats?: DashboardStats }) {
                   <div key={category} className="space-y-1">
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-700 dark:text-gray-300 truncate">{category}</span>
-                      <span className="text-gray-500">{count as number} ({percentage.toFixed(0)}%)</span>
+                      <span className="text-gray-500 dark:text-gray-400">{count as number} ({percentage.toFixed(0)}%)</span>
                     </div>
                     <div className="h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                       <div 
@@ -331,22 +331,22 @@ function NetworkStatusCard({ stats }: { stats?: DashboardStats }) {
           <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
             <Database className="h-8 w-8 mx-auto mb-2 text-blue-600" />
             <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.logSourcesCount || 0}</p>
-            <p className="text-xs text-gray-500">Log Sources</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">Log Sources</p>
           </div>
           <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
             <Target className="h-8 w-8 mx-auto mb-2 text-purple-600" />
             <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.iocsCount || 0}</p>
-            <p className="text-xs text-gray-500">IOCs Tracked</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">IOCs Tracked</p>
           </div>
           <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
             <AlertTriangle className="h-8 w-8 mx-auto mb-2 text-orange-600" />
             <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.openOffenses || 0}</p>
-            <p className="text-xs text-gray-500">Open Offenses</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">Open Offenses</p>
           </div>
           <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
             <Shield className="h-8 w-8 mx-auto mb-2 text-green-600" />
             <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.resolvedOffenses || 0}</p>
-            <p className="text-xs text-gray-500">Resolved</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">Resolved</p>
           </div>
         </div>
       </CardContent>
@@ -477,7 +477,7 @@ function IOCTracker() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-center py-8 text-gray-500">Loading IOCs...</div>
+          <div className="text-center py-8 text-gray-500 dark:text-gray-400">Loading IOCs...</div>
         </CardContent>
       </Card>
     );
@@ -493,7 +493,7 @@ function IOCTracker() {
       </CardHeader>
       <CardContent>
         {iocs.length === 0 ? (
-          <div className="text-center py-8 text-gray-500">
+          <div className="text-center py-8 text-gray-500 dark:text-gray-400">
             <Target className="h-8 w-8 mx-auto mb-2 opacity-50" />
             <p>No IOCs tracked yet</p>
           </div>
@@ -505,7 +505,7 @@ function IOCTracker() {
                   <Badge className={getStatusColor(ioc.status)} variant="outline">
                     {ioc.type}
                   </Badge>
-                  <span className="text-xs text-gray-500">{ioc.lastSeen}</span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">{ioc.lastSeen}</span>
                 </div>
                 <div className="mt-1">
                   <p className="text-sm font-mono text-gray-900 dark:text-white truncate" title={ioc.value}>
@@ -518,7 +518,7 @@ function IOCTracker() {
                         style={{ width: `${ioc.confidence}%` }}
                       />
                     </div>
-                    <span className="text-xs text-gray-500 whitespace-nowrap">{ioc.confidence}%</span>
+                    <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{ioc.confidence}%</span>
                   </div>
                 </div>
               </div>
@@ -568,7 +568,7 @@ function ThreatIntelligencePanel() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-center py-8 text-gray-500">Loading threat intelligence...</div>
+          <div className="text-center py-8 text-gray-500 dark:text-gray-400">Loading threat intelligence...</div>
         </CardContent>
       </Card>
     );
@@ -584,7 +584,7 @@ function ThreatIntelligencePanel() {
       </CardHeader>
       <CardContent>
         {intelligence.length === 0 ? (
-          <div className="text-center py-8 text-gray-500">
+          <div className="text-center py-8 text-gray-500 dark:text-gray-400">
             <Brain className="h-8 w-8 mx-auto mb-2 opacity-50" />
             <p>No threat intel sources configured</p>
             <p className="text-xs mt-1">Add MISP feeds in IOC Management</p>
@@ -635,7 +635,7 @@ function RealTimeAlerts() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="text-center py-8 text-gray-500">Loading alerts...</div>
+          <div className="text-center py-8 text-gray-500 dark:text-gray-400">Loading alerts...</div>
         </CardContent>
       </Card>
     );
@@ -652,7 +652,7 @@ function RealTimeAlerts() {
       </CardHeader>
       <CardContent>
         {alerts.length === 0 ? (
-          <div className="text-center py-8 text-gray-500">
+          <div className="text-center py-8 text-gray-500 dark:text-gray-400">
             <Shield className="h-8 w-8 mx-auto mb-2 opacity-50" />
             <p>No active alerts</p>
             <p className="text-xs mt-1">System is monitoring</p>
@@ -668,7 +668,7 @@ function RealTimeAlerts() {
                 }`} />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-gray-900 dark:text-white truncate">{alert.message}</p>
-                  <p className="text-xs text-gray-500">{alert.time}</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">{alert.time}</p>
                 </div>
               </div>
             ))}
@@ -746,7 +746,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
           <CardContent>
             <div className="space-y-2">
               <div className="flex items-center space-x-2">
-                <MapPin className="h-4 w-4 text-gray-500" />
+                <MapPin className="h-4 w-4 text-gray-500 dark:text-gray-400" />
                 <span>{threat.geolocation.city}, {threat.geolocation.country}</span>
               </div>
               {threat.mispEvent && (
@@ -797,7 +797,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
                           <Badge variant="outline">{ioc.type}</Badge>
                           <span className="font-mono text-sm">{ioc.value}</span>
                         </div>
-                        <div className="text-xs text-gray-500 mt-1">
+                        <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                           Source: {ioc.source} | Confidence: {ioc.confidence}%
                           {ioc.malware_family && ` | Family: ${ioc.malware_family}`}
                         </div>

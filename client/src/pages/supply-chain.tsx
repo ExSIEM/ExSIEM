@@ -672,7 +672,7 @@ export default function SupplyChainPage() {
                                   <TableCell className="text-xs text-gray-600 dark:text-gray-400 max-w-xs">
                                     <span className="line-clamp-2">{risk.description}</span>
                                   </TableCell>
-                                  <TableCell className="text-xs text-gray-500">
+                                  <TableCell className="text-xs text-gray-500 dark:text-gray-400">
                                     {risk.detectedAt && !isNaN(new Date(risk.detectedAt).getTime()) ? new Date(risk.detectedAt).toLocaleString() : "—"}
                                   </TableCell>
                                   <TableCell>
@@ -778,7 +778,7 @@ export default function SupplyChainPage() {
                               {allowlistData.custom.map((entry) => (
                                 <TableRow key={entry.id}>
                                   <TableCell className="text-xs font-mono">{entry.hostname}</TableCell>
-                                  <TableCell className="text-xs text-gray-500">
+                                  <TableCell className="text-xs text-gray-500 dark:text-gray-400">
                                     {entry.description || "—"}
                                   </TableCell>
                                   <TableCell className="text-xs text-gray-500 dark:text-gray-400">

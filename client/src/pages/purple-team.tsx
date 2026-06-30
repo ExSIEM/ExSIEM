@@ -101,7 +101,7 @@ class PurpleTeamBoundary extends React.Component<{children: React.ReactNode}, {e
     if (this.state.error) return (
       <div className="flex items-center justify-center h-screen">
         <div className="text-center space-y-3">
-          <p className="text-gray-500">An error occurred in the Purple Team module.</p>
+          <p className="text-gray-500 dark:text-gray-400">An error occurred in the Purple Team module.</p>
           <button className="text-sky-500 underline text-sm" onClick={() => this.setState({ error: false })}>
             Reload module
           </button>
@@ -187,7 +187,7 @@ function PurpleTeamInner() {
             </div>
             <div>
               <h1 className="text-xl font-bold text-gray-900 dark:text-white">Purple Team Simulator</h1>
-              <p className="text-sm text-gray-500">Inject MITRE ATT&CK attack telemetry and score your detection coverage</p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">Inject MITRE ATT&CK attack telemetry and score your detection coverage</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -211,28 +211,28 @@ function PurpleTeamInner() {
             <Card>
               <CardContent className="pt-4">
                 <div className="text-3xl font-bold text-purple-600">{coverageData?.overall?.toFixed(0) ?? "—"}%</div>
-                <div className="text-sm text-gray-500 mt-1">Overall Coverage</div>
+                <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">Overall Coverage</div>
                 <Progress value={coverageData?.overall ?? 0} className="mt-2 h-2" />
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-3xl font-bold text-green-600">{latestRun?.detectedCount ?? "—"}</div>
-                <div className="text-sm text-gray-500 mt-1">Detected</div>
+                <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">Detected</div>
                 <div className="text-xs text-gray-600 dark:text-gray-400 mt-1">of {latestRun?.totalScenariosRun ?? scenarios.length} scenarios</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-3xl font-bold text-red-600">{latestRun?.missedCount ?? "—"}</div>
-                <div className="text-sm text-gray-500 mt-1">Missed</div>
+                <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">Missed</div>
                 <div className="text-xs text-gray-600 dark:text-gray-400 mt-1">gaps to close</div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-4">
                 <div className="text-3xl font-bold text-yellow-600">{latestRun?.partialCount ?? "—"}</div>
-                <div className="text-sm text-gray-500 mt-1">Partial</div>
+                <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">Partial</div>
                 <div className="text-xs text-gray-600 dark:text-gray-400 mt-1">detected but incomplete</div>
               </CardContent>
             </Card>
@@ -265,7 +265,7 @@ function PurpleTeamInner() {
               </div>
 
               {scenariosLoading && (
-                <div className="flex items-center gap-2 text-gray-500 py-8 justify-center">
+                <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400 py-8 justify-center">
                   <Loader2 className="h-5 w-5 animate-spin" /> Loading scenarios...
                 </div>
               )}
@@ -314,7 +314,7 @@ function PurpleTeamInner() {
                                 {scenario.difficulty}
                               </span>
                             </div>
-                            <p className="text-xs text-gray-500 mt-0.5 truncate">{scenario.description}</p>
+                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">{scenario.description}</p>
                           </div>
 
                           {result && (
@@ -340,7 +340,7 @@ function PurpleTeamInner() {
             {/* Coverage Matrix tab */}
             <TabsContent value="coverage" className="space-y-4">
               {!coverageData ? (
-                <div className="text-center text-gray-500 py-12">Run a simulation to see coverage data</div>
+                <div className="text-center text-gray-500 dark:text-gray-400 py-12">Run a simulation to see coverage data</div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {Object.entries(coverageData.byTactic ?? {}).map(([tacticId, data]) => {
@@ -365,7 +365,7 @@ function PurpleTeamInner() {
                               style={{ width: `${data.pct}%` }}
                             />
                           </div>
-                          <div className="text-xs text-gray-500 mt-1">{data.detected}/{data.total} scenarios detected</div>
+                          <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{data.detected}/{data.total} scenarios detected</div>
                         </CardContent>
                       </Card>
                     );
@@ -377,7 +377,7 @@ function PurpleTeamInner() {
             {/* Run History tab */}
             <TabsContent value="history" className="space-y-3">
               {runs.length === 0 && (
-                <div className="text-center text-gray-500 py-12">No simulation runs yet. Click "Run All Scenarios" to start.</div>
+                <div className="text-center text-gray-500 dark:text-gray-400 py-12">No simulation runs yet. Click "Run All Scenarios" to start.</div>
               )}
               {runs.map(run => (
                 <Card key={run.id} className="cursor-pointer hover:border-purple-400 transition-colors" onClick={() => setActiveRun(run)}>

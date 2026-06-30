@@ -330,7 +330,7 @@ function WebhooksTab() {
               Loading webhooks…
             </div>
           ) : webhooks.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-40 text-slate-500 gap-2">
+            <div className="flex flex-col items-center justify-center h-40 text-slate-500 dark:text-slate-400 gap-2">
               <Share2 className="h-8 w-8 opacity-40" />
               <p className="text-sm">No webhooks configured. Add one to get started.</p>
             </div>
@@ -361,7 +361,7 @@ function WebhooksTab() {
                     <TableCell>
                       <div className="flex flex-wrap gap-1">
                         {(Array.isArray(wh.events) ? wh.events : []).length === 0 ? (
-                          <span className="text-slate-500 text-xs">None</span>
+                          <span className="text-slate-500 dark:text-slate-400 text-xs">None</span>
                         ) : (
                           (Array.isArray(wh.events) ? wh.events : []).map((ev) => (
                             <Badge

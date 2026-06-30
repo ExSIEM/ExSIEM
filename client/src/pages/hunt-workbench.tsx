@@ -198,7 +198,7 @@ function HuntLibrary({ hunts, selected, onSelect, onNew, tagFilter, onTagFilter 
       {/* List */}
       <div className="flex-1 overflow-y-auto">
         {filtered.length === 0 ? (
-          <div className="px-4 py-8 text-center text-gray-500 text-sm">
+          <div className="px-4 py-8 text-center text-gray-500 dark:text-gray-400 text-sm">
             No hunts yet. Click <strong>New</strong> to create one.
           </div>
         ) : (
@@ -308,7 +308,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
 
   if (!hunt) {
     return (
-      <div className="flex flex-col items-center justify-center h-full text-gray-500 gap-3">
+      <div className="flex flex-col items-center justify-center h-full text-gray-500 dark:text-gray-400 gap-3">
         <Crosshair className="h-12 w-12 text-gray-700 dark:text-gray-300" />
         <p className="text-sm">Select a hunt from the library or create a new one.</p>
       </div>
@@ -575,7 +575,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
           )}
 
           {/* Hunt metadata */}
-          <div className="grid grid-cols-3 gap-2 text-xs text-gray-500">
+          <div className="grid grid-cols-3 gap-2 text-xs text-gray-500 dark:text-gray-400">
             <div className="bg-gray-800/40 rounded px-2 py-1.5">
               <div className="text-gray-400 font-medium mb-0.5">Schedule</div>
               <div className="flex items-center gap-1">

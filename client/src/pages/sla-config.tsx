@@ -195,7 +195,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500">SLA Policies</p>
+                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">SLA Policies</p>
                   <p className="text-3xl font-bold text-blue-600">{configs.length}</p>
                 </div>
                 <Clock className="h-8 w-8 text-blue-500" />
@@ -206,7 +206,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500">Ack Compliance</p>
+                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Ack Compliance</p>
                   <p className="text-3xl font-bold text-green-600">
                     {metrics?.acknowledgeCompliance?.toFixed(0) || 0}%
                   </p>
@@ -219,7 +219,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500">Resolve Compliance</p>
+                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Resolve Compliance</p>
                   <p className="text-3xl font-bold text-purple-600">
                     {metrics?.resolveCompliance?.toFixed(0) || 0}%
                   </p>
@@ -232,7 +232,7 @@ export default function SLAConfiguration() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium text-gray-500">SLA Breaches</p>
+                  <p className="text-sm font-medium text-gray-500 dark:text-gray-400">SLA Breaches</p>
                   <p className="text-3xl font-bold text-red-600">{metrics?.breached || 0}</p>
                 </div>
                 <AlertTriangle className="h-8 w-8 text-red-500" />
@@ -252,7 +252,7 @@ export default function SLAConfiguration() {
                 <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
               </div>
             ) : configs.length === 0 ? (
-              <div className="text-center py-12 text-gray-500">
+              <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                 <Clock className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                 <p>No SLA policies defined</p>
                 <Button className="mt-4" onClick={() => { setSelectedConfig(null); setFormData(defaultForm); setIsCreateOpen(true); }}>
@@ -273,7 +273,7 @@ export default function SLAConfiguration() {
                         <span className="font-medium text-gray-900 dark:text-white">{config.name}</span>
                         {config.isDefault && <Badge variant="secondary" className="ml-2">Default</Badge>}
                         {config.description && (
-                          <p className="text-sm text-gray-500 mt-0.5">{config.description}</p>
+                          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">{config.description}</p>
                         )}
                       </div>
                       <div className="flex items-center gap-2">
@@ -319,7 +319,7 @@ export default function SLAConfiguration() {
                         </div>
                       ))}
                     </div>
-                    <div className="mt-2 text-xs text-gray-500">
+                    <div className="mt-2 text-xs text-gray-500 dark:text-gray-400">
                       Business hours: {config.businessHoursOnly ? `${config.businessHoursStart}–${config.businessHoursEnd} (${config.timezone})` : 'All hours'}
                     </div>
                   </div>

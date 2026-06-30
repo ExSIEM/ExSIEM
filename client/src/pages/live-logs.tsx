@@ -333,7 +333,7 @@ export default function LiveLogs() {
                           <span className="shrink-0 text-purple-400 w-20 truncate">{log.category}</span>
                           <span className="shrink-0 text-cyan-400 w-24 truncate">{log.source}</span>
                           {log.sourceIp && (
-                            <span className="shrink-0 text-gray-500 w-20 truncate">{log.sourceIp}</span>
+                            <span className="shrink-0 text-gray-500 dark:text-gray-400 w-20 truncate">{log.sourceIp}</span>
                           )}
                           <span className={`flex-1 truncate ${isExpanded ? "whitespace-normal break-all" : ""}`}>
                             {log.message}
@@ -342,12 +342,12 @@ export default function LiveLogs() {
                         </div>
                         {isExpanded && (
                           <div className="mt-2 ml-24 p-2 rounded bg-gray-900 text-gray-300 space-y-1">
-                            <div><span className="text-gray-500">Timestamp: </span>{log.timestamp}</div>
-                            <div><span className="text-gray-500">Level: </span>{log.level}</div>
-                            <div><span className="text-gray-500">Category: </span>{log.category}</div>
-                            <div><span className="text-gray-500">Source: </span>{log.source}</div>
-                            {log.sourceIp && <div><span className="text-gray-500">Source IP: </span>{log.sourceIp}</div>}
-                            <div className="mt-1"><span className="text-gray-500">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
+                            <div><span className="text-gray-500 dark:text-gray-400">Timestamp: </span>{log.timestamp}</div>
+                            <div><span className="text-gray-500 dark:text-gray-400">Level: </span>{log.level}</div>
+                            <div><span className="text-gray-500 dark:text-gray-400">Category: </span>{log.category}</div>
+                            <div><span className="text-gray-500 dark:text-gray-400">Source: </span>{log.source}</div>
+                            {log.sourceIp && <div><span className="text-gray-500 dark:text-gray-400">Source IP: </span>{log.sourceIp}</div>}
+                            <div className="mt-1"><span className="text-gray-500 dark:text-gray-400">Message: </span><span className="whitespace-pre-wrap break-all">{log.message}</span></div>
                           </div>
                         )}
                       </div>

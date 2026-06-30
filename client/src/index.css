@@ -65,7 +65,7 @@
     --secondary: 220 33% 15%;
     --secondary-foreground: 210 30% 80%;
     --muted: 220 33% 13%;
-    --muted-foreground: 215 18% 48%;
+    --muted-foreground: 215 18% 58%;   /* WCAG AA: ~5.9:1 on dark bg (was 48% / 4.1:1) */
     --accent: 220 33% 18%;
     --accent-foreground: 199 100% 72%;
     --destructive: 0 84% 56%;

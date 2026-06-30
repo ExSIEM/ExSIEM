@@ -117,7 +117,7 @@ export function EulaModal({ open, onAccepted }: EulaModalProps) {
           />
           <label
             htmlFor="eula-accept"
-            className={`text-sm leading-snug ${hasScrolled ? "text-white cursor-pointer" : "text-gray-500 cursor-not-allowed"}`}
+            className={`text-sm leading-snug ${hasScrolled ? "text-white cursor-pointer" : "text-gray-500 dark:text-gray-400 cursor-not-allowed"}`}
           >
             I have read and understood this notice. I understand that ExSIEM is free software licensed under the GPLv2 and is provided without warranty.
           </label>

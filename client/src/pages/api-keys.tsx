@@ -313,7 +313,7 @@ export default function ApiKeys() {
                             {k.expiresAt ? <div className="flex items-center gap-1"><Clock className="h-3 w-3" />exp {new Date(k.expiresAt).toLocaleDateString()}</div> : <div>no expiry</div>}
                           </TableCell>
                           <TableCell className="text-sm text-gray-700 dark:text-gray-300">
-                            {rel(k.lastUsedAt)}{k.lastUsedIp && <div className="text-xs text-gray-500 font-mono">{k.lastUsedIp}</div>}
+                            {rel(k.lastUsedAt)}{k.lastUsedIp && <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{k.lastUsedIp}</div>}
                           </TableCell>
                           <TableCell className="text-sm text-gray-700 dark:text-gray-300">{(k.usageCount ?? 0).toLocaleString()}</TableCell>
                           <TableCell>
@@ -383,12 +383,12 @@ export default function ApiKeys() {
               <div className="space-y-1.5">
                 <Label className="flex items-center gap-1.5"><Network className="h-3.5 w-3.5" />IP allowlist (optional)</Label>
                 <Textarea rows={3} placeholder={"203.0.113.10\n10.0.0.0/24"} value={allowedIps} onChange={(e) => setAllowedIps(e.target.value)} className="font-mono text-sm" />
-                <p className="text-xs text-gray-500">One IP or CIDR per line. Empty = any source.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">One IP or CIDR per line. Empty = any source.</p>
               </div>
               <div className="space-y-1.5">
                 <Label className="flex items-center gap-1.5"><Activity className="h-3.5 w-3.5" />Rate limit (optional)</Label>
                 <Input type="number" min={1} placeholder="requests / minute" value={rateLimit} onChange={(e) => setRateLimit(e.target.value)} />
-                <p className="text-xs text-gray-500">Leave blank to use the tenant default.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Leave blank to use the tenant default.</p>
               </div>
             </div>
           </div>
@@ -413,7 +413,7 @@ export default function ApiKeys() {
           <div className="space-y-2">
             <Label>Grace period for the old key (hours)</Label>
             <Input type="number" min={0} max={168} value={graceHours} onChange={(e) => setGraceHours(e.target.value)} />
-            <p className="text-xs text-gray-500">0 = revoke the old key immediately. Up to 168h (7 days) keeps it valid so callers can roll over without downtime.</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">0 = revoke the old key immediately. Up to 168h (7 days) keeps it valid so callers can roll over without downtime.</p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRotateKey(null)}>Cancel</Button>
@@ -439,7 +439,7 @@ export default function ApiKeys() {
               <Button variant="outline" size="sm" onClick={() => revealKey && copyKey(revealKey)} className="shrink-0">{copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}</Button>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs text-gray-500">Use it like this:</Label>
+              <Label className="text-xs text-gray-500 dark:text-gray-400">Use it like this:</Label>
               <pre className="text-xs bg-gray-100 dark:bg-gray-800 rounded-md p-3 overflow-x-auto text-gray-800 dark:text-gray-200">{`curl -H "X-API-Key: ${revealKey ?? "<key>"}" \\\n  ${origin}/api/siem/logs`}</pre>
             </div>
           </div>

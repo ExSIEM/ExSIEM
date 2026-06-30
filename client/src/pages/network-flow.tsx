@@ -799,7 +799,7 @@ export default function NetworkFlowPage() {
                       <Loader2 className="h-6 w-6 animate-spin" />
                     </div>
                   ) : timeline.length === 0 ? (
-                    <div className="flex items-center justify-center h-[280px] text-gray-500 text-sm">No flow timeline data available</div>
+                    <div className="flex items-center justify-center h-[280px] text-gray-500 dark:text-gray-400 text-sm">No flow timeline data available</div>
                   ) : (
                     <ResponsiveContainer width="100%" height={280}>
                       <LineChart

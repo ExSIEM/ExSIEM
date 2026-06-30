@@ -864,7 +864,7 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
           <div className="flex items-center gap-2">
             <RadioGroupItem value="false" id="fp" />
             <Label htmlFor="fp" className="flex items-center gap-1 cursor-pointer">
-              <XCircle className="h-4 w-4 text-gray-500" />
+              <XCircle className="h-4 w-4 text-gray-500 dark:text-gray-400" />
               False Positive
             </Label>
           </div>

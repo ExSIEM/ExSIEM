@@ -181,7 +181,7 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
       case "anomaly": return <Activity className="h-4 w-4 text-purple-500" />;
       case "ioc_match": return <Shield className="h-4 w-4 text-orange-500" />;
       case "log": return <FileText className="h-4 w-4 text-blue-500" />;
-      default: return <Clock className="h-4 w-4 text-gray-500" />;
+      default: return <Clock className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
     }
   };
 
@@ -1943,9 +1943,9 @@ export default function OffensesPage() {
                           </div>
                         )}
 
-                        <div className="bg-gray-50 border rounded-lg p-6" data-testid="ai-summary-content">
-                          <div className="prose prose-sm max-w-none">
-                            <div className="whitespace-pre-wrap">{aiSummary.summary}</div>
+                        <div className="bg-gray-50 dark:bg-gray-800/60 border dark:border-gray-700 rounded-lg p-6" data-testid="ai-summary-content">
+                          <div className="prose prose-sm dark:prose-invert max-w-none">
+                            <div className="whitespace-pre-wrap text-gray-800 dark:text-gray-100">{aiSummary.summary}</div>
                           </div>
                         </div>
 

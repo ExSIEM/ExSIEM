@@ -25,7 +25,7 @@ export function NotificationSettings() {
       <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
         <CardHeader>
           <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
-            <BellOff className="h-5 w-5 text-gray-500" />
+            <BellOff className="h-5 w-5 text-gray-500 dark:text-gray-400" />
             Notifications Not Supported
           </CardTitle>
           <CardDescription>

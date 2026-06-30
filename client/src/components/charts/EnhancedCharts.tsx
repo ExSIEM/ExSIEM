@@ -119,7 +119,7 @@ export function SecurityGauge({
         </div>
       </div>
       <span className="text-sm font-medium text-gray-700 dark:text-gray-300 mt-1">{title}</span>
-      {subtitle && <span className="text-xs text-gray-500">{subtitle}</span>}
+      {subtitle && <span className="text-xs text-gray-500 dark:text-gray-400">{subtitle}</span>}
     </div>
   );
 }
@@ -206,7 +206,7 @@ export function ThreatHeatmap({ data, title = "Threat Activity Heatmap" }: Threa
       </CardHeader>
       <CardContent>
         <div className="flex gap-1">
-          <div className="flex flex-col gap-1 text-xs text-gray-500 pr-1">
+          <div className="flex flex-col gap-1 text-xs text-gray-500 dark:text-gray-400 pr-1">
             {days.map(day => (
               <div key={day} className="h-4 flex items-center justify-end w-8">{day}</div>
             ))}
@@ -236,7 +236,7 @@ export function ThreatHeatmap({ data, title = "Threat Activity Heatmap" }: Threa
             </div>
           </div>
         </div>
-        <div className="flex items-center justify-end gap-2 mt-3 text-xs text-gray-500">
+        <div className="flex items-center justify-end gap-2 mt-3 text-xs text-gray-500 dark:text-gray-400">
           <span>Less</span>
           <div className="flex gap-0.5">
             <div className="w-3 h-3 rounded-sm bg-gray-100 dark:bg-gray-800" />
@@ -520,7 +520,7 @@ export function EnhancedMetricCard({
     neutral: "border-l-cyan-500"
   };
 
-  const changeColor = change && change > 0 ? "text-green-500" : change && change < 0 ? "text-red-500" : "text-gray-500";
+  const changeColor = change && change > 0 ? "text-green-500" : change && change < 0 ? "text-red-500" : "text-gray-500 dark:text-gray-400";
   const changeIcon = change && change > 0 ? "↑" : change && change < 0 ? "↓" : "";
 
   return (
@@ -911,7 +911,7 @@ export function RealTimeMetric({
                 Number(percentChange) > 0 ? "text-green-400" : Number(percentChange) < 0 ? "text-red-400" : "text-gray-400"
               )}>
                 {Number(percentChange) > 0 ? "+" : ""}{percentChange}%
-                <span className="text-gray-500">vs previous</span>
+                <span className="text-gray-500 dark:text-gray-400">vs previous</span>
               </p>
             )}
           </div>

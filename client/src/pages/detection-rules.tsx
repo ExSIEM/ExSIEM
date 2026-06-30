@@ -159,7 +159,7 @@ function PatternTester({ pattern, category }: { pattern: string; category: strin
           {results.map((r, i) => (
             <div key={`${r.line ?? i}-${r.match}`} className={`flex items-start gap-2 text-xs p-2 rounded font-mono ${
               r.match ? "bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-300"
-                      : "bg-gray-50 dark:bg-gray-800 text-gray-500"
+                      : "bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400"
             }`}>
               {r.match
                 ? <CheckCircle className="h-3 w-3 mt-0.5 text-green-500 shrink-0" />
@@ -404,7 +404,7 @@ export default function DetectionRules() {
               placeholder="e.g. (EventID=4625|Failed password|authentication failure)"
               className="font-mono text-sm"
             />
-            <p className="text-xs text-gray-500">Case-insensitive regex matched against raw log message</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">Case-insensitive regex matched against raw log message</p>
           </div>
 
           {formData.matchPattern && (
@@ -452,7 +452,7 @@ export default function DetectionRules() {
           <div className="flex items-center justify-between">
             <div className="space-y-1">
               <Label>Auto-Create Offense</Label>
-              <p className="text-xs text-gray-500">Create offense when rule triggers</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Create offense when rule triggers</p>
             </div>
             <Switch
               checked={formData.autoCreateOffense}
@@ -514,7 +514,7 @@ export default function DetectionRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Total Rules</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Rules</p>
                     <p className="text-3xl font-bold text-blue-600">{totalRules}</p>
                   </div>
                   <Shield className="h-8 w-8 text-blue-500" />
@@ -525,7 +525,7 @@ export default function DetectionRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Active Rules</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active Rules</p>
                     <p className="text-3xl font-bold text-green-600">{activeRules}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -536,7 +536,7 @@ export default function DetectionRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Critical / High</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Critical / High</p>
                     <p className="text-3xl font-bold text-orange-600">{critHighRules}</p>
                   </div>
                   <AlertTriangle className="h-8 w-8 text-orange-500" />
@@ -596,7 +596,7 @@ export default function DetectionRules() {
                   <p>Failed to load detection rules. Please refresh the page.</p>
                 </div>
               ) : filteredRules.length === 0 ? (
-                <div className="text-center py-12 text-gray-500">
+                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                   <Shield className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No detection rules found</p>
                   <Button className="mt-4" onClick={() => { setSelectedRule(null); setFormData(defaultForm()); setIsCreateOpen(true); }}>
@@ -629,7 +629,7 @@ export default function DetectionRules() {
                               {rule.description && (
                                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-2 truncate">{rule.description}</p>
                               )}
-                              <div className="flex items-center gap-4 text-xs text-gray-500 flex-wrap">
+                              <div className="flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400 flex-wrap">
                                 {rule.matchPattern && (
                                   <span className="font-mono bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded truncate max-w-48">
                                     {rule.matchPattern}
@@ -691,7 +691,7 @@ export default function DetectionRules() {
                           <CollapsibleContent>
                             <div className="border-t px-4 pb-4 pt-3 grid grid-cols-2 gap-3 text-sm">
                               <div>
-                                <p className="text-xs font-medium text-gray-500 mb-1">Data Sources</p>
+                                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Data Sources</p>
                                 <div className="flex flex-wrap gap-1">
                                   {rule.dataSource && rule.dataSource.length > 0
                                     ? rule.dataSource.map(ds => (
@@ -701,20 +701,20 @@ export default function DetectionRules() {
                                 </div>
                               </div>
                               <div>
-                                <p className="text-xs font-medium text-gray-500 mb-1">Time Window</p>
+                                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Time Window</p>
                                 <p>{rule.timeWindow ? `${rule.timeWindow}s (${Math.round(rule.timeWindow / 60)}m)` : "N/A"}</p>
                               </div>
                               <div>
-                                <p className="text-xs font-medium text-gray-500 mb-1">Auto-Create Offense</p>
+                                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Auto-Create Offense</p>
                                 <p>{rule.autoCreateOffense ? "Yes" : "No"}</p>
                               </div>
                               <div>
-                                <p className="text-xs font-medium text-gray-500 mb-1">Last Triggered</p>
+                                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Last Triggered</p>
                                 <p>{rule.lastTriggered && !isNaN(new Date(rule.lastTriggered).getTime()) ? new Date(rule.lastTriggered).toLocaleString() : "Never"}</p>
                               </div>
                               {rule.matchPattern && (
                                 <div className="col-span-2">
-                                  <p className="text-xs font-medium text-gray-500 mb-1">Match Pattern</p>
+                                  <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Match Pattern</p>
                                   <code className="block font-mono text-xs bg-gray-100 dark:bg-gray-800 p-2 rounded break-all">
                                     {rule.matchPattern}
                                   </code>
@@ -764,19 +764,19 @@ export default function DetectionRules() {
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   <div>
-                    <span className="text-gray-500">Category:</span>{" "}
+                    <span className="text-gray-500 dark:text-gray-400">Category:</span>{" "}
                     <Badge variant="outline">{testingRule.category.replace(/_/g, " ")}</Badge>
                   </div>
                   <div>
-                    <span className="text-gray-500">Severity:</span>{" "}
+                    <span className="text-gray-500 dark:text-gray-400">Severity:</span>{" "}
                     <Badge className={severityColors[testingRule.severity]}>{testingRule.severity}</Badge>
                   </div>
                   <div>
-                    <span className="text-gray-500">Type:</span>{" "}
+                    <span className="text-gray-500 dark:text-gray-400">Type:</span>{" "}
                     <Badge variant="secondary">{testingRule.ruleType}</Badge>
                   </div>
                   <div>
-                    <span className="text-gray-500">MITRE:</span>{" "}
+                    <span className="text-gray-500 dark:text-gray-400">MITRE:</span>{" "}
                     {testingRule.mitreAttackIds?.join(", ") || "N/A"}
                   </div>
                 </div>
@@ -858,7 +858,7 @@ export default function DetectionRules() {
                   </div>
                 )}
                 <div className="border-t pt-4">
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
                     Sample logs are pre-loaded based on category. Paste additional logs to test against the pattern.
                   </p>
                 </div>

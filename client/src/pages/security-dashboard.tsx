@@ -325,7 +325,7 @@ export default function SecurityDashboard() {
                     ))
                   ) : (
                     <TableRow className="border-gray-800">
-                      <TableCell colSpan={5} className="text-center text-gray-500 py-8">
+                      <TableCell colSpan={5} className="text-center text-gray-500 dark:text-gray-400 py-8">
                         No active sessions found
                       </TableCell>
                     </TableRow>
@@ -357,17 +357,17 @@ export default function SecurityDashboard() {
                             <span className="text-sm font-medium text-gray-200 dark:text-gray-200">
                               {login.username || login.ipAddress || "Unknown"}
                             </span>
-                            <span className="text-xs text-gray-500">{timeAgo(login.timestamp)}</span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">{timeAgo(login.timestamp)}</span>
                           </div>
                           <p className="text-xs text-yellow-400/80 mt-1">{login.reason || "Suspicious activity detected"}</p>
                           {login.ipAddress && (
-                            <p className="text-xs text-gray-500 font-mono mt-1">{login.ipAddress}</p>
+                            <p className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-1">{login.ipAddress}</p>
                           )}
                         </div>
                       </div>
                     ))
                   ) : (
-                    <div className="text-center text-gray-500 py-6">
+                    <div className="text-center text-gray-500 dark:text-gray-400 py-6">
                       No suspicious logins detected
                     </div>
                   )}
@@ -403,15 +403,15 @@ export default function SecurityDashboard() {
                           <p className="text-xs text-gray-400 mt-1">{event.message || "No details available"}</p>
                           <div className="flex items-center gap-2 mt-1">
                             {event.source && (
-                              <span className="text-xs text-gray-500">Source: {event.source}</span>
+                              <span className="text-xs text-gray-500 dark:text-gray-400">Source: {event.source}</span>
                             )}
-                            <span className="text-xs text-gray-500">{timeAgo(event.timestamp)}</span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400">{timeAgo(event.timestamp)}</span>
                           </div>
                         </div>
                       </div>
                     ))
                   ) : (
-                    <div className="text-center text-gray-500 py-6">
+                    <div className="text-center text-gray-500 dark:text-gray-400 py-6">
                       No critical events in the last 24 hours
                     </div>
                   )}
@@ -460,7 +460,7 @@ export default function SecurityDashboard() {
                   </BarChart>
                 </ResponsiveContainer>
               ) : (
-                <div className="text-center text-gray-500 py-12">
+                <div className="text-center text-gray-500 dark:text-gray-400 py-12">
                   No event data available
                 </div>
               )}

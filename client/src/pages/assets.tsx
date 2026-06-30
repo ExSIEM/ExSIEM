@@ -997,7 +997,7 @@ export default function AssetsPage() {
                               (asset as any).riskCategory === 'high'     ? 'border-orange-500 text-orange-500' :
                               (asset as any).riskCategory === 'medium'   ? 'border-yellow-500 text-yellow-600' :
                               (asset as any).riskCategory === 'low'      ? 'border-blue-500 text-blue-500' :
-                                                                           'border-gray-500 text-gray-500'
+                                                                           'border-gray-500 text-gray-500 dark:text-gray-400'
                             }
                           >
                             Risk {(asset as any).riskScore}

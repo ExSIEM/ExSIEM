@@ -97,7 +97,7 @@ const categoryColors: Record<string, string> = {
   dns: "bg-teal-500/10 text-teal-500 border-teal-500/20",
   email: "bg-red-500/10 text-red-500 border-red-500/20",
   threat: "bg-red-600/10 text-red-600 border-red-600/20",
-  system: "bg-gray-500/10 text-gray-500 border-gray-500/20",
+  system: "bg-gray-500/10 text-gray-500 dark:text-gray-400 border-gray-500/20",
   custom: "bg-violet-500/10 text-violet-500 border-violet-500/20"
 };
 
@@ -568,7 +568,7 @@ export default function DataFields() {
                               </Badge>
                             )}
                             {field.format && (
-                              <span className="text-xs text-slate-500">Format: {field.format}</span>
+                              <span className="text-xs text-slate-500 dark:text-slate-400">Format: {field.format}</span>
                             )}
                           </div>
                         </div>

@@ -315,9 +315,9 @@ function EntityProfilesTab() {
                       onClick={() => setExpandedId(isExpanded ? null : profile.id)}
                     >
                       {isExpanded ? (
-                        <ChevronDown className="h-4 w-4 text-gray-500 shrink-0" />
+                        <ChevronDown className="h-4 w-4 text-gray-500 dark:text-gray-400 shrink-0" />
                       ) : (
-                        <ChevronRight className="h-4 w-4 text-gray-500 shrink-0" />
+                        <ChevronRight className="h-4 w-4 text-gray-500 dark:text-gray-400 shrink-0" />
                       )}
                       <div className="flex items-center gap-2 w-32 shrink-0">
                         <Icon className="h-4 w-4 text-cyan-400" />
@@ -331,16 +331,16 @@ function EntityProfilesTab() {
                         {profile.riskLevel}
                       </Badge>
                       <span className="text-xs text-gray-400 w-16 text-center">{profile.totalSightings} hits</span>
-                      <span className="text-xs text-gray-500 w-20 hidden lg:block">
+                      <span className="text-xs text-gray-500 dark:text-gray-400 w-20 hidden lg:block">
                         {profile.firstSeen && !isNaN(new Date(profile.firstSeen).getTime()) ? new Date(profile.firstSeen).toLocaleDateString() : "—"}
                       </span>
-                      <span className="text-xs text-gray-500 w-20 hidden lg:block">
+                      <span className="text-xs text-gray-500 dark:text-gray-400 w-20 hidden lg:block">
                         {profile.lastSeen && !isNaN(new Date(profile.lastSeen).getTime()) ? new Date(profile.lastSeen).toLocaleDateString() : "—"}
                       </span>
                       <Badge variant="outline" className={`${getStatusBadge(profile.status)} text-xs w-24 justify-center`}>
                         {profile.status}
                       </Badge>
-                      <span className="text-xs text-gray-500 w-40 truncate hidden xl:block">
+                      <span className="text-xs text-gray-500 dark:text-gray-400 w-40 truncate hidden xl:block">
                         {profile.mlSummary || "—"}
                       </span>
                     </div>
@@ -362,7 +362,7 @@ function EntityProfilesTab() {
                           ))}
                         </div>
                         {sightings.length === 0 ? (
-                          <p className="text-xs text-gray-500">No sightings recorded.</p>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">No sightings recorded.</p>
                         ) : (
                           <div className="space-y-2">
                             <p className="text-xs text-gray-400 font-medium">Sightings ({sightings.length})</p>
@@ -373,7 +373,7 @@ function EntityProfilesTab() {
                                 <span className="text-gray-300 flex-1 truncate">{s.context}</span>
                                 <span className="text-gray-400 w-12">conf: {((s.confidence ?? 0) * 100).toFixed(0)}%</span>
                                 <Badge className={`${getRiskColor(s.severity)} text-xs`}>{s.severity}</Badge>
-                                <span className="text-gray-500 w-20">{s.timestamp && !isNaN(new Date(s.timestamp).getTime()) ? new Date(s.timestamp).toLocaleDateString() : "—"}</span>
+                                <span className="text-gray-500 dark:text-gray-400 w-20">{s.timestamp && !isNaN(new Date(s.timestamp).getTime()) ? new Date(s.timestamp).toLocaleDateString() : "—"}</span>
                               </div>
                             ))}
                           </div>
@@ -437,7 +437,7 @@ function ConfigurationTab() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-xs text-gray-500 mb-3">No configuration found for this entity type.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">No configuration found for this entity type.</p>
                 <Button
                   size="sm"
                   onClick={() => createConfigMutation.mutate(entityType)}
@@ -524,7 +524,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
                     setLocalConfig(prev => ({ ...prev, weights: { ...prev.weights, [src]: val } }))
                   }
                 />
-                <span className="text-gray-500 w-8 text-right">{(localConfig.weights?.[src] ?? 1.0).toFixed(1)}</span>
+                <span className="text-gray-500 dark:text-gray-400 w-8 text-right">{(localConfig.weights?.[src] ?? 1.0).toFixed(1)}</span>
               </div>
             ))}
           </div>
@@ -535,7 +535,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
           <div className="grid grid-cols-4 gap-2">
             {(["low", "medium", "high", "critical"] as const).map(level => (
               <div key={level}>
-                <label className="text-gray-500 capitalize block mb-1">{level}</label>
+                <label className="text-gray-500 dark:text-gray-400 capitalize block mb-1">{level}</label>
                 <Input
                   type="number"
                   value={localConfig.riskThresholds?.[level] ?? 0}
@@ -554,7 +554,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
 
         <div className="flex items-center gap-4">
           <div className="flex-1">
-            <label className="text-gray-500 block mb-1">Min Sightings</label>
+            <label className="text-gray-500 dark:text-gray-400 block mb-1">Min Sightings</label>
             <Input
               type="number"
               value={localConfig.minSightingsForProfile ?? 2}
@@ -573,7 +573,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
         </div>
 
         <div>
-          <label className="text-gray-500 block mb-1">Custom Prompt Suffix</label>
+          <label className="text-gray-500 dark:text-gray-400 block mb-1">Custom Prompt Suffix</label>
           <Textarea
             value={localConfig.customPromptSuffix ?? ""}
             onChange={(e) => setLocalConfig(prev => ({ ...prev, customPromptSuffix: e.target.value }))}

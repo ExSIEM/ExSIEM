@@ -443,7 +443,7 @@ export default function CorrelationRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Total Rules</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Rules</p>
                     <p className="text-3xl font-bold text-blue-600">{rulesStats?.total ?? rules.length}</p>
                   </div>
                   <GitBranch className="h-8 w-8 text-blue-500" />
@@ -454,7 +454,7 @@ export default function CorrelationRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Active Rules</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active Rules</p>
                     <p className="text-3xl font-bold text-green-600">{rulesStats?.active ?? activeRules}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -465,7 +465,7 @@ export default function CorrelationRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">MITRE Techniques</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">MITRE Techniques</p>
                     <p className="text-3xl font-bold text-purple-600">{mitreTechniques.length}</p>
                   </div>
                   <Target className="h-8 w-8 text-purple-500" />
@@ -504,7 +504,7 @@ export default function CorrelationRules() {
                   <p>Failed to load correlation rules. Please refresh the page.</p>
                 </div>
               ) : rules.length === 0 ? (
-                <div className="text-center py-12 text-gray-500">
+                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                   <GitBranch className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No correlation rules found</p>
                   <Button className="mt-4" onClick={() => setIsCreateOpen(true)}>
@@ -532,7 +532,7 @@ export default function CorrelationRules() {
                             )}
                           </div>
                           <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{rule.description}</p>
-                          <div className="flex items-center gap-4 text-xs text-gray-500">
+                          <div className="flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
                             {rule.mitreAttackIds && rule.mitreAttackIds.length > 0 && (
                               <span className="flex items-center gap-1">
                                 <Target className="h-3 w-3" />
@@ -884,7 +884,7 @@ export default function CorrelationRules() {
               ) : (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <p className="text-sm text-gray-500">Write custom detection logic using the expression language</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Write custom detection logic using the expression language</p>
                     <Button 
                       variant="ghost" 
                       size="sm" 
@@ -921,7 +921,7 @@ export default function CorrelationRules() {
                             {AVAILABLE_FIELDS.map((f) => (
                               <div key={f.field} className="flex items-start gap-1">
                                 <code className="text-blue-600 dark:text-blue-400 font-semibold shrink-0">{f.field}</code>
-                                <span className="text-gray-500">- {f.description}</span>
+                                <span className="text-gray-500 dark:text-gray-400">- {f.description}</span>
                               </div>
                             ))}
                           </div>
@@ -934,7 +934,7 @@ export default function CorrelationRules() {
                             {OPERATORS_HELP.map((o) => (
                               <span key={o.op} className="bg-white dark:bg-gray-900 px-2 py-1 rounded border">
                                 <code className="text-purple-600 dark:text-purple-400 font-semibold">{o.op}</code>
-                                <span className="text-gray-500 ml-1">{o.description}</span>
+                                <span className="text-gray-500 dark:text-gray-400 ml-1">{o.description}</span>
                               </span>
                             ))}
                           </div>
@@ -947,7 +947,7 @@ export default function CorrelationRules() {
                             {FUNCTIONS_HELP.map((f) => (
                               <div key={f.fn} className="flex items-start gap-1">
                                 <code className="text-green-600 dark:text-green-400 font-semibold shrink-0">{f.fn}</code>
-                                <span className="text-gray-500">- {f.description}</span>
+                                <span className="text-gray-500 dark:text-gray-400">- {f.description}</span>
                               </div>
                             ))}
                           </div>
@@ -974,7 +974,7 @@ export default function CorrelationRules() {
                                     )}
                                   </Button>
                                 </div>
-                                <p className="text-xs text-gray-500 mb-2">{ex.description}</p>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">{ex.description}</p>
                                 <pre className="text-xs bg-gray-100 dark:bg-gray-950 p-2 rounded overflow-x-auto font-mono text-gray-800 dark:text-green-400">
                                   {ex.expression}
                                 </pre>
@@ -1047,7 +1047,7 @@ export default function CorrelationRules() {
                 className="mt-2"
                 data-testid="textarea-ai-prompt"
               />
-              <p className="text-xs text-gray-500 mt-1">
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                 Use plain language to describe the security scenario. The AI will create a correlation rule with appropriate conditions, thresholds, and MITRE ATT&CK mappings.
               </p>
             </div>

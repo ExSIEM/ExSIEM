@@ -137,19 +137,19 @@ function BaselinePanel({ ip }: { ip: string }) {
         <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
           <div className="text-xs text-slate-400 mb-1">Avg Daily Events</div>
           <div className="text-xl font-bold text-cyan-300">{(baseline.avgDailyEvents ?? 0).toLocaleString()}</div>
-          <div className="text-xs text-slate-500">±{(baseline.stdDevDailyEvents ?? 0).toLocaleString()} std dev</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">±{(baseline.stdDevDailyEvents ?? 0).toLocaleString()} std dev</div>
         </div>
         <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
           <div className="text-xs text-slate-400 mb-1">Sample Days</div>
           <div className="text-xl font-bold text-cyan-300">{baseline.sampleDays}</div>
-          <div className="text-xs text-slate-500">since {baseline.firstSeen}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">since {baseline.firstSeen}</div>
         </div>
         <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
           <div className="text-xs text-slate-400 mb-1">Anomalies</div>
           <div className={`text-xl font-bold ${anomalies.length > 0 ? "text-red-400" : "text-green-400"}`}>
             {anomalies.length}
           </div>
-          <div className="text-xs text-slate-500">detected now</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">detected now</div>
         </div>
       </div>
 
@@ -162,7 +162,7 @@ function BaselinePanel({ ip }: { ip: string }) {
         {baseline.typicalActiveHours.length > 0 ? (
           <HoursHeatmap hours={baseline.typicalActiveHours} />
         ) : (
-          <span className="text-slate-500 text-sm">No hour data available</span>
+          <span className="text-slate-500 dark:text-slate-400 text-sm">No hour data available</span>
         )}
       </div>
 
@@ -207,7 +207,7 @@ function BaselinePanel({ ip }: { ip: string }) {
                     {anomalyTypeLabels[anomaly.anomalyType] ?? anomaly.anomalyType}
                   </div>
                   <div className="text-xs text-slate-400 mt-0.5 break-words">{anomaly.description}</div>
-                  <div className="text-xs text-slate-500 mt-1">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                     Observed: <span className="text-slate-300">{anomaly.observedValue}</span>
                     {" / "}
                     Expected: <span className="text-slate-300">{anomaly.expectedValue}</span>
@@ -338,7 +338,7 @@ export default function NetworkBaselinePage() {
                     Loading…
                   </div>
                 ) : ips.length === 0 ? (
-                  <div className="p-8 text-center text-slate-500 text-sm">
+                  <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-sm">
                     No IP activity found in the last 7 days
                   </div>
                 ) : (
@@ -403,7 +403,7 @@ export default function NetworkBaselinePage() {
               </CardHeader>
               <CardContent className="p-0">
                 {!selectedIp ? (
-                  <div className="flex flex-col items-center justify-center p-12 text-slate-500">
+                  <div className="flex flex-col items-center justify-center p-12 text-slate-500 dark:text-slate-400">
                     <Activity className="h-10 w-10 mb-3 opacity-30" />
                     <p className="text-sm">Select an IP address to view its baseline</p>
                   </div>

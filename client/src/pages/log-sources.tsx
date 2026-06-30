@@ -903,7 +903,7 @@ export default function LogSources() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Total Sources</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Sources</p>
                     <p className="text-3xl font-bold text-blue-600">{sources.length}</p>
                   </div>
                   <Server className="h-8 w-8 text-blue-500" />
@@ -914,7 +914,7 @@ export default function LogSources() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Active Sources</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active Sources</p>
                     <p className="text-3xl font-bold text-green-600">{activeSources}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -925,7 +925,7 @@ export default function LogSources() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Total Events</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Events</p>
                     <p className="text-3xl font-bold text-purple-600">{totalEvents.toLocaleString()}</p>
                   </div>
                   <Wifi className="h-8 w-8 text-purple-500" />
@@ -976,7 +976,7 @@ export default function LogSources() {
                   <p>Failed to load log sources. Please refresh the page.</p>
                 </div>
               ) : filteredSources.length === 0 ? (
-                <div className="text-center py-12 text-gray-500">
+                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                   <Server className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   {searchQuery ? (
                     <p>No log sources match &quot;{searchQuery}&quot;</p>
@@ -1020,7 +1020,7 @@ export default function LogSources() {
                               {source.description && (
                                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{source.description}</p>
                               )}
-                              <div className="flex items-center gap-4 text-xs text-gray-500">
+                              <div className="flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
                                 <span>Events: {(source.eventsReceived || 0).toLocaleString()}</span>
                                 {source.eventsPerSecond != null && (
                                   <span className="text-blue-500 dark:text-blue-400 font-medium">{source.eventsPerSecond} EPS</span>
@@ -1682,7 +1682,7 @@ export default function LogSources() {
                     ))}
                   </SelectContent>
                 </Select>
-                <p className="text-xs text-gray-500 mt-1">Logs from this source are stored under the selected tenant.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Logs from this source are stored under the selected tenant.</p>
               </div>
             )}
           </div>
@@ -1748,13 +1748,13 @@ export default function LogSources() {
                     <p className="text-xs text-muted-foreground">Columns can be in any order — the header row is used to identify them. Columns 6–8 are optional and are recorded in the source description for full-text search.</p>
                     <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg space-y-1.5 text-xs font-mono">
                       <div><span className="font-bold text-blue-500">name</span> <span className="text-gray-400">(required)</span> — unique display name</div>
-                      <div><span className="text-gray-300">description</span> <span className="text-gray-500">(optional)</span> — free-text description</div>
+                      <div><span className="text-gray-300">description</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — free-text description</div>
                       <div><span className="font-bold text-blue-500">sourceType</span> <span className="text-gray-400">(required)</span> — {VALID_SOURCE_TYPES.join(' | ')}</div>
-                      <div><span className="text-gray-300">parserType</span> <span className="text-gray-500">(optional)</span> — {VALID_PARSER_TYPES.join(' | ')}</div>
-                      <div><span className="text-gray-300">listenPort</span> <span className="text-gray-500">(optional)</span> — TCP/UDP port (default 5514)</div>
-                      <div><span className="text-gray-300">hostname</span> <span className="text-gray-500">(optional)</span> — device hostname or IP</div>
-                      <div><span className="text-gray-300">cveIds</span> <span className="text-gray-500">(optional)</span> — CVE IDs being monitored, <em>quote if multiple</em></div>
-                      <div><span className="text-gray-300">assetGroup</span> <span className="text-gray-500">(optional)</span> — e.g. Production, DMZ, Network</div>
+                      <div><span className="text-gray-300">parserType</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — {VALID_PARSER_TYPES.join(' | ')}</div>
+                      <div><span className="text-gray-300">listenPort</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — TCP/UDP port (default 5514)</div>
+                      <div><span className="text-gray-300">hostname</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — device hostname or IP</div>
+                      <div><span className="text-gray-300">cveIds</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — CVE IDs being monitored, <em>quote if multiple</em></div>
+                      <div><span className="text-gray-300">assetGroup</span> <span className="text-gray-500 dark:text-gray-400">(optional)</span> — e.g. Production, DMZ, Network</div>
                     </div>
                   </div>
                 </AlertDescription>
@@ -1800,7 +1800,7 @@ export default function LogSources() {
                         <p className="text-lg font-medium text-gray-700 dark:text-gray-300">
                           {isCsvDragActive ? 'Drop your CSV file here' : 'Drag & drop your CSV file here'}
                         </p>
-                        <p className="text-sm text-gray-500 mt-1">or click to browse</p>
+                        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">or click to browse</p>
                         <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">Only .csv files are accepted</p>
                       </>
                     )}
@@ -1828,7 +1828,7 @@ export default function LogSources() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="font-medium">{parsedSources.length} log source(s) found</p>
-                      <p className="text-sm text-gray-500">
+                      <p className="text-sm text-gray-500 dark:text-gray-400">
                         {parsedSources.filter(s => s.isValid).length} valid, {parsedSources.filter(s => !s.isValid).length} with errors
                       </p>
                     </div>

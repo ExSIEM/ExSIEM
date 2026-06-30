@@ -144,7 +144,7 @@ export default function ReportGenerator() {
                 <div key={report.id} className="flex items-center justify-between p-2 hover:bg-gray-50 rounded">
                   <div>
                     <p className="text-sm text-gray-900 dark:text-gray-100">{report.title}</p>
-                    <p className="text-xs text-gray-500">{formatDate(report.generatedAt!)}</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{formatDate(report.generatedAt!)}</p>
                   </div>
                   <Button variant="ghost" size="sm" asChild>
                     <a href={report.downloadUrl || '#'} target="_blank" rel="noopener noreferrer">
@@ -155,7 +155,7 @@ export default function ReportGenerator() {
               ))}
               
               {reports.length === 0 && (
-                <p className="text-sm text-gray-500 text-center py-4">No reports generated yet</p>
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-4">No reports generated yet</p>
               )}
             </div>
           </div>

@@ -248,7 +248,7 @@ export default function Integrations() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Total Integrations</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Integrations</p>
                     <p className="text-3xl font-bold text-blue-600">{integrations.length}</p>
                   </div>
                   <Plug className="h-8 w-8 text-blue-500" />
@@ -259,7 +259,7 @@ export default function Integrations() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Active</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active</p>
                     <p className="text-3xl font-bold text-green-600">{activeIntegrations}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -270,7 +270,7 @@ export default function Integrations() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Available Providers</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Available Providers</p>
                     <p className="text-3xl font-bold text-purple-600">{providers.length}</p>
                   </div>
                   <Zap className="h-8 w-8 text-purple-500" />
@@ -309,7 +309,7 @@ export default function Integrations() {
                   <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
                 </div>
               ) : filteredIntegrations.length === 0 ? (
-                <div className="text-center py-12 text-gray-500">
+                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                   <Plug className="h-12 w-12 mx-auto mb-4 text-gray-500 dark:text-gray-400" />
                   <p>No integrations configured</p>
                   <Button className="mt-4" onClick={() => setIsProviderSelectOpen(true)}>
@@ -342,7 +342,7 @@ export default function Integrations() {
                               {provider && (
                                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{provider.description}</p>
                               )}
-                              <div className="flex items-center gap-4 text-xs text-gray-500">
+                              <div className="flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
                                 <span>Type: {integration.connectorType}</span>
                                 {integration.lastSyncAt && !isNaN(new Date(integration.lastSyncAt).getTime()) && (
                                   <span>Last sync: {new Date(integration.lastSyncAt).toLocaleString()}</span>
@@ -432,7 +432,7 @@ export default function Integrations() {
                             </div>
                             <div>
                               <h4 className="font-medium">{provider.name}</h4>
-                              <p className="text-sm text-gray-500">{provider.description}</p>
+                              <p className="text-sm text-gray-500 dark:text-gray-400">{provider.description}</p>
                               <div className="flex flex-wrap gap-1 mt-2">
                                 {provider.capabilities.slice(0, 3).map((cap: string) => (
                                   <Badge key={cap} variant="secondary" className="text-xs">

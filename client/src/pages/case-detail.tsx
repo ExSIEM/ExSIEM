@@ -151,7 +151,7 @@ function activityIcon(type: string) {
     case "escalation":
       return <ArrowUpCircle className="h-4 w-4 text-red-500" />;
     case "note":
-      return <StickyNote className="h-4 w-4 text-gray-500" />;
+      return <StickyNote className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
     default:
       return <FileText className="h-4 w-4 text-gray-400" />;
   }
@@ -168,7 +168,7 @@ function evidenceTypeIcon(type: string) {
     case "screenshot":
       return <Image className="h-4 w-4 text-pink-500" />;
     case "file":
-      return <File className="h-4 w-4 text-gray-500" />;
+      return <File className="h-4 w-4 text-gray-500 dark:text-gray-400" />;
     case "log_snippet":
       return <FileText className="h-4 w-4 text-green-500" />;
     case "artifact":

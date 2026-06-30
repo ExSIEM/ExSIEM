@@ -206,7 +206,7 @@ export default function Compliance() {
             <Card>
               <CardContent className="py-12 flex flex-col items-center gap-4">
                 <Loader2 className="h-10 w-10 animate-spin text-sky-500" />
-                <p className="text-sm text-gray-500">Generating compliance report. This may take a moment...</p>
+                <p className="text-sm text-gray-500 dark:text-gray-400">Generating compliance report. This may take a moment...</p>
               </CardContent>
             </Card>
           )}
@@ -231,21 +231,21 @@ export default function Compliance() {
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
                     <div className="text-center">
                       <p className={`text-4xl font-bold ${scoreColor}`}>{scorePercent}%</p>
-                      <p className="text-xs text-gray-500 mt-1">Overall Score</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Overall Score</p>
                     </div>
                     <div className="text-center">
                       <p className="text-4xl font-bold text-green-600">{report.passedControls}</p>
-                      <p className="text-xs text-gray-500 mt-1">Passed</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Passed</p>
                     </div>
                     <div className="text-center">
                       <p className="text-4xl font-bold text-red-600">
                         {report.controls.filter((c) => c.status === "fail").length}
                       </p>
-                      <p className="text-xs text-gray-500 mt-1">Failed</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Failed</p>
                     </div>
                     <div className="text-center">
                       <p className="text-4xl font-bold text-gray-600">{report.totalControls}</p>
-                      <p className="text-xs text-gray-500 mt-1">Total Controls</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Total Controls</p>
                     </div>
                   </div>
                   {report.generatedAt && !isNaN(new Date(report.generatedAt).getTime()) && (
@@ -280,7 +280,7 @@ export default function Compliance() {
                             </TableCell>
                             <TableCell className="text-sm">{ctrl.description}</TableCell>
                             <TableCell>{statusBadge(ctrl.status)}</TableCell>
-                            <TableCell className="text-xs text-gray-500 max-w-xs truncate">
+                            <TableCell className="text-xs text-gray-500 dark:text-gray-400 max-w-xs truncate">
                               {ctrl.evidence ?? "—"}
                             </TableCell>
                           </TableRow>
@@ -288,7 +288,7 @@ export default function Compliance() {
                       </TableBody>
                     </Table>
                   ) : (
-                    <p className="text-sm text-gray-500 text-center py-6">No control data returned.</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">No control data returned.</p>
                   )}
                 </CardContent>
               </Card>

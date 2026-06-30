@@ -79,8 +79,19 @@ function techniqueColor(tech: TechniqueData): string {
   return "#2563eb";
 }
 
-function techniqueTextColor(tech: TechniqueData): string {
-  return "#ffffff";
+// Pick black or white text for best contrast on a given cell background,
+// so light cells (amber/green) get dark text instead of low-contrast white.
+function textColorFor(hex: string): string {
+  const c = hex.replace("#", "");
+  const toLin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const r = parseInt(c.slice(0, 2), 16);
+  const g = parseInt(c.slice(2, 4), 16);
+  const b = parseInt(c.slice(4, 6), 16);
+  const L = 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+  return L > 0.179 ? "#0a0f1a" : "#ffffff";
 }
 
 function coverageLabel(tech: TechniqueData): string {
@@ -116,7 +127,7 @@ function TechniqueCell({ tech }: { tech: TechniqueData }) {
               minWidth: "80px",
               fontSize: "10px",
               lineHeight: "12px",
-              color: "#fff",
+              color: textColorFor(bg),
             }}
           >
             <span className="font-mono font-bold truncate">{tech.id}</span>

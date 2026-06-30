@@ -69,14 +69,14 @@ const CATEGORY_META: Record<string, { icon: React.ElementType; color: string }> 
   "API Security":          { icon: Globe,     color: "text-sky-500" },
   "DLP":                   { icon: Shield,    color: "text-rose-500" },
   "NetFlow":               { icon: Network,   color: "text-indigo-400" },
-  "CDN":                   { icon: Globe,     color: "text-slate-500" },
+  "CDN":                   { icon: Globe,     color: "text-slate-500 dark:text-slate-400" },
   "Audit":                 { icon: Layers,    color: "text-gray-400" },
   "Field Transform":       { icon: Activity,  color: "text-emerald-500" },
   "Risk Scoring":          { icon: BarChart3, color: "text-red-500" },
   "Sigma / ATT&CK":        { icon: FileCode,  color: "text-purple-500" },
   "Threat Actor":          { icon: Bug,       color: "text-red-600" },
   "Application":           { icon: Server,    color: "text-lime-400" },
-  "cdn":                   { icon: Globe,     color: "text-slate-500" },
+  "cdn":                   { icon: Globe,     color: "text-slate-500 dark:text-slate-400" },
   "Session Analysis":      { icon: Activity,  color: "text-cyan-400" },
   "Sequence Detection":    { icon: Search,    color: "text-fuchsia-500" },
   "Multi-Field Analytics": { icon: BarChart3, color: "text-violet-400" },
@@ -93,7 +93,7 @@ function severityClass(val: string): string {
   if (v === "medium" || v === "info")      return "text-cyan-400 bg-cyan-500/10 border border-cyan-500/20";
   if (v === "low" || v === "informational") return "text-slate-400 bg-slate-500/10 border border-slate-500/20";
   if (v === "true" || v === "active" || v === "open") return "text-emerald-400 bg-emerald-500/10 border border-emerald-500/20";
-  if (v === "false" || v === "inactive" || v === "closed") return "text-slate-500 bg-slate-600/10 border border-slate-600/20";
+  if (v === "false" || v === "inactive" || v === "closed") return "text-slate-500 dark:text-slate-400 bg-slate-600/10 border border-slate-600/20";
   return "";
 }
 
@@ -253,7 +253,7 @@ export default function ExQLExplorer() {
                   rows={3}
                 />
                 <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-3 text-xs text-slate-500">
+                  <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                     <kbd className="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 font-mono text-[10px]">Ctrl+Enter</kbd>
                     <span>to run</span>
                     <span className="text-slate-600">•</span>
@@ -313,7 +313,7 @@ export default function ExQLExplorer() {
                 <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
                   <BookOpen className="h-4 w-4 text-cyan-400" /> ExQL Syntax Reference v{syntax.version}
                 </h3>
-                <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-slate-500 hover:text-slate-300"
+                <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-slate-500 dark:text-slate-400 hover:text-slate-300"
                   onClick={() => setShowHelp(false)}><X className="h-3.5 w-3.5" /></Button>
               </div>
 
@@ -331,7 +331,7 @@ export default function ExQLExplorer() {
                   {(syntax.shortcuts ?? []).map(s => (
                     <div key={s.shortcut} className="flex gap-2 text-xs">
                       <code className="font-mono text-cyan-400 shrink-0 min-w-[160px]">{s.shortcut}</code>
-                      <span className="text-slate-500">{s.description}</span>
+                      <span className="text-slate-500 dark:text-slate-400">{s.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -340,7 +340,7 @@ export default function ExQLExplorer() {
                   {(syntax.pipes ?? []).map(p => (
                     <div key={p.name} className="flex gap-3 text-xs">
                       <code className="font-mono text-emerald-400 shrink-0 w-[280px]">{p.syntax}</code>
-                      <span className="text-slate-500">— {p.description}</span>
+                      <span className="text-slate-500 dark:text-slate-400">— {p.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -349,7 +349,7 @@ export default function ExQLExplorer() {
                   {(syntax.sources ?? []).map(s => (
                     <div key={s.source} className="flex gap-2 text-xs">
                       <code className="font-mono text-violet-400 shrink-0 min-w-[140px]">{s.source}</code>
-                      <span className="text-slate-500">{s.description}</span>
+                      <span className="text-slate-500 dark:text-slate-400">{s.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -358,7 +358,7 @@ export default function ExQLExplorer() {
                   {(syntax.operators ?? []).map(o => (
                     <div key={o.op} className="flex gap-2 text-xs">
                       <code className="font-mono text-amber-400 shrink-0 min-w-[120px]">{o.op}</code>
-                      <span className="text-slate-500">— {o.description}</span>
+                      <span className="text-slate-500 dark:text-slate-400">— {o.description}</span>
                     </div>
                   ))}
                 </TabsContent>
@@ -378,7 +378,7 @@ export default function ExQLExplorer() {
                   className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
                     activeCategory === null
                       ? "bg-slate-600/60 text-slate-200"
-                      : "text-slate-500 hover:text-slate-300"
+                      : "text-slate-500 dark:text-slate-400 hover:text-slate-300"
                   }`}
                 >All</button>
                 {categories.map(cat => {
@@ -391,7 +391,7 @@ export default function ExQLExplorer() {
                       className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] transition-colors ${
                         activeCategory === cat
                           ? "bg-slate-600/60 text-slate-200"
-                          : "text-slate-500 hover:text-slate-300"
+                          : "text-slate-500 dark:text-slate-400 hover:text-slate-300"
                       }`}
                     >
                       <Icon className={`h-3 w-3 ${meta?.color ?? "text-slate-400"}`} />
@@ -419,14 +419,14 @@ export default function ExQLExplorer() {
                       </div>
                       <button
                         onClick={e => { e.stopPropagation(); copyQuery(ex.query); }}
-                        className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-500 hover:text-cyan-400"
+                        className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-500 dark:text-slate-400 hover:text-cyan-400"
                         title="Copy query"
                       >
                         {copiedQuery === ex.query ? <ChevronDown className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                       </button>
                     </div>
                     <code className="text-[11px] font-mono text-cyan-300 block truncate">{ex.query}</code>
-                    <p className="text-[10px] text-slate-500 mt-0.5 leading-tight">{ex.description}</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-tight">{ex.description}</p>
                   </button>
                 );
               })}
@@ -446,7 +446,7 @@ export default function ExQLExplorer() {
                         {(result.totalCount ?? 0).toLocaleString()} results
                       </span>
                       {result.rows.length < result.totalCount && (
-                        <span className="text-xs text-slate-500">
+                        <span className="text-xs text-slate-500 dark:text-slate-400">
                           (showing {result.rows.length.toLocaleString()})
                         </span>
                       )}
@@ -458,7 +458,7 @@ export default function ExQLExplorer() {
                     </>
                   )}
                 </div>
-                <div className="flex items-center gap-3 text-xs text-slate-500">
+                <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                   <Clock className="h-3 w-3" />
                   <span>{result.executionMs}ms</span>
                   {result.columns.length > 0 && (
@@ -476,7 +476,7 @@ export default function ExQLExplorer() {
               ) : result.aggregation ? (
                 /* ── Aggregation bar chart ── */
                 <div className="p-4 space-y-2">
-                  <p className="text-xs text-slate-500 mb-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
                     Grouped by <span className="text-cyan-400 font-mono">{result.aggregation.groupBy}</span>
                     {" · "}{Object.keys(result.aggregation.values).length} groups
                   </p>
@@ -511,7 +511,7 @@ export default function ExQLExplorer() {
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="bg-[#080d1c] border-b border-slate-700/50">
-                        <th className="text-left px-2 py-2 font-medium text-slate-500 w-8">#</th>
+                        <th className="text-left px-2 py-2 font-medium text-slate-500 dark:text-slate-400 w-8">#</th>
                         {result.columns.slice(0, 14).map(col => (
                           <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
                             {col}
@@ -559,7 +559,7 @@ export default function ExQLExplorer() {
                                   <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
                                   <button
                                     onClick={() => navigator.clipboard.writeText(JSON.stringify(row, null, 2))}
-                                    className="text-slate-500 hover:text-cyan-400 text-xs flex items-center gap-1"
+                                    className="text-slate-500 dark:text-slate-400 hover:text-cyan-400 text-xs flex items-center gap-1"
                                   >
                                     <Copy className="h-3 w-3" /> Copy JSON
                                   </button>
@@ -575,12 +575,12 @@ export default function ExQLExplorer() {
                     </tbody>
                   </table>
                   {result.rows.length === 0 && (
-                    <div className="py-12 text-center text-slate-500 text-sm">
+                    <div className="py-12 text-center text-slate-500 dark:text-slate-400 text-sm">
                       No results matched your query.
                     </div>
                   )}
                   {result.totalCount > PAGE_SIZE && (
-                    <div className="flex items-center justify-between text-xs text-slate-500 py-3 px-4 border-t border-slate-700/30">
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 py-3 px-4 border-t border-slate-700/30">
                       <span>
                         Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.totalCount.toLocaleString()} results
                       </span>
@@ -629,14 +629,14 @@ export default function ExQLExplorer() {
                     </button>
                     <button
                       onClick={() => copyQuery(h)}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-cyan-400 transition-all"
+                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 dark:text-slate-400 hover:text-cyan-400 transition-all"
                       title="Copy"
                     >
                       {copiedQuery === h ? <Zap className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                     </button>
                     <button
                       onClick={() => loadQuery(h)}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-amber-400 transition-all"
+                      className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 dark:text-slate-400 hover:text-amber-400 transition-all"
                       title="Load without running"
                     >
                       <Bookmark className="h-3 w-3" />

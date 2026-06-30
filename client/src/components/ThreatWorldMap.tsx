@@ -305,7 +305,7 @@ export function ThreatWorldMap({
             {sseStatus === "idle" && "Static"}
           </span>
           {markers.length > 0 && (
-            <span className="text-xs text-slate-500 ml-1">
+            <span className="text-xs text-slate-500 dark:text-slate-400 ml-1">
               {markers.length} origin{markers.length !== 1 ? "s" : ""}
             </span>
           )}
@@ -440,7 +440,7 @@ export function ThreatWorldMap({
       {/* Empty state */}
       {markers.length === 0 && (
         <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-          <p className="text-slate-500 text-sm">No attack origins in the last 5 minutes</p>
+          <p className="text-slate-500 dark:text-slate-400 text-sm">No attack origins in the last 5 minutes</p>
           {sseStatus === "connecting" && (
             <p className="text-slate-600 text-xs mt-1">Connecting to threat stream…</p>
           )}

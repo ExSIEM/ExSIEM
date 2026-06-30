@@ -715,7 +715,7 @@ export default function ZeroTrustPage() {
                                   <TableCell className={`text-xs font-medium ${getScoreColor(a.pillarScores.visibility, 10)}`}>
                                     {a.pillarScores.visibility}/10
                                   </TableCell>
-                                  <TableCell className="text-xs text-gray-500">
+                                  <TableCell className="text-xs text-gray-500 dark:text-gray-400">
                                     {Array.isArray(a.gaps) ? a.gaps.length : 0}
                                   </TableCell>
                                 </TableRow>

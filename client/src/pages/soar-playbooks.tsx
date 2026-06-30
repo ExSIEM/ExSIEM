@@ -520,7 +520,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                 <CardTitle className="text-sm font-semibold text-gray-200">Step Properties</CardTitle>
                 <button
                   onClick={() => setSelectedStepId(null)}
-                  className="text-gray-500 hover:text-gray-300"
+                  className="text-gray-500 dark:text-gray-400 hover:text-gray-300"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -780,7 +780,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
       ) : (
         <div className="w-72 flex-shrink-0">
           <Card className="bg-gray-900/50 border-gray-800 border-dashed">
-            <CardContent className="flex flex-col items-center justify-center py-12 text-center text-gray-500">
+            <CardContent className="flex flex-col items-center justify-center py-12 text-center text-gray-500 dark:text-gray-400">
               <LayoutDashboard className="h-10 w-10 mb-3 opacity-30" />
               <p className="text-sm font-medium">Click a node</p>
               <p className="text-xs mt-1">Select any step node to inspect and edit its properties</p>

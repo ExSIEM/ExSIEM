@@ -196,7 +196,7 @@ function getDiskBarColor(usedPct: number): string {
 function EpsTrendChart({ trend }: { trend: EpsTrend | undefined }) {
   if (!trend || trend.series.length === 0) {
     return (
-      <div className="flex items-center justify-center h-60 text-gray-500">
+      <div className="flex items-center justify-center h-60 text-gray-500 dark:text-gray-400">
         <Activity className="w-6 h-6 mr-2 opacity-40" />
         <span className="text-sm">No EPS trend data available</span>
       </div>
@@ -361,7 +361,7 @@ function NodeCard({ node }: { node: FleetNode }) {
           <span className="text-sm font-bold text-white tabular-nums">
             {formatWithCommas(node.epsCurrent)}
           </span>
-          <span className="text-xs text-gray-500">EPS</span>
+          <span className="text-xs text-gray-500 dark:text-gray-400">EPS</span>
         </div>
         {node.alertsCritical > 0 && (
           <span className="text-xs px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30 font-medium tabular-nums">
@@ -410,7 +410,7 @@ function NodeCard({ node }: { node: FleetNode }) {
       </div>
 
       {/* Footer row */}
-      <div className="flex items-center justify-between text-xs text-gray-500">
+      <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
         <div className="flex flex-col gap-0.5">
           {node.responseMs !== null && (
             <span>{node.responseMs}ms response</span>
@@ -516,7 +516,7 @@ function AlertFeed({ alerts }: { alerts: FleetAlert[] | undefined }) {
               <td className="py-2 pr-3">
                 <div className="flex flex-col">
                   <span className="text-gray-300">{alert.nodeName}</span>
-                  <span className="font-mono text-gray-500">{alert.nodeIp}</span>
+                  <span className="font-mono text-gray-500 dark:text-gray-400">{alert.nodeIp}</span>
                 </div>
               </td>
               <td className="py-2 font-mono text-gray-400">
@@ -527,7 +527,7 @@ function AlertFeed({ alerts }: { alerts: FleetAlert[] | undefined }) {
         </tbody>
       </table>
       {alerts.length > 50 && (
-        <div className="py-3 text-center text-xs text-gray-500">
+        <div className="py-3 text-center text-xs text-gray-500 dark:text-gray-400">
           Showing 50 of {alerts.length} alerts.{" "}
           <button className="text-cyan-400 hover:underline">View All</button>
         </div>
@@ -551,7 +551,7 @@ function StorageOverview({ storage }: { storage: StorageNode[] | undefined }) {
 
   if (storage.length === 0) {
     return (
-      <div className="flex items-center justify-center py-6 text-gray-500 text-sm">
+      <div className="flex items-center justify-center py-6 text-gray-500 dark:text-gray-400 text-sm">
         <HardDrive className="w-5 h-5 mr-2 opacity-40" />
         No storage data available
       </div>
@@ -620,9 +620,9 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
           </div>
           <p className="text-2xl font-bold text-white tabular-nums">
             {overview.onlineNodes}
-            <span className="text-base text-gray-500"> / {overview.totalNodes}</span>
+            <span className="text-base text-gray-500 dark:text-gray-400"> / {overview.totalNodes}</span>
           </p>
-          <p className="text-xs text-gray-500 mt-1">nodes online</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">nodes online</p>
         </CardContent>
       </Card>
 
@@ -636,7 +636,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
           <p className="text-2xl font-bold text-white tabular-nums">
             {formatWithCommas(overview.totalEps)}
           </p>
-          <p className="text-xs text-gray-500 mt-1">events/sec</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">events/sec</p>
         </CardContent>
       </Card>
 
@@ -650,7 +650,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
           <p className={`text-2xl font-bold tabular-nums ${overview.totalCritical > 0 ? "text-red-400" : "text-green-400"}`}>
             {overview.totalCritical}
           </p>
-          <p className="text-xs text-gray-500 mt-1">{overview.totalAlerts24h} total / 24h</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{overview.totalAlerts24h} total / 24h</p>
         </CardContent>
       </Card>
 
@@ -664,7 +664,7 @@ function StatsBar({ overview }: { overview: FleetOverview | undefined }) {
           <p className="text-2xl font-bold text-white tabular-nums">
             {(overview.totalLogsGb ?? 0).toFixed(1)}
           </p>
-          <p className="text-xs text-gray-500 mt-1">GB logs stored</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">GB logs stored</p>
         </CardContent>
       </Card>
     </div>
@@ -741,7 +741,7 @@ export default function FleetDashboard() {
                 <Server className="w-4 h-4 text-gray-400" />
                 Connected Nodes
                 {!overviewLoading && (
-                  <span className="text-gray-500 font-normal normal-case tracking-normal">
+                  <span className="text-gray-500 dark:text-gray-400 font-normal normal-case tracking-normal">
                     ({nodes.length} registered)
                   </span>
                 )}
@@ -772,7 +772,7 @@ export default function FleetDashboard() {
                 <div className="flex flex-col items-center justify-center py-16 gap-3 border border-dashed border-gray-700 rounded-xl text-center">
                   <WifiOff className="w-10 h-10 text-gray-600" />
                   <p className="text-gray-400 font-medium">No nodes registered yet</p>
-                  <p className="text-gray-500 text-sm max-w-md">
+                  <p className="text-gray-500 dark:text-gray-400 text-sm max-w-md">
                     Install ExSIEM on additional servers using &apos;Ingest Node&apos; mode to see them here.
                   </p>
                 </div>

@@ -192,7 +192,7 @@ export default function SsoConfig() {
                 <pre className="text-xs font-mono bg-gray-100 dark:bg-gray-800 p-4 rounded-lg overflow-x-auto whitespace-pre-wrap break-all max-h-72 overflow-y-auto">
                   {metadataRaw}
                 </pre>
-                <p className="text-xs text-gray-500 mt-2">
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
                   Provide this metadata to your identity provider during IdP configuration.
                 </p>
               </CardContent>
@@ -239,7 +239,7 @@ export default function SsoConfig() {
                     : <Users className="h-4 w-4 mr-2" />}
                   Sync Users from LDAP
                 </Button>
-                <p className="text-xs text-gray-500">
+                <p className="text-xs text-gray-500 dark:text-gray-400">
                   LDAP config is read from environment variables. No credentials are stored in the database.
                 </p>
               </div>

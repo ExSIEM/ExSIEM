@@ -198,7 +198,7 @@ function RiskGauge({ score, grade }: { score: number; grade: string }) {
       <div className="absolute inset-0 flex flex-col items-center justify-center mt-4">
         <p className="text-5xl font-black" style={{ color }}>{score}</p>
         <p className="text-sm text-gray-400 mt-1">Risk Score</p>
-        <p className="text-xs text-gray-500">out of 100</p>
+        <p className="text-xs text-gray-500 dark:text-gray-400">out of 100</p>
       </div>
       <div className="mt-1 text-center">
         <p className="text-sm text-gray-400">Security Posture</p>
@@ -249,7 +249,7 @@ function MetricCard({
         </div>
         <p className={`text-3xl font-black ${color}`}>{value}</p>
         <p className="text-sm text-gray-400 mt-1">{title}</p>
-        {subtitle && <p className="text-xs text-gray-500 mt-0.5">{subtitle}</p>}
+        {subtitle && <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{subtitle}</p>}
       </CardContent>
     </Card>
   );
@@ -267,7 +267,7 @@ function RiskTrendChart({ data }: { data: DayTrend[] }) {
 
   if (chartData.length === 0) {
     return (
-      <div className="flex items-center justify-center h-[200px] text-gray-500 text-sm">
+      <div className="flex items-center justify-center h-[200px] text-gray-500 dark:text-gray-400 text-sm">
         No trend data available
       </div>
     );
@@ -308,7 +308,7 @@ function ComplianceCard({ item }: { item: ComplianceStatus }) {
         </div>
         <div className="flex items-end gap-1 mb-2">
           <span className="text-2xl font-black" style={{ color: scoreColor }}>{item.score}</span>
-          <span className="text-gray-500 text-sm mb-0.5">/100</span>
+          <span className="text-gray-500 dark:text-gray-400 text-sm mb-0.5">/100</span>
         </div>
         <div className="h-2 bg-[#162030] rounded-full overflow-hidden mb-2">
           <div
@@ -491,7 +491,7 @@ export default function ExecutiveDashboard() {
                 }`}>
                   <TrendIcon trend={riskTrend} />
                   <span className="capitalize">{riskTrend}</span>
-                  {riskTrendPercent > 0 && <span className="text-gray-500">vs. last week</span>}
+                  {riskTrendPercent > 0 && <span className="text-gray-500 dark:text-gray-400">vs. last week</span>}
                 </div>
               </CardContent>
             </Card>
@@ -593,7 +593,7 @@ export default function ExecutiveDashboard() {
                         </div>
                         <p className="text-xs text-gray-400 leading-relaxed">{risk.description}</p>
                         <div className="mt-2 flex items-center gap-2">
-                          <span className="text-xs text-gray-500">Likelihood</span>
+                          <span className="text-xs text-gray-500 dark:text-gray-400">Likelihood</span>
                           <div className="flex-1 h-1.5 bg-[#0d1b2a] rounded-full overflow-hidden">
                             <div
                               className="h-full rounded-full"
@@ -636,7 +636,7 @@ export default function ExecutiveDashboard() {
                 <CheckCircle2 className="h-4 w-4 text-cyan-400" />
                 Recommended Security Improvements
               </CardTitle>
-              <p className="text-xs text-gray-500">Prioritised by risk reduction impact</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Prioritised by risk reduction impact</p>
             </CardHeader>
             <CardContent>
               <div className="space-y-3">

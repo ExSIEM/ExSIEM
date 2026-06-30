@@ -178,7 +178,7 @@ function NewScheduleDialog({ open, onClose, onSave, isSaving }: NewScheduleDialo
               />
             )}
             {effectiveCron && (
-              <p className="text-xs text-slate-500 mt-1 font-mono">{effectiveCron}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono">{effectiveCron}</p>
             )}
           </div>
 
@@ -358,7 +358,7 @@ export default function ScheduledReportsPage() {
               <p className="text-sm">Failed to load scheduled reports. Please refresh the page.</p>
             </div>
           ) : schedules.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-40 gap-3 text-slate-500">
+            <div className="flex flex-col items-center justify-center h-40 gap-3 text-slate-500 dark:text-slate-400">
               <CalendarClock className="h-10 w-10 opacity-30" />
               <p className="text-sm">No scheduled reports yet. Click "New Schedule" to create one.</p>
             </div>
@@ -368,7 +368,7 @@ export default function ScheduledReportsPage() {
                 <thead>
                   <tr className="border-b border-white/[0.06] text-left">
                     {["Name", "Type", "Schedule", "Recipients", "Last Run", "Status", "Actions"].map((h) => (
-                      <th key={h} className="px-4 py-3 text-xs font-medium text-slate-500 uppercase tracking-wider">
+                      <th key={h} className="px-4 py-3 text-xs font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                         {h}
                       </th>
                     ))}
@@ -384,7 +384,7 @@ export default function ScheduledReportsPage() {
                       <td className="px-4 py-3 font-medium text-white">
                         {sched.name}
                         {sched.framework && (
-                          <span className="ml-1.5 text-xs text-slate-500">({sched.framework})</span>
+                          <span className="ml-1.5 text-xs text-slate-500 dark:text-slate-400">({sched.framework})</span>
                         )}
                       </td>
 
@@ -396,17 +396,17 @@ export default function ScheduledReportsPage() {
                       {/* Schedule */}
                       <td className="px-4 py-3">
                         <span className="flex items-center gap-1.5 text-slate-300">
-                          <Clock className="h-3.5 w-3.5 text-slate-500" />
+                          <Clock className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                           <span className="font-mono text-xs">{sched.schedule}</span>
                         </span>
-                        <span className="text-xs text-slate-500">{humanCron(sched.schedule)}</span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400">{humanCron(sched.schedule)}</span>
                       </td>
 
                       {/* Recipients */}
                       <td className="px-4 py-3">
                         {sched.recipients.length > 0 ? (
                           <span className="flex items-center gap-1 text-slate-300 text-xs">
-                            <Mail className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                            <Mail className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                             {sched.recipients.length === 1
                               ? sched.recipients[0]
                               : `${sched.recipients[0]} +${sched.recipients.length - 1}`}

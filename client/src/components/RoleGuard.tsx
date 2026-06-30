@@ -48,11 +48,11 @@ function AccessDeniedPage({ required, actual }: { required: Role; actual: Role }
       </div>
       <div className="text-center max-w-sm">
         <h2 className="text-base font-semibold text-slate-200 mb-1">Access Restricted</h2>
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-slate-500 dark:text-slate-400">
           This page requires <span className="text-amber-400 font-medium">{labels[required]}</span> access or higher.
         </p>
         <p className="text-xs text-slate-600 mt-1">
-          Your current role: <span className="font-mono text-slate-500">{labels[actual]}</span>
+          Your current role: <span className="font-mono text-slate-500 dark:text-slate-400">{labels[actual]}</span>
         </p>
       </div>
       <div className="flex gap-2 mt-2">

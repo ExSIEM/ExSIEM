@@ -509,7 +509,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
           <span className="text-gray-300">{formatCurrency(exposure.totalMaxFineUSD)}</span>
         </p>
         {appliedRegs.length > 0 && (
-          <p className="text-xs text-gray-500 mt-1">{appliedRegs.length} regulation{appliedRegs.length !== 1 ? "s" : ""} triggered</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{appliedRegs.length} regulation{appliedRegs.length !== 1 ? "s" : ""} triggered</p>
         )}
       </div>
 
@@ -579,7 +579,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
                       <TableCell className="text-right">
                         <div>
                           <span className="font-bold text-red-400">{formatCurrency(reg.usdLikelyFine)}</span>
-                          <p className="text-xs text-gray-500">
+                          <p className="text-xs text-gray-500 dark:text-gray-400">
                             {formatCurrency(reg.usdMinFine)}–{formatCurrency(reg.usdMaxFine)}
                           </p>
                         </div>
@@ -599,7 +599,7 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
                             <span>{countdown.days}d {countdown.hours}h</span>
                           )}
                         </div>
-                        <p className="text-xs text-gray-500 mt-0.5">
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
                           {reg.notificationDeadlineDate && !isNaN(new Date(reg.notificationDeadlineDate).getTime()) ? new Date(reg.notificationDeadlineDate).toLocaleDateString() : "—"}
                         </p>
                       </TableCell>
@@ -852,7 +852,7 @@ export default function BreachCalculator() {
                   Loading...
                 </div>
               ) : (assessments as BreachAssessment[]).length === 0 ? (
-                <div className="text-center py-8 text-gray-500">
+                <div className="text-center py-8 text-gray-500 dark:text-gray-400">
                   <Shield className="w-8 h-8 mx-auto mb-2 opacity-30" />
                   <p className="text-sm">No assessments yet</p>
                   <p className="text-xs mt-1">Click "New" to get started</p>
@@ -881,7 +881,7 @@ export default function BreachCalculator() {
                           {formatCurrency(parseInt(a.totalLikelyFine || "0"))}
                         </span>
                       </div>
-                      <p className="text-xs text-gray-500 mt-1">
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                         {a.createdAt && !isNaN(new Date(a.createdAt).getTime()) ? new Date(a.createdAt).toLocaleDateString() : "—"}
                       </p>
                     </button>
@@ -910,14 +910,14 @@ export default function BreachCalculator() {
                                   ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
                                   : isDone
                                   ? "text-green-400 hover:bg-gray-800"
-                                  : "text-gray-500 hover:bg-gray-800 hover:text-gray-300"
+                                  : "text-gray-500 dark:text-gray-400 hover:bg-gray-800 hover:text-gray-300"
                               }`}
                             >
                               {isDone ? (
                                 <CheckCircle className="w-4 h-4 text-green-400" />
                               ) : (
                                 <div className={`w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold border ${
-                                  isActive ? "border-blue-400 text-blue-300" : "border-gray-600 text-gray-500"
+                                  isActive ? "border-blue-400 text-blue-300" : "border-gray-600 text-gray-500 dark:text-gray-400"
                                 }`}>
                                   {step.id}
                                 </div>

@@ -86,7 +86,7 @@ export function EnrichmentBadge({ ip }: EnrichmentBadgeProps) {
   // No external enrichment configured and no heuristic hit
   if (data.sources.length === 0 && data.confidence === 0 && !data.malicious) {
     return (
-      <Badge variant="outline" className="text-xs text-gray-500 border-gray-700">
+      <Badge variant="outline" className="text-xs text-gray-500 dark:text-gray-400 border-gray-700">
         <Shield className="h-3 w-3 mr-1" />
         No intel
       </Badge>
@@ -172,7 +172,7 @@ export function EnrichmentBadge({ ip }: EnrichmentBadgeProps) {
 
         {/* Sources */}
         {data.sources.length > 0 ? (
-          <div className="text-xs text-gray-500">
+          <div className="text-xs text-gray-500 dark:text-gray-400">
             Sources: {data.sources.join(", ")}
           </div>
         ) : (

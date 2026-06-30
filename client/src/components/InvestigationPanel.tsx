@@ -170,7 +170,7 @@ function ProgressAnimation({ step }: { step: number }) {
               ) : isActive ? (
                 <Loader2 size={14} className="text-blue-400 animate-spin" />
               ) : (
-                <Icon size={14} className="text-slate-500" />
+                <Icon size={14} className="text-slate-500 dark:text-slate-400" />
               )}
             </div>
             <span
@@ -198,7 +198,7 @@ function AttackPhaseStepper({
 
   if (phases.length === 0) {
     return (
-      <p className="text-slate-500 text-sm italic">No distinct attack phases identified.</p>
+      <p className="text-slate-500 dark:text-slate-400 text-sm italic">No distinct attack phases identified.</p>
     );
   }
 
@@ -249,9 +249,9 @@ function AttackPhaseStepper({
                   <span className="text-sm font-semibold text-slate-200">{phase.phase}</span>
                 </div>
                 {expanded === i ? (
-                  <ChevronDown size={14} className="text-slate-500" />
+                  <ChevronDown size={14} className="text-slate-500 dark:text-slate-400" />
                 ) : (
-                  <ChevronRight size={14} className="text-slate-500" />
+                  <ChevronRight size={14} className="text-slate-500 dark:text-slate-400" />
                 )}
               </div>
               <div className="mt-1">
@@ -279,7 +279,7 @@ function IOCTable({
 }) {
   if (matches.length === 0) {
     return (
-      <p className="text-slate-500 text-sm italic">No IOC matches found in threat intelligence.</p>
+      <p className="text-slate-500 dark:text-slate-400 text-sm italic">No IOC matches found in threat intelligence.</p>
     );
   }
 
@@ -302,7 +302,7 @@ function IOCTable({
               </td>
               <td className="p-2 text-slate-400">{m.type}</td>
               <td className="p-2">{threatLevelBadge(m.threatLevel)}</td>
-              <td className="p-2 text-slate-500">{m.source}</td>
+              <td className="p-2 text-slate-500 dark:text-slate-400">{m.source}</td>
             </tr>
           ))}
         </tbody>
@@ -317,7 +317,7 @@ function MITREBadges({
   mapping: Array<{ techniqueId: string; techniqueName: string; confidence: number }>;
 }) {
   if (mapping.length === 0) {
-    return <p className="text-slate-500 text-sm italic">No MITRE ATT&CK techniques mapped.</p>;
+    return <p className="text-slate-500 dark:text-slate-400 text-sm italic">No MITRE ATT&CK techniques mapped.</p>;
   }
 
   return (
@@ -373,7 +373,7 @@ function RemediationChecklist({ steps }: { steps: string[] }) {
   };
 
   if (steps.length === 0) {
-    return <p className="text-slate-500 text-sm italic">No remediation steps available.</p>;
+    return <p className="text-slate-500 dark:text-slate-400 text-sm italic">No remediation steps available.</p>;
   }
 
   return (
@@ -570,7 +570,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
       </div>
       <div className="text-center">
         <h3 className="text-base font-semibold text-slate-200 mb-1">Autonomous AI Investigation</h3>
-        <p className="text-sm text-slate-500 max-w-sm">
+        <p className="text-sm text-slate-500 dark:text-slate-400 max-w-sm">
           Trigger a full investigation of this {triggerType}. The AI engine will analyze logs, enrich IOCs,
           map MITRE techniques, and produce a remediation report — no human input required.
         </p>
@@ -603,7 +603,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
           <p className="text-sm text-red-400">{r.summary}</p>
           <button
             onClick={() => { setReport(null); }}
-            className="text-xs text-slate-500 underline cursor-pointer"
+            className="text-xs text-slate-500 dark:text-slate-400 underline cursor-pointer"
           >
             Try again
           </button>
@@ -629,7 +629,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
             </div>
           </div>
           <p className="text-sm text-slate-300 leading-relaxed">{r.summary}</p>
-          <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-500">
+          <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>Logs analyzed: <span className="text-slate-300 font-medium">{r.rawLogCount}</span></span>
             <span>IOC matches: <span className="text-slate-300 font-medium">{r.iocMatches.length}</span></span>
             <span>Duration: <span className="text-slate-300 font-medium">{(r.durationMs / 1000).toFixed(1)}s</span></span>
@@ -810,7 +810,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-100">Autonomous Investigation</h2>
-              <p className="text-xs text-slate-500 capitalize">
+              <p className="text-xs text-slate-500 dark:text-slate-400 capitalize">
                 {triggerType} · ID: {triggerId.slice(0, 16)}…
               </p>
             </div>

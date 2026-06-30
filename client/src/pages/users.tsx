@@ -505,7 +505,7 @@ export default function Users() {
         <Card className="mb-6">
           <CardContent className="p-4">
             <div className="flex items-center space-x-2">
-              <Search className="h-4 w-4 text-gray-500" />
+              <Search className="h-4 w-4 text-gray-500 dark:text-gray-400" />
               <Input
                 placeholder="Search users by name, email, or role..."
                 value={searchTerm}
@@ -816,7 +816,7 @@ export default function Users() {
               <p className="text-sm font-medium mb-2">Models</p>
               <div className="space-y-2" data-testid="model-access-list">
                 {(modelAccess?.availableModels ?? []).length === 0 && (
-                  <p className="text-sm text-gray-500">No AI models available to this tenant yet. Add one under AI Models.</p>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">No AI models available to this tenant yet. Add one under AI Models.</p>
                 )}
                 {(modelAccess?.availableModels ?? []).map((m: any) => (
                   <label key={m.id} className="flex items-center gap-3 rounded-md border p-2 text-sm cursor-pointer">
@@ -829,7 +829,7 @@ export default function Users() {
                   </label>
                 ))}
               </div>
-              <p className="text-xs text-gray-500 mt-1">{selectedModelIds.length === 0 ? "Unrestricted (all tenant models)" : `Restricted to ${selectedModelIds.length} model(s)`}</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{selectedModelIds.length === 0 ? "Unrestricted (all tenant models)" : `Restricted to ${selectedModelIds.length} model(s)`}</p>
             </div>
             <div>
               <p className="text-sm font-medium mb-2">AI features (tasks)</p>
@@ -844,7 +844,7 @@ export default function Users() {
                   </label>
                 ))}
               </div>
-              <p className="text-xs text-gray-500 mt-1">{selectedTaskTypes.length === 0 ? "Unrestricted (all AI features)" : `Restricted to ${selectedTaskTypes.length} feature(s)`}</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{selectedTaskTypes.length === 0 ? "Unrestricted (all AI features)" : `Restricted to ${selectedTaskTypes.length} feature(s)`}</p>
             </div>
           </div>
           <div className="flex justify-end gap-2">

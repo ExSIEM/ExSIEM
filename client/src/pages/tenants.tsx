@@ -127,7 +127,7 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
               </div>
             </>
           ) : (
-            <p className="text-xs text-gray-500">No retention policy configured</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">No retention policy configured</p>
           )}
 
           <div className="flex gap-2">

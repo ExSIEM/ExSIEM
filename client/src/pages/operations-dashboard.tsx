@@ -120,7 +120,7 @@ export default function OperationsDashboard() {
       case 'healthy': return 'text-green-500';
       case 'degraded': return 'text-yellow-500';
       case 'unhealthy': return 'text-red-500';
-      default: return 'text-gray-500';
+      default: return 'text-gray-500 dark:text-gray-400';
     }
   };
 
@@ -145,7 +145,7 @@ export default function OperationsDashboard() {
       green: 'text-green-500',
       indigo: 'text-indigo-500'
     };
-    return colors[color] || 'text-gray-500';
+    return colors[color] || 'text-gray-500 dark:text-gray-400';
   };
 
   const severityPieData = realtimeMetrics?.alerts?.bySeverity ? [
@@ -235,7 +235,7 @@ export default function OperationsDashboard() {
               <div className="flex items-center gap-4">
                 <div className="flex items-center gap-2">
                   <span className={`h-3 w-3 rounded-full ${health?.status === 'healthy' ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
-                  <span className="text-sm text-gray-500">
+                  <span className="text-sm text-gray-500 dark:text-gray-400">
                     {health?.status === 'healthy' ? 'All Systems Operational' : 'System Issues Detected'}
                   </span>
                 </div>
@@ -252,7 +252,7 @@ export default function OperationsDashboard() {
                   <CardContent className="pt-6">
                     <div className="flex items-center justify-between">
                       <div>
-                        <p className="text-xs font-medium text-gray-500">Total Alerts</p>
+                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Alerts</p>
                         <p className="text-2xl font-bold text-orange-500">{summary?.alerts?.total || 0}</p>
                       </div>
                       <AlertTriangle className="h-6 w-6 text-orange-500" />
@@ -266,7 +266,7 @@ export default function OperationsDashboard() {
                   <CardContent className="pt-6">
                     <div className="flex items-center justify-between">
                       <div>
-                        <p className="text-xs font-medium text-gray-500">Correlation Rules</p>
+                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Correlation Rules</p>
                         <p className="text-2xl font-bold text-purple-500">{summary?.infrastructure?.correlationRules || 0}</p>
                       </div>
                       <Target className="h-6 w-6 text-purple-500" />
@@ -280,7 +280,7 @@ export default function OperationsDashboard() {
                   <CardContent className="pt-6">
                     <div className="flex items-center justify-between">
                       <div>
-                        <p className="text-xs font-medium text-gray-500">Log Sources</p>
+                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Log Sources</p>
                         <p className="text-2xl font-bold text-blue-500">{summary?.infrastructure?.logSources || 0}</p>
                       </div>
                       <Server className="h-6 w-6 text-blue-500" />
@@ -299,7 +299,7 @@ export default function OperationsDashboard() {
                     <CardContent className="pt-6">
                       <div className="flex items-center justify-between">
                         <div>
-                          <p className="text-xs font-medium text-gray-500">{card.title}</p>
+                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">{card.title}</p>
                           <p className={`text-2xl font-bold ${getCardColor(card.color)}`}>{card.value}</p>
                         </div>
                         <Icon className={`h-6 w-6 ${getCardColor(card.color)}`} />
@@ -451,7 +451,7 @@ export default function OperationsDashboard() {
                     </div>
                     <div className="pt-2 border-t">
                       <div className="flex items-center justify-between text-sm">
-                        <span className="text-gray-500">Uptime</span>
+                        <span className="text-gray-500 dark:text-gray-400">Uptime</span>
                         <span className="font-medium">{formatUptime(health?.uptime || 0)}</span>
                       </div>
                     </div>
@@ -469,19 +469,19 @@ export default function OperationsDashboard() {
                 <CardContent>
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-gray-500">Active Connections</span>
+                      <span className="text-sm text-gray-500 dark:text-gray-400">Active Connections</span>
                       <span className="text-lg font-bold">{health?.metrics?.activeConnections || 0}</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-gray-500">Requests/min</span>
+                      <span className="text-sm text-gray-500 dark:text-gray-400">Requests/min</span>
                       <span className="text-lg font-bold">{health?.metrics?.requestsPerMinute || 0}</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-gray-500">Avg Latency</span>
+                      <span className="text-sm text-gray-500 dark:text-gray-400">Avg Latency</span>
                       <span className="text-lg font-bold">{health?.metrics?.averageLatency || 0}ms</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-sm text-gray-500">Events/sec</span>
+                      <span className="text-sm text-gray-500 dark:text-gray-400">Events/sec</span>
                       <span className="text-lg font-bold">{realtimeMetrics?.logIngestion?.eventsPerSecond || 0}</span>
                     </div>
                   </div>
@@ -499,27 +499,27 @@ export default function OperationsDashboard() {
                   <div className="border rounded-lg p-4 text-center">
                     <Target className="h-8 w-8 mx-auto text-purple-500 mb-2" />
                     <p className="text-2xl font-bold">{summary?.infrastructure?.correlationRules || 0}</p>
-                    <p className="text-sm text-gray-500">Correlation Rules</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Correlation Rules</p>
                   </div>
                   <div className="border rounded-lg p-4 text-center">
                     <Server className="h-8 w-8 mx-auto text-blue-500 mb-2" />
                     <p className="text-2xl font-bold">{summary?.infrastructure?.logSources || 0}</p>
-                    <p className="text-sm text-gray-500">Log Sources</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Log Sources</p>
                   </div>
                   <div className="border rounded-lg p-4 text-center">
                     <Plug className="h-8 w-8 mx-auto text-green-500 mb-2" />
                     <p className="text-2xl font-bold">{summary?.infrastructure?.integrations || 0}</p>
-                    <p className="text-sm text-gray-500">Integrations</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Integrations</p>
                   </div>
                   <div className="border rounded-lg p-4 text-center">
                     <Clock className="h-8 w-8 mx-auto text-orange-500 mb-2" />
                     <p className="text-2xl font-bold">{summary?.infrastructure?.slaConfigs || 0}</p>
-                    <p className="text-sm text-gray-500">SLA Configs</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">SLA Configs</p>
                   </div>
                   <div className="border rounded-lg p-4 text-center">
                     <Shield className="h-8 w-8 mx-auto text-red-500 mb-2" />
                     <p className="text-2xl font-bold">{summary?.infrastructure?.complianceReports || 0}</p>
-                    <p className="text-sm text-gray-500">Compliance Reports</p>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Compliance Reports</p>
                   </div>
                 </div>
               </CardContent>

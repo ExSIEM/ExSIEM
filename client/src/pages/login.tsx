@@ -425,7 +425,7 @@ export default function LoginPage() {
           )}
 
           {/* Footer */}
-          <p className="text-center text-sm text-gray-500">
+          <p className="text-center text-sm text-gray-500 dark:text-gray-400">
             ExSIEM — Enterprise Security Intelligence Platform
           </p>
         </div>

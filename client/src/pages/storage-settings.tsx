@@ -681,7 +681,7 @@ export default function StorageSettingsPage() {
                                     className="bg-gray-800 border-gray-700 text-white font-mono text-sm h-24"
                                     data-testid="input-gcp-credentials"
                                   />
-                                  {editingBucket && <p className="text-xs text-gray-500">Leave blank to keep existing credentials</p>}
+                                  {editingBucket && <p className="text-xs text-gray-500 dark:text-gray-400">Leave blank to keep existing credentials</p>}
                                 </div>
                               )}
 
@@ -1053,7 +1053,7 @@ export default function StorageSettingsPage() {
                         className="bg-gray-800 border-gray-700 text-white w-32"
                         data-testid="input-compression-level"
                       />
-                      <p className="text-xs text-gray-500">Higher = better compression, slower processing</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">Higher = better compression, slower processing</p>
                     </div>
                   )}
                 </CardContent>
@@ -1111,7 +1111,7 @@ export default function StorageSettingsPage() {
                             data-testid="input-hot-retention"
                           />
                         </div>
-                        <p className="text-xs text-gray-500 mt-2">Fast access, higher cost</p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Fast access, higher cost</p>
                       </CardContent>
                     </Card>
 
@@ -1132,7 +1132,7 @@ export default function StorageSettingsPage() {
                             data-testid="input-cold-retention"
                           />
                         </div>
-                        <p className="text-xs text-gray-500 mt-2">Medium access, lower cost</p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Medium access, lower cost</p>
                       </CardContent>
                     </Card>
 
@@ -1153,7 +1153,7 @@ export default function StorageSettingsPage() {
                             data-testid="input-archive-retention"
                           />
                         </div>
-                        <p className="text-xs text-gray-500 mt-2">Slow access, lowest cost</p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Slow access, lowest cost</p>
                       </CardContent>
                     </Card>
                   </div>
@@ -1199,7 +1199,7 @@ export default function StorageSettingsPage() {
                           <SelectItem value="avro">Apache Avro</SelectItem>
                         </SelectContent>
                       </Select>
-                      <p className="text-xs text-gray-500">Parquet provides best compression and query performance</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">Parquet provides best compression and query performance</p>
                     </div>
 
                     <div className="space-y-2">
@@ -1212,7 +1212,7 @@ export default function StorageSettingsPage() {
                         className="bg-gray-800 border-gray-700 text-white"
                         data-testid="input-max-file-size"
                       />
-                      <p className="text-xs text-gray-500">Default: 128 MB ({formatBytes(globalFormData.maxFileSize)})</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">Default: 128 MB ({formatBytes(globalFormData.maxFileSize)})</p>
                     </div>
                   </div>
 

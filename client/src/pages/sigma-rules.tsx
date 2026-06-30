@@ -304,7 +304,7 @@ export default function SigmaRulesPage() {
                       <div>
                         <div className="font-semibold text-white">{preview.sigma.title}</div>
                         {preview.sigma.id && (
-                          <div className="text-xs text-gray-500 font-mono">{preview.sigma.id}</div>
+                          <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{preview.sigma.id}</div>
                         )}
                         {preview.sigma.description && (
                           <div className="text-sm text-gray-400 mt-1">{preview.sigma.description}</div>
@@ -328,11 +328,11 @@ export default function SigmaRulesPage() {
 
                     <div className="grid grid-cols-2 gap-3 text-sm">
                       <div>
-                        <span className="text-gray-500">Category: </span>
+                        <span className="text-gray-500 dark:text-gray-400">Category: </span>
                         <span className="text-gray-200">{preview.converted.outputCategory}</span>
                       </div>
                       <div>
-                        <span className="text-gray-500">Conditions: </span>
+                        <span className="text-gray-500 dark:text-gray-400">Conditions: </span>
                         <span className="text-gray-200">{preview.converted.conditions?.length ?? 0}</span>
                       </div>
                     </div>
@@ -349,7 +349,7 @@ export default function SigmaRulesPage() {
 
                     {preview.converted.conditions && preview.converted.conditions.length > 0 && (
                       <div className="space-y-1">
-                        <div className="text-xs text-gray-500 uppercase tracking-wider">Conditions</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wider">Conditions</div>
                         <div className="space-y-1">
                           {preview.converted.conditions.slice(0, 5).map((c: any, ci: number) => (
                             <div key={`${c.field}-${c.operator}-${ci}`} className="text-xs font-mono bg-[#0d1829] rounded px-2 py-1 text-gray-300">
@@ -359,7 +359,7 @@ export default function SigmaRulesPage() {
                             </div>
                           ))}
                           {preview.converted.conditions.length > 5 && (
-                            <div className="text-xs text-gray-500 pl-2">
+                            <div className="text-xs text-gray-500 dark:text-gray-400 pl-2">
                               …and {preview.converted.conditions.length - 5} more condition(s)
                             </div>
                           )}
@@ -412,7 +412,7 @@ export default function SigmaRulesPage() {
                   <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
                 </div>
               ) : sigmaRules.length === 0 ? (
-                <div className="text-center py-12 text-gray-500">
+                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                   <FileCode2 className="h-12 w-12 mx-auto mb-3 opacity-30" />
                   <div className="text-lg font-medium">No Sigma rules imported yet</div>
                   <div className="text-sm mt-1">Use the Import tab to paste Sigma YAML rules.</div>
@@ -427,7 +427,7 @@ export default function SigmaRulesPage() {
                       <Shield className="h-5 w-5 text-cyan-400 shrink-0" />
                       <div className="flex-1 min-w-0">
                         <div className="font-medium text-white truncate">{rule.name}</div>
-                        <div className="text-xs text-gray-500 mt-0.5 flex items-center gap-3">
+                        <div className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 flex items-center gap-3">
                           {rule.ruleLogic?.sigmaId && (
                             <span className="font-mono">{rule.ruleLogic.sigmaId}</span>
                           )}

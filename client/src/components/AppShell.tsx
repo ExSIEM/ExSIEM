@@ -253,7 +253,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
                 <span className="text-sm font-bold text-sky-400 tracking-wider">
                   {branding?.companyName ? branding.companyName.toUpperCase() : "EXSIEM"}
                 </span>
-                <span className="ml-1 text-[10px] font-mono text-slate-500">v2.0.0</span>
+                <span className="ml-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">v2.0.0</span>
               </div>
             )}
           </>
@@ -280,7 +280,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
         {visibleSections.map((section) => (
           <div key={section.label}>
             {!collapsed && (
-              <p className="px-3 pt-3 pb-1 text-[9px] font-semibold tracking-[0.12em] text-slate-600 uppercase select-none">
+              <p className="px-3 pt-3 pb-1 text-[9px] font-semibold tracking-[0.12em] text-slate-400 uppercase select-none">
                 {section.label}
               </p>
             )}
@@ -462,7 +462,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
         <a className={cn(
           "hidden md:flex items-center gap-2 px-3 h-7 rounded",
           "border border-gray-200 dark:border-white/10 bg-gray-100 dark:bg-white/[0.04]",
-          "text-gray-500 dark:text-slate-500 text-xs cursor-pointer",
+          "text-gray-500 dark:text-slate-400 text-xs cursor-pointer",
           "hover:border-gray-300 dark:hover:border-white/20 hover:bg-gray-200 dark:hover:bg-white/[0.07]",
           "transition-colors select-none ml-2 w-56",
         )}>

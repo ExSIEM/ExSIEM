@@ -195,7 +195,7 @@ export default function SuppressionRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Total Rules</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Rules</p>
                     <p className="text-3xl font-bold text-blue-600">{rules.length}</p>
                   </div>
                   <Shield className="h-8 w-8 text-blue-500" />
@@ -206,7 +206,7 @@ export default function SuppressionRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Active Rules</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Active Rules</p>
                     <p className="text-3xl font-bold text-green-600">{activeRules}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
@@ -217,7 +217,7 @@ export default function SuppressionRules() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Total Hits</p>
+                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Hits</p>
                     <p className="text-3xl font-bold text-orange-600">{totalHits}</p>
                   </div>
                   <Filter className="h-8 w-8 text-orange-500" />
@@ -238,10 +238,10 @@ export default function SuppressionRules() {
                 </div>
               ) : isLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-500 dark:text-gray-400" />
                 </div>
               ) : rules.length === 0 ? (
-                <div className="text-center py-12 text-gray-500">
+                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                   <Filter className="h-12 w-12 mx-auto mb-4 text-gray-400" />
                   <p>No suppression rules found</p>
                   <Button className="mt-4" onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
@@ -269,7 +269,7 @@ export default function SuppressionRules() {
                           <div>
                             <p className="font-medium">{rule.name}</p>
                             {rule.description && (
-                              <p className="text-xs text-gray-500 truncate max-w-xs">{rule.description}</p>
+                              <p className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-xs">{rule.description}</p>
                             )}
                           </div>
                         </TableCell>
@@ -287,7 +287,7 @@ export default function SuppressionRules() {
                             <Badge variant="secondary">Expired</Badge>
                           )}
                         </TableCell>
-                        <TableCell className="text-sm text-gray-500">
+                        <TableCell className="text-sm text-gray-500 dark:text-gray-400">
                           {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
                         </TableCell>
                         <TableCell className="text-right">
@@ -437,7 +437,7 @@ export default function SuppressionRules() {
             </DialogHeader>
             <div className="space-y-3 max-h-[60vh] overflow-y-auto">
               {suggestions.length === 0 ? (
-                <p className="text-sm text-gray-500 text-center py-4">
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-4">
                   No suggestions available. More false-positive history is needed.
                 </p>
               ) : (
@@ -447,7 +447,7 @@ export default function SuppressionRules() {
                       <div>
                         <p className="font-medium">{s.name ?? "Unnamed suggestion"}</p>
                         {s.description && (
-                          <p className="text-sm text-gray-500">{s.description}</p>
+                          <p className="text-sm text-gray-500 dark:text-gray-400">{s.description}</p>
                         )}
                         {s.reason && (
                           <p className="text-xs text-gray-400 mt-1">Reason: {s.reason}</p>

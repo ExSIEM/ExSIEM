@@ -233,7 +233,7 @@ export default function OnboardingWizard() {
             <p className="text-sm text-gray-600 dark:text-gray-300">
               Step {currentStep} of {ONBOARDING_STEPS.length}
             </p>
-            <p className="text-xs text-gray-500">
+            <p className="text-xs text-gray-500 dark:text-gray-400">
               {Math.round(progressPercentage)}% Complete
             </p>
           </div>

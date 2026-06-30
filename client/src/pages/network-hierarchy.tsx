@@ -412,7 +412,7 @@ export default function NetworkHierarchy() {
                               {asset.ipAddress}
                             </span>
                             <div className={`w-2 h-2 rounded-full ${getStatusColor(asset.status)}`} />
-                            <span className="text-xs text-gray-500 capitalize">{asset.status}</span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400 capitalize">{asset.status}</span>
                             {asset.vulnerabilityScore && (
                               <Badge 
                                 variant={asset.vulnerabilityScore > 7 ? "destructive" : 
@@ -438,7 +438,7 @@ export default function NetworkHierarchy() {
                       </div>
                     </div>
                     {asset.operatingSystem && (
-                      <p className="text-xs text-gray-500 mt-1">OS: {asset.operatingSystem}</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">OS: {asset.operatingSystem}</p>
                     )}
                   </CardContent>
                 </Card>
@@ -887,13 +887,13 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
               {assetListFilter === "segments" ? (
                 <div className="space-y-2">
                   {segments.length === 0 ? (
-                    <p className="text-gray-500 text-center py-8">No network segments found</p>
+                    <p className="text-gray-500 dark:text-gray-400 text-center py-8">No network segments found</p>
                   ) : (
                     segments.map(segment => (
                       <div key={segment.id} className="p-3 border rounded-lg flex justify-between items-center">
                         <div>
                           <p className="font-medium">{segment.name}</p>
-                          <p className="text-sm text-gray-500">{segment.cidr}</p>
+                          <p className="text-sm text-gray-500 dark:text-gray-400">{segment.cidr}</p>
                         </div>
                         <div className="flex items-center gap-2">
                           <Badge className={getSecurityZoneColor(segment.securityZone)}>
@@ -924,7 +924,7 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                       assets.filter(a => a.vulnerabilityScore && a.vulnerabilityScore > 7);
                     
                     if (filteredAssets.length === 0) {
-                      return <p className="text-gray-500 text-center py-8">No assets found</p>;
+                      return <p className="text-gray-500 dark:text-gray-400 text-center py-8">No assets found</p>;
                     }
                     
                     return filteredAssets.map(asset => {
@@ -935,7 +935,7 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                             <IconComponent className="h-5 w-5 text-gray-600" />
                             <div>
                               <p className="font-medium">{asset.name}</p>
-                              <p className="text-sm text-gray-500">{asset.ipAddress} - {asset.assetType}</p>
+                              <p className="text-sm text-gray-500 dark:text-gray-400">{asset.ipAddress} - {asset.assetType}</p>
                             </div>
                           </div>
                           <div className="flex items-center gap-2">

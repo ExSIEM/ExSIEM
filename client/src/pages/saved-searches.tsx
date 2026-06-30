@@ -66,7 +66,7 @@ function CachedPreview({ searchId }: { searchId: string }) {
   if (!data) return null;
   if (!data.cached) {
     return (
-      <Badge variant="outline" className="text-xs bg-gray-50 text-gray-500" data-testid={`cached-${searchId}`}>
+      <Badge variant="outline" className="text-xs bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400" data-testid={`cached-${searchId}`}>
         Not yet run
       </Badge>
     );
