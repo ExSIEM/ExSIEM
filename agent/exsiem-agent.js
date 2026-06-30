@@ -22,6 +22,8 @@ const crypto = require("crypto");
 const { execSync, exec } = require("child_process");
 const dgram = require("dgram");
 const readline = require("readline");
+const sca = require("./exsiem-sca");
+const inventory = require("./exsiem-inventory");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 const AGENT_VERSION = "1.1.0";
@@ -45,6 +47,27 @@ function loadConfig() {
     return defaultVal;
   };
 
+  // Booleans need their own helper: env vars only ever arrive as strings
+  // ("true"/"false"), but agent-config.json (and a centrally-pushed config)
+  // naturally use real JSON booleans — comparing a JSON `false` against the
+  // string `"false"` is always false, which silently ignored the setting.
+  const getBool = (envKey, fileKey, defaultBool) => {
+    const v = get(envKey, fileKey, defaultBool);
+    return typeof v === "boolean" ? v : String(v) === "true";
+  };
+
+  const getList = (envKey, fileKey) => {
+    const raw = get(envKey, fileKey, null);
+    if (!raw) return [];
+    try {
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      console.warn(`[config] Failed to parse ${envKey}:`, e.message);
+      return [];
+    }
+  };
+
   const exsiemUrl = get("EXSIEM_URL", "url", null);
   if (!exsiemUrl) {
     console.error("[config] EXSIEM_URL is required. Set it via env or agent-config.json.");
@@ -57,26 +80,9 @@ function loadConfig() {
     process.exit(1);
   }
 
-  let logSources = [];
-  const logSourcesRaw = get("LOG_SOURCES", "logSources", null);
-  if (logSourcesRaw) {
-    try {
-      logSources = typeof logSourcesRaw === "string" ? JSON.parse(logSourcesRaw) : logSourcesRaw;
-    } catch (e) {
-      console.warn("[config] Failed to parse LOG_SOURCES:", e.message);
-    }
-  }
-
-  let fimPaths = null;
-  const fimPathsRaw = get("FIM_PATHS", "fimPaths", null);
-  if (fimPathsRaw) {
-    try {
-      fimPaths = typeof fimPathsRaw === "string" ? JSON.parse(fimPathsRaw) : fimPathsRaw;
-    } catch (e) {
-      console.warn("[config] Failed to parse FIM_PATHS:", e.message);
-    }
-  }
-  if (!Array.isArray(fimPaths)) fimPaths = DEFAULT_FIM_PATHS[PLATFORM] || [];
+  const logSources = getList("LOG_SOURCES", "logSources");
+  const fimPathsConfigured = getList("FIM_PATHS", "fimPaths");
+  const fimPaths = fimPathsConfigured.length > 0 ? fimPathsConfigured : (DEFAULT_FIM_PATHS[PLATFORM] || []);
 
   return {
     url: exsiemUrl.replace(/\/$/, ""),
@@ -84,19 +90,26 @@ function loadConfig() {
     tenantId: get("EXSIEM_TENANT_ID", "tenantId", null),
     intervalSecs: parseInt(get("AGENT_INTERVAL", "intervalSecs", "30"), 10),
     hostname: get("AGENT_HOSTNAME", "hostname", os.hostname()),
-    logSources: Array.isArray(logSources) ? logSources : [],
+    logSources,
     syslogPort: parseInt(get("SYSLOG_PORT", "syslogPort", "514"), 10),
-    enableSyslog: get("ENABLE_SYSLOG", "enableSyslog", "false") === "true",
-    enableProcessMonitor: get("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", "true") !== "false",
+    enableSyslog: getBool("ENABLE_SYSLOG", "enableSyslog", false),
+    enableProcessMonitor: getBool("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", true),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
-    enableFim: get("ENABLE_FIM", "enableFim", "true") !== "false",
+    enableFim: getBool("ENABLE_FIM", "enableFim", true),
+    // Configuration Assessment (SCA) and asset inventory — off by default
+    // until an admin opts in centrally; see pullRemoteConfig().
+    enableSca: getBool("ENABLE_SCA", "enableSca", false),
+    scaIntervalSecs: parseInt(get("SCA_INTERVAL_SECS", "scaIntervalSecs", "86400"), 10),
+    scaPolicies: getList("SCA_POLICIES", "scaPolicies"),
+    enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", false),
+    inventoryIntervalSecs: parseInt(get("INVENTORY_INTERVAL_SECS", "inventoryIntervalSecs", "86400"), 10),
   };
 }
 
-// Default watch list of high-value config/auth files per platform — mirrors
-// the kind of paths host-based FIM tools commonly track (e.g. Wazuh's
-// syscheck defaults); only paths that exist on the host are ever baselined.
+// Default watch list of high-value config/auth files per platform — the kind
+// of paths host-based file integrity tools commonly track; only paths that
+// exist on the host are ever baselined.
 const DEFAULT_FIM_PATHS = {
   linux: [
     "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/group",
@@ -111,6 +124,64 @@ const DEFAULT_FIM_PATHS = {
 };
 
 const config = loadConfig();
+
+// ── Remote configuration ─────────────────────────────────────────────────────
+// Fields the SIEM is allowed to push centrally (mirrors the server's
+// updateAgentConfigSchema). Anything else in agent-config.json/env (url,
+// apiKey, tenantId, hostname) stays purely local — never sent or persisted
+// from a remote push.
+const REMOTE_CONFIG_KEYS = [
+  "fimPaths", "fimIntervalSecs", "enableFim", "intervalSecs", "logSources",
+  "enableSyslog", "syslogPort", "enableProcessMonitor",
+  "enableSca", "scaIntervalSecs", "scaPolicies",
+  "enableInventory", "inventoryIntervalSecs",
+];
+
+// Centrally-pushed config is persisted here (separate from the
+// operator-authored agent-config.json) so a restart picks up the latest
+// known-good push even before the next successful network round trip, and so
+// a push never clobbers what an operator hand-edited.
+const RUNTIME_CONFIG_PATH = path.join(process.cwd(), "agent-runtime-config.json");
+let lastConfigUpdatedAt = null;
+
+function loadRuntimeConfigOverlay() {
+  try {
+    if (!fs.existsSync(RUNTIME_CONFIG_PATH)) return;
+    const overlay = JSON.parse(fs.readFileSync(RUNTIME_CONFIG_PATH, "utf8"));
+    for (const key of REMOTE_CONFIG_KEYS) {
+      if (overlay.config && overlay.config[key] !== undefined) config[key] = overlay.config[key];
+    }
+    lastConfigUpdatedAt = overlay.configUpdatedAt || null;
+  } catch (e) {
+    console.warn("[config] Failed to load persisted runtime config:", e.message);
+  }
+}
+
+function persistRuntimeConfig(configUpdatedAt) {
+  try {
+    const subset = {};
+    for (const key of REMOTE_CONFIG_KEYS) subset[key] = config[key];
+    fs.writeFileSync(
+      RUNTIME_CONFIG_PATH,
+      JSON.stringify({ config: subset, configUpdatedAt }),
+      "utf8",
+    );
+  } catch (e) {
+    console.warn("[config] Failed to persist runtime config:", e.message);
+  }
+}
+
+// Interval handles keyed by name so a config push can re-arm a running
+// setInterval with a new period instead of requiring a process restart.
+const managedIntervals = new Map();
+function setManagedInterval(key, fn, ms) {
+  if (managedIntervals.has(key)) clearInterval(managedIntervals.get(key));
+  managedIntervals.set(key, setInterval(fn, ms));
+}
+function clearManagedIntervals() {
+  for (const handle of managedIntervals.values()) clearInterval(handle);
+  managedIntervals.clear();
+}
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────────
 const MAX_RETRY = 3;
@@ -132,7 +203,7 @@ function doRequest(url, method, body, timeoutMs = 10000) {
       headers: {
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(data),
-        "X-Api-Key": config.apiKey,
+        "Authorization": `Bearer ${config.apiKey}`,
         "X-Agent-Version": AGENT_VERSION,
         "X-Agent-Hostname": config.hostname,
         ...(config.tenantId ? { "X-Tenant-Id": config.tenantId } : {}),
@@ -201,9 +272,9 @@ async function flushQueue() {
   const batch = logQueue.splice(0, BATCH_SIZE);
   try {
     await sendWithRetry(
-      `${config.url}/api/logs/ingest/batch`,
+      `${config.url}/api/agents/logs`,
       "POST",
-      { logs: batch },
+      batch,
     );
     stats.totalSent += batch.length;
   } catch (err) {
@@ -560,12 +631,11 @@ function isProcessSuspicious(cmdline) {
   return SUSPICIOUS_PATTERNS.some((p) => p.test(cmdline));
 }
 
-async function checkProcesses() {
-  if (!config.enableProcessMonitor) return;
-
+// Cross-platform process listing — shared with the SCA interpreter's `p:`
+// (process running) rule type so it doesn't need its own ps/tasklist logic.
+function listProcesses() {
+  let processList = [];
   try {
-    let processList = [];
-
     if (PLATFORM === "win32") {
       const out = execSync(
         "wmic process get processid,commandline /format:csv 2>nul",
@@ -591,7 +661,17 @@ async function checkProcesses() {
         if (m) processList.push({ pid: parseInt(m[1], 10), cmd: m[2] });
       }
     }
+  } catch {
+    // Non-fatal — ps/wmic may not be available in restricted environments
+  }
+  return processList;
+}
 
+async function checkProcesses() {
+  if (!config.enableProcessMonitor) return;
+
+  try {
+    const processList = listProcesses();
     const currentPids = new Set(processList.map((p) => p.pid));
 
     // Check new processes
@@ -723,6 +803,81 @@ async function scanFim(isInitial) {
   saveFimBaseline();
 }
 
+// ── Configuration Assessment (SCA) ───────────────────────────────────────────
+// Runs whatever policy files are listed in config.scaPolicies (filenames
+// relative to sca-policies/ next to this script) through exsiem-sca.js and
+// reports one event per check. Off by default — see agent/README.md.
+const SCA_POLICIES_DIR = path.join(__dirname, "sca-policies");
+
+async function scanSca() {
+  if (!config.enableSca || !Array.isArray(config.scaPolicies) || config.scaPolicies.length === 0) return;
+
+  for (const filename of config.scaPolicies) {
+    const filePath = path.isAbsolute(filename) ? filename : path.join(SCA_POLICIES_DIR, filename);
+    try {
+      if (!fs.existsSync(filePath)) {
+        console.warn(`[sca] Policy file not found: ${filePath}`);
+        continue;
+      }
+      const policy = sca.loadPolicyFile(filePath);
+      const { policyId, results } = sca.runScaPolicy(policy, { listProcesses });
+      for (const r of results) {
+        enqueue({
+          message: `Configuration assessment: ${r.title} — ${r.result}`,
+          source: "compliance-sca",
+          level: r.result === "failed" ? "warn" : "info",
+          category: "compliance-sca",
+          metadata: { policyId, checkId: r.checkId, title: r.title, result: r.result },
+        });
+      }
+    } catch (e) {
+      console.warn(`[sca] Failed to run policy ${filename}:`, e.message);
+    }
+  }
+}
+
+// ── Asset Inventory ───────────────────────────────────────────────────────────
+// Native-command collection (installed packages, listening ports, local
+// users, pending OS updates, firewall status) — off by default. Reports a
+// summary event through the normal log pipeline and POSTs the full snapshot
+// to /api/agents/inventory so it can be surfaced as a network asset.
+async function scanInventory() {
+  if (!config.enableInventory) return;
+
+  try {
+    const data = inventory.collectInventory();
+
+    enqueue({
+      message: `Asset inventory: ${data.packages.length} packages, ${data.ports.length} listening ports, ` +
+        `${data.users.length} local users, ${data.patches.upgradable?.length ?? 0} pending updates, ` +
+        `firewall ${data.firewall.active === null ? "unknown" : data.firewall.active ? "active" : "inactive"}`,
+      source: "asset-inventory",
+      level: "info",
+      category: "asset-inventory",
+      metadata: {
+        packageCount: data.packages.length,
+        portCount: data.ports.length,
+        userCount: data.users.length,
+        pendingUpdates: data.patches.upgradable?.length ?? 0,
+        firewallActive: data.firewall.active,
+        firewallBackend: data.firewall.backend,
+      },
+    });
+
+    await sendWithRetry(`${config.url}/api/agents/inventory`, "POST", {
+      hostname: config.hostname,
+      operatingSystem: data.operatingSystem,
+      packages: data.packages,
+      ports: data.ports,
+      users: data.users,
+      patches: data.patches,
+      firewall: data.firewall,
+    });
+  } catch (err) {
+    console.warn("[inventory] Scan failed:", err.message);
+  }
+}
+
 // ── Self-registration ─────────────────────────────────────────────────────────
 async function register() {
   try {
@@ -730,6 +885,8 @@ async function register() {
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
+    if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
+    if (config.enableInventory) capabilities.push("asset-inventory");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -767,6 +924,63 @@ async function sendHeartbeat() {
     );
   } catch {
     // Non-fatal
+  }
+}
+
+// ── Remote config pull ────────────────────────────────────────────────────────
+// Polled once at startup and on every heartbeat. Cheap no-op when nothing
+// changed: the server returns configUpdatedAt unconditionally, compared
+// against what we last applied before doing any merge work.
+async function pullRemoteConfig() {
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/config`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    if (!parsed || parsed.configUpdatedAt === lastConfigUpdatedAt) return;
+
+    const remote = parsed.config || {};
+    const changedKeys = [];
+    for (const key of REMOTE_CONFIG_KEYS) {
+      if (remote[key] === undefined) continue;
+      if (JSON.stringify(config[key]) !== JSON.stringify(remote[key])) {
+        changedKeys.push(key);
+        config[key] = remote[key];
+      }
+    }
+    lastConfigUpdatedAt = parsed.configUpdatedAt;
+    persistRuntimeConfig(lastConfigUpdatedAt);
+
+    if (changedKeys.length === 0) return;
+    console.log(`[config] Applied centrally-pushed config: ${changedKeys.join(", ")}`);
+
+    // Re-arm whatever can take effect live. logSources/syslog changes are
+    // picked up on the next restart — watchers aren't torn down/rebuilt here.
+    if (changedKeys.includes("intervalSecs")) {
+      setManagedInterval("metrics", metricsTick, config.intervalSecs * 1000);
+    }
+    if (changedKeys.includes("fimIntervalSecs") || changedKeys.includes("enableFim")) {
+      setManagedInterval("fim", fimTick, config.fimIntervalSecs * 1000);
+    }
+    if (changedKeys.includes("enableSca") || changedKeys.includes("scaIntervalSecs") || changedKeys.includes("scaPolicies")) {
+      if (config.enableSca) {
+        setManagedInterval("sca", scaTick, config.scaIntervalSecs * 1000);
+      } else if (managedIntervals.has("sca")) {
+        clearInterval(managedIntervals.get("sca"));
+        managedIntervals.delete("sca");
+      }
+    }
+    if (changedKeys.includes("enableInventory") || changedKeys.includes("inventoryIntervalSecs")) {
+      if (config.enableInventory) {
+        setManagedInterval("inventory", inventoryTick, config.inventoryIntervalSecs * 1000);
+      } else if (managedIntervals.has("inventory")) {
+        clearInterval(managedIntervals.get("inventory"));
+        managedIntervals.delete("inventory");
+      }
+    }
+    if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
+      console.log("[config] Log source / syslog changes require an agent restart to take effect.");
+    }
+  } catch {
+    // Non-fatal — keep running on the last-known config
   }
 }
 
@@ -814,8 +1028,57 @@ async function shutdown(signal) {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT",  () => shutdown("SIGINT"));
 
+// ── Recurring tick callbacks ──────────────────────────────────────────────────
+// Named (not inline in main()) so pullRemoteConfig() can re-arm them via
+// setManagedInterval when a centrally-pushed interval value changes.
+async function metricsTick() {
+  if (shuttingDown) return;
+  try {
+    await collectMetrics();
+    await checkProcesses();
+    await flushQueue();
+    stats.cycleCount++;
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
+async function fimTick() {
+  if (shuttingDown || !config.enableFim) return;
+  try {
+    await scanFim(false);
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
+async function scaTick() {
+  if (shuttingDown || !config.enableSca) return;
+  try {
+    await scanSca();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
+async function inventoryTick() {
+  if (shuttingDown || !config.enableInventory) return;
+  try {
+    await scanInventory();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
 // ── Main loop ─────────────────────────────────────────────────────────────────
 async function main() {
+  // Apply any previously centrally-pushed config before the first banner/run
+  // so a restart doesn't briefly regress to operator-authored defaults.
+  loadRuntimeConfigOverlay();
+
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
   console.log(`  Hostname : ${config.hostname}`);
@@ -824,10 +1087,14 @@ async function main() {
   console.log(`  Syslog   : ${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
+  console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
+  console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
   console.log("");
 
-  // Register with ExSIEM
+  // Register with ExSIEM, then pull any centrally-pushed config immediately
+  // (don't wait for the first heartbeat cycle to apply it)
   await register();
+  await pullRemoteConfig();
 
   // Start long-running watchers
   watchAuthLogs();
@@ -839,23 +1106,11 @@ async function main() {
   await scanFim(Object.keys(fimBaseline).length === 0);
 
   // Run first cycle immediately
-  await collectMetrics();
-  await checkProcesses();
-  await flushQueue();
-  stats.cycleCount++;
+  await metricsTick();
 
-  // Periodic metric collection + flush
-  const collectionInterval = setInterval(async () => {
-    if (shuttingDown) return;
-    try {
-      await collectMetrics();
-      await checkProcesses();
-      await flushQueue();
-      stats.cycleCount++;
-    } catch (err) {
-      stats.lastError = err.message;
-    }
-  }, config.intervalSecs * 1000);
+  // Periodic metric collection + flush — managed so a remote config push can
+  // re-arm this with a new interval without a restart.
+  setManagedInterval("metrics", metricsTick, config.intervalSecs * 1000);
 
   // Flush queued file-watch logs every 5 seconds
   const flushInterval = setInterval(async () => {
@@ -865,10 +1120,12 @@ async function main() {
     } catch {}
   }, 5000);
 
-  // Heartbeat every 60 seconds
+  // Heartbeat every 60 seconds — also where the agent checks in for new
+  // centrally-pushed config (mirrors how the FIM/metrics loops already work).
   const heartbeatInterval = setInterval(async () => {
     if (shuttingDown) return;
     await sendHeartbeat();
+    await pullRemoteConfig();
   }, 60_000);
 
   // Status to stdout every 60 seconds
@@ -876,24 +1133,25 @@ async function main() {
     if (!shuttingDown) logStatus();
   }, 60_000);
 
-  // Periodic FIM scan
-  const fimInterval = setInterval(async () => {
-    if (shuttingDown) return;
-    try {
-      await scanFim(false);
-      await flushQueue();
-    } catch (err) {
-      stats.lastError = err.message;
-    }
-  }, config.fimIntervalSecs * 1000);
+  // Periodic FIM scan — managed for the same reason as the metrics tick.
+  setManagedInterval("fim", fimTick, config.fimIntervalSecs * 1000);
+
+  // Periodic SCA scan — only armed once an admin has enabled it centrally.
+  if (config.enableSca) {
+    setManagedInterval("sca", scaTick, config.scaIntervalSecs * 1000);
+  }
+
+  // Periodic asset inventory scan — same opt-in pattern as SCA.
+  if (config.enableInventory) {
+    setManagedInterval("inventory", inventoryTick, config.inventoryIntervalSecs * 1000);
+  }
 
   // Keep process alive
   process.on("exit", () => {
-    clearInterval(collectionInterval);
+    clearManagedIntervals();
     clearInterval(flushInterval);
     clearInterval(heartbeatInterval);
     clearInterval(statusInterval);
-    clearInterval(fimInterval);
   });
 }
 

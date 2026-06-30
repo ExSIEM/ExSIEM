@@ -10,6 +10,9 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Custom Log Files** — Tail any files you specify; rotation-aware
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)
 - **File Integrity Monitoring (FIM)** — SHA-256 baseline + periodic re-hash of high-value config/auth files; reports added/modified/deleted changes
+- **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
+- **Asset Inventory** — installed packages, listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory
+- **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
 - **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT
@@ -20,7 +23,11 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 
 - Node.js 18 or newer (`node --version`)
 - Network access to your ExSIEM server
-- An API key from ExSIEM (Settings → API Keys)
+- An agent API key: in ExSIEM, go to **Agents** and create a new agent — this
+  generates the key the agent authenticates with (`Authorization: Bearer`).
+  The agent record must exist before the agent process is started; the agent
+  enriches that existing record (hostname, OS, version, capabilities) on
+  every startup rather than creating its own record.
 
 ---
 
@@ -44,6 +51,11 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_FIM` | No | `true` | Set `false` to disable file integrity monitoring |
 | `FIM_PATHS` | No | platform default* | JSON array of absolute file paths to baseline and watch |
 | `FIM_INTERVAL_SECS` | No | `300` | Seconds between file integrity re-scans |
+| `ENABLE_SCA` | No | `false` | Set `true` to enable configuration assessment scanning |
+| `SCA_POLICIES` | No | `[]` | JSON array of policy filenames (in `sca-policies/`) to run |
+| `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
+| `ENABLE_INVENTORY` | No | `false` | Set `true` to enable asset inventory collection |
+| `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
 
 \* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
 
@@ -78,6 +90,71 @@ reports any `added`, `modified`, or `deleted` paths as `file-integrity` category
 events through the normal log pipeline. The baseline persists across restarts, so
 restarting the agent doesn't generate false "added" events for files it already
 knew about.
+
+### Centralized configuration
+
+The agent is managed from the SIEM, not just by hand-editing
+`agent-config.json`. On every heartbeat (every 60s), it calls
+`GET /api/agents/config` and applies anything an admin pushed from the
+**Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
+`enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
+`enableProcessMonitor`, plus the SCA/inventory toggles described below.
+Interval changes (`intervalSecs`, `fimIntervalSecs`) take effect immediately,
+without a restart; log source and syslog changes are picked up the next time
+the agent restarts. Whatever was last pushed is cached in
+`agent-runtime-config.json` (next to the agent, separate from the
+operator-authored `agent-config.json`) so a restart — even offline — starts
+from the last known-good centrally-managed settings instead of reverting to
+local defaults.
+
+### Configuration Assessment (SCA)
+
+`exsiem-sca.js` ships alongside `exsiem-agent.js` (both files must be deployed
+together) and evaluates small JSON policy files from `sca-policies/` against
+the local host — file checks, command-output checks, and process-running
+checks, combined with `all`/`any`/`none` conditions per check. Disabled by
+default; enable via `enableSca` + `scaPolicies` (a list of filenames in
+`sca-policies/`) in the Configure dialog. Results are reported as
+`compliance-sca` category events on the `scaIntervalSecs` interval (default
+daily). Policy file format:
+
+```json
+{
+  "id": "linux-baseline",
+  "title": "ExSIEM Linux Security Baseline",
+  "checks": [
+    {
+      "id": "ssh_root_login_disabled",
+      "title": "SSH: PermitRootLogin should be disabled",
+      "condition": "all",
+      "rules": ["f:/etc/ssh/sshd_config -> r:^\\s*PermitRootLogin\\s+no\\b"]
+    }
+  ]
+}
+```
+
+Rule prefixes: `f:<path>` (file exists), `f:<path> -> r:<regex>` (file
+content match), `d:<path>` (directory exists), `p:<name>` (a running
+process's command line contains `<name>`), `c:<command> -> r:<regex>`
+(command output match). `linux-baseline.json` ships with nine starter
+checks (SSH hardening, password policy, sensitive file permissions, log
+directory permissions, expected services) — original content, not derived
+from any third-party benchmark
+file; expand it or add more policy files as needed.
+
+### Asset Inventory
+
+`exsiem-inventory.js` ships alongside the other two files and collects
+installed packages (`dpkg`/`rpm`/`Get-Package`), listening ports
+(`ss`/`netstat`), local users and admin/sudo membership, pending OS updates
+(`apt`/`dnf`/`yum`/`Get-HotFix`), and firewall status
+(`firewalld`/`ufw`/`iptables`/Windows Firewall) — all native commands, no
+bundled binaries. Every collector degrades to an empty/neutral result rather
+than failing the scan if the underlying command isn't available. Disabled by
+default; enable via `enableInventory` in the Configure dialog. A summary is
+reported as an `asset-inventory` category event on the
+`inventoryIntervalSecs` interval (default daily), and the full snapshot is
+recorded against the matching network asset (matched by hostname) in ExSIEM.
 
 ---
 
@@ -325,7 +402,7 @@ Remove-Item -Recurse -Force "C:\ExSIEM-Agent"
 **Logs not appearing in ExSIEM**
 - Check agent output for `[HTTP]` errors
 - Ensure the API key is valid and has write permissions
-- Check ExSIEM's log ingest API: `POST /api/logs/ingest/batch`
+- Check ExSIEM's log ingest API: `POST /api/agents/logs`
 
 **High memory usage**
 - Reduce `LOG_SOURCES` to fewer files

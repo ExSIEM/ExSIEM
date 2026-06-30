@@ -1615,7 +1615,13 @@ export const agents = pgTable("agents", {
   // Configuration
   logSources: jsonb("log_sources").default([]), // Array of log source paths/configs
   tags: jsonb("tags").default([]), // Array of tags for categorization
-  
+
+  // Remote management — centrally-set config the agent pulls and applies
+  // (fimPaths, intervals, SCA/inventory toggles, etc.), plus what the agent
+  // last self-reported at register time (capabilities, nodeVersion).
+  config: jsonb("config").default({}),
+  configUpdatedAt: timestamp("config_updated_at").defaultNow(),
+
   // Security & Status
   status: text("status").notNull().default("active"), // active, inactive, revoked, suspended
   lastSeen: timestamp("last_seen"),
@@ -1669,6 +1675,25 @@ export const insertAgentActivitySchema = createInsertSchema(agentActivity).omit(
   id: true,
   timestamp: true,
 });
+
+// Whitelisted, partial — only the fields the agent actually understands can
+// be pushed centrally. Keeps an admin (or a compromised session) from writing
+// arbitrary jsonb into the agents.config column.
+export const updateAgentConfigSchema = z.object({
+  fimPaths: z.array(z.string()).max(200).optional(),
+  fimIntervalSecs: z.number().int().min(30).max(86400).optional(),
+  enableFim: z.boolean().optional(),
+  intervalSecs: z.number().int().min(5).max(3600).optional(),
+  logSources: z.array(z.string()).max(100).optional(),
+  enableSyslog: z.boolean().optional(),
+  syslogPort: z.number().int().min(1).max(65535).optional(),
+  enableProcessMonitor: z.boolean().optional(),
+  enableSca: z.boolean().optional(),
+  scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
+  scaPolicies: z.array(z.string()).max(50).optional(),
+  enableInventory: z.boolean().optional(),
+  inventoryIntervalSecs: z.number().int().min(300).max(604800).optional(),
+}).strict();
 
 export type Agent = typeof agents.$inferSelect;
 export type InsertAgent = z.infer<typeof insertAgentSchema>;

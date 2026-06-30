@@ -16,7 +16,35 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
 import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity } from "lucide-react";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, apiJson } from "@/lib/queryClient";
+
+interface AgentConfig {
+  fimPaths?: string[];
+  fimIntervalSecs?: number;
+  enableFim?: boolean;
+  intervalSecs?: number;
+  logSources?: string[];
+  enableSyslog?: boolean;
+  syslogPort?: number;
+  enableProcessMonitor?: boolean;
+  enableSca?: boolean;
+  scaIntervalSecs?: number;
+  scaPolicies?: string[];
+  enableInventory?: boolean;
+  inventoryIntervalSecs?: number;
+  reported?: {
+    capabilities?: string[];
+    nodeVersion?: string;
+    intervalSeconds?: number;
+  };
+}
+
+function getAgentConfig(agent: Agent): AgentConfig {
+  return (agent.config as AgentConfig | null) ?? {};
+}
+
+const linesToArray = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+const arrayToLines = (arr?: string[]) => (arr ?? []).join("\n");
 
 export default function AgentsPage() {
   const { toast } = useToast();
@@ -24,6 +52,34 @@ export default function AgentsPage() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
   const [showApiKey, setShowApiKey] = useState<string | null>(null);
+  const [configAgent, setConfigAgent] = useState<Agent | null>(null);
+  const [configForm, setConfigForm] = useState<{
+    fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
+    intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
+    enableProcessMonitor: boolean;
+    enableSca: boolean; scaIntervalSecs: string; scaPolicies: string;
+    enableInventory: boolean; inventoryIntervalSecs: string;
+  } | null>(null);
+
+  const openConfigDialog = (agent: Agent) => {
+    const cfg = getAgentConfig(agent);
+    setConfigAgent(agent);
+    setConfigForm({
+      fimPaths: arrayToLines(cfg.fimPaths),
+      fimIntervalSecs: String(cfg.fimIntervalSecs ?? 300),
+      enableFim: cfg.enableFim ?? true,
+      intervalSecs: String(cfg.intervalSecs ?? 30),
+      logSources: arrayToLines(cfg.logSources),
+      enableSyslog: cfg.enableSyslog ?? false,
+      syslogPort: String(cfg.syslogPort ?? 514),
+      enableProcessMonitor: cfg.enableProcessMonitor ?? true,
+      enableSca: cfg.enableSca ?? false,
+      scaIntervalSecs: String(cfg.scaIntervalSecs ?? 86400),
+      scaPolicies: arrayToLines(cfg.scaPolicies),
+      enableInventory: cfg.enableInventory ?? false,
+      inventoryIntervalSecs: String(cfg.inventoryIntervalSecs ?? 86400),
+    });
+  };
 
   const { data: agents = [] as Agent[], isLoading, isError: agentsError } = useQuery<Agent[]>({
     queryKey: ["/api/agents"],
@@ -86,6 +142,50 @@ export default function AgentsPage() {
       });
     },
   });
+
+  const updateConfigMutation = useMutation({
+    mutationFn: async ({ agentId, config }: { agentId: string; config: Record<string, unknown> }) => {
+      return await apiJson(`/api/agents/${agentId}/config`, "PATCH", config);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      setConfigAgent(null);
+      setConfigForm(null);
+      toast({
+        title: "Configuration Updated",
+        description: "The agent will pick up these settings on its next heartbeat.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to update agent configuration",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const submitConfig = () => {
+    if (!configAgent || !configForm) return;
+    updateConfigMutation.mutate({
+      agentId: configAgent.id,
+      config: {
+        fimPaths: linesToArray(configForm.fimPaths),
+        fimIntervalSecs: parseInt(configForm.fimIntervalSecs, 10) || 300,
+        enableFim: configForm.enableFim,
+        intervalSecs: parseInt(configForm.intervalSecs, 10) || 30,
+        logSources: linesToArray(configForm.logSources),
+        enableSyslog: configForm.enableSyslog,
+        syslogPort: parseInt(configForm.syslogPort, 10) || 514,
+        enableProcessMonitor: configForm.enableProcessMonitor,
+        enableSca: configForm.enableSca,
+        scaIntervalSecs: parseInt(configForm.scaIntervalSecs, 10) || 86400,
+        scaPolicies: linesToArray(configForm.scaPolicies),
+        enableInventory: configForm.enableInventory,
+        inventoryIntervalSecs: parseInt(configForm.inventoryIntervalSecs, 10) || 86400,
+      },
+    });
+  };
 
   const onSubmit = (data: InsertAgent) => {
     createAgentMutation.mutate(data);
@@ -267,6 +367,159 @@ export default function AgentsPage() {
           </Dialog>
         </div>
 
+        <Dialog open={!!configAgent} onOpenChange={(open) => { if (!open) { setConfigAgent(null); setConfigForm(null); } }}>
+          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Configure {configAgent?.name}</DialogTitle>
+              <DialogDescription>
+                Pushed centrally — the agent applies this on its next heartbeat (interval/toggle changes
+                take effect immediately; log source and syslog changes need an agent restart).
+              </DialogDescription>
+            </DialogHeader>
+
+            {configForm && (
+              <div className="space-y-6">
+                <div className="space-y-3">
+                  <h4 className="text-sm font-semibold">Log Collection</h4>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Custom log sources (one path per line)</Label>
+                    <Textarea
+                      rows={3}
+                      value={configForm.logSources}
+                      onChange={(e) => setConfigForm({ ...configForm, logSources: e.target.value })}
+                      placeholder="/var/log/nginx/access.log"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4 items-center">
+                    <div className="flex items-center space-x-2">
+                      <Switch
+                        checked={configForm.enableSyslog}
+                        onCheckedChange={(v) => setConfigForm({ ...configForm, enableSyslog: v })}
+                      />
+                      <Label>Enable syslog listener</Label>
+                    </div>
+                    <Input
+                      type="number"
+                      value={configForm.syslogPort}
+                      onChange={(e) => setConfigForm({ ...configForm, syslogPort: e.target.value })}
+                      disabled={!configForm.enableSyslog}
+                      placeholder="Syslog port"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Metric collection interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.intervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, intervalSecs: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">File Integrity Monitoring</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableFim}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableFim: v })}
+                    />
+                    <Label>Enable FIM</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Watched paths (one per line)</Label>
+                    <Textarea
+                      rows={4}
+                      value={configForm.fimPaths}
+                      onChange={(e) => setConfigForm({ ...configForm, fimPaths: e.target.value })}
+                      disabled={!configForm.enableFim}
+                      placeholder="/etc/passwd"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Re-scan interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.fimIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, fimIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableFim}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Process Monitor</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableProcessMonitor}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableProcessMonitor: v })}
+                    />
+                    <Label>Detect suspicious processes</Label>
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Configuration Assessment (SCA)</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableSca}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableSca: v })}
+                    />
+                    <Label>Enable compliance benchmark scanning</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Policy files (one per line)</Label>
+                    <Textarea
+                      rows={2}
+                      value={configForm.scaPolicies}
+                      onChange={(e) => setConfigForm({ ...configForm, scaPolicies: e.target.value })}
+                      disabled={!configForm.enableSca}
+                      placeholder="linux-baseline.yml"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Scan interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.scaIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, scaIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableSca}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Asset Inventory</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableInventory}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableInventory: v })}
+                    />
+                    <Label>Collect installed packages, ports, users, patches, firewall status</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Collection interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.inventoryIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, inventoryIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableInventory}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => { setConfigAgent(null); setConfigForm(null); }}>
+                Cancel
+              </Button>
+              <Button onClick={submitConfig} disabled={updateConfigMutation.isPending}>
+                {updateConfigMutation.isPending ? "Saving..." : "Save Configuration"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <div className="grid gap-6">
           {agents.length === 0 ? (
             <Card>
@@ -317,6 +570,15 @@ export default function AgentsPage() {
                 <CardContent className="space-y-4">
                   {agent.description && (
                     <p className="text-muted-foreground">{agent.description}</p>
+                  )}
+
+                  {!!getAgentConfig(agent).reported?.capabilities?.length && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Label className="text-muted-foreground text-xs mr-1">Capabilities:</Label>
+                      {getAgentConfig(agent).reported!.capabilities!.map((cap) => (
+                        <Badge key={cap} variant="secondary" className="text-xs">{cap}</Badge>
+                      ))}
+                    </div>
                   )}
 
                   <div className="grid grid-cols-2 gap-4 text-sm">
@@ -422,7 +684,7 @@ service:
 
                   <div className="flex items-center justify-between pt-4 border-t">
                     <div className="flex items-center space-x-2">
-                      <Button variant="outline" size="sm">
+                      <Button variant="outline" size="sm" onClick={() => openConfigDialog(agent)}>
                         <Settings2 className="w-4 h-4 mr-2" />
                         Configure
                       </Button>

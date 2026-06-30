@@ -2835,9 +2835,9 @@ _Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versio
 ## License
 
 ExSIEM is **free and open source** under the **GNU General Public License v2.0**
-([LICENSE](LICENSE)) — the same model as [Wazuh](https://wazuh.com). You may
-run, study, modify, and redistribute the whole product under the GPLv2, with no
-"enterprise-only" code and no feature gating (see [LICENSING.md](LICENSING.md)).
+([LICENSE](LICENSE)). You may run, study, modify, and redistribute the whole
+product under the GPLv2, with no "enterprise-only" code and no feature gating
+(see [LICENSING.md](LICENSING.md)).
 
 Development is funded through **optional** paid services — managed hosting
 (**ExSIEM Cloud**) and **support** subscriptions — which are services offered
