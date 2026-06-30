@@ -11501,10 +11501,13 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/retention-policies/tenant/:tenantId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentTenantId = (req as any).tenantId;
-      if (req.params.tenantId !== currentTenantId) {
+      const isSuper = (req as any).isSuperAdmin === true;
+      // Superadmins manage every tenant from the /tenants page, so they may read
+      // any tenant's retention policy; everyone else is locked to their own.
+      if (!isSuper && req.params.tenantId !== currentTenantId) {
         return res.status(403).json({ message: "Access denied: cannot view retention policies for other tenants" });
       }
-      const policy = await storage.getRetentionPolicyForTenant(currentTenantId);
+      const policy = await storage.getRetentionPolicyForTenant(req.params.tenantId);
       res.json(policy || null);
     } catch (error: any) {
       routeLog.error(`Error fetching tenant retention policy: ${error?.message ?? String(error)}`, { stack: error?.stack });
