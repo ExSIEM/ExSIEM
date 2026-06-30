@@ -376,6 +376,7 @@ export default function NetworkHierarchy() {
                     setEditingSegment(segment);
                     setShowSegmentForm(true);
                   }}
+                  aria-label={`Edit segment ${segment.name || ''}`.trim()}
                 >
                   <Edit className="h-3 w-3" />
                 </Button>

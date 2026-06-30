@@ -529,6 +529,7 @@ export default function MobileDashboard() {
             </div>
             <button
               onClick={handleRefresh}
+              aria-label="Refresh"
               style={{
                 background: "transparent",
                 border: "none",
@@ -587,6 +588,7 @@ export default function MobileDashboard() {
             </button>
             <button
               onClick={() => setShowInstallBanner(false)}
+              aria-label="Dismiss install banner"
               style={{
                 background: "transparent",
                 border: "none",

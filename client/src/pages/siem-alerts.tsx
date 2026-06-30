@@ -513,6 +513,7 @@ export default function SIEMAlerts() {
                       onChange={selectAll}
                       className="h-4 w-4 rounded cursor-pointer"
                       data-testid="checkbox-select-all"
+                      aria-label={`Select all ${filteredAlerts.length} alerts`}
                     />
                     <span>Select all {filteredAlerts.length}</span>
                   </div>
@@ -557,6 +558,7 @@ export default function SIEMAlerts() {
                               onClick={(e) => e.stopPropagation()}
                               className="mt-1 h-4 w-4 rounded cursor-pointer"
                               data-testid={`checkbox-alert-${alert.id}`}
+                              aria-label={`Select alert ${alert.title}`}
                             />
                             <div className={`w-1 h-full min-h-[60px] rounded ${
                               alert.severity === 'critical' ? 'bg-red-500' :

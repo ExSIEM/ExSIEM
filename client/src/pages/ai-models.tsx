@@ -876,6 +876,7 @@ export default function AiModelsPage() {
                         variant="ghost"
                         onClick={() => handleEditModel(model)}
                         data-testid={`button-edit-model-${model.id}`}
+                        aria-label={`Configure ${model.displayName}`}
                       >
                         <Settings className="h-4 w-4" />
                       </Button>

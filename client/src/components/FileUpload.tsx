@@ -115,7 +115,7 @@ export default function FileUpload() {
             : 'border-gray-300 dark:border-gray-600 hover:border-primary dark:hover:border-primary'
         } ${isUploading ? 'opacity-50 cursor-not-allowed' : ''}`}
       >
-        <input {...getInputProps()} disabled={isUploading} data-testid="input-security-logs" />
+        <input {...getInputProps()} disabled={isUploading} data-testid="input-security-logs" aria-label="Upload security log files" />
         <div className="text-center">
           {isUploading ? (
             <div className="animate-spin mx-auto w-6 h-6 border-2 border-primary border-t-transparent rounded-full mb-2" />

@@ -462,6 +462,7 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
                   disabled={!alertOnResults}
                   onChange={(e) => { setAlertThreshold(parseInt(e.target.value) || 1); markDirty(); }}
                   className="h-7 w-16 text-sm bg-gray-800 border-gray-600 text-center"
+                  aria-label="Alert results threshold"
                 />
               </div>
             </div>
