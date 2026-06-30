@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.0.0) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, and macOS with Node.js 18+.
+Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, and macOS with Node.js 18+.
 
 ## Features
 
@@ -9,6 +9,7 @@ Lightweight Node.js agent (v1.0.0) for shipping logs, system metrics, and securi
 - **Syslog Forwarding** — Optional UDP :514 listener, forwards to ExSIEM
 - **Custom Log Files** — Tail any files you specify; rotation-aware
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)
+- **File Integrity Monitoring (FIM)** — SHA-256 baseline + periodic re-hash of high-value config/auth files; reports added/modified/deleted changes
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
 - **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT
@@ -40,6 +41,11 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_SYSLOG` | No | `false` | Set `true` to enable UDP syslog listener |
 | `SYSLOG_PORT` | No | `514` | UDP syslog port |
 | `ENABLE_PROCESS_MONITOR` | No | `true` | Set `false` to disable process monitoring |
+| `ENABLE_FIM` | No | `true` | Set `false` to disable file integrity monitoring |
+| `FIM_PATHS` | No | platform default* | JSON array of absolute file paths to baseline and watch |
+| `FIM_INTERVAL_SECS` | No | `300` | Seconds between file integrity re-scans |
+
+\* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
 
 ### agent-config.json
 
@@ -56,9 +62,22 @@ Configuration is read from **environment variables** first, then from `agent-con
   ],
   "enableSyslog": false,
   "syslogPort": 514,
-  "enableProcessMonitor": true
+  "enableProcessMonitor": true,
+  "enableFim": true,
+  "fimPaths": ["/etc/passwd", "/etc/shadow", "/etc/ssh/sshd_config"],
+  "fimIntervalSecs": 300
 }
 ```
+
+### File Integrity Monitoring (FIM)
+
+On startup, the agent SHA-256-hashes every existing path in `fimPaths` and writes a
+local baseline to `agent-fim-baseline.json` next to the agent (no events fire on
+this first scan). On every `fimIntervalSecs` interval afterward, it re-hashes and
+reports any `added`, `modified`, or `deleted` paths as `file-integrity` category
+events through the normal log pipeline. The baseline persists across restarts, so
+restarting the agent doesn't generate false "added" events for files it already
+knew about.
 
 ---
 

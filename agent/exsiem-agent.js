@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * ExSIEM Endpoint Agent v1.0.0
+ * ExSIEM Endpoint Agent v1.1.0
  *
  * Lightweight Node.js agent for Windows, Linux, and macOS.
  * Collects system metrics, watches log files, forwards syslog,
- * monitors processes, and ships everything to ExSIEM.
+ * monitors processes, tracks file integrity (FIM), and ships
+ * everything to ExSIEM.
  *
  * Requirements: Node.js 18+
  * Usage: node exsiem-agent.js
@@ -17,12 +18,13 @@ const fs = require("fs");
 const path = require("path");
 const http = require("http");
 const https = require("https");
+const crypto = require("crypto");
 const { execSync, exec } = require("child_process");
 const dgram = require("dgram");
 const readline = require("readline");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.0.0";
+const AGENT_VERSION = "1.1.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -65,6 +67,17 @@ function loadConfig() {
     }
   }
 
+  let fimPaths = null;
+  const fimPathsRaw = get("FIM_PATHS", "fimPaths", null);
+  if (fimPathsRaw) {
+    try {
+      fimPaths = typeof fimPathsRaw === "string" ? JSON.parse(fimPathsRaw) : fimPathsRaw;
+    } catch (e) {
+      console.warn("[config] Failed to parse FIM_PATHS:", e.message);
+    }
+  }
+  if (!Array.isArray(fimPaths)) fimPaths = DEFAULT_FIM_PATHS[PLATFORM] || [];
+
   return {
     url: exsiemUrl.replace(/\/$/, ""),
     apiKey,
@@ -75,8 +88,27 @@ function loadConfig() {
     syslogPort: parseInt(get("SYSLOG_PORT", "syslogPort", "514"), 10),
     enableSyslog: get("ENABLE_SYSLOG", "enableSyslog", "false") === "true",
     enableProcessMonitor: get("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", "true") !== "false",
+    fimPaths,
+    fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
+    enableFim: get("ENABLE_FIM", "enableFim", "true") !== "false",
   };
 }
+
+// Default watch list of high-value config/auth files per platform — mirrors
+// the kind of paths host-based FIM tools commonly track (e.g. Wazuh's
+// syscheck defaults); only paths that exist on the host are ever baselined.
+const DEFAULT_FIM_PATHS = {
+  linux: [
+    "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/group",
+    "/etc/hosts", "/etc/crontab", "/etc/ssh/sshd_config",
+  ],
+  darwin: [
+    "/etc/passwd", "/etc/sudoers", "/etc/hosts", "/etc/ssh/sshd_config",
+  ],
+  win32: [
+    "C:\\Windows\\System32\\drivers\\etc\\hosts",
+  ],
+};
 
 const config = loadConfig();
 
@@ -583,12 +615,121 @@ async function checkProcesses() {
   }
 }
 
+// ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
+// Hash-based change tracking for a fixed list of high-value files. The first
+// scan only establishes the baseline (no events); later scans diff against it
+// and emit added/modified/deleted events through the normal log pipeline.
+const FIM_BASELINE_PATH = path.join(process.cwd(), "agent-fim-baseline.json");
+let fimBaseline = {};
+
+// Paths whose modification is treated as higher severity (auth/access control
+// surfaces) vs. general config files.
+const FIM_HIGH_SEVERITY = /passwd|shadow|sudoers|sshd_config|drivers.etc.hosts/i;
+
+function loadFimBaseline() {
+  try {
+    if (fs.existsSync(FIM_BASELINE_PATH)) {
+      fimBaseline = JSON.parse(fs.readFileSync(FIM_BASELINE_PATH, "utf8"));
+    }
+  } catch (e) {
+    console.warn("[fim] Failed to load baseline, starting fresh:", e.message);
+    fimBaseline = {};
+  }
+}
+
+function saveFimBaseline() {
+  try {
+    fs.writeFileSync(FIM_BASELINE_PATH, JSON.stringify(fimBaseline), "utf8");
+  } catch (e) {
+    console.warn("[fim] Failed to persist baseline:", e.message);
+  }
+}
+
+function hashFile(filePath) {
+  const buf = fs.readFileSync(filePath);
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+async function scanFim(isInitial) {
+  if (!config.enableFim || config.fimPaths.length === 0) return;
+
+  const seen = new Set();
+
+  for (const rawPath of config.fimPaths) {
+    const filePath = path.isAbsolute(rawPath) ? rawPath : path.join(process.cwd(), rawPath);
+    seen.add(filePath);
+
+    let stat;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      // File doesn't exist (or isn't readable). If it used to, that's a deletion.
+      if (fimBaseline[filePath]) {
+        enqueue({
+          message: `File integrity: watched file removed — ${filePath}`,
+          source: "file-integrity",
+          level: "error",
+          category: "file-integrity",
+          metadata: { path: filePath, action: "deleted", previousHash: fimBaseline[filePath].hash },
+        });
+        delete fimBaseline[filePath];
+      }
+      continue;
+    }
+
+    if (!stat.isFile()) continue;
+
+    let hash;
+    try {
+      hash = hashFile(filePath);
+    } catch {
+      continue; // Unreadable (permissions) — skip rather than spam errors
+    }
+
+    const prior = fimBaseline[filePath];
+    const severity = FIM_HIGH_SEVERITY.test(filePath) ? "error" : "warn";
+
+    if (!prior) {
+      if (!isInitial) {
+        enqueue({
+          message: `File integrity: new file now being tracked — ${filePath}`,
+          source: "file-integrity",
+          level: severity,
+          category: "file-integrity",
+          metadata: { path: filePath, action: "added", hash, size: stat.size },
+        });
+      }
+    } else if (prior.hash !== hash) {
+      enqueue({
+        message: `File integrity: watched file modified — ${filePath}`,
+        source: "file-integrity",
+        level: severity,
+        category: "file-integrity",
+        metadata: {
+          path: filePath, action: "modified",
+          previousHash: prior.hash, hash, size: stat.size,
+        },
+      });
+    }
+
+    fimBaseline[filePath] = { hash, size: stat.size, mtimeMs: stat.mtimeMs };
+  }
+
+  // Drop baseline entries for paths no longer configured (e.g. config reload)
+  for (const knownPath of Object.keys(fimBaseline)) {
+    if (!seen.has(knownPath)) delete fimBaseline[knownPath];
+  }
+
+  saveFimBaseline();
+}
+
 // ── Self-registration ─────────────────────────────────────────────────────────
 async function register() {
   try {
     const capabilities = ["metrics", "auth-logs", "process-monitor"];
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
+    if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -682,6 +823,7 @@ async function main() {
   console.log(`  Interval : ${config.intervalSecs}s`);
   console.log(`  Syslog   : ${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
+  console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log("");
 
   // Register with ExSIEM
@@ -691,6 +833,10 @@ async function main() {
   watchAuthLogs();
   startCustomLogWatchers();
   startSyslogForwarder();
+
+  // Establish FIM baseline (no events on the very first scan)
+  loadFimBaseline();
+  await scanFim(Object.keys(fimBaseline).length === 0);
 
   // Run first cycle immediately
   await collectMetrics();
@@ -730,12 +876,24 @@ async function main() {
     if (!shuttingDown) logStatus();
   }, 60_000);
 
+  // Periodic FIM scan
+  const fimInterval = setInterval(async () => {
+    if (shuttingDown) return;
+    try {
+      await scanFim(false);
+      await flushQueue();
+    } catch (err) {
+      stats.lastError = err.message;
+    }
+  }, config.fimIntervalSecs * 1000);
+
   // Keep process alive
   process.on("exit", () => {
     clearInterval(collectionInterval);
     clearInterval(flushInterval);
     clearInterval(heartbeatInterval);
     clearInterval(statusInterval);
+    clearInterval(fimInterval);
   });
 }
 
