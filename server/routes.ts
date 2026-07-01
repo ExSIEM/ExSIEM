@@ -3007,12 +3007,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Machine endpoint: the agent polls this (Bearer auth) to pick up
+  // centrally-pushed config. MUST be registered before GET /api/agents/:id —
+  // otherwise "config" is captured as an :id and the session-gated :id route
+  // 401s the session-less agent, silently breaking centralized config pull.
+  app.get("/api/agents/config", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      res.json({
+        config: agent.config ?? {},
+        configUpdatedAt: agent.configUpdatedAt,
+      });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch agent config" });
+    }
+  });
+
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
       const { id } = req.params;
-      // Don't let the :id param swallow the literal /api/agents/recent-logs
-      // route (registered later in a mounted router) — fall through to it.
-      if (id === "recent-logs") return next();
+      // Don't let the :id param swallow sibling literal routes — fall through.
+      if (id === "recent-logs" || id === "config") return next();
       const agent = await storage.getAgentById(id);
       if (!agent) {
         return res.status(404).json({ message: "Agent not found" });
@@ -3244,21 +3261,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // The agent polls this once per heartbeat cycle to pick up centrally-pushed
   // config (FIM paths, intervals, SCA/inventory toggles) without a restart.
-  app.get("/api/agents/config", apiLimiter, async (req, res) => {
-    try {
-      const agent = await authenticateAgent(req, res);
-      if (!agent) return;
-
-      res.json({
-        config: agent.config ?? {},
-        configUpdatedAt: agent.configUpdatedAt,
-      });
-    } catch (error: any) {
-      routeLog.error(`GET /api/agents/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Failed to fetch agent config" });
-    }
-  });
-
   // Admin-facing: push config to a specific agent from the SIEM UI.
   app.patch("/api/agents/:id/config", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
     try {
