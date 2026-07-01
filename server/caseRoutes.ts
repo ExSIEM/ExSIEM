@@ -312,6 +312,31 @@ export function registerCaseRoutes(app: any) {
     }
   });
 
+  // Validate that user-supplied foreign keys reference rows that exist within
+  // the caller's tenant. Without this, a bad offenseId/assignedTo (e.g. a stale
+  // or hand-typed id) hits the FK constraint and surfaces as an opaque 500;
+  // scoping to the tenant also blocks linking a case to another tenant's data.
+  // Returns an error message on failure, or null when ok.
+  async function validateCaseFks(
+    tenantId: string,
+    offenseId: unknown,
+    assignedTo: unknown,
+  ): Promise<string | null> {
+    if (offenseId) {
+      if (typeof offenseId !== "string") return "offenseId must be a string";
+      const off = await db.select({ id: offenses.id }).from(offenses)
+        .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId))).limit(1);
+      if (!off.length) return "offenseId does not reference a valid offense";
+    }
+    if (assignedTo) {
+      if (typeof assignedTo !== "string") return "assignedTo must be a string";
+      const usr = await db.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, assignedTo), eq(users.tenantId, tenantId))).limit(1);
+      if (!usr.length) return "assignedTo does not reference a valid user";
+    }
+    return null;
+  }
+
   // ── POST /api/cases ───────────────────────────────────────────────────────
   app.post("/api/cases", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
@@ -323,6 +348,9 @@ export function registerCaseRoutes(app: any) {
       } = req.body;
 
       if (!title) return res.status(400).json({ error: "title is required" });
+
+      const fkError = await validateCaseFks(tenantId, offenseId, assignedTo);
+      if (fkError) return res.status(400).json({ error: fkError });
 
       const id = randomUUID();
       const now = new Date();
@@ -407,6 +435,13 @@ export function registerCaseRoutes(app: any) {
         category, assignedTo, offenseId, tags, slaDeadline,
         resolutionNotes, closedBy,
       } = req.body;
+
+      const fkError = await validateCaseFks(
+        tenantId,
+        offenseId === undefined ? null : offenseId,
+        assignedTo === undefined ? null : assignedTo,
+      );
+      if (fkError) return res.status(400).json({ error: fkError });
 
       const updates: Record<string, any> = { updatedAt: new Date() };
       if (title !== undefined) updates.title = title;
