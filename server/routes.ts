@@ -2964,7 +2964,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // or unexpected internal field (apiKeyHash, tenantId override) can't
       // slip into storage.createAgent.
       const _agentSchema = z.object({
-        name:            z.string().trim().min(1).max(200),
+        name:            z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/, "Name must not contain control characters"),
         type:            z.string().trim().min(1).max(50),
         description:     z.string().max(2000).optional(),
         hostname:        z.string().max(253).optional(),

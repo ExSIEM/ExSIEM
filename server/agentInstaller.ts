@@ -52,14 +52,25 @@ function sanitizeBaseUrl(url: string): string {
   return cleaned;
 }
 
-// Escape for embedding inside a double-quoted shell string.
+// Strip control characters (notably CR/LF) from free-text values that get
+// interpolated into generated installer comment lines. Without this, an agent
+// name containing a newline could terminate the comment and inject a command
+// that runs when the installer is executed as root/SYSTEM. The agent name is
+// only ever used for display, so replacing control chars with a space is safe
+// and lossless for legitimate names.
+function safeText(v: string): string {
+  return String(v ?? "").replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 200);
+}
+
+// Escape for embedding inside a double-quoted shell string (also strips
+// control chars first so escaping can't be bypassed with an embedded newline).
 function shDq(v: string): string {
-  return String(v).replace(/(["\\$`])/g, "\\$1");
+  return safeText(v).replace(/(["\\$`])/g, "\\$1");
 }
 
 // Escape for embedding inside a double-quoted PowerShell string.
 function psDq(v: string): string {
-  return String(v).replace(/(["`$])/g, "`$1");
+  return safeText(v).replace(/(["`$])/g, "`$1");
 }
 
 // ── Linux (systemd) ───────────────────────────────────────────────────────────
@@ -226,7 +237,7 @@ Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."
 function buildDockerCompose(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
   const dl = RUNTIME_JS.map((f) => `wget -qO /app/${f} ${url}/downloads/agent/${f}`).join(" && ");
-  const body = `# ExSIEM endpoint agent (Docker) for "${opts.agentName}"
+  const body = `# ExSIEM endpoint agent (Docker) for "${safeText(opts.agentName)}"
 # Save as docker-compose.yml and run:  docker compose up -d
 services:
   exsiem-agent:
