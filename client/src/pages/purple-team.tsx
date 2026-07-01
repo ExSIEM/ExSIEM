@@ -309,7 +309,7 @@ function PurpleTeamInner() {
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-medium text-sm text-gray-900 dark:text-white">{scenario.name}</span>
                               <Badge variant="outline" className="font-mono text-xs">{scenario.mitreId}</Badge>
-                              <Badge variant="outline" className="text-xs text-purple-600">{scenario.tacticName}</Badge>
+                              <Badge variant="outline" className="text-xs text-purple-600 dark:text-purple-400">{scenario.tacticName}</Badge>
                               <span className={`text-xs px-2 py-0.5 rounded border font-medium ${DIFFICULTY_COLORS[scenario.difficulty]}`}>
                                 {scenario.difficulty}
                               </span>
