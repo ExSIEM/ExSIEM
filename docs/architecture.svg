@@ -1,0 +1,285 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1720" height="1400" viewBox="0 0 1720 1400" font-family="'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#070b14"/>
+      <stop offset="1" stop-color="#0a1120"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#00aeff"/>
+    </marker>
+    <marker id="arrowM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#5b6b86"/>
+    </marker>
+    <marker id="arrowP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#a855f7"/>
+    </marker>
+    <style>
+      .band  { font-size:13px; font-weight:700; letter-spacing:2px; fill:#5b7a99; }
+      .card  { fill:#0d1525; stroke-width:1.4; rx:9; }
+      .h     { font-size:15px; font-weight:700; fill:#e6edf7; }
+      .s     { font-size:11.5px; fill:#93a2b8; }
+      .t     { font-size:11px; fill:#7d8da3; }
+      .pill  { font-size:11px; font-weight:600; }
+      .flow  { stroke:#00aeff; stroke-width:2.2; fill:none; }
+      .flowM { stroke:#5b6b86; stroke-width:1.6; fill:none; stroke-dasharray:5 4; }
+      .flowP { stroke:#a855f7; stroke-width:1.8; fill:none; stroke-dasharray:2 4; }
+    </style>
+  </defs>
+
+  <rect width="1720" height="1400" fill="url(#bg)"/>
+
+  <!-- Title -->
+  <text x="48" y="52" font-size="30" font-weight="800" fill="#ffffff">ExSIEM</text>
+  <text x="182" y="52" font-size="20" font-weight="600" fill="#00aeff">System Architecture</text>
+  <text x="48" y="76" class="s" font-size="12.5">Multi-tenant SIEM · log ingestion → detection &amp; correlation → tiered AI analysis → offenses / cases → automated response</text>
+  <rect x="48" y="88" width="1330" height="2" fill="#1a2a40"/>
+
+  <!-- ============ MAIN PIPELINE COLUMN (x 48..1378) ============ -->
+
+  <!-- 1. SOURCES -->
+  <text x="60" y="118" class="band">① LOG SOURCES</text>
+  <!-- Agents / Collectors -->
+  <rect class="card" x="60" y="128" width="640" height="118" fill="#0d1525" stroke="#1f6feb"/>
+  <text x="80" y="152" class="h">Agents &amp; Collectors <tspan fill="#6f88a8" font-weight="500" font-size="11">(pull / edge)</tspan></text>
+  <g>
+    <rect x="80" y="166" width="140" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="150" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">EDR Agents</text>
+    <rect x="232" y="166" width="140" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="302" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">NetFlow Collector</text>
+    <rect x="384" y="166" width="140" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="454" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">BindPlane / OTel</text>
+    <rect x="536" y="166" width="144" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="608" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">Fleet Agents</text>
+  </g>
+  <text x="80" y="228" class="s">Endpoints · network devices · cloud VMs — normalized at the edge, forwarded over TLS</text>
+
+  <!-- Direct / push -->
+  <rect class="card" x="720" y="128" width="658" height="118" fill="#0d1525" stroke="#1f6feb"/>
+  <text x="740" y="152" class="h">Direct / Push Ingest <tspan fill="#6f88a8" font-weight="500" font-size="11">(no agent)</tspan></text>
+  <g>
+    <rect x="740" y="166" width="118" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="799" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">Syslog (TCP/UDP)</text>
+    <rect x="870" y="166" width="118" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="929" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">OTLP / OpenTel</text>
+    <rect x="1000" y="166" width="150" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="1075" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">Webhook / HTTP API</text>
+    <rect x="1162" y="166" width="196" height="30" rx="6" fill="#10243f" stroke="#1f4f7a"/><text x="1260" y="185" text-anchor="middle" class="pill" fill="#cfe4ff">Cloud / SaaS &amp; Federated</text>
+  </g>
+  <text x="740" y="228" class="s">Authenticated by scoped API keys · per-tenant ingest quota (fair-share rate limiting)</text>
+
+  <path class="flow" d="M389,246 L389,262" marker-end="url(#arrow)"/>
+  <path class="flow" d="M1049,246 L1049,262" marker-end="url(#arrow)"/>
+
+  <!-- 2. INGESTION GATEWAY -->
+  <text x="60" y="286" class="band">② INGESTION GATEWAY</text>
+  <rect class="card" x="60" y="296" width="1318" height="92" fill="#0b1a2e" stroke="#00aeff"/>
+  <text x="80" y="322" class="h" fill="#7fd4ff">Ingestion Gateway &amp; Forwarder</text>
+  <g>
+    <rect x="80" y="336" width="196" height="34" rx="6" fill="#0e2438" stroke="#1f5f8a"/><text x="178" y="358" text-anchor="middle" class="pill" fill="#d6ecff">Syslog Server + Worker pool</text>
+    <rect x="292" y="336" width="150" height="34" rx="6" fill="#0e2438" stroke="#1f5f8a"/><text x="367" y="358" text-anchor="middle" class="pill" fill="#d6ecff">OTLP Ingest</text>
+    <rect x="458" y="336" width="170" height="34" rx="6" fill="#0e2438" stroke="#1f5f8a"/><text x="543" y="358" text-anchor="middle" class="pill" fill="#d6ecff">Webhook / REST intake</text>
+    <rect x="644" y="336" width="180" height="34" rx="6" fill="#0e2438" stroke="#1f5f8a"/><text x="734" y="358" text-anchor="middle" class="pill" fill="#d6ecff">Ingest Forwarder + buffer</text>
+    <rect x="840" y="336" width="200" height="34" rx="6" fill="#0e2438" stroke="#1f5f8a"/><text x="940" y="358" text-anchor="middle" class="pill" fill="#d6ecff">Ingest Threat Scoring (early)</text>
+    <rect x="1056" y="336" width="164" height="34" rx="6" fill="#0e2438" stroke="#1f5f8a"/><text x="1138" y="358" text-anchor="middle" class="pill" fill="#d6ecff">Real-time Pipeline</text>
+    <rect x="1236" y="336" width="124" height="34" rx="6" fill="#0e2438" stroke="#1f5f8a"/><text x="1298" y="358" text-anchor="middle" class="pill" fill="#d6ecff">WebSocket bus</text>
+  </g>
+  <path class="flow" d="M719,388 L719,404" marker-end="url(#arrow)"/>
+
+  <!-- 3. PARSE / NORMALIZE -->
+  <text x="60" y="428" class="band">③ PARSE &amp; NORMALIZE</text>
+  <rect class="card" x="60" y="438" width="1318" height="78" fill="#0d1525" stroke="#2b8a6a"/>
+  <text x="80" y="464" class="h" fill="#7fe0c0">Parsing &amp; Normalization</text>
+  <g>
+    <rect x="80" y="478" width="230" height="30" rx="6" fill="#0f241d" stroke="#1f6a52"/><text x="195" y="497" text-anchor="middle" class="pill" fill="#cdeede">200+ Log Parsers (vendor formats)</text>
+    <rect x="326" y="478" width="190" height="30" rx="6" fill="#0f241d" stroke="#1f6a52"/><text x="421" y="497" text-anchor="middle" class="pill" fill="#cdeede">Custom Parser Engine</text>
+    <rect x="532" y="478" width="200" height="30" rx="6" fill="#0f241d" stroke="#1f6a52"/><text x="632" y="497" text-anchor="middle" class="pill" fill="#cdeede">Field extraction &amp; mapping</text>
+    <rect x="748" y="478" width="260" height="30" rx="6" fill="#0f241d" stroke="#1f6a52"/><text x="878" y="497" text-anchor="middle" class="pill" fill="#cdeede">→ Common Event Schema (normalized)</text>
+  </g>
+  <text x="1030" y="497" class="s">Enriched, typed events fan out to detection &amp; storage ▸</text>
+
+  <path class="flow" d="M719,516 L719,532" marker-end="url(#arrow)"/>
+  <!-- branch to storage rail -->
+  <path class="flowM" d="M1378,477 L1440,477" marker-end="url(#arrowM)"/>
+
+  <!-- 4. DETECTION & CORRELATION -->
+  <text x="60" y="556" class="band">④ DETECTION &amp; CORRELATION</text>
+  <rect class="card" x="60" y="566" width="1318" height="132" fill="#0d1525" stroke="#c98a1a"/>
+  <text x="80" y="592" class="h" fill="#f2c469">Detection &amp; Correlation Engine</text>
+  <g>
+    <rect x="80" y="606" width="170" height="32" rx="6" fill="#241c0d" stroke="#7a5a1f"/><text x="165" y="627" text-anchor="middle" class="pill" fill="#f4e2bf">Correlation Rules</text>
+    <rect x="262" y="606" width="150" height="32" rx="6" fill="#241c0d" stroke="#7a5a1f"/><text x="337" y="627" text-anchor="middle" class="pill" fill="#f4e2bf">Detection Rules</text>
+    <rect x="424" y="606" width="130" height="32" rx="6" fill="#241c0d" stroke="#7a5a1f"/><text x="489" y="627" text-anchor="middle" class="pill" fill="#f4e2bf">Sigma Rules</text>
+    <rect x="566" y="606" width="210" height="32" rx="6" fill="#241c0d" stroke="#7a5a1f"/><text x="671" y="627" text-anchor="middle" class="pill" fill="#f4e2bf">Out-of-box Rules (10.8k) + Cloud</text>
+    <rect x="788" y="606" width="150" height="32" rx="6" fill="#241c0d" stroke="#7a5a1f"/><text x="863" y="627" text-anchor="middle" class="pill" fill="#f4e2bf">UEBA Engine</text>
+    <rect x="950" y="606" width="180" height="32" rx="6" fill="#241c0d" stroke="#7a5a1f"/><text x="1040" y="627" text-anchor="middle" class="pill" fill="#f4e2bf">Suppression &amp; SLA rules</text>
+    <rect x="1142" y="606" width="216" height="32" rx="6" fill="#241c0d" stroke="#7a5a1f"/><text x="1250" y="627" text-anchor="middle" class="pill" fill="#f4e2bf">MITRE ATT&amp;CK mapping</text>
+  </g>
+  <g>
+    <rect x="80" y="648" width="250" height="32" rx="6" fill="#1c1526" stroke="#5a3f7a"/><text x="205" y="669" text-anchor="middle" class="pill" fill="#e3d2f4">Threat Intel Hub · IOC / MISP / TAXII</text>
+    <rect x="346" y="648" width="200" height="32" rx="6" fill="#1c1526" stroke="#5a3f7a"/><text x="446" y="669" text-anchor="middle" class="pill" fill="#e3d2f4">IOC / Alert Enrichment</text>
+    <rect x="562" y="648" width="180" height="32" rx="6" fill="#1c1526" stroke="#5a3f7a"/><text x="652" y="669" text-anchor="middle" class="pill" fill="#e3d2f4">Dark-Web Monitor</text>
+    <rect x="758" y="648" width="230" height="32" rx="6" fill="#1c1526" stroke="#5a3f7a"/><text x="873" y="669" text-anchor="middle" class="pill" fill="#e3d2f4">Alert Clustering &amp; Stitching</text>
+    <rect x="1004" y="648" width="200" height="32" rx="6" fill="#1c1526" stroke="#5a3f7a"/><text x="1104" y="669" text-anchor="middle" class="pill" fill="#e3d2f4">Community Threat Network</text>
+    <rect x="1220" y="648" width="138" height="32" rx="6" fill="#1c1526" stroke="#5a3f7a"/><text x="1289" y="669" text-anchor="middle" class="pill" fill="#e3d2f4">Attack-Path</text>
+  </g>
+
+  <!-- flow down into AI, with escalation label -->
+  <path class="flow" d="M719,698 L719,724" marker-end="url(#arrow)"/>
+  <text x="732" y="716" class="s" fill="#9db4d0">candidate signals →</text>
+
+  <!-- 5. AI ANALYSIS TIERS (highlight) -->
+  <text x="60" y="748" class="band" fill="#b98af0">⑤ TIERED AI ANALYSIS</text>
+  <rect class="card" x="60" y="758" width="1318" height="250" fill="#120b20" stroke="#a855f7" stroke-width="1.8"/>
+  <text x="80" y="784" class="h" fill="#d3b3ff">Tiered AI Analysis &amp; Autonomous Response</text>
+  <text x="80" y="803" class="s" fill="#a892c9">Adaptive “small-first” routing — try the smallest capable model, escalate on low confidence / invalid output / timeout. Per-user ACL &amp; token budget gate every call.</text>
+
+  <!-- Small-first router -->
+  <rect x="80" y="818" width="250" height="170" rx="8" fill="#1a1030" stroke="#8b5cf6"/>
+  <text x="205" y="840" text-anchor="middle" class="pill" fill="#e6d6ff" font-size="12.5" font-weight="700">Small-First Router</text>
+  <text x="205" y="859" text-anchor="middle" class="s" fill="#b7a3d8" font-size="10.5">adaptive model selection</text>
+  <!-- tier ladder -->
+  <g font-size="10.5" font-weight="600">
+    <rect x="96" y="872" width="218" height="20" rx="4" fill="#20143a" stroke="#4c3a6e"/><text x="106" y="886" fill="#c9b8e8">cpu_small</text><text x="304" y="886" text-anchor="end" fill="#8a79ac">CPU only</text>
+    <rect x="96" y="895" width="218" height="20" rx="4" fill="#241645" stroke="#553f7e"/><text x="106" y="909" fill="#cdbcec">gpu_small</text><text x="304" y="909" text-anchor="end" fill="#8a79ac">≥13GB</text>
+    <rect x="96" y="918" width="218" height="20" rx="4" fill="#2a1a50" stroke="#63489a"/><text x="106" y="932" fill="#d3c2f0">gpu_medium</text><text x="304" y="932" text-anchor="end" fill="#8a79ac">≥25GB</text>
+    <rect x="96" y="941" width="218" height="20" rx="4" fill="#31205e" stroke="#7454b0"/><text x="106" y="955" fill="#dcccf5">gpu_large</text><text x="304" y="955" text-anchor="end" fill="#8a79ac">≥55GB</text>
+    <rect x="96" y="964" width="218" height="20" rx="4" fill="#3a2670" stroke="#8a63c8"/><text x="106" y="978" fill="#e6d8ff">enterprise_large</text><text x="304" y="978" text-anchor="end" fill="#8a79ac">multi-GPU</text>
+  </g>
+  <text x="205" y="1000" text-anchor="middle" class="s" fill="#8a79ac" font-size="9.5" opacity="0">.</text>
+  <path class="flowP" d="M330,903 L360,903" marker-end="url(#arrowP)"/>
+  <text x="345" y="896" text-anchor="middle" class="s" fill="#a892c9" font-size="9">escalate ▲</text>
+
+  <!-- AI capability cards -->
+  <g>
+    <rect x="366" y="818" width="228" height="80" rx="7" fill="#17102a" stroke="#7c56c0"/>
+    <text x="380" y="840" class="pill" fill="#e0ccff" font-weight="700">BLADE AI — Triage</text>
+    <text x="380" y="858" class="s" fill="#b09bd4" font-size="10.5">scores threat vs false-positive,</text>
+    <text x="380" y="873" class="s" fill="#b09bd4" font-size="10.5">explains + recommends actions,</text>
+    <text x="380" y="888" class="s" fill="#b09bd4" font-size="10.5">learns from analyst verdicts (per-tenant)</text>
+
+    <rect x="608" y="818" width="228" height="80" rx="7" fill="#17102a" stroke="#7c56c0"/>
+    <text x="622" y="840" class="pill" fill="#e0ccff" font-weight="700">AI Harness (self-healing)</text>
+    <text x="622" y="858" class="s" fill="#b09bd4" font-size="10.5">profiles hardware, records</text>
+    <text x="622" y="873" class="s" fill="#b09bd4" font-size="10.5">inference telemetry, auto-tunes</text>
+    <text x="622" y="888" class="s" fill="#b09bd4" font-size="10.5">model→task assignments</text>
+
+    <rect x="850" y="818" width="228" height="80" rx="7" fill="#17102a" stroke="#7c56c0"/>
+    <text x="864" y="840" class="pill" fill="#e0ccff" font-weight="700">AI Analyst / Investigator</text>
+    <text x="864" y="858" class="s" fill="#b09bd4" font-size="10.5">agentic autonomous investigation,</text>
+    <text x="864" y="873" class="s" fill="#b09bd4" font-size="10.5">incident narrative, attack-chain</text>
+    <text x="864" y="888" class="s" fill="#b09bd4" font-size="10.5">prediction, NL ExQL assist</text>
+
+    <rect x="1092" y="818" width="266" height="80" rx="7" fill="#17102a" stroke="#7c56c0"/>
+    <text x="1106" y="840" class="pill" fill="#e0ccff" font-weight="700">AI Governance</text>
+    <text x="1106" y="858" class="s" fill="#b09bd4" font-size="10.5">per-user Model ACL · Task policies,</text>
+    <text x="1106" y="873" class="s" fill="#b09bd4" font-size="10.5">token budget, output validator,</text>
+    <text x="1106" y="888" class="s" fill="#b09bd4" font-size="10.5">load balancer + endpoint pool</text>
+  </g>
+  <!-- provider row -->
+  <g>
+    <rect x="366" y="908" width="992" height="80" rx="7" fill="#150e26" stroke="#5a3f8a"/>
+    <text x="380" y="930" class="pill" fill="#cbb6ee" font-weight="700">Model Provider Pool</text>
+    <rect x="380" y="942" width="150" height="30" rx="6" fill="#241645" stroke="#553f7e"/><text x="455" y="961" text-anchor="middle" class="pill" fill="#dbccf2" font-size="10.5">Local (Ollama / GGUF)</text>
+    <rect x="544" y="942" width="150" height="30" rx="6" fill="#241645" stroke="#553f7e"/><text x="619" y="961" text-anchor="middle" class="pill" fill="#dbccf2" font-size="10.5">Anthropic Claude</text>
+    <rect x="708" y="942" width="130" height="30" rx="6" fill="#241645" stroke="#553f7e"/><text x="773" y="961" text-anchor="middle" class="pill" fill="#dbccf2" font-size="10.5">OpenAI GPT</text>
+    <rect x="852" y="942" width="150" height="30" rx="6" fill="#241645" stroke="#553f7e"/><text x="927" y="961" text-anchor="middle" class="pill" fill="#dbccf2" font-size="10.5">Response cache</text>
+    <text x="1016" y="962" class="s" fill="#a08cc4" font-size="10.5">stream classifier · feedback loop · sampler</text>
+  </g>
+
+  <path class="flow" d="M719,1008 L719,1030" marker-end="url(#arrow)"/>
+
+  <!-- 6. ALERTS / OFFENSES / CASES -->
+  <text x="60" y="1054" class="band" fill="#c85a5a">⑥ ALERTS → OFFENSES → CASES</text>
+  <rect class="card" x="60" y="1064" width="1318" height="80" fill="#0d1525" stroke="#e05252"/>
+  <g>
+    <rect x="80" y="1082" width="150" height="44" rx="7" fill="#2a1414" stroke="#8a2f2f"/><text x="155" y="1102" text-anchor="middle" class="pill" fill="#f6c9c9">SIEM Alerts</text><text x="155" y="1117" text-anchor="middle" class="s" fill="#c99" font-size="10">dedup · cluster</text>
+    <path class="flow" d="M232,1104 L266,1104" marker-end="url(#arrow)"/>
+    <rect x="268" y="1082" width="150" height="44" rx="7" fill="#2a1414" stroke="#8a2f2f"/><text x="343" y="1102" text-anchor="middle" class="pill" fill="#f6c9c9">Offenses</text><text x="343" y="1117" text-anchor="middle" class="s" fill="#c99" font-size="10">prioritized incidents</text>
+    <path class="flow" d="M420,1104 L454,1104" marker-end="url(#arrow)"/>
+    <rect x="456" y="1082" width="150" height="44" rx="7" fill="#2a1414" stroke="#8a2f2f"/><text x="531" y="1102" text-anchor="middle" class="pill" fill="#f6c9c9">Cases</text><text x="531" y="1117" text-anchor="middle" class="s" fill="#c99" font-size="10">investigation + SLA</text>
+    <rect x="648" y="1082" width="170" height="44" rx="7" fill="#151d2e" stroke="#3a5a8a"/><text x="733" y="1102" text-anchor="middle" class="pill" fill="#cfe0f7">Hunt Workbench</text><text x="733" y="1117" text-anchor="middle" class="s" fill="#8ea6c9" font-size="10">saved hunts · ExQL</text>
+    <rect x="834" y="1082" width="170" height="44" rx="7" fill="#151d2e" stroke="#3a5a8a"/><text x="919" y="1102" text-anchor="middle" class="pill" fill="#cfe0f7">Artifacts &amp; Evidence</text>
+    <rect x="1020" y="1082" width="190" height="44" rx="7" fill="#151d2e" stroke="#3a5a8a"/><text x="1115" y="1102" text-anchor="middle" class="pill" fill="#cfe0f7">Purple Team / Deception</text>
+    <rect x="1226" y="1082" width="132" height="44" rx="7" fill="#151d2e" stroke="#3a5a8a"/><text x="1292" y="1102" text-anchor="middle" class="pill" fill="#cfe0f7">Compliance</text>
+  </g>
+
+  <path class="flow" d="M719,1144 L719,1162" marker-end="url(#arrow)"/>
+
+  <!-- 7. RESPONSE / OUTPUT -->
+  <text x="60" y="1186" class="band" fill="#4fae7a">⑦ AUTOMATED RESPONSE &amp; OUTPUT</text>
+  <rect class="card" x="60" y="1196" width="1318" height="76" fill="#0d1525" stroke="#2fae6a"/>
+  <g>
+    <rect x="80" y="1214" width="220" height="40" rx="7" fill="#0f251a" stroke="#1f7a4f"/><text x="190" y="1233" text-anchor="middle" class="pill" fill="#c9f0d9">SOAR Engine + Playbooks</text><text x="190" y="1248" text-anchor="middle" class="s" fill="#8fc9a8" font-size="10">automated remediation</text>
+    <rect x="316" y="1214" width="230" height="40" rx="7" fill="#0f251a" stroke="#1f7a4f"/><text x="431" y="1233" text-anchor="middle" class="pill" fill="#c9f0d9">Notification Channels</text><text x="431" y="1248" text-anchor="middle" class="s" fill="#8fc9a8" font-size="10">email · webhook · Slack · push</text>
+    <rect x="562" y="1214" width="180" height="40" rx="7" fill="#0f251a" stroke="#1f7a4f"/><text x="652" y="1238" text-anchor="middle" class="pill" fill="#c9f0d9">Scheduled Reports</text>
+    <rect x="758" y="1214" width="180" height="40" rx="7" fill="#0f251a" stroke="#1f7a4f"/><text x="848" y="1238" text-anchor="middle" class="pill" fill="#c9f0d9">Webhooks (outbound)</text>
+    <rect x="954" y="1214" width="200" height="40" rx="7" fill="#0f251a" stroke="#1f7a4f"/><text x="1054" y="1238" text-anchor="middle" class="pill" fill="#c9f0d9">Integrations / EDR actions</text>
+    <rect x="1170" y="1214" width="188" height="40" rx="7" fill="#0f251a" stroke="#1f7a4f"/><text x="1264" y="1238" text-anchor="middle" class="pill" fill="#c9f0d9">Executive / ROI reporting</text>
+  </g>
+
+  <!-- ============ RIGHT RAIL (x 1400..1672) ============ -->
+
+  <!-- Presentation -->
+  <text x="1412" y="118" class="band" fill="#5b7a99">PRESENTATION</text>
+  <rect class="card" x="1400" y="128" width="272" height="388" fill="#0d1525" stroke="#3a5a8a"/>
+  <text x="1420" y="152" class="h">SOC Console <tspan font-size="11" font-weight="500" fill="#6f88a8">(React SPA)</tspan></text>
+  <text x="1420" y="171" class="s" font-size="10.5">78 pages · TanStack Query · WebSocket live</text>
+  <g font-size="11" font-weight="600">
+    <rect x="1420" y="184" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="201" fill="#cfe0f7">SOC Command Center</text>
+    <rect x="1420" y="216" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="233" fill="#cfe0f7">Security / Exec Dashboards</text>
+    <rect x="1420" y="248" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="265" fill="#cfe0f7">Offenses · Cases · Alerts</text>
+    <rect x="1420" y="280" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="297" fill="#cfe0f7">Hunt Workbench · ExQL Explorer</text>
+    <rect x="1420" y="312" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="329" fill="#cfe0f7">Detection / Correlation / Sigma</text>
+    <rect x="1420" y="344" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="361" fill="#cfe0f7">Threat Intel · IOC · UEBA · MITRE</text>
+    <rect x="1420" y="376" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="393" fill="#cfe0f7">AI Models · Harness · Task ACL</text>
+    <rect x="1420" y="408" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="425" fill="#cfe0f7">Tenants · Users · Roles · Billing</text>
+    <rect x="1420" y="440" width="232" height="26" rx="5" fill="#141d2e" stroke="#33507a"/><text x="1432" y="457" fill="#cfe0f7">Mobile SOC app (PWA)</text>
+  </g>
+  <text x="1420" y="492" class="s" font-size="10.5" fill="#7d92b0">Reads offenses, cases, metrics &amp; AI</text>
+  <text x="1420" y="506" class="s" font-size="10.5" fill="#7d92b0">output over REST + live WebSocket ◂</text>
+
+  <!-- Storage tiers -->
+  <text x="1412" y="556" class="band" fill="#b5842a">STORAGE TIERS</text>
+  <rect class="card" x="1400" y="566" width="272" height="442" fill="#0d1525" stroke="#c98a1a"/>
+  <text x="1420" y="590" class="h" fill="#f2c469">Log Storage &amp; Retention</text>
+  <text x="1420" y="609" class="s" font-size="10.5">Splunk-like tiering · PostgreSQL + object store</text>
+  <g>
+    <rect x="1420" y="622" width="232" height="78" rx="7" fill="#241c0d" stroke="#c98a1a"/>
+    <text x="1434" y="645" class="pill" fill="#f6e2b8" font-weight="700">HOT</text><text x="1638" y="645" text-anchor="end" class="s" fill="#c9a95f">24h</text>
+    <text x="1434" y="665" class="s" fill="#d9c493" font-size="10.5">PostgreSQL · fully indexed</text>
+    <text x="1434" y="683" class="s" fill="#d9c493" font-size="10.5">real-time search &amp; correlation</text>
+
+    <rect x="1420" y="708" width="232" height="70" rx="7" fill="#20190c" stroke="#a5731a"/>
+    <text x="1434" y="731" class="pill" fill="#f0d9a8" font-weight="700">WARM</text><text x="1638" y="731" text-anchor="end" class="s" fill="#c9a95f">7d</text>
+    <text x="1434" y="751" class="s" fill="#d0bd8a" font-size="10.5">PostgreSQL · reduced indexes</text>
+    <text x="1434" y="768" class="s" fill="#d0bd8a" font-size="10.5">recent-history queries</text>
+
+    <rect x="1420" y="786" width="232" height="70" rx="7" fill="#1b160b" stroke="#7f5a16"/>
+    <text x="1434" y="809" class="pill" fill="#e6cf9a" font-weight="700">COLD</text><text x="1638" y="809" text-anchor="end" class="s" fill="#b5934f">180d</text>
+    <text x="1434" y="829" class="s" fill="#c4b183" font-size="10.5">Object storage · compressed</text>
+    <text x="1434" y="846" class="s" fill="#c4b183" font-size="10.5">rehydrate on demand</text>
+
+    <rect x="1420" y="864" width="232" height="70" rx="7" fill="#161209" stroke="#5f4512"/>
+    <text x="1434" y="887" class="pill" fill="#dcc48a" font-weight="700">FROZEN</text><text x="1638" y="887" text-anchor="end" class="s" fill="#a5843f">∞</text>
+    <text x="1434" y="907" class="s" fill="#b8a677" font-size="10.5">Object storage · max compression</text>
+    <text x="1434" y="924" class="s" fill="#b8a677" font-size="10.5">archival / compliance hold</text>
+  </g>
+  <path class="flowM" d="M1536,700 L1536,708" marker-end="url(#arrowM)"/>
+  <path class="flowM" d="M1536,778 L1536,786" marker-end="url(#arrowM)"/>
+  <path class="flowM" d="M1536,856 L1536,864" marker-end="url(#arrowM)"/>
+  <text x="1420" y="958" class="s" font-size="10.5" fill="#a5843f">Per-tenant retention policy governs</text>
+  <text x="1420" y="972" class="s" font-size="10.5" fill="#a5843f">tier durations &amp; pruning schedule.</text>
+  <text x="1420" y="992" class="s" font-size="10.5" fill="#7d92b0">Federated search spans hot→cold ◂</text>
+
+  <!-- Presentation reads from cases (curved connector) -->
+  <path class="flowM" d="M1226,1104 C1330,1104 1536,760 1536,520" marker-end="url(#arrowM)" opacity="0.5"/>
+
+  <!-- ============ CROSS-CUTTING FOOTER (full width) ============ -->
+  <text x="60" y="1310" class="band" fill="#5b7a99">CROSS-CUTTING — applies to every layer above</text>
+  <rect class="card" x="60" y="1320" width="1612" height="62" fill="#0b1220" stroke="#33507a"/>
+  <g font-size="11.5" font-weight="600">
+    <rect x="76" y="1336" width="212" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="182" y="1356" text-anchor="middle" fill="#cfe0f7">Multi-Tenant Isolation</text>
+    <rect x="300" y="1336" width="330" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="465" y="1356" text-anchor="middle" fill="#cfe0f7">RBAC · viewer → analyst → content-dev → admin → superadmin</text>
+    <rect x="642" y="1336" width="150" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="717" y="1356" text-anchor="middle" fill="#cfe0f7">Scoped API Keys</text>
+    <rect x="804" y="1336" width="130" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="869" y="1356" text-anchor="middle" fill="#cfe0f7">MFA / SSO</text>
+    <rect x="946" y="1336" width="180" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="1036" y="1356" text-anchor="middle" fill="#cfe0f7">Security Audit Log</text>
+    <rect x="1138" y="1336" width="200" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="1238" y="1356" text-anchor="middle" fill="#cfe0f7">Rate limiting · IP rules</text>
+    <rect x="1350" y="1336" width="150" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="1425" y="1356" text-anchor="middle" fill="#cfe0f7">Licensing</text>
+    <rect x="1512" y="1336" width="144" height="30" rx="6" fill="#111b2c" stroke="#33507a"/><text x="1584" y="1356" text-anchor="middle" fill="#cfe0f7">Observability</text>
+  </g>
+
+  <text x="60" y="1396" class="s" font-size="10.5" fill="#5b6b86">ExSIEM · Node 22 / TypeScript ESM · Express · Drizzle ORM + PostgreSQL · React + Vite · multi-tenant · adaptive on-prem &amp; cloud AI</text>
+</svg>
