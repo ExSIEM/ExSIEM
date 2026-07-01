@@ -160,6 +160,27 @@ recorded against the matching network asset (matched by hostname) in ExSIEM.
 
 ## Installation
 
+### Easiest: download a ready-to-run installer from the SIEM
+
+In ExSIEM, open **Agents**, create (or pick) an agent, and click **Install**.
+Choose your OS (Windows / Linux / Debian-Ubuntu / macOS / Docker) and download
+the generated installer — it already has this agent's server URL and API key
+baked in, so you just run it:
+
+- **Windows**: `powershell -ExecutionPolicy Bypass -File exsiem-agent-install-windows.ps1` (elevated) — registers a startup scheduled task.
+- **Linux**: `sudo bash exsiem-agent-install-linux.sh` — installs a systemd service.
+- **Debian/Ubuntu**: `sudo dpkg -i exsiem-agent.deb` (or `sudo apt install ./exsiem-agent.deb`) — installs + starts a systemd service.
+- **macOS**: double-click `exsiem-agent-install-macos.command` — installs a launchd daemon.
+- **Docker**: `docker compose up -d` with the downloaded `docker-compose.yml`.
+
+All installers require **Node.js 18+** on the target (the scripts check for it;
+the `.deb` declares it as a dependency). Both `exsiem-sca.js` and
+`exsiem-inventory.js` are fetched/installed alongside `exsiem-agent.js`
+automatically. The installer contains the agent's API key — treat it as a
+secret.
+
+The manual steps below do the same thing by hand if you prefer.
+
 ### Linux (with pm2)
 
 ```bash
@@ -172,7 +193,7 @@ sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
 
 # Download the agent
-sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/exsiem-agent.js
+sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/agent/exsiem-agent.js
 
 # Configure
 sudo tee agent-config.json > /dev/null <<'EOF'
@@ -205,7 +226,7 @@ sudo pm2 logs exsiem-agent
 # Create the agent directory and download (same as above)
 sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
-sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/exsiem-agent.js
+sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/agent/exsiem-agent.js
 
 # Create config
 sudo tee /opt/exsiem-agent/agent-config.json > /dev/null <<'EOF'
@@ -253,7 +274,7 @@ New-Item -ItemType Directory -Force -Path "C:\ExSIEM-Agent"
 Set-Location "C:\ExSIEM-Agent"
 
 # Download the agent (replace URL with your ExSIEM server)
-Invoke-WebRequest -Uri "https://siem.company.com/downloads/exsiem-agent.js" -OutFile "exsiem-agent.js"
+Invoke-WebRequest -Uri "https://siem.company.com/downloads/agent/exsiem-agent.js" -OutFile "exsiem-agent.js"
 
 # Create config file
 @"
@@ -306,7 +327,7 @@ brew install node@18
 # Create agent directory
 sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
-sudo curl -o exsiem-agent.js https://siem.company.com/downloads/exsiem-agent.js
+sudo curl -o exsiem-agent.js https://siem.company.com/downloads/agent/exsiem-agent.js
 
 # Configure
 sudo tee agent-config.json > /dev/null <<'EOF'
@@ -336,7 +357,7 @@ docker run -d \
   -e AGENT_HOSTNAME=$(hostname) \
   -v /var/log:/var/log:ro \
   node:18-alpine \
-  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/exsiem-agent.js && node /agent.js"
+  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/agent/exsiem-agent.js && node /agent.js"
 ```
 
 Or with a custom config file:
@@ -360,7 +381,7 @@ docker run -d \
   -v /etc/exsiem-agent:/app:ro \
   -w /app \
   node:18-alpine \
-  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/exsiem-agent.js && node /agent.js"
+  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/agent/exsiem-agent.js && node /agent.js"
 ```
 
 ---

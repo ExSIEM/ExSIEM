@@ -10,13 +10,24 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
-import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity } from "lucide-react";
+import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2 } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
+
+// Per-OS installer metadata for the Install dialog. `os` maps to the
+// ?os= query param accepted by GET /api/agents/:id/installer.
+const INSTALLER_OPTIONS: { os: string; label: string; filename: string; blurb: string }[] = [
+  { os: "windows", label: "Windows", filename: "exsiem-agent-install-windows.ps1", blurb: "PowerShell installer — registers a startup scheduled task running as SYSTEM. Run in an elevated PowerShell." },
+  { os: "linux", label: "Linux", filename: "exsiem-agent-install-linux.sh", blurb: "Shell installer — installs a systemd service. Run as root (sudo bash …)." },
+  { os: "debian", label: "Debian / Ubuntu", filename: "exsiem-agent.deb", blurb: "Native .deb package — install with 'sudo dpkg -i exsiem-agent.deb' (or 'sudo apt install ./exsiem-agent.deb')." },
+  { os: "macos", label: "macOS", filename: "exsiem-agent-install-macos.command", blurb: "Double-clickable installer — installs a launchd daemon. Requires Homebrew Node." },
+  { os: "docker", label: "Docker", filename: "docker-compose.yml", blurb: "docker-compose.yml with the key baked in — run 'docker compose up -d'." },
+];
 
 interface AgentConfig {
   fimPaths?: string[];
@@ -53,6 +64,8 @@ export default function AgentsPage() {
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
   const [showApiKey, setShowApiKey] = useState<string | null>(null);
   const [configAgent, setConfigAgent] = useState<Agent | null>(null);
+  const [installAgent, setInstallAgent] = useState<Agent | null>(null);
+  const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [configForm, setConfigForm] = useState<{
     fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
     intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
@@ -60,6 +73,26 @@ export default function AgentsPage() {
     enableSca: boolean; scaIntervalSecs: string; scaPolicies: string;
     enableInventory: boolean; inventoryIntervalSecs: string;
   } | null>(null);
+
+  const downloadInstaller = async (agent: Agent, os: string, filename: string) => {
+    setDownloadingOs(os);
+    try {
+      const res = await apiRequest(`/api/agents/${agent.id}/installer?os=${os}`, "GET");
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (error: any) {
+      toast({ title: "Download failed", description: error?.message || "Could not generate installer", variant: "destructive" });
+    } finally {
+      setDownloadingOs(null);
+    }
+  };
 
   const openConfigDialog = (agent: Agent) => {
     const cfg = getAgentConfig(agent);
@@ -520,6 +553,53 @@ export default function AgentsPage() {
           </DialogContent>
         </Dialog>
 
+        {/* Install dialog — per-OS downloadable installers with the key baked in */}
+        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) setInstallAgent(null); }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>Install agent: {installAgent?.name}</DialogTitle>
+              <DialogDescription>
+                Download a ready-to-run installer with this agent's server URL and API key already baked in.
+                Run it on the endpoint and the agent registers, applies its config, and starts reporting.
+              </DialogDescription>
+            </DialogHeader>
+
+            {installAgent && (
+              <Tabs defaultValue="windows">
+                <TabsList className="grid grid-cols-5 w-full">
+                  {INSTALLER_OPTIONS.map((opt) => (
+                    <TabsTrigger key={opt.os} value={opt.os}>{opt.label}</TabsTrigger>
+                  ))}
+                </TabsList>
+                {INSTALLER_OPTIONS.map((opt) => (
+                  <TabsContent key={opt.os} value={opt.os} className="space-y-4 pt-2">
+                    <p className="text-sm text-muted-foreground">{opt.blurb}</p>
+                    <div className="rounded-lg border p-3 bg-muted/50">
+                      <code className="text-xs break-all">{opt.filename}</code>
+                    </div>
+                    <Button
+                      onClick={() => downloadInstaller(installAgent, opt.os, opt.filename)}
+                      disabled={downloadingOs === opt.os}
+                    >
+                      {downloadingOs === opt.os
+                        ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating…</>
+                        : <><Download className="w-4 h-4 mr-2" />Download {opt.label} installer</>}
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      The installer contains this agent's API key — treat it as a secret. Requires Node.js 18+
+                      on the target (the installer checks for it; the Debian package declares it as a dependency).
+                    </p>
+                  </TabsContent>
+                ))}
+              </Tabs>
+            )}
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setInstallAgent(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <div className="grid gap-6">
           {agents.length === 0 ? (
             <Card>
@@ -684,6 +764,10 @@ service:
 
                   <div className="flex items-center justify-between pt-4 border-t">
                     <div className="flex items-center space-x-2">
+                      <Button variant="outline" size="sm" onClick={() => setInstallAgent(agent)}>
+                        <Download className="w-4 h-4 mr-2" />
+                        Install
+                      </Button>
                       <Button variant="outline" size="sm" onClick={() => openConfigDialog(agent)}>
                         <Settings2 className="w-4 h-4 mr-2" />
                         Configure

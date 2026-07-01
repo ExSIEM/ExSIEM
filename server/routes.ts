@@ -108,8 +108,9 @@ import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './ne
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
-import { resolve as pathResolve, dirname as pathDirname } from 'path';
-import { existsSync } from 'fs';
+import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { generateInstaller, INSTALLER_OS_LIST, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import { applySecurityMiddleware } from './securityHardening';
@@ -1840,6 +1841,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  // Serve the agent runtime files so generated installers (and the README's
+  // download commands) can fetch them. These are public GPLv2 source with NO
+  // secrets — and the endpoints running the installer have no browser session —
+  // so this is unauthenticated (rate-limited) by necessity and by design.
+  // Whitelisted to the known runtime files; no directory traversal.
+  {
+    const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+    const agentDir = [
+      pathResolve(process.cwd(), 'agent'),
+      pathResolve(_serverDir, '..', 'agent'),
+      pathResolve(_serverDir, '..', '..', 'agent'),
+    ].find((p) => existsSync(p));
+    if (agentDir) {
+      const AGENT_DOWNLOADABLES = new Set([
+        'exsiem-agent.js',
+        'exsiem-sca.js',
+        'exsiem-inventory.js',
+        'sca-policies/linux-baseline.json',
+      ]);
+      app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
+        const rel = String(req.params.file || '');
+        if (!AGENT_DOWNLOADABLES.has(rel)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        const filePath = pathResolve(agentDir, rel);
+        // Defense in depth: ensure the resolved path is still inside agentDir.
+        if (filePath !== agentDir && !filePath.startsWith(agentDir + pathSep)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        res.setHeader('Content-Type', rel.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/javascript; charset=utf-8');
+        res.sendFile(filePath);
+      });
+      routeLog.info(`Serving agent runtime files from ${agentDir} at /downloads/agent/`);
+    } else {
+      routeLog.warn('agent/ directory not found — /downloads/agent/ links will 404');
+    }
+  }
+
   // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
   app.use('/api/siem', productionSiemRoutes);
 
@@ -3245,6 +3284,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`PATCH /api/agents/:id/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update agent config" });
+    }
+  });
+
+  // Generate a ready-to-run, per-agent installer for a given OS with the
+  // agent's server URL + API key baked in. Admin-only, tenant-scoped; the
+  // plaintext key is read server-side and written only into the returned file
+  // body (never a URL), over a no-store response.
+  app.get("/api/agents/:id/installer", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const os = String(req.query.os || "").toLowerCase();
+      if (!INSTALLER_OS_LIST.includes(os as InstallerOs)) {
+        return res.status(400).json({ message: `os must be one of: ${INSTALLER_OS_LIST.join(", ")}` });
+      }
+
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+      if (!agent.apiKey) return res.status(409).json({ message: "Agent has no API key" });
+
+      // Server base URL: explicit override, else derive from the request
+      // (honoring the reverse-proxy forwarded proto/host).
+      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+      const baseUrl = (process.env.PUBLIC_BASE_URL
+        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+
+      // The .deb embeds the runtime files; read them from disk for that OS.
+      let runtimeFiles: RuntimeFile[] = [];
+      if (os === "debian") {
+        const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+        const agentDir = [
+          pathResolve(process.cwd(), "agent"),
+          pathResolve(_serverDir, "..", "agent"),
+          pathResolve(_serverDir, "..", "..", "agent"),
+        ].find((p) => existsSync(p));
+        if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "sca-policies/linux-baseline.json"];
+        for (const name of names) {
+          const p = pathResolve(agentDir, name);
+          if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
+        }
+      }
+
+      const installer = generateInstaller(os as InstallerOs, {
+        agentName: agent.name,
+        apiKey: agent.apiKey,
+        baseUrl,
+      }, runtimeFiles);
+
+      res.setHeader("Content-Type", installer.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
+      res.setHeader("Cache-Control", "no-store");
+      res.send(installer.body);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/:id/installer failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to generate installer" });
     }
   });
 
