@@ -432,6 +432,8 @@ export default function NetworkHierarchy() {
                             setEditingAsset(asset);
                             setShowAssetForm(true);
                           }}
+                          aria-label="Edit asset"
+                          title="Edit asset"
                         >
                           <Edit className="h-3 w-3" />
                         </Button>
@@ -908,6 +910,8 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                               setShowSegmentForm(true);
                             }}
                             data-testid={`button-edit-segment-${segment.id}`}
+                            aria-label="Edit segment"
+                            title="Edit segment"
                           >
                             <Edit className="h-4 w-4" />
                           </Button>
@@ -958,6 +962,8 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                                 setShowAssetForm(true);
                               }}
                               data-testid={`button-edit-asset-${asset.id}`}
+                              aria-label="Edit asset"
+                              title="Edit asset"
                             >
                               <Edit className="h-4 w-4" />
                             </Button>

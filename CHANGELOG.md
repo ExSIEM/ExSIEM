@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Accessibility — cleared the icon-only-control long tail
+
+A source-level sweep for icon-only `<Button>`/`<button>` elements with no
+accessible name (no `aria-label`, `title`, or text child — a screen reader
+announces them only as "button") found the remaining offenders that the earlier
+DOM-based passes hadn't reached, and labeled every genuine one. Controls fixed
+(each got `aria-label` + `title`):
+
+- **Dashboards:** widget edit/delete/refresh (`DashboardWidget`), the add-tag
+  button (`DashboardCreationModal`), the inline save-name check, and the
+  per-dashboard share/delete actions (`custom-dashboards`).
+- **Tables & panels:** the investigation-panel close button, correlation-rule
+  builder's remove-condition, retention-policy edit/delete, storage-bucket
+  edit/delete, dark-web domain refresh/remove, network-hierarchy asset/segment
+  edit (inline + list modal), IOC reference-set edit, suppression-rule delete,
+  platform-collector edit/remove (`log-sources`), the threat-hunt add-MITRE
+  button, the billing invoice download, and the report download link.
+
+Verified: the strict "single icon child, no label" scan now reports **0**
+across all client pages, and every edited module still compiles under the Vite
+dev server. Remaining scanner hits are false positives — buttons that render an
+icon *and* text inside a `{…}` expression, so they already have an accessible
+name.
+
 ### Superadmin-created users were orphaned to a null tenant
 
 Creating a user from the admin UI as a superadmin (without explicitly naming a

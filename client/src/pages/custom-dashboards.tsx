@@ -229,6 +229,8 @@ function DashboardListView() {
                     variant="outline"
                     onClick={() => shareDashboard(dashboard)}
                     data-testid={`button-share-dashboard-${dashboard.id}`}
+                    aria-label="Share dashboard"
+                    title="Share dashboard"
                   >
                     <Share2 className="h-3 w-3" />
                   </Button>
@@ -242,6 +244,8 @@ function DashboardListView() {
                       }
                     }}
                     data-testid={`button-delete-dashboard-${dashboard.id}`}
+                    aria-label="Delete dashboard"
+                    title="Delete dashboard"
                   >
                     <Trash2 className="h-3 w-3" />
                   </Button>
@@ -442,7 +446,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
                 autoFocus
                 data-testid="input-dashboard-name-inline"
               />
-              <Button size="sm" onClick={handleNameSave} data-testid="button-save-name">
+              <Button size="sm" onClick={handleNameSave} data-testid="button-save-name" aria-label="Save dashboard name" title="Save name">
                 <Check className="h-3 w-3" />
               </Button>
             </div>
