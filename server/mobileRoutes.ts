@@ -1,4 +1,5 @@
 import { isAuthenticated } from "./auth";
+import { requireAnalyst } from "./rbac";
 import { enforceTenantIsolation } from "./security";
 import { Router, Request, Response } from 'express';
 import { createChildLogger } from "./logger";
@@ -162,7 +163,7 @@ router.get('/offenses/:id', isAuthenticated, async (req: Request, res: Response)
   }
 });
 
-router.patch('/offenses/:id/status', isAuthenticated, async (req: Request, res: Response) => {
+router.patch('/offenses/:id/status', isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
   try {
     const user = getMobileUser(req);
     if (!user) {
@@ -241,7 +242,7 @@ router.get('/alerts', isAuthenticated, async (req: Request, res: Response) => {
   }
 });
 
-router.patch('/alerts/:id/acknowledge', isAuthenticated, async (req: Request, res: Response) => {
+router.patch('/alerts/:id/acknowledge', isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
   try {
     const user = getMobileUser(req);
     if (!user) {

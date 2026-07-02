@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db, pool } from "../db";
 import { isAuthenticated } from "../auth";
-import { requireContentDev, requireAdmin } from "../rbac";
+import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
 import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
@@ -311,7 +311,7 @@ router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (r
   }
 });
 
-router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // A superadmin may target a specific tenant via body.tenantId; otherwise the
     // resolved session tenant is used (their selected tenant, or the default
@@ -367,7 +367,7 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
   }
 });
 
-router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
@@ -414,7 +414,7 @@ router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async 
   }
 });
 
-router.delete("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
@@ -449,7 +449,7 @@ router.delete("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async
 });
 
 // POST /api/siem/log-sources/:id/rotate-token — generate a new API/webhook token
-router.post("/log-sources/:id/rotate-token", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/log-sources/:id/rotate-token", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const sourceId = req.params.id;
     const tenantId = (req as any).tenantId;
@@ -482,7 +482,7 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, enforceTenantIsola
 });
 
 // POST /api/siem/log-sources/validate-endpoint — test cloud API credentials before creating a source
-router.post("/log-sources/validate-endpoint", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/log-sources/validate-endpoint", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { apiEndpoint, pollCredentials, eventsPath, timestampField, messageField } = req.body;
     if (!apiEndpoint || typeof apiEndpoint !== "string") {
@@ -505,7 +505,7 @@ router.post("/log-sources/validate-endpoint", isAuthenticated, enforceTenantIsol
 //     credentials) and report the HTTP status, latency, and a sample of the
 //     parsed events. This catches real connection / auth / shape issues
 //     without committing log data, which the synthetic-event path can't do.
-router.post("/log-sources/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/log-sources/:id/test", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const sourceId = req.params.id;
     const tenantId = (req as any).tenantId;
@@ -1296,7 +1296,7 @@ router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: R
   }
 });
 
-router.post("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -1368,7 +1368,7 @@ router.post("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Requ
   }
 });
 
-router.patch("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -1430,7 +1430,7 @@ router.patch("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req:
   }
 });
 
-router.post("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -1494,7 +1494,7 @@ router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (
   }
 });
 
-router.post("/alerts/:id/escalate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -1546,7 +1546,7 @@ router.post("/alerts/:id/escalate", isAuthenticated, enforceTenantIsolation, asy
 });
 
 // Quick acknowledge endpoint
-router.post("/alerts/:id/acknowledge", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/alerts/:id/acknowledge", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -1602,7 +1602,7 @@ const alertResolveSchema = z.object({
   isFalsePositive: z.boolean().optional().default(false)
 });
 
-router.post("/alerts/:id/resolve", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -4314,7 +4314,7 @@ router.get("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (r
 });
 
 // Create new data field
-router.post("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/data-fields", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantIdFromMiddleware = (req as any).tenantId;
     // safeParse — validation failures should return 400, not throw into the
@@ -4353,7 +4353,7 @@ router.post("/data-fields", isAuthenticated, enforceTenantIsolation, async (req:
 });
 
 // Update data field
-router.patch("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/data-fields/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantId = (req as any).tenantId;
@@ -4383,7 +4383,7 @@ router.patch("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async 
 });
 
 // Delete data field
-router.delete("/data-fields/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/data-fields/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantId = (req as any).tenantId;
@@ -4429,7 +4429,7 @@ router.get("/data-fields/categories/summary", isAuthenticated, async (req: Reque
 });
 
 // Seed data fields with comprehensive SIEM log field definitions
-router.post("/data-fields/seed", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/data-fields/seed", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.session as any).user?.tenantId || null;
     

@@ -1601,8 +1601,8 @@ export const agents = pgTable("agents", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   name: text("name").notNull(), // Human-readable name
   type: text("type").notNull(), // 'fluentbit', 'bindplane', 'opentelemetry', 'syslog', 'custom'
-  apiKey: text("api_key").notNull().unique(), // Secure API key for authentication
-  apiKeyHash: text("api_key_hash").notNull(), // Hashed version for storage
+  apiKey: text("api_key").unique(), // Deprecated: never persisted anymore. Kept nullable for legacy rows; auth uses apiKeyHash only.
+  apiKeyHash: text("api_key_hash").notNull(), // SHA-256 of the key — the ONLY secret stored at rest
   tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),
   
   // Agent metadata

@@ -86,6 +86,13 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       }
 
       const validatedScopes = sanitizeScopes(scopes);
+      // An empty scope list means "inherit the owner's full access". So if the
+      // caller *intended* to restrict the key but every scope id was invalid
+      // (typo, renamed scope), sanitizeScopes would silently return [] and mint
+      // a full-access key. Reject that instead of failing open.
+      if (Array.isArray(scopes) && scopes.length > 0 && validatedScopes.length === 0) {
+        return res.status(400).json({ error: "None of the provided scopes are valid. Omit 'scopes' for a full-access key, or supply valid scope ids." });
+      }
       const ips: string[] = Array.isArray(allowedIps)
         ? allowedIps.filter((s: unknown) => typeof s === "string" && s.trim()).map((s: string) => s.trim())
         : [];

@@ -38,6 +38,11 @@ export function registerSamlStrategy() {
       ...(SAML_PRIVATE_KEY ? { privateKey: SAML_PRIVATE_KEY } : {}),
       wantAssertionsSigned: true,
       acceptedClockSkewMs: 5000,
+      // Bind each SAML Response to an outstanding AuthnRequest when it carries an
+      // InResponseTo, so a captured (but validly-signed) SP-initiated assertion
+      // can't be replayed within its validity window. "ifPresent" keeps
+      // IdP-initiated (unsolicited) logins working, which have no InResponseTo.
+      validateInResponseTo: "ifPresent" as any,
     },
     async (profile: any, done: any) => {
       try {

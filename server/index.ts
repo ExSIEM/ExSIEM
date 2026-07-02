@@ -141,6 +141,13 @@ async function startServer(): Promise<void> {
   db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT false"))
     .catch((e: any) => startLog.warn(`tenants mfa_required column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
+  // Purge any plaintext agent API keys left over from before hash-only storage.
+  // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so
+  // scrubbing the plaintext column removes a directly-usable credential from the
+  // DB at rest without affecting live agents. Idempotent / safe to re-run.
+  db.execute(sql.raw("UPDATE agents SET api_key = NULL WHERE api_key IS NOT NULL AND api_key_hash IS NOT NULL"))
+    .catch((e: any) => startLog.warn(`agent plaintext key scrub skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
   // Ensure the canonical "default" tenant exists. It is the catch-all home for
   // data that arrives without an explicit tenant (demo seed, ungated ingestion)
   // and the tenant superadmins/unassigned users view by default, so ExSIEM works

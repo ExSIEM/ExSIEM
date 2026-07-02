@@ -27,7 +27,7 @@ import { parseLogLine } from "../logParsers";
 import { gateLog } from "../logGate";
 import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
-import { roleAtLeast } from "../rbac";
+import { roleAtLeast, requireAnalyst } from "../rbac";
 
 const router = Router();
 const log = createChildLogger("soc-api");
@@ -47,7 +47,7 @@ router.use(apiLimiter);
 // ══════════════════════════════════════════════════════════════════════════════
 
 // Bulk update offense status
-router.post("/offenses/bulk/update", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { offenseIds, status, assignedTo, severity } = req.body;
@@ -81,7 +81,7 @@ router.post("/offenses/bulk/update", isAuthenticated, enforceTenantIsolation, as
 // ══════════════════════════════════════════════════════════════════════════════
 
 // Block IP — adds to IOC blocklist
-router.post("/response/block-ip", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/block-ip", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { ip, reason, duration, source } = req.body;
@@ -112,7 +112,7 @@ router.post("/response/block-ip", isAuthenticated, enforceTenantIsolation, async
 });
 
 // Unblock IP — deactivates IOC
-router.post("/response/unblock-ip", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/unblock-ip", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { ip } = req.body;
@@ -131,7 +131,7 @@ router.post("/response/unblock-ip", isAuthenticated, enforceTenantIsolation, asy
 });
 
 // Isolate host — creates containment alert + marks asset
-router.post("/response/isolate-host", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/isolate-host", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { hostname, ip, reason } = req.body;
@@ -152,7 +152,7 @@ router.post("/response/isolate-host", isAuthenticated, enforceTenantIsolation, a
 });
 
 // Watch user — flags for enhanced BLADE monitoring
-router.post("/response/watch-user", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/watch-user", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
@@ -185,7 +185,7 @@ router.post("/response/watch-user", isAuthenticated, enforceTenantIsolation, asy
 });
 
 // Unwatch user
-router.post("/response/unwatch-user", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/unwatch-user", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { username } = req.body;
@@ -207,7 +207,7 @@ router.post("/response/unwatch-user", isAuthenticated, enforceTenantIsolation, a
 
 
 // Ingest batch of log lines — gate-filtered
-router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { logs } = req.body;
@@ -273,7 +273,7 @@ router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async
 // ══════════════════════════════════════════════════════════════════════════════
 
 // Bulk import IOCs
-router.post("/iocs/bulk/import", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/iocs/bulk/import", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { iocs } = req.body;
@@ -618,7 +618,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
 // IOC IMPORT FROM TEXT — Paste a list, auto-detect types, bulk insert
 // ══════════════════════════════════════════════════════════════════════════════
 
-router.post("/iocs/quick-import", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/iocs/quick-import", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { text, source, threatLevel } = req.body;

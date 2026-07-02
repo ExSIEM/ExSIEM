@@ -94,6 +94,7 @@ import { requireScope } from './apiKeyService';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
+import { isPrivateHost } from './lib/ssrfGuard';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
@@ -150,25 +151,25 @@ function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  const h = url.hostname.toLowerCase();
-  // Local AI model types (Ollama, vLLM, llamafile, etc.) run on the same host —
-  // allow loopback/private addresses for these types so local setups work.
+  const h = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+
+  // Local AI backends (Ollama/vLLM/llamafile, etc.) run on the same host. For
+  // those model types ONLY, permit loopback — but never RFC1918/link-local/
+  // metadata, even here (a request-supplied modelType must not open the door to
+  // internal-network or cloud-metadata SSRF).
   const isLocalModelType = modelType && LOCAL_AI_MODEL_TYPES.has(modelType);
-  // Reject loopback / localhost (unless this is an explicitly local model type)
-  if (!isLocalModelType && (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '::ffff:127.0.0.1')) return false;
-  // Reject private / link-local / metadata ranges
-  const privatePatterns = [
-    /^10\.\d+\.\d+\.\d+$/,
-    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/,
-    /^169\.254\.\d+\.\d+$/,     // link-local / cloud metadata (AWS, GCP, Azure)
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // CGNAT
-    /^0\.0\.0\.0$/,
-  ];
-  if (privatePatterns.some(p => p.test(h))) return false;
-  // Reject numeric IPv6 private / loopback (including IPv4-mapped loopback ::ffff:127.x.x.x)
-  if (h.startsWith('[') && (h.includes('::1') || h.startsWith('[fc') || h.startsWith('[fd') || h.includes('::ffff:127.') || h.includes('::ffff:7f'))) return false;
-  return true;
+  if (isLocalModelType) {
+    const isLoopback = h === 'localhost' || /^127\./.test(h) || h === '::1' || h.startsWith('::ffff:127.');
+    if (isLoopback) return true;
+    // non-loopback hosts fall through to the standard public-only check below
+  }
+
+  // Delegate to the single hardened SSRF host check (server/lib/ssrfGuard.ts),
+  // which blocks loopback, RFC1918, link-local/metadata (169.254.169.254),
+  // CGNAT, IPv6 ULA/link-local, IPv4-mapped IPv6, decimal/hex/octal IP
+  // encodings, and metadata hostnames — closing the literal-IP bypasses the old
+  // dotted-quad-only regexes missed (e.g. 127.0.0.2, 2130706434, 0x7f000001).
+  return !isPrivateHost(h);
 }
 
 // CSV Processing function
@@ -2536,6 +2537,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Access denied" });
       }
 
+      // Privilege-escalation guard: an admin must not be able to reset the
+      // password of a MORE-privileged account (e.g. a tenant admin resetting a
+      // superadmin colocated in the same tenant, then logging in as them =
+      // full takeover). The caller must be at least as privileged as the target.
+      // superadmin passes trivially (roleAtLeast is reflexive at the top level).
+      if (!roleAtLeast(currentUser?.role, ((targetUser as any).role || 'viewer'))) {
+        return res.status(403).json({ message: "You cannot reset the password of a user whose role exceeds your own." });
+      }
+
       const { newPassword } = req.body;
       if (!newPassword || newPassword.length < 8) {
         return res.status(400).json({ message: "New password must be at least 8 characters" });
@@ -2562,6 +2572,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const targetUser = await storage.getUser(id);
       if (!targetUser || targetUser.tenantId !== (req as any).tenantId) {
         return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Privilege-escalation guard: a tenant admin must not be able to delete a
+      // MORE-privileged account (e.g. a superadmin colocated in the same tenant).
+      // Deleting a peer/lower role is a legitimate admin action; deleting someone
+      // above you is oversight removal / privilege abuse. The caller must be at
+      // least as privileged as the target.
+      if (!roleAtLeast(currentUser?.role, ((targetUser as any).role || 'viewer'))) {
+        return res.status(403).json({ message: "You cannot delete a user whose role exceeds your own." });
       }
 
       // Check system security configuration for lockdown mode
@@ -5928,7 +5947,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -5960,7 +5979,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.delete('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete('/api/notification-channels/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -5976,7 +5995,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/notification-channels/:id/test', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/notification-channels/:id/test', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const { id } = req.params;
@@ -6087,7 +6106,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -6108,7 +6127,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.delete('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete('/api/network-segments/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -6124,7 +6143,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Network Hierarchy CSV Import
-  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, requireAdmin, apiLimiter, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
@@ -6331,7 +6350,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -6347,7 +6366,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.delete('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete('/api/network-assets/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -6363,7 +6382,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Network Assets CSV Import
-  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, apiLimiter, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, requireAdmin, apiLimiter, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
@@ -6950,12 +6969,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "offenseId and value are required" });
       }
       
-      // Verify offense exists
+      // Verify offense exists AND belongs to the caller's tenant. storage.getOffense
+      // is not tenant-scoped, so without this check an analyst in tenant A could
+      // attach artifacts to (and probe the existence of) tenant B's offenses
+      // (cross-tenant IDOR / IOC poisoning). Mirror the sibling PATCH handler.
       const offense = await storage.getOffense(offenseId);
       if (!offense) {
         return res.status(404).json({ message: "Offense not found" });
       }
-      
+      const callerTenantId = req.tenantId;
+      if (callerTenantId && (offense as any).tenantId && (offense as any).tenantId !== callerTenantId) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+
       const artifact = await storage.createOffenseArtifact({
         offenseId,
         artifactType: artifactType || "ip_address",
@@ -10659,7 +10685,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Log Management API endpoints
-  app.get("/api/logs/statistics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/statistics", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const statistics = await logManager.getLogStatistics();
@@ -10676,7 +10702,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.get("/api/logs/health", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/health", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const healthCheck = await logManager.healthCheck();
@@ -10798,7 +10824,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       
       const diskUsage = await logManager.getDiskUsage();
@@ -12511,7 +12537,11 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  // threatValueEstimates is a GLOBAL reference table (no tenant column) feeding
+  // every tenant's ROI/cost math. Writes are install-wide platform config, so
+  // gate behind requireAdmin — an analyst must not be able to overwrite the
+  // shared estimates that all tenants depend on.
+  app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const estimate = await storage.upsertThreatValueEstimate(req.body);
       res.status(201).json(estimate);

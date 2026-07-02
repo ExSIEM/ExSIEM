@@ -225,7 +225,11 @@ export function setupLocalAuth(app: Express) {
 
       const passwordHash = (user as any).passwordHash;
       if (!passwordHash) {
-        return res.status(401).json({ message: 'This account uses SSO. Use the SSO login option.' });
+        // Return the same generic error as unknown-email / wrong-password so a
+        // caller can't enumerate which addresses are SSO-only accounts. Run a
+        // dummy bcrypt compare to keep timing uniform with the real path.
+        await bcrypt.compare(password, DUMMY_HASH);
+        return res.status(401).json({ message: 'Invalid email or password' });
       }
 
       const valid = await verifyPassword(password, passwordHash);
@@ -305,6 +309,21 @@ export function setupLocalAuth(app: Express) {
         return res.status(401).json({ message: 'Invalid session. Please log in again.' });
       }
 
+      // Enforce account lockout on the MFA step too. Without this, an attacker
+      // holding a phished password could brute-force the 6-digit TOTP (rotating
+      // source IPs to dodge the per-IP authLimiter) since the MFA path never
+      // locked the account. Mirror the password-login lockout policy.
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
+      }
+      const registerMfaFailure = async () => {
+        const attempts = (user.loginAttempts || 0) + 1;
+        const upd: any = { loginAttempts: attempts, updatedAt: new Date() };
+        if (attempts >= 5) upd.lockedUntil = new Date(Date.now() + 30 * 60 * 1000);
+        await storage.updateUser(user.id, upd);
+      };
+
       const totp = new OTPAuth.TOTP({
         issuer: 'ExSIEM',
         label: user.email || '',
@@ -320,6 +339,7 @@ export function setupLocalAuth(app: Express) {
       // Reject replayed TOTP codes — a valid code stays valid for ~90s (window:1)
       // so without this check it could be used multiple times within one login session.
       if (delta !== null && isTotpReplayed(user.id, cleanCode)) {
+        await registerMfaFailure();
         return res.status(401).json({ message: 'TOTP code already used' });
       }
 
@@ -346,6 +366,7 @@ export function setupLocalAuth(app: Express) {
           newCodes.splice(idx, 1);
           await storage.updateUser(user.id, { backupCodes: newCodes });
         } else {
+          await registerMfaFailure();
           return res.status(401).json({ message: 'Invalid verification code' });
         }
       }

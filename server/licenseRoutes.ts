@@ -1,6 +1,7 @@
 import { Express, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 import { isAuthenticated } from "./auth";
+import { requireAdmin } from "./rbac";
 import { apiLimiter } from "./security";
 import { getActiveLicense, activateLicense } from "./licenseService";
 import { storage } from "./storage";
@@ -29,9 +30,11 @@ export function registerLicenseRoutes(app: Express): void {
     }
   });
 
-  // Accepts a license key, validates it, and persists it to DB
-  // Always accessible so the unlock page can call it without a license
-  app.post("/api/license/activate", apiLimiter, isAuthenticated, async (req: Request, res: Response) => {
+  // Accepts a license key, validates it, and persists it to DB.
+  // Admin-only: activateLicense() replaces the INSTALL-WIDE license (not tenant
+  // scoped), so a low-privilege user in any tenant must not be able to downgrade
+  // or swap the deployment's license.
+  app.post("/api/license/activate", apiLimiter, isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const { key } = req.body as { key?: unknown };
       if (!key || typeof key !== "string") {
