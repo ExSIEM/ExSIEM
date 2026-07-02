@@ -10,6 +10,8 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Custom Log Files** — Tail any files you specify; rotation-aware
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)
 - **File Integrity Monitoring (FIM)** — SHA-256 baseline + periodic re-hash of high-value config/auth files; reports added/modified/deleted changes
+- **FIM who-data (Linux)** — optional auditd-based attribution: FIM change events carry *who* made the change (user, auid, pid, exe, comm, syscall) when auditd is available
+- **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
 - **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
 - **Asset Inventory** — installed packages, listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
@@ -53,6 +55,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_FIM` | No | `true` | Set `false` to disable file integrity monitoring |
 | `FIM_PATHS` | No | platform default* | JSON array of absolute file paths to baseline and watch |
 | `FIM_INTERVAL_SECS` | No | `300` | Seconds between file integrity re-scans |
+| `ENABLE_WHODATA` | No | `false` | Set `true` to attribute FIM changes via auditd (Linux only; needs auditd) |
+| `REGISTRY_PATHS` | No | persistence keys*** | **Semicolon**-separated registry keys for Windows registry FIM (registry paths contain backslashes, so the env form is `;`-separated, not JSON; set to an empty string to disable) |
 | `ENABLE_SCA` | No | `false` | Set `true` to enable configuration assessment scanning |
 | `SCA_POLICIES` | No | `[]` | JSON array of policy filenames (in `sca-policies/`) to run |
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
@@ -66,6 +70,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 \* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
 
 \*\* Default rootcheck audit paths: `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/bin`, `/sbin`, `/tmp`, `/var/tmp`, `/dev/shm`. Missing directories are skipped; the walk never crosses filesystems or descends into `/proc`/`/sys`.
+
+\*\*\* Default registry watch list: `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` + `RunOnce`, the `HKCU` equivalents, `HKLM\SYSTEM\CurrentControlSet\Services`, `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`, and `...\Winlogon`. In `agent-config.json` / remote config, `registryPaths` is a normal JSON string array; an explicitly empty array disables registry FIM (unset means the defaults).
 
 ### agent-config.json
 
@@ -99,6 +105,60 @@ events through the normal log pipeline. The baseline persists across restarts, s
 restarting the agent doesn't generate false "added" events for files it already
 knew about.
 
+### FIM who-data (Linux, via auditd)
+
+With `enableWhodata` on (and FIM on), `exsiem-whodata.js` installs one auditd
+watch rule per FIM path — `auditctl -w <path> -p wa -k exsiem_fim` — tails
+`/var/log/audit/audit.log` (rotation-aware), and correlates SYSCALL/CWD/PATH
+record groups by audit event id into a short ring buffer of
+path → recent actors (~5 minute window). When the FIM scan then reports an
+added/modified/deleted path, the freshest matching record is joined into the
+event as `metadata.who`:
+
+```json
+"who": { "user": "alice", "auid": 1000, "uid": 0, "pid": 4242,
+         "exe": "/usr/bin/vim", "comm": "vim", "syscall": "openat",
+         "timestamp": "2026-07-02T12:34:56.789Z" }
+```
+
+`user` resolves the **login** uid (`auid`) via `/etc/passwd` — so a change
+made under `sudo` is attributed to the human who logged in, not to root. An
+unset auid (4294967295 — daemons, boot-time changes) falls back to resolving
+the effective uid. Honest limits:
+
+- **Linux + auditd only.** If `auditctl` is missing or unresponsive, who-data
+  disables itself with a single console line and FIM continues exactly as
+  before — events simply have no `who` field. Nothing retries or errors.
+- Attribution is a **best-effort join by path and time**, not a kernel
+  guarantee: if several actors touch the same file within one FIM interval,
+  the most recent one wins; if the change is older than the window (5 min),
+  the event ships without `who`, unchanged.
+- Rule hygiene: the agent tracks exactly which watch rules it added and
+  removes only those on shutdown (`auditctl -W` per path). It never flushes
+  the audit ruleset (`auditctl -D` is never issued). A leftover
+  `exsiem_fim`-keyed rule from a crashed run is adopted and cleaned up on the
+  next shutdown.
+- Running as root (or with CAP_AUDIT_CONTROL + read access to audit.log) is
+  required — the same privilege FIM on `/etc/shadow` already needs.
+
+### Windows registry FIM
+
+On win32, the FIM interval also polls the registry keys in `registryPaths`
+(default: the persistence classics — HKLM/HKCU `Run` + `RunOnce`,
+`Services`, `Image File Execution Options`, `Winlogon`) via
+`reg query <key> /s`, parses the value lines, and diffs them against a
+baseline persisted in `agent-registry-baseline.json` (sibling of the file
+baseline). The first scan of each key is silent; afterwards every
+added/removed/changed **value** is reported as a `file-integrity` event with
+`metadata.kind = "registry"`, the value name, and old/new data truncated to
+200 characters. Changes under Run/RunOnce/IFEO/Winlogon are level `error`;
+the high-churn `Services` tree is `warn`. Honest limits: this is
+**poll-based**, not real-time (a change reverted between scans is
+invisible), there is no who-data for registry changes (no SACL auditing is
+configured), a failed/empty `reg query` never wipes the baseline (warned
+once, no false "removed" flood), and events are capped at 50 per key per
+scan. On Linux/macOS the registry scan is a silent no-op.
+
 ### Centralized configuration
 
 The agent is managed from the SIEM, not just by hand-editing
@@ -106,8 +166,8 @@ The agent is managed from the SIEM, not just by hand-editing
 `GET /api/agents/config` and applies anything an admin pushed from the
 **Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
-`enableProcessMonitor`, `queueMaxDiskMb`, plus the SCA/inventory/rootcheck
-toggles described below.
+`enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
+plus the SCA/inventory/rootcheck toggles described below.
 Interval changes (`intervalSecs`, `fimIntervalSecs`) take effect immediately,
 without a restart; log source and syslog changes are picked up the next time
 the agent restarts. Whatever was last pushed is cached in
@@ -257,7 +317,7 @@ baked in, so you just run it:
 All installers require **Node.js 18+** on the target (the scripts check for it;
 the `.deb` declares it as a dependency). The companion modules
 (`exsiem-sca.js`, `exsiem-inventory.js`, `exsiem-spool.js`,
-`exsiem-rootcheck.js`) are
+`exsiem-rootcheck.js`, `exsiem-whodata.js`, `exsiem-regfim.js`) are
 fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 

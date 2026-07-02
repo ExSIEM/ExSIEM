@@ -26,9 +26,11 @@ const sca = require("./exsiem-sca");
 const inventory = require("./exsiem-inventory");
 const { createSpool } = require("./exsiem-spool");
 const { createRootcheck } = require("./exsiem-rootcheck");
+const { createWhodata } = require("./exsiem-whodata");
+const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.2.0";
+const AGENT_VERSION = "1.3.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -86,6 +88,21 @@ function loadConfig() {
   const fimPathsConfigured = getList("FIM_PATHS", "fimPaths");
   const fimPaths = fimPathsConfigured.length > 0 ? fimPathsConfigured : (DEFAULT_FIM_PATHS[PLATFORM] || []);
 
+  // Registry key paths are full of backslashes, so the env form is
+  // SEMICOLON-separated (registry paths never contain semicolons) rather
+  // than JSON: REGISTRY_PATHS="HKLM\...\Run;HKCU\...\Run".
+  // agent-config.json and remote config use a real JSON string array.
+  // Unset means the built-in persistence-key defaults; explicitly empty
+  // ([] in JSON, or REGISTRY_PATHS="") disables registry FIM.
+  const getRegistryPaths = () => {
+    const raw = get("REGISTRY_PATHS", "registryPaths", undefined);
+    if (raw === undefined || raw === null) return DEFAULT_REGISTRY_PATHS.slice();
+    if (Array.isArray(raw)) {
+      return raw.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim());
+    }
+    return String(raw).split(";").map((s) => s.trim()).filter(Boolean);
+  };
+
   return {
     url: exsiemUrl.replace(/\/$/, ""),
     apiKey,
@@ -112,6 +129,13 @@ function loadConfig() {
     enableRootcheck: getBool("ENABLE_ROOTCHECK", "enableRootcheck", false),
     rootcheckIntervalSecs: Math.max(300, parseInt(get("ROOTCHECK_INTERVAL_SECS", "rootcheckIntervalSecs", "3600"), 10) || 3600),
     rootcheckPaths: getList("ROOTCHECK_PATHS", "rootcheckPaths"),
+    // FIM who-data: Linux-only attribution of FIM changes via auditd watch
+    // rules. Off by default; only meaningful with FIM on. Requires auditd —
+    // when absent the agent logs once and FIM runs without attribution.
+    enableWhodata: getBool("ENABLE_WHODATA", "enableWhodata", false),
+    // Windows registry FIM (win32 only; silently inert elsewhere). Polled
+    // on the FIM interval and gated by enableFim like the file scan.
+    registryPaths: getRegistryPaths(),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -146,6 +170,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
+  "enableWhodata", "registryPaths",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -838,6 +863,44 @@ function hashFile(filePath) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
+// ── FIM who-data (Linux attribution via auditd) ──────────────────────────────
+// exsiem-whodata.js installs one auditd watch rule per FIM path (key
+// "exsiem_fim"), tails audit.log, and keeps a short path -> who ring buffer.
+// scanFim() joins the freshest record into the event's metadata as `who`;
+// with no auditd (or no matching record) the FIM event ships unchanged.
+const whodata = createWhodata();
+
+// Bring the whodata rules/tail in line with the current config — called at
+// startup and whenever a remote push touches enableWhodata/enableFim/fimPaths.
+// start() is idempotent (adds/removes only OUR rule delta) and stop() only
+// removes rules we added; the audit ruleset is never flushed.
+function syncWhodata() {
+  const want = PLATFORM === "linux" && config.enableFim && config.enableWhodata && config.fimPaths.length > 0;
+  if (!want) {
+    whodata.stop();
+    return;
+  }
+  whodata.start(config.fimPaths.map((p) => (path.isAbsolute(p) ? p : path.join(process.cwd(), p))));
+}
+
+// ── Windows registry FIM ──────────────────────────────────────────────────────
+// Poll-based value diffing of the configured registry keys (persistence
+// classics by default) on the FIM interval; baseline lives in a sibling
+// state file. No-op off win32. See exsiem-regfim.js for parsing/severity.
+const REGISTRY_BASELINE_PATH = path.join(process.cwd(), "agent-registry-baseline.json");
+const registryFim = createRegistryFim({ baselinePath: REGISTRY_BASELINE_PATH });
+
+async function scanRegistry() {
+  if (PLATFORM !== "win32" || !config.enableFim) return;
+  if (!Array.isArray(config.registryPaths) || config.registryPaths.length === 0) return;
+  try {
+    const result = registryFim.scan(config.registryPaths);
+    for (const ev of result.events) enqueue(ev);
+  } catch (err) {
+    console.warn("[fim] Registry scan failed:", err.message);
+  }
+}
+
 async function scanFim(isInitial) {
   if (!config.enableFim || config.fimPaths.length === 0) return;
 
@@ -853,12 +916,16 @@ async function scanFim(isInitial) {
     } catch {
       // File doesn't exist (or isn't readable). If it used to, that's a deletion.
       if (fimBaseline[filePath]) {
+        const who = whodata.attributionFor(filePath);
         enqueue({
           message: `File integrity: watched file removed — ${filePath}`,
           source: "file-integrity",
           level: "error",
           category: "file-integrity",
-          metadata: { path: filePath, action: "deleted", previousHash: fimBaseline[filePath].hash },
+          metadata: {
+            path: filePath, action: "deleted", previousHash: fimBaseline[filePath].hash,
+            ...(who ? { who } : {}),
+          },
         });
         delete fimBaseline[filePath];
       }
@@ -879,15 +946,20 @@ async function scanFim(isInitial) {
 
     if (!prior) {
       if (!isInitial) {
+        const who = whodata.attributionFor(filePath);
         enqueue({
           message: `File integrity: new file now being tracked — ${filePath}`,
           source: "file-integrity",
           level: severity,
           category: "file-integrity",
-          metadata: { path: filePath, action: "added", hash, size: stat.size },
+          metadata: {
+            path: filePath, action: "added", hash, size: stat.size,
+            ...(who ? { who } : {}),
+          },
         });
       }
     } else if (prior.hash !== hash) {
+      const who = whodata.attributionFor(filePath);
       enqueue({
         message: `File integrity: watched file modified — ${filePath}`,
         source: "file-integrity",
@@ -896,6 +968,7 @@ async function scanFim(isInitial) {
         metadata: {
           path: filePath, action: "modified",
           previousHash: prior.hash, hash, size: stat.size,
+          ...(who ? { who } : {}),
         },
       });
     }
@@ -1051,6 +1124,8 @@ async function register() {
     if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
     if (config.enableInventory) capabilities.push("asset-inventory");
     if (config.enableRootcheck) capabilities.push("rootcheck");
+    if (PLATFORM === "linux" && config.enableFim && config.enableWhodata) capabilities.push("fim-whodata");
+    if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1148,6 +1223,13 @@ async function pullRemoteConfig() {
         managedIntervals.delete("rootcheck");
       }
     }
+    // Whodata follows FIM: a change to its toggle, the FIM toggle, or the
+    // watched path set re-syncs the auditd rules/tail live (only our rule
+    // delta is touched). registryPaths needs no re-arm — the registry scan
+    // reads config on every FIM tick.
+    if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
+      syncWhodata();
+    }
     if (changedKeys.includes("queueMaxDiskMb")) {
       const dropped = logSpool.setMaxDiskMb(config.queueMaxDiskMb);
       if (dropped > 0) stats.totalDropped += dropped;
@@ -1187,6 +1269,10 @@ async function shutdown(signal) {
 
   // Stop Windows event watcher
   if (winEventInterval) clearInterval(winEventInterval);
+
+  // Remove ONLY the auditd watch rules this agent added (whodata tracks
+  // them per path); the system audit ruleset is never flushed.
+  try { whodata.stop(); } catch {}
 
   // Close syslog server
   if (syslogServer) {
@@ -1235,6 +1321,7 @@ async function fimTick() {
   if (shuttingDown || !config.enableFim) return;
   try {
     await scanFim(false);
+    await scanRegistry();
     await flushQueue();
   } catch (err) {
     stats.lastError = err.message;
@@ -1286,6 +1373,8 @@ async function main() {
   console.log(`  Syslog   : ${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
+  console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
+  console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
@@ -1308,9 +1397,14 @@ async function main() {
   startCustomLogWatchers();
   startSyslogForwarder();
 
-  // Establish FIM baseline (no events on the very first scan)
+  // Establish FIM baseline (no events on the very first scan). Whodata
+  // rules/tail come up first so changes during the run are attributable;
+  // if auditd is missing this logs once and FIM continues without it.
   loadFimBaseline();
+  syncWhodata();
   await scanFim(Object.keys(fimBaseline).length === 0);
+  // Registry FIM baseline (win32; first scan of each key is silent)
+  await scanRegistry();
 
   // Run first cycle immediately
   await metricsTick();

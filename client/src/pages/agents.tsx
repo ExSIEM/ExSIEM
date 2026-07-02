@@ -46,6 +46,8 @@ interface AgentConfig {
   enableRootcheck?: boolean;
   rootcheckIntervalSecs?: number;
   rootcheckPaths?: string[];
+  enableWhodata?: boolean;
+  registryPaths?: string[];
   queueMaxDiskMb?: number;
   reported?: {
     capabilities?: string[];
@@ -60,6 +62,19 @@ function getAgentConfig(agent: Agent): AgentConfig {
 
 const linesToArray = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 const arrayToLines = (arr?: string[]) => (arr ?? []).join("\n");
+
+// Mirrors the agent's built-in registry FIM defaults (exsiem-regfim.js) so
+// the Configure dialog shows what an unconfigured agent actually watches.
+// Pushing an empty list disables registry FIM.
+const DEFAULT_REGISTRY_PATHS = [
+  "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+  "HKLM\\SYSTEM\\CurrentControlSet\\Services",
+  "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options",
+  "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+];
 
 export default function AgentsPage() {
   const { toast } = useToast();
@@ -77,6 +92,7 @@ export default function AgentsPage() {
     enableSca: boolean; scaIntervalSecs: string; scaPolicies: string;
     enableInventory: boolean; inventoryIntervalSecs: string;
     enableRootcheck: boolean; rootcheckIntervalSecs: string; rootcheckPaths: string;
+    enableWhodata: boolean; registryPaths: string;
     queueMaxDiskMb: string;
   } | null>(null);
 
@@ -120,6 +136,10 @@ export default function AgentsPage() {
       enableRootcheck: cfg.enableRootcheck ?? false,
       rootcheckIntervalSecs: String(cfg.rootcheckIntervalSecs ?? 3600),
       rootcheckPaths: arrayToLines(cfg.rootcheckPaths),
+      enableWhodata: cfg.enableWhodata ?? false,
+      // undefined = agent built-in defaults; show them so clearing the box
+      // is an explicit "disable registry FIM" (empty list).
+      registryPaths: arrayToLines(cfg.registryPaths ?? DEFAULT_REGISTRY_PATHS),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
     });
   };
@@ -229,6 +249,9 @@ export default function AgentsPage() {
         enableRootcheck: configForm.enableRootcheck,
         rootcheckIntervalSecs: Math.max(300, parseInt(configForm.rootcheckIntervalSecs, 10) || 3600),
         rootcheckPaths: linesToArray(configForm.rootcheckPaths),
+        enableWhodata: configForm.enableWhodata,
+        // Empty list is meaningful: it disables registry FIM on the agent
+        registryPaths: linesToArray(configForm.registryPaths),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
       },
@@ -498,6 +521,26 @@ export default function AgentsPage() {
                       value={configForm.fimIntervalSecs}
                       onChange={(e) => setConfigForm({ ...configForm, fimIntervalSecs: e.target.value })}
                       disabled={!configForm.enableFim}
+                    />
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableWhodata}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableWhodata: v })}
+                      disabled={!configForm.enableFim}
+                    />
+                    <Label>Who-data: attribute FIM changes to user/process via auditd (Linux; needs auditd installed)</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">
+                      Windows registry keys to monitor (one per line; clear to disable registry FIM)
+                    </Label>
+                    <Textarea
+                      rows={4}
+                      value={configForm.registryPaths}
+                      onChange={(e) => setConfigForm({ ...configForm, registryPaths: e.target.value })}
+                      disabled={!configForm.enableFim}
+                      placeholder={"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"}
                     />
                   </div>
                 </div>

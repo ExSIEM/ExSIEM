@@ -4,7 +4,7 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.6.0] - 2026-07-02
 
-### Agent hardening wave — beyond-Wazuh endpoint reliability (agent 1.2.0)
+### Agent hardening wave — beyond-Wazuh endpoint reliability (agent 1.3.0)
 
 - **Durable on-disk log queue** (new `agent/exsiem-spool.js`): the agent's
   queue was memory-only — a crash or extended server outage dropped events.
@@ -29,6 +29,30 @@ All notable changes to ExSIEM will be documented in this file.
   honestly in agent/README.md. Findings ride the durable spool; 83-check
   unit suite in CI plus a live positive test (planted SUID binary in /tmp
   reported as error).
+- **FIM who-data** (new `agent/exsiem-whodata.js`, Linux, off by default via
+  `enableWhodata`): with auditd present, the agent installs one watch rule
+  per FIM path (key `exsiem_fim`), tails audit.log rotation-aware,
+  correlates SYSCALL/CWD/PATH record groups by event id (hex-encoded names
+  decoded, auid→username via /etc/passwd, unset-auid fallback to uid), and
+  joins the freshest actor (~5 min window) into FIM change events as
+  `metadata.who` {user, auid, uid, pid, exe, comm, syscall, timestamp}. No
+  auditd → one honest log line and FIM runs unchanged. Shutdown removes
+  ONLY the rules we added (`auditctl -W` per path; `-D` is never issued);
+  leftover keyed rules from a crashed run are adopted and cleaned up.
+- **Windows registry FIM** (new `agent/exsiem-regfim.js`): polls
+  `registryPaths` (default: HKLM/HKCU Run + RunOnce, Services, Image File
+  Execution Options, Winlogon) with `reg query /s` on the FIM interval,
+  diffs parsed values against a persisted baseline (first run silent), and
+  reports added/removed/changed values as `file-integrity` events with
+  `metadata.kind: "registry"` and old/new data truncated to 200 chars
+  (hash-compared beyond that). Run/RunOnce/IFEO/Winlogon changes are
+  `error`, Services `warn`. Poll-based only — no SACL-based who-data for
+  registry; a failed reg query never wipes the baseline. Env
+  `REGISTRY_PATHS` is semicolon-separated (registry paths are full of
+  backslashes); JSON array in file/remote config; empty list disables.
+  Non-win32: silent no-op. Both modules ship via installers and
+  `/downloads/agent/`; 146-check unit suite (`tests/agent-whodata.test.ts`)
+  in CI plus live degradation and fixture-driven attribution runs.
 
 ## [2.5.0] - 2026-07-02
 

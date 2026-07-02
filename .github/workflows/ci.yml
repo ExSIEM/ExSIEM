@@ -46,6 +46,8 @@ jobs:
         run: npx tsx tests/agent-queue.test.ts
       - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)
         run: npx tsx tests/agent-rootcheck.test.ts
+      - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
+        run: npx tsx tests/agent-whodata.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit

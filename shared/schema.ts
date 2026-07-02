@@ -1732,6 +1732,8 @@ export const updateAgentConfigSchema = z.object({
   enableRootcheck: z.boolean().optional(),
   rootcheckIntervalSecs: z.number().int().min(300).max(604800).optional(),
   rootcheckPaths: z.array(z.string()).max(64).optional(),
+  enableWhodata: z.boolean().optional(),
+  registryPaths: z.array(z.string().max(512)).max(64).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;
