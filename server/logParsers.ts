@@ -1667,18 +1667,27 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     && !(obj.properties && (obj.properties.clientIpAddress || obj.properties.callerIpAddress || obj.properties.requestUri || obj.properties.tenantId))
     && !(obj.operationName && (obj.resultType || obj.resultDescription))
     && !(obj.tenantId && obj.correlationId)
+    // Azure AD audit-log export: operationName + properties.initiatedBy
+    // ({user:{userPrincipalName, ipAddress}}) — the AuditLogs diagnostic
+    // stream carries neither resourceId nor resultType at top level.
+    && !(obj.operationName && obj.properties?.initiatedBy)
   ) {
     return null;
   }
 
+  const initiator = obj.properties?.initiatedBy?.user || obj.properties?.initiatedBy?.app;
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: obj.resourceId || "azure",
-    level: normalizeLevel(obj.level || obj.resultType === "Failure" ? "warn" : "info"),
+    level: normalizeLevel(obj.level || obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info"),
     category: obj.category || "cloud",
-    message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || ""}`,
-    sourceIp: obj.callerIpAddress || obj.properties?.clientIpAddress || obj.properties?.callerIpAddress,
-    user: obj.caller || obj.identity?.claims?.name || obj.identity?.claim?.email || obj.identity?.claim?.upn || obj.identity?.claim?.name,
+    message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""}`,
+    sourceIp: obj.callerIpAddress || obj.properties?.clientIpAddress || obj.properties?.callerIpAddress || initiator?.ipAddress,
+    user: obj.caller || obj.identity?.claims?.name || obj.identity?.claim?.email || obj.identity?.claim?.upn || obj.identity?.claim?.name
+        || initiator?.userPrincipalName || initiator?.displayName,
+    // operationName is the canonical Azure verb (Add user / Delete role /
+    // Microsoft.Compute/virtualMachines/write) — surface it for rules.
+    action: obj.operationName || obj.properties?.activityDisplayName || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "azure",
   };
@@ -1783,19 +1792,28 @@ function parseEDRJson(obj: any): NormalizedLog | null {
   // Microsoft Defender / M365
   // Bare obj.Severity matched every alerting JSON. Demand a Defender-
   // distinctive field (AlertId, AzureTenantId, MachineId/DeviceId,
-  // alertProductName, IncidentId).
+  // alertProductName, IncidentId). Also accept the MDE Advanced Hunting
+  // telemetry shape (DeviceName + ActionType — DeviceNetworkEvents /
+  // DeviceProcessEvents / DeviceFileEvents exports all carry both).
   if (obj.AlertId || obj.AzureTenantId || obj.MachineId || obj.DeviceId
       || obj.alertProductName || obj.IncidentId
-      || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))) {
+      || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))
+      || (obj.DeviceName && obj.ActionType)) {
     return {
       timestamp: obj.CreatedDateTime || obj.Timestamp ? new Date(obj.CreatedDateTime || obj.Timestamp) : new Date(),
       source: "defender",
       level: normalizeLevel(obj.Severity || "medium"),
       category: "edr",
-      message: obj.Title || obj.Description || obj.AlertName || JSON.stringify(obj).substring(0, 300),
-      sourceIp: obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress,
-      user: obj.UserName || obj.UserPrincipalName,
+      message: obj.Title || obj.Description || obj.AlertName
+        || (obj.ActionType ? `${obj.ActionType} ${obj.InitiatingProcessFileName || ""} ${obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : ""}`.trim() : "")
+        || JSON.stringify(obj).substring(0, 300),
+      sourceIp: obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress || obj.LocalIP,
+      destinationIp: obj.RemoteIP,
+      port: safePort(obj.RemotePort),
+      protocol: obj.Protocol,
+      user: obj.UserName || obj.UserPrincipalName || obj.InitiatingProcessAccountName || obj.AccountName,
       hostname: obj.MachineName || obj.DeviceName,
+      action: obj.ActionType,
       rawLine: JSON.stringify(obj),
       parserUsed: "defender",
     };
@@ -1937,6 +1955,29 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
       sourceIp: ipFromMsg,
       rawLine: line,
       parserUsed: "postgresql",
+    };
+  }
+
+  // MySQL general query log: '<ISO-ts>Z\t   <thread-id> <Command>\t<argument>'
+  //   2026-03-20T08:15:22.998877Z	   45 Connect	app_user@10.0.3.14 on appdb using SSL/TLS
+  // Command is from MySQL's fixed set — anchoring on it keeps this from
+  // claiming k8s event dumps, which share the '<ts> <count> <Word>' prefix.
+  const mysqlGen = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(\d+)\s+(Connect|Quit|Query|Init DB|Change user|Ping|Shutdown|Statistics|Refresh|Field List|Kill|Prepare|Execute|Close stmt|Reset stmt|Fetch|Daemon|Binlog Dump|Sleep)\b\s*(.*)/);
+  if (mysqlGen) {
+    const [, ts, threadId, command, arg] = mysqlGen;
+    // Connect lines carry 'user@host on db' — surface both for auth rules.
+    const connM = arg.match(/^(\S+?)@(\d{1,3}(?:\.\d{1,3}){3}|[\w.-]+)\s/);
+    return {
+      timestamp: new Date(ts),
+      source: "mysql",
+      level: /Kill|Shutdown/i.test(command) ? "warn" : "info",
+      category: "database",
+      message: `[thread ${threadId}] ${command} ${arg}`.trim(),
+      user: connM?.[1],
+      sourceIp: connM && /^\d/.test(connM[2]) ? connM[2] : extractIPs(arg)[0],
+      action: command.toLowerCase().replace(/\s+/g, "_"),
+      rawLine: line,
+      parserUsed: "mysql",
     };
   }
 
@@ -2221,6 +2262,21 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
 }
 
 function parseCarbonBlack(obj: any): NormalizedLog | null {
+  // CB Response watchlist hits wrap the matched process docs in a docs[]
+  // array ({docs:[{process_name, hostname, username, watchlist_name}]}).
+  const wlDoc = Array.isArray(obj.docs) ? obj.docs[0] : null;
+  if (wlDoc && wlDoc.process_name && (wlDoc.watchlist_name || obj.watchlist_name || wlDoc.hostname)) {
+    return {
+      timestamp: wlDoc.timestamp ? new Date(wlDoc.timestamp) : new Date(),
+      source: "carbonblack", level: "warn",
+      category: "edr",
+      message: `Watchlist ${wlDoc.watchlist_name || obj.watchlist_name || ""} hit: ${wlDoc.process_name} ${wlDoc.cmdline || ""}`.substring(0, 400),
+      hostname: wlDoc.hostname,
+      user: wlDoc.username,
+      action: "detected",
+      rawLine: JSON.stringify(obj), parserUsed: "carbonblack",
+    };
+  }
   // Demand a CB-specific shape. Every signal here must be either uniquely
   // CB (cb_version, sensor_id, device_external_ip, conferdeploy alert URL,
   // a CB type token) or paired with another CB marker so a bare
@@ -2308,6 +2364,28 @@ function parseDuo(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseZscaler(obj: any): NormalizedLog | null {
+  // Zscaler NSS feed JSON wrapper: {"sourcetype":"zscalernss-fw","event":{...}}.
+  // The firewall (-fw) / web (-web) / dns (-dns) feeds all use this envelope
+  // with lowercase keys inside `event` (csip/cdip/csport/cdport/proto/action).
+  if (typeof obj.sourcetype === "string" && obj.sourcetype.startsWith("zscalernss") && obj.event && typeof obj.event === "object") {
+    const e = obj.event;
+    const isBlock = /block|drop|deny/i.test(e.action || "");
+    return {
+      timestamp: e.datetime ? new Date(e.datetime) : new Date(),
+      source: "zscaler",
+      level: isBlock ? "warn" : "info",
+      category: obj.sourcetype.includes("-fw") ? "firewall"
+              : obj.sourcetype.includes("-dns") ? "dns" : "proxy",
+      message: `${e.action || ""} ${e.nwapp || e.nwsvc || ""} ${e.csip || ""}:${e.csport || ""} → ${e.cdip || e.sdip || ""}:${e.cdport || e.sdport || ""} rule=${e.rulelabel || ""}`,
+      sourceIp: e.csip || e.ssip,
+      destinationIp: e.cdip || e.sdip,
+      port: safePort(e.cdport || e.sdport),
+      protocol: e.proto,
+      user: e.user || e.login,
+      action: e.action,
+      rawLine: JSON.stringify(obj), parserUsed: "zscaler",
+    };
+  }
   // Zscaler logs always have ClientIP (client public IP) — use that as the primary discriminator
   // Plus at least one Zscaler-exclusive field to avoid matching Elasticsearch/other logs
   if (!obj.ClientIP) return null;
@@ -3343,8 +3421,11 @@ function parseTrendMicro(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseESET(obj: any): NormalizedLog | null {
-  // Require ESET-specific fields — 'event_type' alone is too generic (Suricata, OneLogin also use it)
-  if (!obj.scanner_id && !obj.threat_name && !obj.eset_version) return null;
+  // Require ESET-specific fields — 'event_type' alone is too generic (Suricata, OneLogin also use it),
+  // and 'threat_name' alone matched Malwarebytes / generic AV JSON. Accept threat_name only when
+  // paired with another ESET marker (ipv4, occured, source_uuid, threat_type, threat_handled).
+  if (!obj.scanner_id && !obj.eset_version
+      && !(obj.threat_name && (obj.ipv4 || obj.occured || obj.source_uuid || obj.threat_type || obj.threat_handled !== undefined))) return null;
   return {
     timestamp: obj.occured || obj.firstseen ? new Date(obj.occured || obj.firstseen) : new Date(),
     source: "eset", level: obj.threat_name ? "warn" : "info", category: "edr",
@@ -6498,15 +6579,25 @@ function parseVaultAudit(obj: any): NormalizedLog | null {
 //    { "RouterName": "...", "RequestAddr": "...", "DownstreamStatus": 200 }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTraefik(obj: any): NormalizedLog | null {
-  if ((!obj?.RouterName && !obj?.entryPointName) || (!obj?.RequestAddr && !obj?.RequestPath)) return null;
+  // Two shapes: the access-log JSON (RouterName/entryPointName + RequestAddr/
+  // RequestPath) and the zerolog application log ({"level","time","msg",
+  // "entryPointName","routerName","ClientAddr":"ip:port"}).
+  const hasRouter = obj?.RouterName || obj?.routerName || obj?.entryPointName;
+  if (!hasRouter || (!obj?.RequestAddr && !obj?.RequestPath && !obj?.ClientAddr)) return null;
+  const clientAddr = typeof obj.ClientAddr === "string" ? obj.ClientAddr.match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d+)$/) : null;
   const status = obj.DownstreamStatus || obj.downstream_status_code || 0;
+  const lvl = String(obj.level || "").toLowerCase();
   return {
     timestamp: obj.time || obj.StartUTC ? new Date(obj.time || obj.StartUTC) : new Date(),
     source: "traefik",
-    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    level: status >= 500 || lvl === "error" || lvl === "fatal" ? "error"
+         : status >= 400 || lvl === "warn" ? "warn" : "info",
     category: "webserver",
-    message: `${obj.RequestMethod || "GET"} ${obj.RequestAddr || obj.RequestPath} → ${status}`,
-    sourceIp: obj.ClientHost,
+    message: obj.RequestAddr || obj.RequestPath
+      ? `${obj.RequestMethod || "GET"} ${obj.RequestAddr || obj.RequestPath} → ${status}`
+      : `${obj.msg || "traefik event"} router=${obj.routerName || obj.RouterName || ""} entryPoint=${obj.entryPointName || ""}`,
+    sourceIp: obj.ClientHost || clientAddr?.[1],
+    port: safePort(clientAddr?.[2]),
     protocol: "HTTP",
     action: status >= 400 ? "deny" : "allow",
     user: obj.ClientUsername,
@@ -41596,7 +41687,12 @@ function parseCarbonBlackAppControlJson(obj: any): NormalizedLog | null {
   const eventType = obj.event_type ?? obj.type ?? obj.eventType ?? "";
   const fileName = obj.fileName ?? obj.file_name ?? obj.path ?? "";
   if (!fileName && !eventType) return null;
-  if (!obj.policyName && !obj.policy_name && !obj.computerName && !obj.computer_name) return null;
+  // A bare computerName is generic (Tanium / Malwarebytes / MDM exports all
+  // carry one) — demand an App Control-distinctive marker: policy or file
+  // state / enforcement level.
+  if (!obj.policyName && !obj.policy_name
+      && !obj.fileState && !obj.file_state
+      && !obj.enforcementLevel && !obj.enforcement_level) return null;
   const computer = obj.computerName ?? obj.computer_name ?? obj.hostname ?? "";
   const policy = obj.policyName ?? obj.policy_name ?? "";
   const user = obj.userName ?? obj.user_name ?? obj.user ?? "";
@@ -42692,17 +42788,24 @@ function parseNetskopeSSEJsonDup40830(obj: any): NormalizedLog | null {
 
 function parseMicrosoftGraphSecurityJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // Microsoft Graph Security API alert: @odata.type + category + severity
+  // Microsoft Graph Security API alert: @odata.type + category + severity.
+  // Alerts v2 (security/alerts_v2) drop the top-level @odata.type and carry
+  // serviceSource (microsoftCloudAppSecurity / microsoftDefenderForEndpoint /
+  // …) + evidence[] instead — accept that shape too.
   const odataType = obj["@odata.type"] ?? obj.odataType ?? "";
-  if (!odataType.includes("microsoft.graph") && !obj.vendorInformation?.provider) return null;
+  const evidence = Array.isArray(obj.evidence) ? obj.evidence : [];
+  if (!odataType.includes("microsoft.graph") && !obj.vendorInformation?.provider
+      && !(obj.serviceSource && evidence.length)) return null;
   const category = obj.category ?? "";
   const title = obj.title ?? obj.displayName ?? "";
   if (!category && !title) return null;
   const severity = obj.severity ?? "informational";
   const provider = obj.vendorInformation?.provider ?? obj.serviceSource ?? "";
   const status = obj.status ?? obj.assignedTo ?? "";
-  const srcIp = obj.networkConnections?.[0]?.sourceAddress ?? obj.hostStates?.[0]?.publicIpAddress ?? "";
-  const user = obj.userStates?.[0]?.userPrincipalName ?? obj.actors?.[0]?.userPrincipalName ?? "";
+  const srcIp = obj.networkConnections?.[0]?.sourceAddress ?? obj.hostStates?.[0]?.publicIpAddress
+    ?? evidence.find((e: any) => e?.ipAddress)?.ipAddress ?? "";
+  const user = obj.userStates?.[0]?.userPrincipalName ?? obj.actors?.[0]?.userPrincipalName
+    ?? evidence.find((e: any) => e?.userAccount?.userPrincipalName)?.userAccount?.userPrincipalName ?? "";
   const lvl = /high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
     timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
@@ -42843,14 +42946,16 @@ function parseTaniumThreatJson(obj: any): NormalizedLog | null {
   // Pino app log carries — misclassifying generic Node.js application
   // logs as Tanium Threat Response events.
   const intelId    = obj.intelId    ?? obj.intel?.id   ?? obj.intel_id ?? "";
-  const intelName  = obj.intel?.name ?? "";
+  // Threat Response alert exports flatten the intel document name to
+  // intelDocName; Tanium Detect matches use intelName — accept both.
+  const intelName  = obj.intel?.name ?? obj.intelDocName ?? obj.intelName ?? "";
   const threatName = obj.threatName ?? "";
   const threatObj  = (typeof obj.threat === "object" && obj.threat) || null;
   if (!intelId && !intelName && !threatName && !threatObj) return null;
   const computer = obj.computerName ?? obj.hostname ?? "";
   if (!computer && !intelId) return null;
   const severity = obj.severity ?? obj.threat?.severity ?? "medium";
-  const process = obj.processName ?? obj.threat?.processName ?? "";
+  const process = obj.processName ?? obj.threat?.processName ?? obj.processPath ?? "";
   const action = obj.action ?? obj.resolution ?? "detected";
   const lvl = /critical|high/i.test(severity) ? "error" : "warn";
   const displayName = threatName || intelName || `intel ${intelId}`;
@@ -42861,6 +42966,8 @@ function parseTaniumThreatJson(obj: any): NormalizedLog | null {
     category: "threat",
     message: `Tanium threat ${displayName} on ${computer} severity=${severity} process=${process}`,
     hostname: computer,
+    sourceIp: obj.ip ?? obj.ipAddress ?? undefined,
+    user: obj.user ?? obj.userName ?? undefined,
     action,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTaniumThreatJson",
@@ -43276,7 +43383,7 @@ function parseAWSSSMJson(obj: any): NormalizedLog | null {
 function parseAWSRoute53ResolverJson(obj: any): NormalizedLog | null {
   const queryName = obj?.query_name ?? obj?.queryName;
   const queryType = obj?.query_type ?? obj?.queryType;
-  const srcAddr = obj?.src_addr ?? obj?.srcAddress ?? obj?.clientIp;
+  const srcAddr = obj?.src_addr ?? obj?.srcaddr ?? obj?.srcAddress ?? obj?.clientIp;
   const answers = obj?.answers ?? obj?.queryAnswer;
   const vpcId = obj?.vpc_id ?? obj?.vpcId;
   if (!queryName || !srcAddr) return null;
@@ -45963,6 +46070,11 @@ function parseMend(obj: any): NormalizedLog | null {
 //   { "GUID": "...", "threatType": "...", "classification": "...", "sender": "...", "recipient": [...] }
 function parseProofpointTAPJson(obj: any): NormalizedLog | null {
   if (!obj?.threatType && !obj?.classification && !obj?.messagesDelivered && !obj?.messagesBlocked) return null;
+  // threatType/classification alone are generic threat-JSON vocabulary
+  // (FireEye HX also emits threatType) — demand an email-shaped marker
+  // (sender / recipient(s) / GUID) alongside them.
+  if (!obj?.messagesDelivered && !obj?.messagesBlocked
+      && !obj?.sender && !obj?.recipients && !obj?.recipient && !obj?.GUID) return null;
   if (obj?.messagesDelivered || obj?.messagesBlocked) {
     const arr = obj.messagesDelivered ?? obj.messagesBlocked ?? [];
     const first = Array.isArray(arr) ? arr[0] : arr;
@@ -49239,16 +49351,19 @@ function parseNessusScan(obj: any): NormalizedLog | null {
 //     "device": { "name": "...", "id": "..." }, "details": { "reason": "...", "filePath": "..." } }
 function parseWithSecure(obj: any): NormalizedLog | null {
   if (!obj?.engine || !obj?.severity || !obj?.device) return null;
-  if (!/epProtection|epDetection|epResponse|SecurityEvent|EPP|EDR/i.test(obj.engine)) return null;
+  // Elements detections also report per-engine names (deepGuard /
+  // fileScanning / webTrafficScanning / amsi) alongside the ep* families.
+  if (!/epProtection|epDetection|epResponse|SecurityEvent|EPP|EDR|deepGuard|fileScanning|webTrafficScanning|amsi|dataGuard/i.test(obj.engine)) return null;
   const sev = String(obj.severity).toLowerCase();
   return {
     timestamp: obj.timestamp || obj.created ? new Date(obj.timestamp || obj.created) : new Date(),
     source: "withsecure",
-    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    level: /critical|high/.test(sev) ? "error" : /medium|warning/.test(sev) ? "warn" : "info",
     category: "endpoint-security",
-    message: `[WithSecure] ${obj.engine} sev=${obj.severity} device=${obj.device?.name || ""} ${obj.details?.reason || ""}`,
+    message: `[WithSecure] ${obj.engine} sev=${obj.severity} device=${obj.device?.name || ""} ${obj.details?.reason || obj.details?.name || ""}`,
     hostname: obj.device?.name,
-    user: obj.user?.name,
+    sourceIp: obj.device?.ip,
+    user: obj.user?.name || obj.details?.userName,
     action: /block|prevented/i.test(obj.action || obj.details?.action || "") ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "withsecure",
@@ -50621,17 +50736,23 @@ function parseCiscoAMP(obj: any): NormalizedLog | null {
 //    { "event_type": "PROCESS", "endpoint_name": "...", "actor_process_image_name": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCortexXDR(obj: any): NormalizedLog | null {
-  if (!obj?.endpoint_id || !obj?.event_type || !obj?.actor_process_image_name) return null;
+  // Two shapes: endpoint telemetry (endpoint_id + event_type +
+  // actor_process_image_name) and the alert/incident export (alert_id +
+  // actor_process_image_name + host_name — no endpoint_id/event_type).
+  const isTelemetry = obj?.endpoint_id && obj?.event_type && obj?.actor_process_image_name;
+  const isAlert = obj?.alert_id && obj?.actor_process_image_name && (obj?.host_name || obj?.endpoint_name);
+  if (!isTelemetry && !isAlert) return null;
   return {
-    timestamp: obj.event_timestamp ? new Date(obj.event_timestamp) : new Date(),
+    timestamp: obj.event_timestamp ? new Date(obj.event_timestamp)
+             : obj.detection_timestamp ? new Date(obj.detection_timestamp) : new Date(),
     source: "cortex-xdr",
-    level: /alert|malware|exploit|ransomware|critical/i.test(obj.alert_category || obj.event_type) ? "error" : "warn",
+    level: /alert|malware|exploit|ransomware|critical|high/i.test(obj.alert_category || obj.category || obj.severity || obj.event_type || "") ? "error" : "warn",
     category: "edr",
-    message: `[${obj.event_type}] ${obj.actor_process_image_name} ${obj.actor_process_command_line || ""}`.substring(0, 400),
+    message: `[${obj.event_type || obj.category || "alert"}] ${obj.actor_process_image_name} ${obj.actor_process_command_line || ""}`.substring(0, 400),
     sourceIp: obj.action_remote_ip || obj.actor_primary_username,
-    hostname: obj.endpoint_name,
+    hostname: obj.endpoint_name || obj.host_name,
     user: obj.actor_effective_username || obj.user_name,
-    action: /alert|block/i.test(obj.alert_category || "") ? "blocked" : undefined,
+    action: /alert|block|prevent/i.test(obj.alert_category || obj.action || "") ? "blocked" : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cortex-xdr",
   };
@@ -50642,18 +50763,25 @@ function parseCortexXDR(obj: any): NormalizedLog | null {
 //    { "Message": "threat_classification_result", "DeviceName": "...", "Classification": "Malware" }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCylance(obj: any): NormalizedLog | null {
-  if (!obj?.DeviceName || (!obj?.Classification && !obj?.EventType && !obj?.Message)) return null;
-  if (!obj?.SHA256 && !obj?.FilePath && !obj?.Status) return null;
-  const isMalware = /malware|threat|quarantine|block/i.test(obj.Classification || obj.Status || obj.EventType || "");
+  // The Cylance syslog-to-JSON forwarder emits space-separated keys
+  // ("Device Name" / "IP Address" / "Zone Names" / "Cylance Score") —
+  // accept those alongside the compact API form (DeviceName / FilePath).
+  const device = obj?.DeviceName ?? obj?.["Device Name"];
+  if (!device || (!obj?.Classification && !obj?.EventType && !obj?.Message)) return null;
+  if (!obj?.SHA256 && !obj?.FilePath && !obj?.Path && !obj?.Status && !obj?.Action
+      && !obj?.["Zone Names"] && !obj?.["Cylance Score"]) return null;
+  const status = obj.Status || obj.Action || "";
+  const isMalware = /malware|threat|exploit|quarantine|block|detect/i.test(obj.Classification || status || obj.EventType || "");
   return {
     timestamp: obj.Created || obj.DateTime ? new Date(obj.Created || obj.DateTime) : new Date(),
     source: "cylance",
     level: isMalware ? "error" : "info",
     category: "malware",
-    message: `${obj.Classification || obj.EventType || obj.Message} file=${obj.FileName || obj.FilePath || ""} device=${obj.DeviceName}`,
-    hostname: obj.DeviceName,
-    user: obj.UserName,
-    action: /quarantine|block|deny/i.test(obj.Status || obj.Classification || "") ? "blocked" : "detected",
+    message: `${obj.Classification || obj.EventType || obj.Message} file=${obj.FileName || obj["File Name"] || obj.FilePath || obj.Path || ""} device=${device}`,
+    hostname: device,
+    sourceIp: obj["IP Address"] || obj.IpAddress,
+    user: obj.UserName || obj["User Name"],
+    action: /quarantine|block|deny/i.test(status || obj.Classification || "") ? "blocked" : "detected",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cylance",
   };
@@ -50664,17 +50792,22 @@ function parseCylance(obj: any): NormalizedLog | null {
 //    { "malopId": "...", "suspicion": "malware", "rootCauseElements": [...] }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseCybereason(obj: any): NormalizedLog | null {
-  if (!obj?.malopId && !obj?.investigationId) return null;
-  if (!obj?.suspicion && !obj?.rootCauseElements) return null;
-  const suspect = obj.suspicion || "unknown";
-  const procs = (obj.rootCauseElements || []).map((e: any) => e.name).join(", ");
-  const users = (obj.affectedUsers || []).map((u: any) => u.username).join(", ");
+  // API export uses malopId + suspicion/rootCauseElements; the streaming
+  // Malop JSON flattens to malopType + machineName + rootCauseElementName.
+  const isApiShape = (obj?.malopId || obj?.investigationId) && (obj?.suspicion || obj?.rootCauseElements);
+  const isStreamShape = obj?.malopType && obj?.machineName && (obj?.rootCauseElementName || obj?.decisionFeature || obj?.detectionType);
+  if (!isApiShape && !isStreamShape) return null;
+  const suspect = obj.suspicion || obj.decisionFeature || obj.detectionType || "unknown";
+  const procs = (obj.rootCauseElements || []).map((e: any) => e.name).join(", ") || obj.rootCauseElementName || "";
+  const users = (obj.affectedUsers || []).map((u: any) => u.username).join(", ") || obj.userName || "";
   return {
     timestamp: obj.creationTime ? new Date(obj.creationTime) : new Date(),
     source: "cybereason",
     level: "error",
     category: "edr",
-    message: `Malop ${obj.malopId}: ${suspect} — processes: ${procs}`,
+    message: `Malop ${obj.malopId || obj.malopType}: ${suspect} — processes: ${procs}`,
+    hostname: obj.machineName || undefined,
+    sourceIp: obj.internalIpAddress || undefined,
     user: users || undefined,
     action: "detected",
     rawLine: JSON.stringify(obj).substring(0, 500),
@@ -50687,17 +50820,23 @@ function parseCybereason(obj: any): NormalizedLog | null {
 //    { "actionType": "malware_detected", "threatName": "...", "computerName": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseMalwarebytes(obj: any): NormalizedLog | null {
-  if (!obj?.computerName || (!obj?.threatName && !obj?.actionType)) return null;
-  if (!obj?.detectionType && !obj?.quarantineStatus && !obj?.actionType) return null;
-  const isQuarantined = /success|quarantine/i.test(obj.quarantineStatus || "");
+  // Nebula/OneView API shape: computerName + threatName/actionType.
+  // The endpoint-agent detection feed uses snake_case: event_type=
+  // threat_detected + endpoint + threat_name + scan_type.
+  const isApiShape = obj?.computerName && (obj?.threatName || obj?.actionType)
+    && (obj?.detectionType || obj?.quarantineStatus || obj?.actionType);
+  const isAgentShape = obj?.endpoint && obj?.threat_name && (obj?.scan_type || /^threat_/i.test(obj?.event_type ?? ""));
+  if (!isApiShape && !isAgentShape) return null;
+  const isQuarantined = /success|quarantine/i.test(obj.quarantineStatus || obj.action || "");
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "malwarebytes",
     level: "error",
     category: "malware",
-    message: `${obj.actionType || "detection"}: ${obj.threatName || ""} on ${obj.computerName}`,
-    hostname: obj.computerName,
-    user: obj.userName,
+    message: `${obj.actionType || obj.event_type || "detection"}: ${obj.threatName || obj.threat_name || ""} on ${obj.computerName || obj.endpoint}`,
+    hostname: obj.computerName || obj.endpoint,
+    sourceIp: obj.ip_address,
+    user: obj.userName || obj.user,
     action: isQuarantined ? "blocked" : "detected",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "malwarebytes",
@@ -50814,8 +50953,10 @@ function parseDarktrace(obj: any): NormalizedLog | null {
 //    { "timestamp": epoch, "type": "application", "app": "...", "action": "blocked", "user": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseNetskope(obj: any): NormalizedLog | null {
-  if (!obj?.app || obj?.risk_level_id === undefined) return null;
-  if (!obj?.type || !["application", "alert", "page", "audit", "network"].includes(obj.type)) return null;
+  // risk_level_id is only present on enriched events — the REST v2 event
+  // stream carries app + appcategory (Netskope-specific spelling) instead.
+  if (!obj?.app || (obj?.risk_level_id === undefined && !obj?.appcategory)) return null;
+  if (!obj?.type || !["application", "alert", "page", "audit", "network", "nspolicy", "infrastructure"].includes(obj.type)) return null;
   const isBlocked = /block/i.test(obj.action || "");
   return {
     timestamp: typeof obj.timestamp === "number" ? new Date(obj.timestamp * 1000) : new Date(),
@@ -50837,17 +50978,21 @@ function parseNetskope(obj: any): NormalizedLog | null {
 //    { "severity": "INFO", "time": "...", "author_name": "...", "action": "...", "ip_address": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseGitLabAudit(obj: any): NormalizedLog | null {
-  if (!obj?.author_name || !obj?.entity_type || !obj?.action) return null;
+  // audit_events API rows put the verb in details.custom_message (or only
+  // identify the object via target_type) rather than a top-level action.
+  const action = obj?.action || obj?.details?.custom_message
+    || (obj?.target_type ? `${obj.target_type} change` : "");
+  if (!obj?.author_name || !obj?.entity_type || !action) return null;
   if (!obj?.ip_address && !obj?.author_id) return null;
   return {
-    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    timestamp: obj.time || obj.created_at ? new Date(obj.time || obj.created_at) : new Date(),
     source: "gitlab",
-    level: /fail|error|deny|blocked/i.test(obj.action) ? "warn" : "info",
+    level: /fail|error|deny|blocked/i.test(action) ? "warn" : "info",
     category: "devops",
-    message: `${obj.action} ${obj.entity_type}=${obj.target_id || obj.entity_id} by ${obj.author_name}`,
+    message: `${action} ${obj.entity_type}=${obj.target_id || obj.entity_id} by ${obj.author_name}`,
     sourceIp: obj.ip_address,
     user: obj.author_name,
-    action: obj.action,
+    action,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gitlab",
   };
@@ -51157,17 +51302,22 @@ function parseKongGateway(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseBitdefender(obj: any): NormalizedLog | null {
   if (!obj?.computer_name || !obj?.module) return null;
-  if (!/antimalware|atc|firewall|anti-exploit|patch|encryption|control/i.test(obj.module)) return null;
-  const threat = obj.threat_name || obj.malware_name || obj.file_path || "";
-  const action = obj.final_status || obj.action || obj.status || "detected";
+  // 'hd' is GravityZone's short module code for HyperDetect;
+  // network-attack-defense is the network attack module.
+  if (!/antimalware|atc|firewall|anti-exploit|patch|encryption|control|network-attack|hyperdetect|^hd$/i.test(obj.module)) return null;
+  const threat = obj.threat_name || obj.malware_name || obj.detection_name || obj.attack_type || obj.file_path || "";
+  const action = obj.final_status || obj.action_taken || obj.action || obj.status || "detected";
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "bitdefender",
     level: /blocked|quarantined|deleted/i.test(action) ? "warn" : "error",
     category: "malware",
     message: `[${obj.module}] ${threat} on ${obj.computer_name} action=${action}`,
-    user: obj.user_name,
+    user: obj.user_name || obj.user,
     hostname: obj.computer_name,
+    // Network Attack Defense records the offending peer in attacker_ip;
+    // endpoint modules only know the device's own address.
+    sourceIp: obj.attacker_ip || obj.computer_ip,
     action: action.toLowerCase(),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "bitdefender",
@@ -52199,6 +52349,25 @@ function parseAtlassian(obj: any): NormalizedLog | null {
       parserUsed: "atlassian",
     };
   }
+  // Atlassian Organizations audit API (/v1/orgs/{id}/events). Shape:
+  //   { id, type, attributes: { time, action, actor: { id, name, email },
+  //     context: [...], container: [...] }, message: { content } }
+  if (obj?.type && obj?.attributes?.action && obj?.attributes?.actor) {
+    const attrs = obj.attributes;
+    const isRisky = /delete|admin|permission|role|password|token|api_key|added_to_group|removed/i.test(attrs.action);
+    return {
+      timestamp: attrs.time ? new Date(attrs.time) : new Date(),
+      source: "atlassian",
+      level: isRisky ? "warn" : "info",
+      category: "application",
+      message: obj.message?.content || `${attrs.action} by ${attrs.actor?.email || attrs.actor?.name || ""}`,
+      user: attrs.actor?.email || attrs.actor?.name,
+      sourceIp: attrs.location?.ip,
+      action: attrs.action,
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "atlassian",
+    };
+  }
   // Jira Cloud audit record (REST /rest/api/3/auditing/record). Shape:
   //   { id, authorKey, authorAccountId, created, summary, category,
   //     eventSource, remoteAddress, objectItem?, changedValues?, associatedItems? }
@@ -52550,11 +52719,16 @@ function parseGoogleDrive(obj: any): NormalizedLog | null {
 //    { "events": [{ "event_type": { "description": "..." }, "actor": { "user": {...} } }] }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseDropbox(obj: any): NormalizedLog | null {
+  // The team_log API returns {events:[...]}; per-event shippers emit each
+  // event object directly ({event_type:{".tag",description}, actor, origin}).
   const events = obj?.events;
-  if (!Array.isArray(events) || events.length === 0) return null;
-  const ev = events[0];
-  if (!ev?.event_type?.description || !ev?.actor) return null;
-  const isRisky = /delete|share|external|download|password|admin/i.test(ev.event_type.description);
+  const ev = Array.isArray(events) && events.length > 0 ? events[0]
+    : (obj?.event_type && obj?.actor ? obj : null);
+  if (!ev?.event_type || !ev?.actor) return null;
+  const desc = ev.event_type.description || ev.event_type[".tag"];
+  if (!desc) return null;
+  const tag = ev.event_type[".tag"] || "";
+  const isRisky = /delete|share|external|download|password|admin/i.test(desc + tag);
   const ip = ev.origin?.geo_location?.ip_address;
   const user = ev.actor?.user?.email;
   return {
@@ -52562,9 +52736,10 @@ function parseDropbox(obj: any): NormalizedLog | null {
     source: "dropbox",
     level: isRisky ? "warn" : "info",
     category: "application",
-    message: `${ev.event_type.description}: user=${user || ""}`,
+    message: `${desc}: user=${user || ""}`,
     sourceIp: ip,
     user: user,
+    action: tag || desc.toLowerCase().replace(/\s+/g, "_"),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "dropbox",
   };
@@ -52799,6 +52974,238 @@ function parseObsidian(obj: any): NormalizedLog | null {
     user: obj.user.email,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "obsidian",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Auth0 tenant log (log stream / Management API)
+//    { "date": "...", "type": "s|f|fp|gd_...", "client_id": "...", "ip": "...",
+//      "user_name": "...", "log_id": "...", "connection": "...", "tenant_name": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+const _AUTH0_TYPE_ACTIONS: Record<string, string> = {
+  s: "login_success", f: "login_failed", fp: "login_failed_password",
+  fu: "login_failed_user", flo: "logout_failed", slo: "logout_success",
+  ss: "signup_success", fs: "signup_failed", sce: "change_email_success",
+  scp: "change_password_success", fcp: "change_password_failed",
+  gd_enrollment_complete: "mfa_enrolled", gd_auth_succeed: "mfa_success",
+  gd_auth_failed: "mfa_failed", limit_wc: "blocked_account", limit_mu: "blocked_ip",
+};
+function parseAuth0Log(obj: any): NormalizedLog | null {
+  // log_id + client_id + short type code is the Auth0 tenant-log signature.
+  if (!obj?.log_id || !obj?.client_id || typeof obj?.type !== "string" || !obj?.date) return null;
+  const action = _AUTH0_TYPE_ACTIONS[obj.type] ?? obj.type;
+  const isFailure = /^f|failed|limit|blocked/i.test(obj.type) || /fail|block/i.test(action);
+  return {
+    timestamp: new Date(obj.date),
+    source: "auth0",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${obj.description || action} user=${obj.user_name || obj.user_id || ""} connection=${obj.connection || ""} client=${obj.client_name || obj.client_id}`,
+    sourceIp: obj.ip,
+    user: obj.user_name || obj.user_id,
+    action,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "auth0",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cloudflare Access (Zero Trust) authentication audit log
+//    { "Event": "login", "UserEmail": "...", "IPAddress": "...", "Allowed": true,
+//      "AppDomain": "...", "AppUUID": "...", "Connection": "...", "RayID": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCloudflareAccessAudit(obj: any): NormalizedLog | null {
+  if (!obj?.AppDomain || !obj?.UserEmail || obj?.Allowed === undefined) return null;
+  const allowed = obj.Allowed !== false;
+  return {
+    timestamp: obj.CreatedAt ? new Date(obj.CreatedAt) : new Date(),
+    source: "cloudflare-access",
+    level: allowed ? "info" : "warn",
+    category: "authentication",
+    message: `${obj.Event || "login"} ${allowed ? "allowed" : "denied"} user=${obj.UserEmail} app=${obj.AppDomain} via ${obj.Connection || ""} country=${obj.Country || ""}`,
+    sourceIp: obj.IPAddress,
+    user: obj.UserEmail,
+    action: allowed ? "allow" : "deny",
+    application: obj.AppDomain,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cloudflare-access",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cloudflare Gateway DNS log (Zero Trust DNS filtering)
+//    { "Datetime": "...", "QueryName": "...", "ResolverDecision": "blockedError",
+//      "SrcIP": "...", "DstIP": "...", "Action": "block", "Email": "...", "PolicyName": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCloudflareGatewayDns(obj: any): NormalizedLog | null {
+  if (!obj?.QueryName || !obj?.ResolverDecision) return null;
+  const isBlocked = /block/i.test(obj.Action || obj.ResolverDecision || "");
+  return {
+    timestamp: obj.Datetime ? new Date(obj.Datetime) : new Date(),
+    source: "cloudflare-gateway",
+    level: isBlocked ? "warn" : "info",
+    category: "dns",
+    message: `${obj.Action || obj.ResolverDecision} ${obj.QueryType || ""} ${obj.QueryName} user=${obj.Email || ""} policy=${obj.PolicyName || ""}`,
+    sourceIp: obj.SrcIP,
+    destinationIp: obj.DstIP,
+    user: obj.Email,
+    action: obj.Action || obj.ResolverDecision,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cloudflare-gateway-dns",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Docker Engine event (docker events --format json / events API)
+//    { "status": "start", "id": "...", "from": "nginx:1.25", "Type": "container",
+//      "Action": "start", "Actor": { "ID": "...", "Attributes": {...} }, "timeNano": ... }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDockerEngineEvent(obj: any): NormalizedLog | null {
+  if (!obj?.Type || !obj?.Action || !obj?.Actor) return null;
+  if (obj.timeNano === undefined && obj.scope === undefined) return null;
+  const name = obj.Actor?.Attributes?.name || "";
+  const image = obj.Actor?.Attributes?.image || obj.from || "";
+  const isBad = /die|kill|oom|destroy/i.test(obj.Action);
+  return {
+    timestamp: typeof obj.time === "number" ? new Date(obj.time * 1000) : new Date(),
+    source: "docker",
+    level: isBad ? "warn" : "info",
+    category: "container",
+    message: `${obj.Type} ${obj.Action} ${name || String(obj.id || "").slice(0, 12)} image=${image}`,
+    hostname: name || undefined,
+    action: obj.Action,
+    application: image || undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "docker-event",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Barracuda Web Security Gateway (web filter JSON export)
+//    { "product": "Barracuda Web Security Gateway", "log_type": "web", "action": "block",
+//      "src_ip": "...", "dst_ip": "...", "url": "...", "user": "...", "category": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBarracudaWebGateway(obj: any): NormalizedLog | null {
+  if (!/barracuda/i.test(String(obj?.product ?? ""))) return null;
+  if (!obj?.src_ip && !obj?.url) return null;
+  const isBlocked = /block|deny/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "barracuda",
+    level: isBlocked ? "warn" : "info",
+    category: obj.category || obj.log_type || "web_filter",
+    message: `${obj.action || ""} ${obj.method || ""} ${obj.url || ""} user=${obj.user || ""} reason=${obj.reason || ""}`,
+    sourceIp: obj.src_ip,
+    destinationIp: obj.dst_ip,
+    port: safePort(obj.dst_port),
+    protocol: obj.protocol,
+    user: obj.user,
+    action: obj.action,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "barracuda-web-gateway",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Snort 3 alert_json output
+//    { "seconds": ..., "action": "allow", "class": "...", "msg": "...", "gid": 1,
+//      "sid": 2100498, "rule": "1:2100498:7", "src_addr": "...", "dst_addr": "...", "proto": "TCP" }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSnort3Alert(obj: any): NormalizedLog | null {
+  if (obj?.sid === undefined || obj?.gid === undefined || !obj?.msg) return null;
+  if (!obj?.src_addr && !obj?.src_ap) return null;
+  const priority = Number(obj.priority ?? 3);
+  return {
+    timestamp: typeof obj.seconds === "number" ? new Date(obj.seconds * 1000) : new Date(),
+    source: "snort",
+    level: priority <= 1 ? "error" : priority <= 2 ? "warn" : "info",
+    category: obj.class || "ids",
+    message: `[${obj.rule || `${obj.gid}:${obj.sid}`}] ${obj.msg} ${obj.src_ap || obj.src_addr || ""} → ${obj.dst_ap || obj.dst_addr || ""}`,
+    sourceIp: obj.src_addr || String(obj.src_ap || "").split(":")[0],
+    destinationIp: obj.dst_addr || String(obj.dst_ap || "").split(":")[0],
+    port: safePort(obj.dst_port ?? obj.src_port),
+    protocol: obj.proto,
+    action: obj.action,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "snort3",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ModSecurity audit log (JSON format, SecAuditLogFormat JSON — v2/v3)
+//    { "transaction": { "remote_address": "...", "local_address": "...", "request": {...},
+//      "response": {...}, "producer": { "modsecurity": "..." }, "messages": [...] } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseModSecurityAudit(obj: any): NormalizedLog | null {
+  const tx = obj?.transaction;
+  if (!tx || typeof tx !== "object") return null;
+  if (!tx.producer?.modsecurity && !(Array.isArray(tx.messages ?? obj.messages) && tx.remote_address)) return null;
+  const msgs = tx.messages ?? obj.messages ?? [];
+  const firstMsg = Array.isArray(msgs) ? msgs[0] : undefined;
+  const httpCode = tx.response?.http_code;
+  const sevText = String(firstMsg?.details?.severity ?? "");
+  return {
+    timestamp: tx.time ? new Date(tx.time.replace(/^(\d{2})\/(\w{3})\/(\d{4}):/, "$1 $2 $3 ")) : new Date(),
+    source: "modsecurity",
+    level: /CRITICAL|EMERGENCY|ALERT/i.test(sevText) ? "error" : firstMsg ? "warn" : "info",
+    category: "waf",
+    message: `${firstMsg?.message || "audit"} ${tx.request?.request_line || ""} → ${httpCode ?? ""} rule=${firstMsg?.details?.ruleId || ""}`,
+    sourceIp: tx.remote_address,
+    destinationIp: tx.local_address,
+    port: safePort(tx.local_port),
+    action: httpCode >= 400 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "modsecurity-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Caddy structured access log (JSON encoder)
+//    { "level": "info", "ts": 1697392833.123, "logger": "http.log.access",
+//      "msg": "handled request", "request": { "remote_ip": "...", "remote_port": "..." },
+//      "status": 200, "size": ..., "duration": ... }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCaddyAccess(obj: any): NormalizedLog | null {
+  if (typeof obj?.logger !== "string" || !obj.logger.startsWith("http.log")) return null;
+  if (!obj?.request?.remote_ip && !obj?.request?.client_ip) return null;
+  const req = obj.request;
+  const status = Number(obj.status ?? 0);
+  return {
+    timestamp: typeof obj.ts === "number" ? new Date(obj.ts * 1000) : new Date(),
+    source: "caddy",
+    level: status >= 500 || obj.level === "error" ? "error" : status >= 400 || obj.level === "warn" ? "warn" : "info",
+    category: "webserver",
+    message: `${req.method || "GET"} ${req.host || ""}${req.uri || ""} → ${status}`,
+    sourceIp: req.remote_ip || req.client_ip,
+    port: safePort(req.remote_port),
+    protocol: req.proto,
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "caddy",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// FireEye / Trellix HX endpoint alert JSON
+//    { "msg": "alert.detected", "appliance": "HX-...", "hostName": "...", "primaryIP": "...",
+//      "threatType": "exploit", "alert": { "name": "...", "severity": "high" }, "user": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseFireEyeHX(obj: any): NormalizedLog | null {
+  if (!obj?.appliance) return null;
+  if (typeof obj?.alert !== "object" && !/^alert\./.test(String(obj?.msg ?? ""))) return null;
+  const severity = String(obj.alert?.severity ?? obj.severity ?? "medium");
+  return {
+    timestamp: obj.eventTime || obj.timestamp ? new Date(obj.eventTime || obj.timestamp) : new Date(),
+    source: "fireeye-hx",
+    level: /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info",
+    category: "edr",
+    message: `${obj.alert?.name || obj.msg || "HX alert"} host=${obj.hostName || ""} process=${obj.process || ""} threat=${obj.threatType || ""}`,
+    sourceIp: obj.primaryIP,
+    hostname: obj.hostName,
+    user: obj.user,
+    action: obj.action || obj.resolution?.toLowerCase() || "detected",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "fireeye-hx",
   };
 }
 
@@ -56213,6 +56620,43 @@ function parseJSON(line: string): NormalizedLog | null {
 
     const traefik = parseTraefik(obj);
     if (traefik) return traefik;
+
+    // ── Vendor JSON parsers recovered from generic-fallback audit ──────────
+    // Auth0 tenant log — needs log_id + client_id + short type code + date
+    const auth0Log = parseAuth0Log(obj);
+    if (auth0Log) return auth0Log;
+
+    // Cloudflare Access audit — needs AppDomain + UserEmail + Allowed
+    const cfAccessAudit = parseCloudflareAccessAudit(obj);
+    if (cfAccessAudit) return cfAccessAudit;
+
+    // Cloudflare Gateway DNS — needs QueryName + ResolverDecision
+    const cfGatewayDns = parseCloudflareGatewayDns(obj);
+    if (cfGatewayDns) return cfGatewayDns;
+
+    // Docker Engine event — needs Type + Action + Actor + timeNano/scope
+    const dockerEvent = parseDockerEngineEvent(obj);
+    if (dockerEvent) return dockerEvent;
+
+    // Barracuda Web Security Gateway — needs product=~Barracuda + src_ip/url
+    const barracudaWeb = parseBarracudaWebGateway(obj);
+    if (barracudaWeb) return barracudaWeb;
+
+    // Snort 3 alert_json — needs gid + sid + msg + src_addr/src_ap
+    const snort3 = parseSnort3Alert(obj);
+    if (snort3) return snort3;
+
+    // ModSecurity JSON audit — needs transaction.producer.modsecurity
+    const modsecJson = parseModSecurityAudit(obj);
+    if (modsecJson) return modsecJson;
+
+    // Caddy structured access log — needs logger=http.log.* + request.remote_ip
+    const caddy = parseCaddyAccess(obj);
+    if (caddy) return caddy;
+
+    // FireEye/Trellix HX — needs appliance + alert object or msg=alert.*
+    const fireeyeHx = parseFireEyeHX(obj);
+    if (fireeyeHx) return fireeyeHx;
 
     // Generic JSON fallback. MongoDB structured logs put the timestamp at
     // t.$date (canonical extended JSON); honor that nested shape too.
@@ -89476,7 +89920,11 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (
     /^\d{4}-\d{2}-\d{2}.*\b(LOG|ERROR|WARNING|FATAL|PANIC):/.test(trimmed) ||
     trimmed.startsWith("# Time:") ||
-    /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\]/.test(trimmed)
+    /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\]/.test(trimmed) ||
+    // MySQL general query log: '<iso-ts> <thread-id> <Command> <arg>' —
+    // must dispatch before the k8s event-dump shape (25d), which shares
+    // the '<ts> <number> <Word>' prefix and was stealing Connect lines.
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\d+\s+(Connect|Quit|Query|Init DB|Change user|Ping|Shutdown|Statistics|Refresh|Field List|Kill|Prepare|Execute|Close stmt|Reset stmt|Fetch|Daemon|Binlog Dump|Sleep)\b/.test(trimmed)
   ) {
     const parsed = parseDatabaseLog(trimmed);
     if (parsed) return parsed;
