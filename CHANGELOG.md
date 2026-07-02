@@ -2,6 +2,52 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.5.0] - 2026-07-02
+
+### CVE vulnerability detection (new)
+
+Agent package inventory is now correlated against the OSV.dev vulnerability
+feed — the missing half of Wazuh-style vulnerability detection:
+
+- **server/vulnScanner.ts**: OS→ecosystem mapping (Ubuntu, Debian, Alpine,
+  Rocky, Alma, openSUSE; Windows/macOS honestly skipped pending an MSRC-style
+  feed), CVSS v3.0/3.1 base-score computation, batched OSV querybatch + detail
+  fetch with 24 h caches, and reconcile logic with active→resolved lifecycle
+  (no false resolves when the OS is unmappable).
+- **Automatic**: every agent inventory push triggers a fire-and-forget scan;
+  per-asset on-demand rescan via `POST /api/assets/:id/vuln-scan`.
+- **Vulnerabilities page** (`/vulnerabilities`): summary cards, severity/
+  status/hostname filters, OSV + NVD links, fixed-in versions; "Scan for
+  CVEs" action on endpoint assets deep-links into filtered findings.
+- New `vulnerability_findings` table (requires `npm run db:push`);
+  `GET /api/vulnerabilities` with summary counts; 71-check unit suite in CI.
+
+### Log parsers validated against real data
+
+Audited the parser pipeline with 397 authentic vendor log lines across ~180
+products (firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, email/VPN/network).
+Baseline: 88% routed correctly, 48 generic fallbacks, 215 field gaps.
+Final: **100% routed, 0 fallbacks, 0 field gaps.** Highlights:
+
+- Added 15 parsers, extended 34 (Zscaler NSS, Cylance, Cortex XDR, Cybereason,
+  Auth0, Cloudflare Access/Gateway, Docker, Snort3 JSON, IIS W3C, Exchange
+  message tracking, Cisco Umbrella, Oracle/MSSQL/MariaDB/Elasticsearch logs…).
+- Fixed 24 misroutes (Malwarebytes→ESET, FireEye→Proofpoint, Check Point/
+  WatchGuard/Barracuda→authlog, Sophos XG matching the Versa parser via the
+  substring "tra**versa**l"…).
+- Fixed ~150 extraction bugs (Cisco ASA action regex never matched "Built",
+  pfSense IPv6 returned the port as the source IP, SonicWall ip:port:iface,
+  Windows event-ID→action mapping, CEF dvchost→hostname, sshd port, auditd
+  op= swallowed by the generic KV pass…).
+- The corpus is now a permanent CI gate: `tests/parser-corpus.test.ts` +
+  `tests/fixtures/parser-corpus/` assert routing and field extraction for
+  every line.
+
+### Docs
+
+- README: native endpoint agent + agent API reference, Vulnerabilities and
+  Agents feature rows, CVE detection section, parser-corpus quality gate.
+
 ### Accessibility — icon-only controls labeled across the data tables
 
 Continued the a11y pass to the high-traffic data pages, adding `aria-label`

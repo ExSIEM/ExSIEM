@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 1.3.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.5.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.2.0) — Production GA:** the runtime now matches the license. The
+> **Latest (2.5.0) — CVE Vulnerability Detection + real-data parser validation:**
+> Agent package inventory is now automatically correlated against the OSV.dev
+> vulnerability feed — CVE IDs, CVSS v3 scores, fixed-in versions, and
+> active→resolved lifecycle on every inventory push, with a new
+> **Vulnerabilities** page (filters, OSV/NVD links, per-asset rescan). The
+> parser pipeline was audited with 397 authentic vendor log lines across ~180
+> products: 87 detection/misroute bugs and ~150 field-extraction bugs fixed,
+> and the corpus is now a permanent CI gate (100% route to their vendor parser
+> with correct fields). See [CHANGELOG.md](CHANGELOG.md#250---2026-07-02).
+
+> **2.2.0 — Production GA:** the runtime now matches the license. The
 > 402 license gate and the SPA license wall are gone — core features are never
 > gated, and a booted-server CI test boots `dist/index.js` with **no key and no
 > bypass flags** and proves register → login → RBAC → tenants all work (a
@@ -2616,6 +2626,23 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.5.0 (2026-07-02)
+
+**CVE vulnerability detection (new)**
+- Agent package inventory correlated against OSV.dev (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS v3 scores, severity, fixed-in versions
+- Automatic scan on every agent inventory push + per-asset on-demand rescan; active→resolved lifecycle when patched inventory arrives
+- New **Vulnerabilities** page: summary cards, severity/status/hostname filters, OSV + NVD links; "Scan for CVEs" on endpoint assets
+- New `vulnerability_findings` table (run `npm run db:push` on upgrade)
+
+**Parsers validated against real data**
+- 397 authentic vendor log lines across ~180 products: baseline 88% correct routing / 215 field gaps → **100% routing, 0 gaps**
+- 15 parsers added, 34 extended, 24 misroutes fixed, ~150 field-extraction bugs fixed
+- Corpus is a permanent CI gate (`tests/parser-corpus.test.ts`)
+
+**Docs** — native endpoint agent API reference, Vulnerabilities/Agents feature rows, versioning made consistent
+
+_(v2.4.0 — full security scan with authorization fixes, accessibility pass: see [CHANGELOG.md](CHANGELOG.md#240---2026-06-27).)_
 
 ### v2.3.0 (2026-06-25)
 
