@@ -1,0 +1,362 @@
+[
+  {
+    "label": "snort-alert-fast",
+    "line": "07/02-14:23:11.123456  [**] [1:2100498:7] GPL ATTACK_RESPONSE id check returned root [**] [Classification: Potentially Bad Traffic] [Priority: 2] {TCP} 192.168.1.100:45123 -> 203.0.113.5:80",
+    "wantSourceIp": "192.168.1.100",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "snort-alert-fast-icmp",
+    "line": "07/02-14:31:44.998877  [**] [1:384:8] GPL ICMP_INFO PING [**] [Classification: Misc activity] [Priority: 3] {ICMP} 10.10.5.20 -> 8.8.8.8",
+    "wantSourceIp": "10.10.5.20",
+    "wantFields": { "category": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "snort3-alert-json",
+    "line": "{\"seconds\":1751465000,\"action\":\"allow\",\"class\":\"Potentially Bad Traffic\",\"dir\":\"C2S\",\"dst_addr\":\"203.0.113.5\",\"dst_ap\":\"203.0.113.5:80\",\"dst_port\":80,\"gid\":1,\"iface\":\"eth0\",\"msg\":\"GPL ATTACK_RESPONSE id check returned root\",\"priority\":2,\"proto\":\"TCP\",\"rev\":7,\"rule\":\"1:2100498:7\",\"service\":\"http\",\"sid\":2100498,\"src_addr\":\"192.168.1.100\",\"src_ap\":\"192.168.1.100:45123\",\"src_port\":45123}",
+    "wantSourceIp": "192.168.1.100",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "suricata-eve-alert",
+    "line": "{\"timestamp\":\"2026-07-02T14:23:11.123456-0700\",\"flow_id\":1234567890,\"in_iface\":\"eth0\",\"event_type\":\"alert\",\"src_ip\":\"192.168.1.100\",\"src_port\":45123,\"dest_ip\":\"203.0.113.5\",\"dest_port\":80,\"proto\":\"TCP\",\"alert\":{\"action\":\"allowed\",\"gid\":1,\"signature_id\":2100498,\"rev\":7,\"signature\":\"GPL ATTACK_RESPONSE id check returned root\",\"category\":\"Potentially Bad Traffic\",\"severity\":2},\"http\":{\"hostname\":\"www.example.com\",\"url\":\"/cgi-bin/test.cgi\",\"http_method\":\"GET\"},\"app_proto\":\"http\"}",
+    "wantSourceIp": "192.168.1.100",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "suricata-eve-http",
+    "line": "{\"timestamp\":\"2026-07-02T14:23:12.000000-0700\",\"flow_id\":222333444,\"event_type\":\"http\",\"src_ip\":\"10.0.0.15\",\"src_port\":51000,\"dest_ip\":\"93.184.216.34\",\"dest_port\":80,\"proto\":\"TCP\",\"tx_id\":0,\"http\":{\"hostname\":\"www.example.com\",\"url\":\"/index.html\",\"http_user_agent\":\"Mozilla/5.0\",\"http_content_type\":\"text/html\",\"http_method\":\"GET\",\"protocol\":\"HTTP/1.1\",\"status\":200,\"length\":1234}}",
+    "wantSourceIp": "10.0.0.15",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "suricata-eve-dns",
+    "line": "{\"timestamp\":\"2026-07-02T14:23:13.000000-0700\",\"flow_id\":333444555,\"event_type\":\"dns\",\"src_ip\":\"10.0.0.15\",\"src_port\":53211,\"dest_ip\":\"8.8.8.8\",\"dest_port\":53,\"proto\":\"UDP\",\"dns\":{\"type\":\"query\",\"id\":45678,\"rrname\":\"malware.example.com\",\"rrtype\":\"A\"}}",
+    "wantSourceIp": "10.0.0.15",
+    "wantFields": { "category": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "suricata-eve-flow",
+    "line": "{\"timestamp\":\"2026-07-02T14:23:14.000000-0700\",\"flow_id\":444555666,\"event_type\":\"flow\",\"src_ip\":\"10.0.0.15\",\"src_port\":51000,\"dest_ip\":\"93.184.216.34\",\"dest_port\":443,\"proto\":\"TCP\",\"flow\":{\"pkts_toserver\":10,\"pkts_toclient\":12,\"bytes_toserver\":1500,\"bytes_toclient\":8900,\"start\":\"2026-07-02T14:23:00.000000-0700\",\"end\":\"2026-07-02T14:23:14.000000-0700\",\"state\":\"established\",\"reason\":\"timeout\"},\"app_proto\":\"tls\"}",
+    "wantSourceIp": "10.0.0.15",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "suricata-eve-tls",
+    "line": "{\"timestamp\":\"2026-07-02T14:23:15.000000-0700\",\"flow_id\":555666777,\"event_type\":\"tls\",\"src_ip\":\"10.0.0.20\",\"src_port\":49999,\"dest_ip\":\"151.101.1.69\",\"dest_port\":443,\"proto\":\"TCP\",\"tls\":{\"subject\":\"CN=www.example.com\",\"issuerdn\":\"C=US, O=Let's Encrypt, CN=R3\",\"version\":\"TLS 1.3\",\"sni\":\"www.example.com\",\"ja3\":{\"hash\":\"a0e9f5d64349fb13191bc781f81f42e1\"}}}",
+    "wantSourceIp": "10.0.0.20",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "suricata-eve-fileinfo",
+    "line": "{\"timestamp\":\"2026-07-02T14:23:16.000000-0700\",\"flow_id\":666777888,\"event_type\":\"fileinfo\",\"src_ip\":\"203.0.113.5\",\"src_port\":80,\"dest_ip\":\"10.0.0.20\",\"dest_port\":49888,\"proto\":\"TCP\",\"http\":{\"hostname\":\"downloads.example.com\",\"url\":\"/setup.exe\"},\"fileinfo\":{\"filename\":\"/setup.exe\",\"magic\":\"PE32 executable (GUI) Intel 80386\",\"state\":\"CLOSED\",\"md5\":\"d41d8cd98f00b204e9800998ecf8427e\",\"size\":102400,\"stored\":false}}",
+    "wantSourceIp": "203.0.113.5",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "suricata-fast-log",
+    "line": "07/02/2026-14:23:11.123456  [**] [1:2013028:6] ET POLICY curl User-Agent Outbound [**] [Classification: Attempted Information Leak] [Priority: 2] {TCP} 10.0.0.15:51000 -> 203.0.113.5:80",
+    "wantSourceIp": "10.0.0.15",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-conn-tsv",
+    "line": "1751465000.305988\tCMdzit1AMNsmfAIiQc\t192.168.1.100\t49180\t93.184.216.34\t443\ttcp\tssl\t0.234000\t1024\t5120\tSF\tT\tF\t0\tShADadFf\t10\t1544\t12\t6512\t-",
+    "wantSourceIp": "192.168.1.100",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-conn-json",
+    "line": "{\"ts\":1751465000.305988,\"uid\":\"CMdzit1AMNsmfAIiQc\",\"id.orig_h\":\"192.168.1.100\",\"id.orig_p\":49180,\"id.resp_h\":\"93.184.216.34\",\"id.resp_p\":443,\"proto\":\"tcp\",\"service\":\"ssl\",\"duration\":0.234,\"orig_bytes\":1024,\"resp_bytes\":5120,\"conn_state\":\"SF\",\"local_orig\":true,\"local_resp\":false,\"missed_bytes\":0,\"history\":\"ShADadFf\",\"orig_pkts\":10,\"orig_ip_bytes\":1544,\"resp_pkts\":12,\"resp_ip_bytes\":6512}",
+    "wantSourceIp": "192.168.1.100",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-conn-tsv-rej",
+    "line": "1751465060.771120\tCa8vN71x9r6b2mQ4Sf\t10.5.5.44\t55210\t198.51.100.9\t3389\ttcp\t-\t-\t-\t-\tREJ\t-\t-\t0\tSr\t2\t104\t2\t80\t-",
+    "wantSourceIp": "10.5.5.44",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-dns-tsv",
+    "line": "1751465000.123456\tCabcDNS1\t10.0.0.15\t53211\t8.8.8.8\t53\tudp\t45678\t0.023000\tmalware.example.com\t1\tC_INTERNET\t1\tA\t0\tNOERROR\tF\tF\tT\tT\t0\t203.0.113.66\t300.000000\tF",
+    "wantSourceIp": "10.0.0.15",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-http-tsv",
+    "line": "1751465000.123456\tCabcHTTP1\t10.0.0.15\t51000\t93.184.216.34\t80\t1\tGET\twww.example.com\t/index.html\t-\t1.1\tMozilla/5.0\t-\t0\t1234\t200\tOK\t-\t-\t(empty)\t-\t-\t-\t-\t-\t-\tFHkR2p1abc\t-\ttext/html",
+    "wantSourceIp": "10.0.0.15",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-ssl-tsv",
+    "line": "1751465000.123456\tCabcSSL1\t10.0.0.20\t49999\t151.101.1.69\t443\tTLSv13\tTLS_AES_256_GCM_SHA384\tx25519\twww.example.com\tF\t-\th2\tT\t(empty)\t-\tCN=www.example.com\tC=US,O=Let's Encrypt,CN=R3\t-\t-\tok",
+    "wantSourceIp": "10.0.0.20",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-notice-json",
+    "line": "{\"ts\":1751465000.123456,\"uid\":\"CabcXYZ01\",\"id.orig_h\":\"192.168.1.50\",\"id.orig_p\":49200,\"id.resp_h\":\"198.51.100.5\",\"id.resp_p\":80,\"proto\":\"tcp\",\"note\":\"HTTP::SQL_Injection_Attacker\",\"msg\":\"192.168.1.50 was seen performing SQL injection\",\"sub\":\"URI: /login.php?id=1' OR '1'='1\",\"src\":\"192.168.1.50\",\"dst\":\"198.51.100.5\",\"p\":80,\"actions\":[\"Notice::ACTION_LOG\"],\"suppress_for\":3600.0}",
+    "wantSourceIp": "192.168.1.50",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-weird-tsv",
+    "line": "1751465000.987654\tCwrd12abc\t192.168.1.50\t51234\t203.0.113.5\t80\tunknown_HTTP_method\t-\tF\tzeek",
+    "wantSourceIp": "192.168.1.50",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "zeek-files-tsv",
+    "line": "1751465000.500000\tFabc123def\t203.0.113.5\t10.0.0.20\tCxyz789\tHTTP\t0\tMD5,SHA1\tapplication/x-dosexec\tsetup.exe\t0.500000\t-\tF\t102400\t102400\t0\t0\tF\t-\td41d8cd98f00b204e9800998ecf8427e\tda39a3ee5e6b4b0d3255bfef95601890afd80709\t-",
+    "wantSourceIp": "203.0.113.5",
+    "wantFields": { "category": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "zeek-dhcp-tsv",
+    "line": "1751465000.123456\tCdhcp01abc\t192.168.1.55\t192.168.1.1\t00:0c:29:aa:bb:cc\tworkstation01\tworkstation01.example.local\texample.local\t192.168.1.55\t192.168.1.55\t86400.000000",
+    "wantSourceIp": "192.168.1.55",
+    "wantFields": { "category": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "cisco-firepower-ips",
+    "line": "Jul 02 14:23:11 firepower SFIMS: Protocol: TCP, SrcIP: 192.168.1.100, DstIP: 203.0.113.5, SrcPort: 45123, DstPort: 80, TCPFlags: 0x0, Priority: 2, GID: 1, SID: 2100498, Revision: 7, Message: \"GPL ATTACK_RESPONSE id check returned root\", Classification: Potentially Bad Traffic, User: No Authentication Required, InlineResult: Blocked",
+    "wantSourceIp": "192.168.1.100",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "palo-alto-threat",
+    "line": "<14>Jul 02 14:23:11 PA-3220 1,2026/07/02 14:23:11,013201001234,THREAT,vulnerability,2561,2026/07/02 14:23:11,192.168.1.100,203.0.113.50,10.0.0.1,203.0.113.50,Allow-Web,,,web-browsing,vsys1,trust,untrust,ethernet1/2,ethernet1/1,Log-Forwarding,2026/07/02 14:23:11,54321,1,45123,80,12345,80,0x400000,tcp,alert,\"/index.php?id=1\",SQL Injection Attempt(30001),web-browsing,informational,client-to-server,987654,0x0,United States,192.168.0.0-192.168.255.255,0",
+    "wantSourceIp": "192.168.1.100",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "palo-alto-url",
+    "line": "<14>Jul 02 14:24:05 PA-3220 1,2026/07/02 14:24:05,013201001234,THREAT,url,2561,2026/07/02 14:24:05,10.20.30.40,151.101.1.69,10.0.0.1,151.101.1.69,Allow-Web,,,web-browsing,vsys1,trust,untrust,ethernet1/2,ethernet1/1,Log-Forwarding,2026/07/02 14:24:05,98765,1,51234,443,0,0,0x400000,tcp,block-url,\"malware-site.example.com/payload.exe\",(9999),malware,informational,client-to-server,112233,0x0,United States,10.0.0.0-10.255.255.255,0",
+    "wantSourceIp": "10.20.30.40",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "palo-alto-wildfire",
+    "line": "<14>Jul 02 14:25:30 PA-3220 1,2026/07/02 14:25:30,013201001234,THREAT,wildfire-virus,2561,2026/07/02 14:25:30,192.168.1.77,198.51.100.44,10.0.0.1,198.51.100.44,Allow-Web,,,web-browsing,vsys1,trust,untrust,ethernet1/2,ethernet1/1,Log-Forwarding,2026/07/02 14:25:30,66778,1,52001,80,0,0,0x2000,tcp,alert,\"invoice.exe\",Windows Executable (EXE)(52020),malicious,critical,client-to-server,334455,0x0,United States,198.51.100.0-198.51.100.255,0",
+    "wantSourceIp": "192.168.1.77",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "modsecurity-error",
+    "line": "[Wed Jul 02 14:23:11.123456 2026] [security2:error] [pid 2345:tid 140123456789] [client 203.0.113.99:44231] ModSecurity: Access denied with code 403 (phase 2). detected SQLi using libinjection. [file \"/usr/share/modsecurity-crs/rules/REQUEST-942-APPLICATION-ATTACK-SQLI.conf\"] [line \"66\"] [id \"942100\"] [msg \"SQL Injection Attack Detected via libinjection\"] [data \"Matched Data: found within ARGS:id\"] [severity \"CRITICAL\"] [hostname \"www.example.com\"] [uri \"/login.php\"] [unique_id \"Yabc123def456\"]",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "modsecurity-audit-json",
+    "line": "{\"transaction\":{\"time\":\"02/Jul/2026:14:23:11 -0700\",\"transaction_id\":\"Yabc123def456\",\"remote_address\":\"203.0.113.99\",\"remote_port\":44231,\"local_address\":\"10.0.0.20\",\"local_port\":443,\"request\":{\"request_line\":\"POST /login.php HTTP/1.1\",\"method\":\"POST\",\"uri\":\"/login.php\"},\"response\":{\"http_code\":403},\"producer\":{\"modsecurity\":\"ModSecurity v3.0.9\",\"secrules_engine\":\"Enabled\"},\"messages\":[{\"message\":\"SQL Injection Attack Detected via libinjection\",\"details\":{\"ruleId\":\"942100\",\"severity\":\"CRITICAL\",\"data\":\"Matched Data: found within ARGS:id\"}}]}}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "aws-waf-block",
+    "line": "{\"timestamp\":1751465000000,\"formatVersion\":1,\"webaclId\":\"arn:aws:wafv2:us-east-1:123456789012:regional/webacl/prod-acl/a1b2c3d4-e5f6\",\"terminatingRuleId\":\"SQLi_QueryString\",\"terminatingRuleType\":\"REGULAR\",\"action\":\"BLOCK\",\"httpSourceName\":\"ALB\",\"httpSourceId\":\"123456789012-app/prod-alb/abcdef123456\",\"httpRequest\":{\"clientIp\":\"203.0.113.88\",\"country\":\"US\",\"uri\":\"/login\",\"args\":\"id=1%27%20OR%20%271%27%3D%271\",\"httpVersion\":\"HTTP/1.1\",\"httpMethod\":\"POST\",\"requestId\":\"abc-123-def\"}}",
+    "wantSourceIp": "203.0.113.88",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "aws-waf-count",
+    "line": "{\"timestamp\":1751465100000,\"formatVersion\":1,\"webaclId\":\"arn:aws:wafv2:us-east-1:123456789012:regional/webacl/prod-acl/a1b2c3d4-e5f6\",\"terminatingRuleId\":\"AWS-AWSManagedRulesCommonRuleSet\",\"terminatingRuleType\":\"MANAGED_RULE_GROUP\",\"action\":\"COUNT\",\"httpSourceName\":\"CF\",\"httpSourceId\":\"E2ABCDEF12345\",\"httpRequest\":{\"clientIp\":\"198.51.100.23\",\"country\":\"GB\",\"uri\":\"/search\",\"args\":\"q=%3Cscript%3E\",\"httpVersion\":\"HTTP/2.0\",\"httpMethod\":\"GET\",\"requestId\":\"zzz-999\"}}",
+    "wantSourceIp": "198.51.100.23",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cloudflare-waf-block",
+    "line": "{\"Action\":\"block\",\"ClientIP\":\"203.0.113.77\",\"ClientRequestHost\":\"www.example.com\",\"ClientRequestMethod\":\"POST\",\"ClientRequestPath\":\"/wp-login.php\",\"ClientRequestUserAgent\":\"Mozilla/5.0 (compatible; bot)\",\"Datetime\":\"2026-07-02T14:23:11Z\",\"EdgeResponseStatus\":403,\"RuleId\":\"100015\",\"Source\":\"waf\",\"ClientCountry\":\"ru\",\"ClientASN\":12345}",
+    "wantSourceIp": "203.0.113.77",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cloudflare-http-json",
+    "line": "{\"ClientIP\":\"198.51.100.45\",\"ClientRequestHost\":\"shop.example.com\",\"ClientRequestMethod\":\"GET\",\"ClientRequestURI\":\"/products?id=5\",\"EdgeResponseStatus\":200,\"OriginResponseStatus\":200,\"WAFAction\":\"allow\",\"WAFProfile\":\"high\",\"EdgeStartTimestamp\":\"2026-07-02T14:25:00Z\",\"ClientCountry\":\"us\",\"ClientRequestUserAgent\":\"Mozilla/5.0\",\"EdgeServerIP\":\"104.16.0.10\"}",
+    "wantSourceIp": "198.51.100.45",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "f5-bigip-asm",
+    "line": "ASM:unit_hostname=\"bigip1.example.com\",management_ip_address=\"10.0.0.10\",http_class_name=\"/Common/app_policy\",web_application_name=\"/Common/app_policy\",policy_name=\"/Common/app_policy\",policy_apply_date=\"2026-07-01 10:00:00\",violations=\"Illegal meta character in URL,SQL-Injection\",support_id=\"1234567890123456789\",request_status=\"blocked\",response_code=\"0\",ip_client=\"203.0.113.90\",route_domain=\"0\",method=\"POST\",protocol=\"HTTPS\",query_string=\"id=1%27%20OR%20%271%27%3D%271\",x_forwarded_for_header_value=\"N/A\",sig_ids=\"200000098\",sig_names=\"SQL-INJ expressions like 'or 1=1'\",date_time=\"2026-07-02 14:23:11\",severity=\"Critical\",attack_type=\"SQL-Injection\",geo_location=\"US\",ip_address_intelligence=\"N/A\",username=\"N/A\",session_id=\"abcdef012345\",src_port=\"44321\",dest_port=\"443\",dest_ip=\"10.0.0.50\",sub_violations=\"N/A\",virus_name=\"N/A\",uri=\"/login.php\"",
+    "wantSourceIp": "203.0.113.90",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "imperva-incapsula-cef",
+    "line": "CEF:0|Incapsula|SIEMintegration|1|1|SQL Injection|5|eventId=1234567890 fileId=987654321 sourceServiceName=www.example.com siteid=54321 suid=112233 requestClientApplication=Mozilla/5.0 deviceFacility=iad-cds cs2=true cs2Label=Javascript Support cs3=false cs3Label=CO Support ccode=US src=203.0.113.77 ver=TLSv1.2 start=1751465000000 request=www.example.com/login.php requestMethod=POST cs1=api.threats.sql_injection cs1Label=Rule name cs5=SQLInjection cs5Label=Attack Type act=BLOCK cn1=403 cn1Label=Response Code",
+    "wantSourceIp": "203.0.113.77",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "imperva-securesphere-cef",
+    "line": "CEF:0|Imperva Inc.|SecureSphere|14.7.0|Web Application Worm|SQL Injection|High|act=block dst=10.0.0.60 dpt=443 dhost=www.example.com src=198.51.100.44 spt=53211 proto=TCP rt=Jul 02 2026 14:23:11 requestMethod=POST request=/login.php cs1=SQL Injection cs1Label=Violation cs2=Web Application Firewall Policy cs2Label=Policy app=HTTPS",
+    "wantSourceIp": "198.51.100.44",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "akamai-kona-siem-json",
+    "line": "{\"type\":\"akamai_siem\",\"format\":\"json\",\"version\":\"1.0\",\"attackData\":{\"configId\":\"12345\",\"policyId\":\"abc1_23456\",\"clientIP\":\"203.0.113.66\",\"rules\":\"OTk5MDAxMQ\",\"ruleActions\":\"deny\",\"ruleMessages\":\"SQL Injection Attack\",\"ruleTags\":\"WEB_ATTACK/SQL_INJECTION\"},\"httpMessage\":{\"requestId\":\"1a2b3c4d\",\"start\":\"1751465000\",\"protocol\":\"HTTP/1.1\",\"method\":\"POST\",\"host\":\"www.example.com\",\"port\":\"443\",\"path\":\"/login\",\"status\":\"403\"},\"geo\":{\"continent\":\"NA\",\"country\":\"US\",\"city\":\"NEWYORK\"}}",
+    "wantSourceIp": "203.0.113.66",
+    "wantFields": { "category": "*", "action": "*", "port": "*" }
+  },
+  {
+    "label": "fortiweb-attack",
+    "line": "date=2026-07-02 time=14:23:11 device_id=FV-1KD3R16800012 log_id=20000010 type=attack subtype=\"waf_signature_detection\" pri=alert trigger_policy=\"\" severity_level=High proto=tcp service=https action=Alert_Deny policy=\"prod_web\" src=203.0.113.44 src_port=51022 dst=10.0.0.80 dst_port=443 http_method=post http_url=\"/index.php\" http_host=\"www.example.com\" http_agent=\"Mozilla/5.0\" signature_subclass=\"SQL Injection\" signature_id=\"030000001\" msg=\"SQL Injection detected in parameter\"",
+    "wantSourceIp": "203.0.113.44",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "fortiweb-blocked",
+    "line": "date=2026-07-02 time=14:26:40 device_id=FV-1KD3R16800012 log_id=20000012 type=attack subtype=\"cross_site_scripting\" pri=alert severity_level=High proto=tcp service=http action=Deny policy=\"prod_web\" src=198.51.100.55 src_port=40122 dst=10.0.0.81 dst_port=80 http_method=get http_url=\"/search?q=<script>\" http_host=\"shop.example.com\" http_agent=\"curl/8.1\" signature_subclass=\"Cross Site Scripting\" signature_id=\"030000030\" msg=\"XSS attack blocked\"",
+    "wantSourceIp": "198.51.100.55",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "fortigate-ips",
+    "line": "date=2026-07-02 time=14:24:00 devname=\"FGT60F\" devid=\"FGT60FTK1234567\" logid=\"0419016384\" type=\"utm\" subtype=\"ips\" eventtype=\"signature\" level=\"alert\" srcip=203.0.113.33 dstip=10.0.0.90 srcport=44123 dstport=445 proto=6 action=\"dropped\" attackid=12345 severity=\"critical\" srccountry=\"United States\" attack=\"MS.SMB.Server.Trans.Peeking.Data.Information.Disclosure\" msg=\"applications3: MS.SMB.Server.Trans.Peeking.Data.Information.Disclosure\"",
+    "wantSourceIp": "203.0.113.33",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "barracuda-waf",
+    "line": "2026-07-02 14:23:11.456 -0700 barracuda-waf WF SQL_INJECTION_IN_PARAM DENY 403 POST 203.0.113.55 44100 10.0.0.70 443 www.example.com \"/login.php?id=1'--\" \"Mozilla/5.0\" SERVER LOG \"SQL Injection in Parameter id\" rule_id=REQ_SQLI_01",
+    "wantSourceIp": "203.0.113.55",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "citrix-netscaler-appfw",
+    "line": "07/02/2026:14:23:11 GMT ns 0-PPE-2 : default APPFW APPFW_SQL 599 0 :  203.0.113.150 1005-PPE2 aBcDeFgHiJ SQL Injection check failed for field name=\"id\" value=\"1' OR '1'='1\" <blocked>",
+    "wantSourceIp": "203.0.113.150",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "squid-access-miss",
+    "line": "1751465000.123    234 192.168.1.50 TCP_MISS/200 4523 GET http://www.example.com/index.html - HIER_DIRECT/93.184.216.34 text/html",
+    "wantSourceIp": "192.168.1.50",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "squid-access-denied",
+    "line": "1751465050.456      0 192.168.1.60 TCP_DENIED/403 3521 CONNECT malware.example.com:443 - HIER_NONE/- text/html",
+    "wantSourceIp": "192.168.1.60",
+    "wantFields": { "category": "*", "action": "*", "port": "*" }
+  },
+  {
+    "label": "squid-access-tunnel",
+    "line": "1751465100.789   1203 10.0.0.5 TCP_TUNNEL/200 8452 CONNECT www.example.com:443 jdoe HIER_DIRECT/151.101.1.69 -",
+    "wantSourceIp": "10.0.0.5",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "bluecoat-proxysg",
+    "line": "2026-07-02 14:23:11 42 192.168.20.30 - - - OBSERVED \"Malicious Sources/Malnets\" - 200 TCP_MISS GET application/octet-stream http www.example.com 80 /download/setup.exe - exe \"Mozilla/5.0 (Windows NT 10.0)\" 203.0.113.20 4523 812 -",
+    "wantSourceIp": "192.168.20.30",
+    "wantFields": { "category": "*", "action": "*", "port": "*" }
+  },
+  {
+    "label": "bluecoat-proxysg-denied",
+    "line": "2026-07-02 14:24:00 5 192.168.20.31 - - - DENIED \"Phishing\" - 403 TCP_DENIED GET - http phishing.example.com 80 /login - - \"Mozilla/5.0\" 203.0.113.20 512 320 -",
+    "wantSourceIp": "192.168.20.31",
+    "wantFields": { "category": "*", "action": "*", "port": "*" }
+  },
+  {
+    "label": "zscaler-zia-blocked",
+    "line": "\\x02datetime=\"2026-07-02 14:23:11\" user=\"jdoe@example.com\" action=\"Blocked\" reason=\"Malware\" url=\"http://malware.example.com/x.exe\" urlcategory=\"Malware Sites\" urlsupercategory=\"Security Risk\" appname=\"General Browsing\" clientip=\"10.10.10.10\" serverip=\"203.0.113.9\" requestmethod=\"GET\" responsecode=\"403\" useragent=\"Mozilla/5.0\" threatname=\"Win32.Trojan.Generic\" department=\"IT\"\\x03",
+    "wantSourceIp": "10.10.10.10",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "zscaler-zia-allowed",
+    "line": "\\x02datetime=\"2026-07-02 14:26:40\" user=\"asmith@example.com\" action=\"Allowed\" reason=\"Allowed\" url=\"https://www.example.com/\" urlcategory=\"Professional Services\" urlsupercategory=\"Business and Economy\" appname=\"General Browsing\" clientip=\"10.10.10.11\" serverip=\"93.184.216.34\" requestmethod=\"GET\" responsecode=\"200\" useragent=\"Mozilla/5.0\" threatname=\"None\" department=\"Sales\"\\x03",
+    "wantSourceIp": "10.10.10.11",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "forcepoint-web-cef",
+    "line": "CEF:0|Forcepoint|Security|8.5.0|1|Transaction blocked|5|act=blocked src=10.20.30.40 dst=203.0.113.80 spt=51234 dpt=80 requestMethod=GET request=http://malware.example.com/x.exe cs1=Malicious Websites cs1Label=Category cs2=High cs2Label=Threat reason=Category app=http suser=jdoe out=0 dhost=malware.example.com",
+    "wantSourceIp": "10.20.30.40",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "mcafee-web-gateway",
+    "line": "[02/Jul/2026:14:23:11 -0700] 192.168.30.40 200 \"GET http://www.example.com/index.html HTTP/1.1\" \"Search Engines and Portals\" \"Minimal Risk\" 1234 \"text/html\" \"Mozilla/5.0\" \"jdoe\" \"-\"",
+    "wantSourceIp": "192.168.30.40",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "mcafee-web-gateway-blocked",
+    "line": "[02/Jul/2026:14:25:00 -0700] 192.168.30.41 403 \"GET http://malware.example.com/x.exe HTTP/1.1\" \"Malicious Sites\" \"High Risk\" 0 \"text/html\" \"Mozilla/5.0\" \"asmith\" \"Blocked by Anti-Malware\"",
+    "wantSourceIp": "192.168.30.41",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-umbrella-dns",
+    "line": "\"2026-07-02 14:23:11\",\"DESKTOP-AB12\",\"DESKTOP-AB12\",\"192.168.42.15\",\"203.0.113.200\",\"Blocked\",\"1 (A)\",\"NOERROR\",\"malware.example.com.\",\"Malware\"",
+    "wantSourceIp": "192.168.42.15",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-umbrella-proxy",
+    "line": "\"2026-07-02 14:24:30\",\"DESKTOP-AB12\",\"DESKTOP-AB12\",\"192.168.42.15\",\"203.0.113.200\",\"203.0.113.9\",\"application/octet-stream\",\"Blocked\",\"http://malware.example.com/x.exe\",\"-\",\"Malware\",\"1024\",\"0\",\"exe\",\"Win32.Trojan.Generic\"",
+    "wantSourceIp": "192.168.42.15",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "darktrace-cef",
+    "line": "CEF:0|Darktrace|DCIP|6.1|1000001|Model Breach|8|externalId=123456 src=192.168.5.20 spt=49152 dst=203.0.113.44 dpt=445 proto=tcp cat=Compromise/SMB Session Bruteforce dhost=fileserver01 msg=Device 192.168.5.20 is performing SMB session bruteforcing against internal hosts",
+    "wantSourceIp": "192.168.5.20",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "darktrace-json",
+    "line": "{\"pbid\":123456,\"time\":1751465000000,\"model\":{\"name\":\"Compromise / SMB Session Bruteforce\",\"phid\":789},\"score\":0.85,\"device\":{\"ip\":\"192.168.5.20\",\"hostname\":\"workstation05\",\"did\":4521},\"triggeredComponents\":[{\"cbid\":1,\"metric\":{\"name\":\"smbwriteshare\"}}],\"commentCount\":0,\"acknowledged\":false}",
+    "wantSourceIp": "192.168.5.20",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "vectra-cef",
+    "line": "CEF:0|Vectra Networks|X Series|7.3|hidden_dns_tunnel|Hidden DNS Tunnel|8|externalId=98 cs1Label=detectionType cs1=Command & Control dvc=10.0.0.5 src=10.1.5.66 shost=host-66 dst=8.8.8.8 dpt=53 proto=udp cn1=72 cn1Label=threatScore cn2=88 cn2Label=certaintyScore",
+    "wantSourceIp": "10.1.5.66",
+    "wantFields": { "category": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "vectra-json",
+    "line": "{\"detection_id\":45231,\"detection_type\":\"Hidden DNS Tunnel\",\"category\":\"COMMAND & CONTROL\",\"threat\":72,\"certainty\":88,\"src_ip\":\"10.1.5.66\",\"src_host\":{\"ip\":\"10.1.5.66\",\"name\":\"host-66\"},\"dst_ips\":[\"8.8.8.8\"],\"first_timestamp\":\"2026-07-02T14:23:11Z\",\"last_timestamp\":\"2026-07-02T14:28:00Z\",\"state\":\"active\"}",
+    "wantSourceIp": "10.1.5.66",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "extrahop-json",
+    "line": "{\"type\":\"detection\",\"id\":45231,\"title\":\"CIFS/SMB Brute Force Attack\",\"risk_score\":82,\"categories\":[\"sec.attack\"],\"description\":\"A device attempted many SMB logins in a short period\",\"participants\":[{\"role\":\"offender\",\"object_type\":\"ipaddr\",\"object_value\":\"192.168.7.30\"},{\"role\":\"victim\",\"object_type\":\"ipaddr\",\"object_value\":\"192.168.7.10\"}],\"start_time\":1751465000000,\"end_time\":1751465300000,\"status\":\"new\"}",
+    "wantSourceIp": "192.168.7.30",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "corelight-conn-json",
+    "line": "{\"_path\":\"conn\",\"_system_name\":\"corelight-sensor01\",\"ts\":1751465000.123456,\"uid\":\"CwABC123xyz\",\"id.orig_h\":\"192.168.1.77\",\"id.orig_p\":51234,\"id.resp_h\":\"93.184.216.34\",\"id.resp_p\":443,\"proto\":\"tcp\",\"service\":\"ssl\",\"duration\":1.234,\"orig_bytes\":1500,\"resp_bytes\":8900,\"conn_state\":\"SF\",\"history\":\"ShADadFf\",\"orig_pkts\":15,\"orig_ip_bytes\":2044,\"resp_pkts\":12,\"resp_ip_bytes\":9412}",
+    "wantSourceIp": "192.168.1.77",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "corelight-notice-json",
+    "line": "{\"_path\":\"notice\",\"_system_name\":\"corelight-sensor01\",\"ts\":1751465100.5,\"uid\":\"C123abc\",\"id.orig_h\":\"192.168.1.50\",\"id.orig_p\":49200,\"id.resp_h\":\"198.51.100.5\",\"id.resp_p\":80,\"note\":\"HTTP::SQL_Injection_Attacker\",\"msg\":\"192.168.1.50 was seen performing SQL injection\",\"sub\":\"URI: /login.php\",\"src\":\"192.168.1.50\",\"dst\":\"198.51.100.5\",\"p\":80,\"actions\":[\"Notice::ACTION_LOG\"]}",
+    "wantSourceIp": "192.168.1.50",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*", "port": "*" }
+  },
+  {
+    "label": "netskope-alert-json",
+    "line": "{\"_id\":\"a1b2c3d4e5f6\",\"timestamp\":1751465000,\"type\":\"nspolicy\",\"alert\":\"yes\",\"alert_name\":\"DLP-CreditCard\",\"alert_type\":\"DLP\",\"action\":\"block\",\"app\":\"Google Drive\",\"appcategory\":\"Cloud Storage\",\"user\":\"jsmith@example.com\",\"srcip\":\"10.1.2.3\",\"dstip\":\"142.250.80.14\",\"url\":\"drive.google.com/uc?id=abc\",\"policy\":\"Block-CreditCard-Upload\",\"severity\":\"high\"}",
+    "wantSourceIp": "10.1.2.3",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*" }
+  },
+  {
+    "label": "netskope-application-json",
+    "line": "{\"_id\":\"f6e5d4c3b2a1\",\"timestamp\":1751465100,\"type\":\"application\",\"access_method\":\"Client\",\"activity\":\"Upload\",\"action\":\"allow\",\"app\":\"Box\",\"appcategory\":\"Cloud Storage\",\"user\":\"asmith@example.com\",\"srcip\":\"10.1.2.4\",\"dstip\":\"74.112.184.10\",\"url\":\"app.box.com/file/12345\",\"object\":\"quarterly_report.xlsx\",\"traffic_type\":\"CloudApp\"}",
+    "wantSourceIp": "10.1.2.4",
+    "wantFields": { "category": "*", "action": "*", "destinationIp": "*" }
+  }
+]
