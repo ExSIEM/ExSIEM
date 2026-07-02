@@ -131,6 +131,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: Network,   label: "Network Flow",     href: "/network-flow" },
       { icon: Activity,  label: "Network Baseline", href: "/network-baseline" },
       { icon: Server,    label: "Assets",           href: "/assets" },
+      { icon: ShieldAlert, label: "Vulnerabilities", href: "/vulnerabilities" },
       { icon: Laptop,    label: "Agents",           href: "/agents" },
       { icon: Radar,     label: "Fleet",            href: "/fleet-dashboard" },
     ],
