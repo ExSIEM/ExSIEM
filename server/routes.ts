@@ -78,6 +78,7 @@ import { seedDemoData } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
+import { DEFAULT_TENANT_ID } from '@shared/schema';
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
@@ -2302,9 +2303,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      // Superadmin may specify tenantId in body; regular users are scoped to their own tenant
+      // Superadmin may specify tenantId in body; regular users are scoped to their own tenant.
+      // When a superadmin creates a user without naming a tenant (e.g. from the admin
+      // UI, or while viewing "all tenants" where req.tenantId is null), fall back to a
+      // CONCRETE tenant — the superadmin's resolved tenant, else the shared default.
+      // Persisting null here orphaned the account: it never matched a tenant-scoped
+      // user list, and the create-then-edit/delete flow 403'd because the PATCH/DELETE
+      // handlers compare targetUser.tenantId !== req.tenantId (null !== "default").
       const effectiveTenantId = (req as any).isSuperAdmin
-        ? (req.body?.tenantId || null)
+        ? (req.body?.tenantId || (req as any).tenantId || DEFAULT_TENANT_ID)
         : (req as any).tenantId;
 
       const bodyForSchema = { ...req.body, tenantId: effectiveTenantId };

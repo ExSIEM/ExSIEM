@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Superadmin-created users were orphaned to a null tenant
+
+Creating a user from the admin UI as a superadmin (without explicitly naming a
+tenant) persisted `tenant_id = NULL`. The runtime read path masks a null tenant
+by falling back to the default tenant, so the account could still log in — but
+the row was effectively orphaned:
+
+- It never matched a tenant-scoped user list (`WHERE tenant_id = $1`), so the
+  freshly created account vanished from the Users page.
+- Editing or deleting it **403'd**. `PATCH`/`DELETE /api/users/:id` compare
+  `targetUser.tenantId !== req.tenantId`, and for a superadmin with no tenant
+  selection `req.tenantId` resolves to `"default"` — so `null !== "default"`
+  denied access to the very user they had just created.
+
+`POST /api/users` now resolves the created user to a **concrete** tenant when
+none is supplied: the superadmin's resolved tenant, else the shared default.
+An explicit `tenantId` in the body is still honored, so cross-tenant provisioning
+from the "all tenants" view is unchanged. Verified live: create → the row lands
+in `default`, and the subsequent edit returns 200.
+
 ### Accessibility — icon-only controls labeled across the data tables
 
 Continued the a11y pass to the high-traffic data pages, adding `aria-label`
