@@ -6555,6 +6555,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const result = await calcAssetRiskScore(assetId, tenantId);
       res.json(result);
     } catch (error: any) {
+      // A missing asset is a client error (bad/unknown id), not a server fault —
+      // calcAssetRiskScore throws "Asset … not found" in that case.
+      if (/not found/i.test(error?.message ?? "")) {
+        return res.status(404).json({ message: "Asset not found" });
+      }
       routeLog.error(`Error calculating asset risk score: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to calculate asset risk score" });
     }
@@ -12355,8 +12360,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = req.tenantId as string;
       const alertId = req.query.alertId as string | undefined;
       const offenseId = req.query.offenseId as string | undefined;
-      const limit = Math.min(parseInt(req.query.limit as string || "50", 10), 200);
-      const offset = parseInt(req.query.offset as string || "0", 10);
+      // Clamp both bounds: a negative limit/offset (?limit=-1&offset=-999)
+      // reaches Postgres as LIMIT/OFFSET -1 and errors out with a 500.
+      const limit = Math.max(1, Math.min(parseInt(req.query.limit as string || "50", 10) || 50, 200));
+      const offset = Math.max(0, parseInt(req.query.offset as string || "0", 10) || 0);
 
       const conditions: any[] = [eq(soarActions.tenantId, tenantId)];
       if (alertId) conditions.push(eq(soarActions.alertId, alertId));

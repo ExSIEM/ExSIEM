@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Hardening — hostile query params 500'd many list/export endpoints
+
+A query-param fuzz (bad/huge/negative `limit`/`offset`, malformed `startDate`/
+`endDate`, junk `search`) across every GET route surfaced a cluster of 500s that
+all reduced to a few root causes:
+
+- **Invalid dates.** `new Date("not-a-date")` yields an Invalid Date that is
+  *truthy* but binds as NaN, 500-ing at the DB. Guarded the date filters inside
+  `getSecurityLogsPaginated` (fixes `logs/export`, `logs/management`,
+  `security-logs`) and `getSecurityAuditEvents` (fixes `security/audit-events`)
+  so a malformed date is ignored rather than fatal.
+- **Negative paging.** `?limit=-1&offset=-999` reached Postgres as
+  `LIMIT/OFFSET -1` and errored. Clamped both bounds on `soar/actions` and the
+  audit-events query (matching the pattern already used by the offenses list).
+- **Missing asset.** `GET /api/assets/:id/risk-score` for an unknown id threw
+  and 500'd; it now returns **404**.
+
+Verified: each previously-crashing endpoint returns 200 (or 404 for the missing
+asset) under the same hostile params.
+
 ### Security — active-response & bulk endpoints were open to read-only viewers
 
 An authorization sweep with a purpose-built `viewer` account found that the SOC
