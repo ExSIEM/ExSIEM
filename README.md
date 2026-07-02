@@ -576,6 +576,8 @@ Navigate to **AI Analyst** and type a natural language query:
 - **MSSP White-Label** — Per-tenant logo, primary/accent colors, and custom CSS injected at runtime; `/branding` settings page with live preview
 - **Asset Risk Scoring** — Criticality × alert-weight × exposure formula (0–100); public IPs 2× multiplier; scores updated every 15 min; top-risk API endpoint
 - **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
+- **Native Endpoint Agent** — Zero-dependency Node.js agent with log collection, file integrity monitoring, process monitoring, configuration assessment (SCA), and asset inventory; one-click per-OS installer generation from the UI; remote config push from the server
+- **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 - **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
 
@@ -676,6 +678,8 @@ Navigate to **AI Analyst** and type a natural language query:
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
 | **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test |
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
+| **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory |
+| **Vulnerabilities** | Agent-inventory CVE findings via OSV.dev correlation: severity/status/hostname filters, CVSS scores, fixed-in versions, OSV + NVD links, per-asset on-demand rescan, active→resolved lifecycle |
 | **Support** | Installation ID, registration status, support tier |
 
 ---
@@ -700,6 +704,8 @@ Navigate to **AI Analyst** and type a natural language query:
 ## Log Parser Coverage
 
 ExSIEM ships with **3,869 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+
+Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 
 ### Supported Input Formats
 
@@ -2227,6 +2233,25 @@ curl -X POST /api/api-keys \
 | `POST` | `/api/agents/logs` | Generic agent log push |
 | `POST` | `/api/fluentbit/logs/:agentId` | FluentBit log stream endpoint |
 | `POST` | `/api/bindplane/logs/:agentId` | BindPlane log upload endpoint |
+
+**Native ExSIEM agent** (`agent/exsiem-agent.js` — zero-dependency Node.js; see [agent/README.md](agent/README.md) for full config reference):
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/agents/register` | Agent self-registration (Bearer token) |
+| `POST` | `/api/agents/heartbeat` | Agent heartbeat with system metrics |
+| `POST` | `/api/agents/inventory` | Push asset inventory (packages, ports, users, patches, firewall) — triggers automatic CVE correlation |
+| `GET` | `/api/agents/config` | Agent pulls its remote config (FIM paths, SCA policies, intervals) |
+| `GET` | `/api/agents/:id/installer?os=` | Generate a ready-to-run installer (deb, rpm, Windows PowerShell, macOS) |
+
+### Vulnerability Detection (`/api/vulnerabilities`)
+
+Agent package inventory is correlated against the [OSV.dev](https://osv.dev) feed (Ubuntu, Debian, Alpine, Rocky Linux, AlmaLinux, openSUSE). Findings carry CVE IDs, CVSS v3 scores, severity, and fixed-in versions, with automatic active→resolved transitions when a patched inventory arrives.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/vulnerabilities?severity=&hostname=&status=` | List findings + summary counts (status defaults to `active`) |
+| `POST` | `/api/assets/:id/vuln-scan` | Re-scan an asset's stored inventory on demand |
 
 **FluentBit output configuration:**
 ```ini
