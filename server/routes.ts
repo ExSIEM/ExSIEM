@@ -58,6 +58,7 @@ import { registerDataExportRoutes } from "./dataExportRoutes";
 import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
+import { runAssetScan } from "./vulnScanner";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
@@ -3376,14 +3377,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const existingAssets = await storage.getNetworkAssets(agent.tenantId);
       const existing = existingAssets.find((a: any) => a.hostname === targetHostname);
 
+      let assetId: string | null = null;
       if (existing) {
+        assetId = existing.id;
         await storage.updateNetworkAsset(existing.id, {
           operatingSystem: typeof operatingSystem === "string" ? operatingSystem : existing.operatingSystem,
           lastSeen: new Date(),
           metadata,
         } as any);
       } else {
-        await storage.createNetworkAsset({
+        const created = await storage.createNetworkAsset({
           name: targetHostname,
           assetType: "endpoint",
           hostname: targetHostname,
@@ -3393,7 +3396,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
           lastSeen: new Date(),
           metadata,
         } as any);
+        assetId = created?.id ?? null;
       }
+
+      // Fire-and-forget CVE correlation against the fresh package snapshot.
+      // Never blocks the agent's check-in response; failures are logged only.
+      runAssetScan({
+        tenantId: agent.tenantId,
+        assetId,
+        hostname: targetHostname,
+        agentId: agent.id,
+        operatingSystem: typeof operatingSystem === "string" ? operatingSystem : (existing?.operatingSystem ?? null),
+        packages: metadata.packages,
+      }, storage).catch((err: any) => {
+        routeLog.error(`Vulnerability scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      });
 
       res.json({ message: "Inventory recorded" });
     } catch (error: any) {
@@ -6865,6 +6882,69 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error calculating asset risk score: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to calculate asset risk score" });
+    }
+  });
+
+  // CVE vulnerability findings correlated from agent inventory (OSV-backed).
+  // ?severity= / ?hostname= / ?status= filters; status defaults to 'active'.
+  // Findings arrive pre-sorted severity desc then lastSeen desc, capped at 1000.
+  app.get('/api/vulnerabilities', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const severity = typeof req.query.severity === "string" && req.query.severity ? req.query.severity : undefined;
+      const hostname = typeof req.query.hostname === "string" && req.query.hostname ? req.query.hostname : undefined;
+      const status = typeof req.query.status === "string" && req.query.status ? req.query.status : "active";
+
+      const findings = await storage.getVulnerabilityFindings(tenantId, { severity, hostname, status });
+
+      const summary = {
+        total: findings.length,
+        critical: 0,
+        high: 0,
+        medium: 0,
+        low: 0,
+        hostsAffected: new Set(findings.map((f: any) => f.hostname)).size,
+      };
+      for (const f of findings) {
+        if (f.severity === "critical") summary.critical++;
+        else if (f.severity === "high") summary.high++;
+        else if (f.severity === "medium") summary.medium++;
+        else if (f.severity === "low") summary.low++;
+      }
+
+      res.json({ findings, summary });
+    } catch (error: any) {
+      routeLog.error(`Error fetching vulnerabilities: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch vulnerabilities" });
+    }
+  });
+
+  // On-demand re-scan of one asset from its stored inventory snapshot.
+  app.post('/api/assets/:id/vuln-scan', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const asset = await storage.getNetworkAsset(req.params.id);
+      if (!asset) return res.status(404).json({ message: "Asset not found" });
+      if (!assertTenantAccess(req, res, (asset as any).tenantId, "Asset")) return;
+
+      const meta = (asset as any).metadata as any;
+      const packages = Array.isArray(meta?.packages) ? meta.packages : [];
+      if (packages.length === 0) {
+        return res.status(404).json({ message: "Asset has no inventory package data — no agent inventory snapshot recorded yet" });
+      }
+
+      const findings = await runAssetScan({
+        tenantId: (asset as any).tenantId,
+        assetId: asset.id,
+        hostname: asset.hostname ?? asset.name,
+        agentId: typeof meta?.agentId === "string" ? meta.agentId : null,
+        operatingSystem: asset.operatingSystem,
+        packages,
+      }, storage);
+
+      res.json({ message: "Vulnerability scan completed", findings });
+    } catch (error: any) {
+      routeLog.error(`Error running asset vulnerability scan: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to run vulnerability scan" });
     }
   });
 

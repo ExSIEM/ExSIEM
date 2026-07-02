@@ -154,7 +154,8 @@ import {
   type ComplianceFramework, type InsertComplianceFramework, complianceFrameworks,
   type EntityProfile, type InsertEntityProfile, entityProfiles,
   type EntitySighting, type InsertEntitySighting, entitySightings,
-  type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
+  type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs,
+  type VulnerabilityFinding, type InsertVulnerabilityFinding, vulnerabilityFindings
 } from "@shared/schema";
 import { db, pool, copyPool } from "./db";
 import { eq, desc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
@@ -248,6 +249,11 @@ export interface IStorage {
   updateNetworkAsset(id: string, asset: Partial<NetworkAsset>): Promise<NetworkAsset>;
   deleteNetworkAsset(id: string, tenantId?: string): Promise<void>;
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
+
+  // Vulnerability finding operations (agent-inventory CVE correlation)
+  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string }): Promise<VulnerabilityFinding[]>;
+  createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
+  updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
 
   // Network segment operations
   createNetworkSegment(segment: InsertNetworkSegment): Promise<NetworkSegment>;
@@ -1998,6 +2004,38 @@ export class DatabaseStorage implements IStorage {
       .where(eq(networkAssets.segmentId, segmentId))
       .orderBy(desc(networkAssets.createdAt))
       .limit(500);
+  }
+
+  // Vulnerability finding operations (agent-inventory CVE correlation)
+  async getVulnerabilityFindings(
+    tenantId: string,
+    filters?: { severity?: string; hostname?: string; status?: string },
+  ): Promise<VulnerabilityFinding[]> {
+    const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
+    if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
+    if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
+    if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
+    return await db.select().from(vulnerabilityFindings)
+      .where(and(...conditions))
+      // Severity rank (critical first), then most recently seen.
+      .orderBy(
+        sql`CASE ${vulnerabilityFindings.severity} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`,
+        desc(vulnerabilityFindings.lastSeen),
+      )
+      .limit(1000);
+  }
+
+  async createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding> {
+    const [result] = await db.insert(vulnerabilityFindings).values(finding).returning();
+    return result;
+  }
+
+  async updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding> {
+    const [result] = await db.update(vulnerabilityFindings)
+      .set(finding)
+      .where(eq(vulnerabilityFindings.id, id))
+      .returning();
+    return result;
   }
 
   // MISP configuration operations
@@ -5613,6 +5651,9 @@ export class MemStorage implements IStorage {
   async getNetworkAsset(_id: string): Promise<any> { return undefined; }
   async updateNetworkAsset(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async deleteNetworkAsset(_id: string, _tenantId?: string): Promise<void> {}
+  async getVulnerabilityFindings(_tenantId: string, _filters?: any): Promise<any[]> { return []; }
+  async createVulnerabilityFinding(_f: any): Promise<any> { throw new Error("Not implemented"); }
+  async updateVulnerabilityFinding(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async createNetworkSegment(_s: any): Promise<any> { throw new Error("Not implemented"); }
   async getNetworkSegments(_tenantId: string): Promise<any[]> { return []; }
   async getNetworkSegment(_id: string): Promise<any> { return undefined; }

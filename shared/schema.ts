@@ -1171,6 +1171,33 @@ export const onboardingProgress = pgTable("onboarding_progress", {
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
+// CVE / OSV vulnerability findings correlated from agent inventory snapshots.
+// One row per (vuln, package) per host. Findings flip to "resolved" when a
+// later inventory scan of the same host no longer matches them (package
+// upgraded/removed), Wazuh-style.
+export const vulnerabilityFindings = pgTable("vulnerability_findings", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  assetId: varchar("asset_id").references(() => networkAssets.id, { onDelete: "set null" }),
+  hostname: text("hostname").notNull(),
+  agentId: varchar("agent_id"),
+  source: text("source").notNull().default("osv"), // vulnerability data provider
+  vulnId: text("vuln_id").notNull(), // OSV/CVE identifier (e.g. CVE-2024-1234, USN-6432-1)
+  cveIds: jsonb("cve_ids").notNull().default(sql`'[]'::jsonb`), // string[] of CVE aliases
+  packageName: text("package_name").notNull(),
+  packageVersion: text("package_version"),
+  severity: text("severity", { enum: ["critical", "high", "medium", "low", "unknown"] }).notNull().default("unknown"),
+  cvssScore: real("cvss_score"),
+  summary: text("summary"),
+  fixedIn: text("fixed_in"), // first fixed version, when the advisory publishes one
+  status: text("status", { enum: ["active", "resolved"] }).notNull().default("active"),
+  firstSeen: timestamp("first_seen").defaultNow(),
+  lastSeen: timestamp("last_seen").defaultNow(),
+}, (table) => [
+  index("idx_vuln_findings_tenant_hostname").on(table.tenantId, table.hostname),
+  index("idx_vuln_findings_tenant_status").on(table.tenantId, table.status),
+]);
+
 // Asset to network segment mapping
 export const assetSegmentMapping = pgTable("asset_segment_mapping", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -1225,6 +1252,12 @@ export const insertNetworkSegmentSchema = createInsertSchema(networkSegments).om
 export const insertMobileDeviceSchema = createInsertSchema(mobileDevices).omit({
   id: true,
   createdAt: true,
+});
+
+export const insertVulnerabilityFindingSchema = createInsertSchema(vulnerabilityFindings).omit({
+  id: true,
+  firstSeen: true,
+  lastSeen: true,
 });
 
 // MISP configuration and integration
@@ -1339,6 +1372,8 @@ export type NetworkSegment = typeof networkSegments.$inferSelect;
 export type InsertNetworkSegment = z.infer<typeof insertNetworkSegmentSchema>;
 export type MobileDevice = typeof mobileDevices.$inferSelect;
 export type InsertMobileDevice = z.infer<typeof insertMobileDeviceSchema>;
+export type VulnerabilityFinding = typeof vulnerabilityFindings.$inferSelect;
+export type InsertVulnerabilityFinding = z.infer<typeof insertVulnerabilityFindingSchema>;
 
 // Offenses and incident tracking
 export const offenses = pgTable("offenses", {
