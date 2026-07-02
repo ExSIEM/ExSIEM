@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — invalid time ranges 500'd instead of returning a query error
+
+A search like `last 0h | count` or `last 999999999999999999d | count` crashed the
+ExQL engine with a 500. `parseTimeRange` correctly rejects a `last N` value
+outside 1–10000 by throwing, but the engine's **pre-cache** `parseExQL` call sat
+*outside* the main `try/catch`, so that throw escaped as an unhandled server
+error. Every other parse/validation problem (empty query, too-long query, and
+the engine's own re-parse inside the try) already returns a graceful
+`{ success:false, error }` result at HTTP 200, which the ExQL explorer renders
+as an inline query error.
+
+The pre-cache parse is now wrapped so a parse error falls through to that same
+guarded path. Verified with a fuzz battery (empty, unbalanced quotes/parens,
+huge/zero/negative ranges, SQLi attempts, unicode, deep pipelines, NoSQL-ish
+payloads): **0 of 27** now 500 — the two offenders return the friendly
+"Invalid time range value: 0. Must be between 1 and 10000." message instead.
+
 ### Accessibility — cleared the icon-only-control long tail
 
 A source-level sweep for icon-only `<Button>`/`<button>` elements with no
