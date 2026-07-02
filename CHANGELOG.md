@@ -2,6 +2,54 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Security — active-response & bulk endpoints were open to read-only viewers
+
+An authorization sweep with a purpose-built `viewer` account found that the SOC
+automation router (`/api/soc/*`, also mounted at `/api` and `/api/v1`) gated its
+mutating endpoints on `isAuthenticated` alone — no role floor. A **read-only
+viewer** could:
+
+- **block/unblock IPs and isolate hosts** (`/response/block-ip`, `/unblock-ip`,
+  `/isolate-host`, `/watch-user`, `/unwatch-user`) — active containment actions
+  that write IOCs and high/critical alerts;
+- **bulk-update offenses** (`/offenses/bulk/update`) — mass status/severity/owner
+  changes;
+- **bulk-import IOCs** (`/iocs/bulk/import`, `/iocs/quick-import`).
+
+Added role floors matching the equivalent primary routes: `requireAnalyst` for
+response actions and offense bulk-update, `requireContentDev` for IOC import.
+`requireRole` reads `req.user.role`, so this also caps API-key callers to their
+owner's role. Verified across viewer/analyst/admin: viewer now `403` on all;
+analyst/admin retain access (analyst correctly `403` on IOC import, which needs
+content-developer). Backups were already protected.
+
+Also made **`block-ip` idempotent**: `ioc_entries` has a UNIQUE
+`(tenant_id, type, value)` constraint, so re-blocking an already-blocked IP (a
+playbook re-firing, a double click) threw a duplicate-key error and 500'd. It
+now upserts — reactivating and refreshing the existing indicator.
+
+### Users with a NULL tenant resolved to a phantom self-tenant
+
+A user whose `tenant_id` was NULL (SSO/SAML partial provisioning, or a row
+created before the tenant-default fix) had their request tenant derived as
+`dbUser.tenantId || dbUser.id` in `auth.ts` — i.e. **their own user id**, a
+tenant that doesn't exist in the `tenants` table. Every tenant-FK write (the SOC
+response routes' IOC/alert inserts) then 500'd on the FK, and every
+tenant-scoped read matched zero rows. The session and API-key auth paths now
+fall back to `DEFAULT_TENANT_ID` (matching `enforceTenantIsolation`), and the
+WebSocket auth derivation was aligned to match. OIDC/MSSP users — whose per-user
+tenant is really created by `upsertUser` — are unaffected (their `tenant_id` is
+non-null).
+
+### NUL bytes in query strings 500'd list endpoints
+
+The NUL-strip middleware sanitised request *bodies* but not query strings, so a
+`?search=%00…` param flowed straight into ILIKE predicates and 500'd ~8 list
+endpoints (cases, iocs, ioc-entries, alerts, correlation-rules, log-sources,
+siem/logs, community/feed) because PostgreSQL rejects NUL in text. The same
+recursive strip now runs over `req.query` too. Verified: those endpoints return
+200 instead of 500.
+
 ### ExQL — invalid time ranges 500'd instead of returning a query error
 
 A search like `last 0h | count` or `last 999999999999999999d | count` crashed the
