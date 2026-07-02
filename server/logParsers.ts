@@ -1158,7 +1158,10 @@ function parsePaloAlto(line: string): NormalizedLog | null {
     level: logType === "THREAT" ? "error" : logType === "SYSTEM" ? "warn" : "info",
     category: logType === "THREAT" ? "threat" : logType === "TRAFFIC" ? "firewall" : "system",
     message: `PAN-OS ${logType}/${subType}: ${fields[fields.length - 1] || ""}`,
-    sourceIp: fields[7],
+    // SYSTEM logs don't use the TRAFFIC/THREAT column layout — columns 7/8
+    // are timestamps/blanks there, and any relevant IP lives in the free-text
+    // event description ("User admin logged in via Web from 192.168.10.99").
+    sourceIp: logType === "SYSTEM" ? extractIPs(line)[0] : fields[7],
     destinationIp: fields[8],
     // v13 QA #8: Palo Alto port field can carry the int32-max sentinel
     // (2147483648) which overflows the PG `integer` column and aborts the
@@ -1197,15 +1200,46 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   else if (/^(LINK|LINE|ETHER|IF|PORT)/.test(facility)) category = "network_link";
   else if (/deny|drop|teardown/i.test(m[4])) category = "firewall";
 
+  const msg = m[4];
+  // Username shapes across the ASA/FTD/IOS families:
+  //   ASA WebVPN/AnyConnect:  User <jsmith>
+  //   IOS SEC_LOGIN:          [user: admin]
+  //   ASA AAA (113005):       user = bwhite
+  //   IOS SYS-5-CONFIG_I:     Configured from console by netadmin on vty0
+  const user = msg.match(/\bUser\s*<([^>]+)>/i)?.[1]
+    ?? msg.match(/\[user:\s*([^\]]+)\]/i)?.[1]
+    ?? msg.match(/\buser\s*=\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)/i)?.[1];
+  // ASA AnyConnect/AAA lines name the client IP explicitly ("IP <x.x.x.x>",
+  // "user IP = x.x.x.x") — prefer it over the first IP on the line, which
+  // can be the AAA server or a local interface.
+  const clientIp = msg.match(/\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?/i)?.[1]
+    ?? msg.match(/\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>/i)?.[1];
+  // Protocol/port shapes: FTD structured "Protocol: tcp ... SrcPort: 55112",
+  // ASA "outside:1.2.3.4/443", IOS ACL "1.2.3.4(443)".
+  const protocol = msg.match(/\bProtocol:\s*(\w+)/i)?.[1]?.toLowerCase()
+    ?? msg.match(/\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b/i)?.[1]?.toLowerCase();
+  const port = safePort(msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
+    ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
+    ?? msg.match(/\b(?:Src|Dst)Port:\s*(\d{1,5})/i)?.[1]);
+  const action = /\bden(?:y|ied)\b|\bdrop|\breject|\bblock(?:ed)?\b/i.test(msg) ? "blocked"
+    : /\bteardown\b|\bterminat/i.test(msg) ? "teardown"
+    : /\bpermit|\ballow(?:ed)?\b|\bbuilt\b|\bbuild\b|\baccept/i.test(msg) ? "allowed"
+    : /\bfail(?:ed|ure)?\b/i.test(msg) ? "failed"
+    : undefined;
+
   return {
     timestamp: new Date(),
     source: `cisco-${facility.toLowerCase()}`,
     level: severityNum <= 3 ? "error" : severityNum <= 5 ? "warn" : "info",
     category,
-    message: m[4],
-    sourceIp: extractIPs(m[4])[0],
-    destinationIp: extractIPs(m[4])[1],
-    action: /deny|drop/i.test(m[4]) ? "blocked" : /permit|build/i.test(m[4]) ? "allowed" : undefined,
+    message: msg,
+    sourceIp: clientIp ?? extractIPs(msg)[0],
+    destinationIp: clientIp ? undefined : extractIPs(msg)[1],
+    protocol,
+    port,
+    user,
+    action,
     rawLine: line,
     parserUsed: "cisco",
   };
@@ -1922,7 +1956,10 @@ function parseDHCPLog(line: string): NormalizedLog | null {
     level: m[1] === "NAK" ? "warn" : "info",
     category: "dhcp",
     message: line,
-    sourceIp: m[2],
+    // DISCOVER/REQUEST log "from <mac>" — only surface the token as an IP
+    // when it actually is one (ACK/OFFER "on <ip>").
+    sourceIp: /^\d{1,3}(?:\.\d{1,3}){3}$/.test(m[2]) ? m[2] : extractIPs(line)[0],
+    action: m[1].toLowerCase(),
     rawLine: line,
     parserUsed: "dhcp",
   };
@@ -2042,10 +2079,16 @@ function parseJuniper(line: string): NormalizedLog | null {
   // RT_FLOW - RT_FLOW_SESSION_DENY 10.0.0.1/12345->192.168.1.1/80
   const rtFlow = line.match(/RT_FLOW[_-](\w+).*?(\d+\.\d+\.\d+\.\d+)\/(\d+)->(\d+\.\d+\.\d+\.\d+)\/(\d+)/);
   if (rtFlow) {
+    // The RT_FLOW session format carries the IP protocol id as the first
+    // standalone small integer after the address pair(s): CREATE/CLOSE have
+    // "... <nat-src-rule> <nat-dst-rule> 6 <policy> ..." while DENY has
+    // "... <service> 6(0) <policy> ...".
+    const protoNum = line.match(/->\S+\s.*?(?<=\s)(\d{1,3})(?:\(\d+\))?(?=\s)/)?.[1];
+    const protocol = protoNum === "6" ? "tcp" : protoNum === "17" ? "udp" : protoNum === "1" ? "icmp" : protoNum;
     return {
       timestamp: new Date(), source: "juniper", level: /DENY|CLOSE/.test(rtFlow[1]) ? "warn" : "info",
       category: "firewall", message: line, sourceIp: rtFlow[2], destinationIp: rtFlow[4],
-      port: parseInt(rtFlow[5]), action: /DENY/.test(rtFlow[1]) ? "blocked" : "allowed",
+      port: parseInt(rtFlow[5]), protocol, action: /DENY/.test(rtFlow[1]) ? "blocked" : "allowed",
       rawLine: line, parserUsed: "juniper",
     };
   }
@@ -2091,13 +2134,25 @@ function parseSonicWall(line: string): NormalizedLog | null {
   let kv;
   while ((kv = kvRe.exec(line)) !== null) fields[kv[1]] = kv[2] || kv[3];
 
+  // SonicWall src/dst are "ip:port:iface" triples (e.g. 10.50.1.30:52344:X0)
+  // — split out the address and port, tolerating bare-IP values too.
+  const triple = (v?: string) => {
+    const t = v?.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?(?::\w+)?$/);
+    return t ? { ip: t[1], port: safePort(t[2]) } : { ip: v, port: undefined };
+  };
+  const src = triple(fields.src);
+  const dst = triple(fields.dst);
+
   return {
     timestamp: fields.time ? new Date(fields.time) : new Date(),
     source: "sonicwall", level: normalizeLevel(fields.pri || "6"),
     category: fields.id === "sslvpn" ? "vpn" : "firewall",
-    message: fields.msg || line, sourceIp: fields.src, destinationIp: fields.dst,
-    port: fields.dstport ? parseInt(fields.dstport) : undefined, protocol: fields.proto,
-    action: /drop|deny|block/i.test(fields.msg || "") ? "blocked" : "allowed",
+    message: fields.msg || line, sourceIp: src.ip, destinationIp: dst.ip,
+    port: fields.dstport ? parseInt(fields.dstport) : dst.port ?? src.port,
+    // proto is "tcp/https" / "icmp/8" — keep the transport half.
+    protocol: fields.proto?.split("/")[0],
+    action: fields.fw_action && fields.fw_action !== "NA" ? fields.fw_action
+      : /drop|deny|block/i.test(fields.msg || "") ? "blocked" : "allowed",
     user: fields.usr, rawLine: line, parserUsed: "sonicwall",
   };
 }
@@ -2118,11 +2173,15 @@ function parsePfSense(line: string): NormalizedLog | null {
   if (f.length < 22) return null;
 
   const action = f[6]; // block, pass
+  // The column layout diverges after the IP-version field (f[8]):
+  //   IPv4: tos,ecn,ttl,id,offset,flags,protoId,protoText(16),len,src(18),dst(19),srcport(20),dstport(21)
+  //   IPv6: class,flowlabel,hlim,protoText(12),protoId(13),len,src(15),dst(16),srcport(17),dstport(18)
+  const isV6 = f[8] === "6";
   return {
     timestamp: new Date(), source: "pfsense",
     level: action === "block" ? "warn" : "info", category: "firewall",
-    message: line, sourceIp: f[18] || f[15], destinationIp: f[19] || f[16],
-    port: parseInt(f[21] || f[17]) || undefined, protocol: f[16] || f[12],
+    message: line, sourceIp: isV6 ? f[15] : f[18], destinationIp: isV6 ? f[16] : f[19],
+    port: safePort(isV6 ? f[18] : f[21]), protocol: isV6 ? f[12] : f[16],
     action: action === "block" ? "blocked" : "allowed",
     rawLine: line, parserUsed: "pfsense",
   };
@@ -2193,11 +2252,21 @@ function parseWatchGuard(line: string): NormalizedLog | null {
 function parseF5BigIP(line: string): NormalizedLog | null {
   // CEF format from F5 — handled by CEF parser, this catches non-CEF
   if (/\b(ASM|AFM|tmm|ltm|apmd|httpd)\b/.test(line) && !line.includes("CEF:")) {
+    // ASM request-log kv lines identify the attacker in ip_client= (the
+    // first bare IP on the line is management_ip_address) and the verdict
+    // in request_status= ("blocked"/"alerted"/"passed").
+    const clientIp = line.match(/\bip_client="?([0-9a-fA-F.:]+)/i)?.[1];
+    const destIp = line.match(/\bdest_ip="?([0-9a-fA-F.:]+)/i)?.[1];
+    const destPort = line.match(/\bdest_port="?(\d+)/i)?.[1];
+    const requestStatus = line.match(/\brequest_status="?(\w+)/i)?.[1];
     return {
       timestamp: new Date(), source: "f5-bigip",
       level: /attack|violation|reject|error/i.test(line) ? "warn" : "info",
       category: /ASM|violation|attack/i.test(line) ? "waf" : "loadbalancer",
-      message: line, sourceIp: extractIPs(line)[0], destinationIp: extractIPs(line)[1],
+      message: line, sourceIp: clientIp ?? extractIPs(line)[0],
+      destinationIp: destIp ?? (clientIp ? undefined : extractIPs(line)[1]),
+      port: safePort(destPort),
+      action: requestStatus?.toLowerCase(),
       rawLine: line, parserUsed: "f5",
     };
   }
@@ -2564,8 +2633,14 @@ function parseOffice365(obj: any): NormalizedLog | null {
     category: /Exchange|SecurityCompliance/.test(obj.Workload || "") ? "email" :
               /AzureActiveDirectory|SharePoint/.test(obj.Workload || "") ? "authentication" : "cloud",
     message: `${obj.Operation || ""} by ${obj.UserId || "unknown"}`,
-    sourceIp: obj.ClientIP || obj.ActorIpAddress,
+    // EOP/Defender email records carry the connecting MTA in SenderIp.
+    sourceIp: obj.ClientIP || obj.ActorIpAddress || obj.SenderIp,
     user: obj.UserId || obj.UserKey || obj.MailboxOwnerUPN || obj.Actor?.[0]?.ID,
+    // Prefer the explicit verdict/action fields (EOP DeliveryAction, DLP
+    // Actions[]) and fall back to the audit Operation itself.
+    action: obj.DeliveryAction
+      || (Array.isArray(obj.Actions) ? obj.Actions[0] : undefined)
+      || obj.Operation,
     rawLine: JSON.stringify(obj), parserUsed: "office365",
   };
 }
@@ -3117,8 +3192,12 @@ function parseMeraki(line: string): NormalizedLog | null {
   const proto = line.match(/\bprotocol[=:\s]+(\w+)/i)?.[1]?.toLowerCase()
     ?? line.match(/\b(tcp|udp|icmp)\b/i)?.[1]?.toLowerCase();
 
-  const srcPort = srcMatch?.[1]?.includes(":") ? parseInt(srcMatch[1].split(":")[1]) : undefined;
-  const dstPort = dstMatch?.[1]?.includes(":") ? parseInt(dstMatch[1].split(":")[1]) : undefined;
+  // Ports live either inside src=ip:port / dst=ip:port or in the flows
+  // format's separate sport=/dport= fields.
+  const srcPort = srcMatch?.[1]?.includes(":") ? parseInt(srcMatch[1].split(":")[1])
+    : safePort(line.match(/\bsport[=:](\d+)/i)?.[1]);
+  const dstPort = dstMatch?.[1]?.includes(":") ? parseInt(dstMatch[1].split(":")[1])
+    : safePort(line.match(/\bdport[=:](\d+)/i)?.[1]);
   const user = line.match(/\buser[=:\s]+(\S+)/i)?.[1];
   const action = line.match(/\btype=(\w+)/i)?.[1]; // e.g. type=8021x_auth
 
@@ -3225,13 +3304,18 @@ function parseOpenVPN(line: string): NormalizedLog | null {
       && !/\bMULTI: (?:new connection|primary virtual IP|Learn:)/i.test(line)
       && !/\bAUTH_FAILED\b/.test(line)
       && !/\bVERIFY (?:OK|ERROR)\b.*\bCN=/.test(line)) return null;
-  const isFailed = /AUTH_FAILED|TLS Error|Connection reset|VERIFY ERROR/i.test(line);
+  const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed/i.test(line);
   return {
     timestamp: new Date(), source: "openvpn",
     level: isFailed ? "warn" : "info", category: "vpn",
     message: line, sourceIp: extractIPs(line)[0],
     user: line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1]
+       ?? line.match(/\d{1,3}(?:\.\d{1,3}){3}:\d+\s+\[([^\]]+)\]/)?.[1]
        ?? line.match(/^\s*\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+\s+([A-Za-z0-9_.-]+)\/\d+\.\d+\.\d+\.\d+:\d+/)?.[1],
+    action: isFailed ? "auth_failed"
+      : /Peer Connection Initiated/i.test(line) ? "connected"
+      : /SIGTERM|client-disconnect|connection terminated/i.test(line) ? "disconnected"
+      : undefined,
     rawLine: line, parserUsed: "openvpn",
   };
 }
@@ -3532,6 +3616,10 @@ function parseSymantecEP(line: string): NormalizedLog | null {
     level: /virus|risk|threat|intrusion|tamper/i.test(line) ? "warn" : "info", category: "edr",
     message: line, sourceIp: extractIPs(line)[0],
     user: line.match(/User:\s*(\S+)/i)?.[1] || line.match(/User\s+Name:\s*(\S+)/i)?.[1],
+    // DLP incident syslog carries the enforcement verdict in
+    // BlockedStatus=; EP risk logs use "Action:".
+    action: line.match(/\bBlockedStatus[=:]\s*"?(\w+)/i)?.[1]?.toLowerCase()
+      ?? line.match(/\bAction:\s*([\w ]+?)(?:[,;]|$)/i)?.[1]?.trim().toLowerCase(),
     rawLine: line, parserUsed: "symantec-ep",
   };
 }
@@ -3618,7 +3706,10 @@ function parseMimecast(obj: any): NormalizedLog | null {
     source: "mimecast", level: /reject|held|bounce|block/i.test(obj.route || obj.status || "") ? "warn" : "info",
     category: "email",
     message: `${obj.route || obj.status || ""} ${obj.senderAddress || ""} → ${obj.recipientAddress || ""} subj: "${obj.subject || ""}"`,
-    sourceIp: obj.senderIP || obj.sourceIP, user: obj.senderAddress,
+    // SIEM-feed records use the bare "IP" key for the connecting host and
+    // carry the verdict in Act (receipt logs) or Action (policy logs).
+    sourceIp: obj.senderIP || obj.sourceIP || obj.IP, user: obj.senderAddress,
+    action: obj.Act || obj.Action || obj.action,
     rawLine: JSON.stringify(obj), parserUsed: "mimecast",
   };
 }
@@ -3633,6 +3724,10 @@ function parseBarracuda(line: string): NormalizedLog | null {
     timestamp: new Date(), source: "barracuda",
     level: /block|quarantine|virus|spam|reject/i.test(line) ? "warn" : "info", category: "email",
     message: line, sourceIp: extractIPs(line)[0],
+    // ESS lines carry an explicit action= kv; older forms encode the verdict
+    // in the process tag ("inbound/pass[9921]").
+    action: line.match(/\baction=(\w+)/i)?.[1]
+      ?? line.match(/\b(?:inbound|outbound)\/(\w+)/i)?.[1],
     rawLine: line, parserUsed: "barracuda",
   };
 }
@@ -3868,7 +3963,10 @@ function parseHuaweiUSG(line: string): NormalizedLog | null {
   if (!/%%\d+\w+\/\d+\/|Huawei|HUSRG|USG\d/i.test(line)) return null;
   const ips = extractIPs(line);
   const action = /deny|block|drop/i.test(line) ? "blocked" : /permit|allow|pass/i.test(line) ? "allowed" : undefined;
-  const portM = line.match(/(?:->|Dst:)\S+?:(\d+)/i);
+  // Session/attack logs use structured kv: Protocol=tcp, SourcePort=52344,
+  // DestinationPort=443; older forms use "-> ip:port".
+  const proto = line.match(/\bProtocol=(\w+)/i)?.[1]?.toLowerCase();
+  const portM = line.match(/\bDestinationPort=(\d+)/i) ?? line.match(/(?:->|Dst:)\S+?:(\d+)/i);
   return {
     timestamp: new Date(),
     source: "huawei-usg",
@@ -3878,6 +3976,7 @@ function parseHuaweiUSG(line: string): NormalizedLog | null {
     sourceIp: ips[0],
     destinationIp: ips[1],
     port: portM ? parseInt(portM[1]) : undefined,
+    protocol: proto,
     action,
     rawLine: line,
     parserUsed: "huawei-usg",
@@ -4305,7 +4404,10 @@ function parseCiscoESA(line: string): NormalizedLog | null {
     level: isThreat ? "warn" : "info",
     category: "email",
     message: line.replace(/^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+/, "").substring(0, 400),
-    sourceIp: extractIPs(line)[0],
+    // ICID connection lines log the local listener in parens
+    // ("interface Data 1 (10.1.1.10)") and the remote relay after
+    // "address" — the relay is the interesting source.
+    sourceIp: line.match(/\baddress\s+(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1] ?? extractIPs(line)[0],
     action: /block|reject|quarantine/i.test(line) ? "reject" : "accept",
     user: emailM ? emailM[1] : undefined,
     rawLine: line,
@@ -5019,10 +5121,13 @@ function parseShibboleth(line: string): NormalizedLog | null {
 function parseMikrotik(line: string): NormalizedLog | null {
   if (!/mikrotik|RouterOS|/i.test(line) && !/\b(forward|input|output):.*in:\S+.*out:\S+/i.test(line)) return null;
   if (!/\b(firewall|ipsec|l2tp|pppoe|dhcp|radius|hotspot|vpn|bridge|interface)\b/i.test(line)) return null;
-  const srcIp = line.match(/src-address=([0-9a-fA-F.:]+)/)?.[1] || line.match(/src=([0-9a-fA-F.:]+)/)?.[1];
-  const dstIp = line.match(/dst-address=([0-9a-fA-F.:]+)/)?.[1] || line.match(/dst=([0-9a-fA-F.:]+)/)?.[1];
-  const proto = line.match(/protocol=(\S+)/)?.[1];
-  const action = /dropped|blocked|reject/i.test(line) ? "deny" : "allow";
+  // RouterOS firewall log lines carry the flow inline:
+  //   "proto TCP (SYN), 10.110.1.20:52344->172.217.16.142:443, len 60"
+  const flow = line.match(/(\d{1,3}(?:\.\d{1,3}){3}):(\d+)\s*->\s*(\d{1,3}(?:\.\d{1,3}){3}):(\d+)/);
+  const srcIp = line.match(/src-address=([0-9a-fA-F.:]+)/)?.[1] || line.match(/src=([0-9a-fA-F.:]+)/)?.[1] || flow?.[1];
+  const dstIp = line.match(/dst-address=([0-9a-fA-F.:]+)/)?.[1] || line.match(/dst=([0-9a-fA-F.:]+)/)?.[1] || flow?.[3];
+  const proto = line.match(/protocol=(\S+)/)?.[1] || line.match(/\bproto\s+(\w+)/i)?.[1]?.toLowerCase();
+  const action = /\bdrop|blocked|reject/i.test(line) ? "deny" : "allow";
   return {
     timestamp: new Date(),
     source: "mikrotik",
@@ -5031,6 +5136,7 @@ function parseMikrotik(line: string): NormalizedLog | null {
     message: line.replace(/^[<\d>]*/, "").trim().substring(0, 300),
     sourceIp: srcIp,
     destinationIp: dstIp,
+    port: safePort(flow?.[4]),
     protocol: proto,
     action,
     rawLine: line,
@@ -6573,6 +6679,32 @@ function parseForescout(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseGlobalProtect(line: string): NormalizedLog | null {
   if (!/GlobalProtect|global.protect|GLOBALPROTECT/i.test(line)) return null;
+  // PAN-OS GLOBALPROTECT CSV log (Type column = GLOBALPROTECT):
+  //   ...,serial,GLOBALPROTECT,subtype,...,vsys,event_id,stage,...,
+  //   source_user(12),region,public_ip / private_ip columns,...,status
+  if (line.includes(",GLOBALPROTECT,")) {
+    const f = line.split(",");
+    if (f.length >= 20) {
+      const csvUser = f[12] || undefined;
+      // The client's public IP is the first real address in the IP column
+      // group (the private/tunnel column can be 0.0.0.0 on auth failures).
+      const csvIp = f.slice(13, 18).find(v => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(v) && v !== "0.0.0.0");
+      const status = f.find(v => v === "success" || v === "failure");
+      const eventId = f[8] || undefined;
+      return {
+        timestamp: f[1] ? new Date(f[1]) : new Date(),
+        source: "globalprotect",
+        level: status === "failure" ? "warn" : "info",
+        category: "vpn",
+        message: `${eventId || "gp_event"} user=${csvUser || ""} ip=${csvIp || ""} status=${status || ""}`,
+        sourceIp: csvIp,
+        user: csvUser,
+        action: status || eventId,
+        rawLine: line,
+        parserUsed: "globalprotect",
+      };
+    }
+  }
   const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
   const ip = line.match(/(?:src|client)[_\s]?ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
   const action = line.match(/action[=:\s]+"?(\S+)"?/i)?.[1];
@@ -6698,12 +6830,21 @@ function parseJuniperSRX(line: string): NormalizedLog | null {
   if (!/RT_FLOW_SESSION|SRX\d+|JUNOS_RT/i.test(line)) return null;
   const m = line.match(/session\s+created.*src=([0-9.]+)\/(\d+)->dst=([0-9.]+)\/(\d+).*service=(\S+)/i)
     || line.match(/session\s+closed.*src=([0-9.]+)\/(\d+)->dst=([0-9.]+)\/(\d+)/i);
-  const action = /closed|denied|DENY/i.test(line) ? "deny" : "allow";
-  const srcIp = m?.[1] || line.match(/(?:src-ip|src)=([0-9.]+)/)?.[1];
-  const dstIp = m?.[3] || line.match(/(?:dst-ip|dst)=([0-9.]+)/)?.[1];
-  const srcPort = m?.[2];
-  const dstPort = m?.[4];
-  const proto = line.match(/proto=(\S+)/i)?.[1];
+  // RT_IDP attack tuple: "<45.1.2.3/40011->10.0.0.1/80> for TCP protocol";
+  // RT_SCREEN events: "Screen: TCP SYN flood! source: 1.2.3.4, destination:
+  // 5.6.7.8, ... action: drop".
+  const idp = line.match(/<([0-9.]+)\/(\d+)->([0-9.]+)\/(\d+)>/);
+  const screenSrc = line.match(/\bsource:\s*([0-9.]+)/i)?.[1];
+  const screenDst = line.match(/\bdestination:\s*([0-9.]+)/i)?.[1];
+  const actionAttr = line.match(/\baction[=:]\s*"?([A-Za-z_-]+)/i)?.[1]?.toLowerCase();
+  const action = actionAttr ?? (/closed|denied|DENY/i.test(line) ? "deny" : "allow");
+  const srcIp = m?.[1] || idp?.[1] || screenSrc || line.match(/(?:src-ip|src)=([0-9.]+)/)?.[1];
+  const dstIp = m?.[3] || idp?.[3] || screenDst || line.match(/(?:dst-ip|dst)=([0-9.]+)/)?.[1];
+  const srcPort = m?.[2] || idp?.[2];
+  const dstPort = m?.[4] || idp?.[4];
+  const proto = line.match(/proto=(\S+)/i)?.[1]
+    ?? line.match(/\bfor\s+(TCP|UDP|ICMP)\s+protocol/i)?.[1]?.toLowerCase()
+    ?? line.match(/RT_SCREEN_(TCP|UDP|ICMP|IP)/i)?.[1]?.toLowerCase();
   return {
     timestamp: new Date(),
     source: "juniper-srx",
@@ -10808,7 +10949,10 @@ function parseF5BigIpExtSyslog(line: string): NormalizedLog | null {
     category: "security",
     message: msgMatch?.[1] || line.slice(0, 120),
     hostname: host,
-    sourceIp: srcMatch?.[1],
+    // LTM object events embed the address in the object path
+    // ("member /Common/10.30.1.11:443 monitor status down") rather than a
+    // src= kv — fall back to the first IP literal on the line.
+    sourceIp: srcMatch?.[1] ?? extractIPs(line)[0],
     rawLine: line,
     parserUsed: "parseF5BigIpExtSyslog",
   };
@@ -50866,6 +51010,11 @@ function parseSophosUTM(line: string): NormalizedLog | null {
   const sev = line.match(/\bseverity="?(\w+)"?/)?.[1];
   const actionAttr = line.match(/\baction="([^"]+)"/)?.[1];
   const from = line.match(/\bfrom="([^"]+)"/)?.[1];
+  // packetfilter events carry proto as the IP protocol number plus
+  // srcport/dstport kv fields.
+  const protoRaw = line.match(/\bproto="?(\w+)"?/)?.[1];
+  const proto = protoRaw === "6" ? "tcp" : protoRaw === "17" ? "udp" : protoRaw === "1" ? "icmp" : protoRaw;
+  const dstPort = line.match(/\bdstport="?(\d+)"?/)?.[1] ?? line.match(/\bsrcport="?(\d+)"?/)?.[1];
   const isEmail = /email/i.test(sys || "") || /smtp|pop3|imap/i.test(sub || "");
   const isDeny = /block|deny|drop|reject|quarantine|403/i.test((actionAttr || "") + (reason || ""));
   const msg = req
@@ -50879,6 +51028,8 @@ function parseSophosUTM(line: string): NormalizedLog | null {
     message: msg.substring(0, 300),
     sourceIp: src,
     destinationIp: dst,
+    port: safePort(dstPort),
+    protocol: proto,
     user: from,
     action: actionAttr ?? (isDeny ? "deny" : "allow"),
     rawLine: line,
