@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.6.0] - 2026-07-02
+
+### Agent hardening wave — beyond-Wazuh endpoint reliability (agent 1.2.0)
+
+- **Durable on-disk log queue** (new `agent/exsiem-spool.js`): the agent's
+  queue was memory-only — a crash or extended server outage dropped events.
+  Failed batches now spool to bounded NDJSON segment files (`queueMaxDiskMb`,
+  default 50 MB, `0` disables; remote-config pushable) and replay oldest-first
+  on reconnect, capped per flush cycle so backlog never starves live traffic.
+  Segments delete only after full acknowledgment (at-least-once delivery);
+  corrupt lines are skipped, never looped on. SIGTERM/SIGINT persists the
+  in-memory queue; leftovers replay at startup. Rate-limited agent-health
+  meta events on spool-enter, drops, and delivery-restored. 43-check unit
+  suite in CI plus a live two-phase crash/replay simulation.
+- Installers and `/downloads/agent/` ship the new runtime module;
+  Configure dialog exposes the spool cap.
+
 ## [2.5.0] - 2026-07-02
 
 ### CVE vulnerability detection (new)

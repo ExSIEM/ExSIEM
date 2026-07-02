@@ -9,9 +9,16 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.5.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.6.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.5.0) — CVE Vulnerability Detection + real-data parser validation:**
+> **Latest (2.6.0) — Agent hardening (agent 1.2.0):** the endpoint agent now
+> has a **durable on-disk log queue** — events survive agent crashes and
+> extended server outages in a bounded NDJSON spool (`queueMaxDiskMb`,
+> remote-config pushable) and replay with at-least-once delivery on
+> reconnect. Verified with a live kill-server → spool → restart → exact-replay
+> simulation. See [CHANGELOG.md](CHANGELOG.md#260---2026-07-02).
+
+> **2.5.0 — CVE Vulnerability Detection + real-data parser validation:**
 > Agent package inventory is now automatically correlated against the OSV.dev
 > vulnerability feed — CVE IDs, CVSS v3 scores, fixed-in versions, and
 > active→resolved lifecycle on every inventory push, with a new
@@ -2626,6 +2633,11 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.6.0 (2026-07-02)
+
+**Agent hardening (agent 1.2.0)**
+- Durable on-disk log queue: bounded NDJSON spool with oldest-first eviction, at-least-once replay after reconnect, crash-safe shutdown persistence; `queueMaxDiskMb` local/remote config; 43-check CI suite + live crash/replay simulation
 
 ### v2.5.0 (2026-07-02)
 
