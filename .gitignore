@@ -17,3 +17,5 @@ deploy/.env.production
 # Runtime logs
 logs/
 *.log
+# Scratch scan runners created in repo root for playwright node_modules resolution
+/_*.mjs
