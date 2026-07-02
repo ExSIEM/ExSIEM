@@ -24,9 +24,10 @@ const dgram = require("dgram");
 const readline = require("readline");
 const sca = require("./exsiem-sca");
 const inventory = require("./exsiem-inventory");
+const { createSpool } = require("./exsiem-spool");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.1.0";
+const AGENT_VERSION = "1.2.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -104,6 +105,8 @@ function loadConfig() {
     scaPolicies: getList("SCA_POLICIES", "scaPolicies"),
     enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", false),
     inventoryIntervalSecs: parseInt(get("INVENTORY_INTERVAL_SECS", "inventoryIntervalSecs", "86400"), 10),
+    // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
+    queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
 }
 
@@ -134,7 +137,7 @@ const REMOTE_CONFIG_KEYS = [
   "fimPaths", "fimIntervalSecs", "enableFim", "intervalSecs", "logSources",
   "enableSyslog", "syslogPort", "enableProcessMonitor",
   "enableSca", "scaIntervalSecs", "scaPolicies",
-  "enableInventory", "inventoryIntervalSecs",
+  "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -254,6 +257,24 @@ function sleep(ms) {
 let logQueue = [];
 const BATCH_SIZE = 100;
 
+// Durable spillover: batches that can't be delivered (server unreachable /
+// non-2xx after retries) are journaled to NDJSON segment files under
+// agent-spool/ (next to the agent, same state-dir convention as
+// agent-fim-baseline.json) instead of being dropped, bounded by
+// config.queueMaxDiskMb with oldest-first eviction. Replay happens in
+// drainSpool() once live delivery works again; leftover segments from a
+// previous run (including a crash) are picked up the same way at startup.
+const logSpool = createSpool({
+  dir: path.join(process.cwd(), "agent-spool"),
+  maxDiskMb: config.queueMaxDiskMb,
+});
+// At most this many spooled batches are replayed per flush cycle so a large
+// backlog can't starve live traffic.
+const MAX_SPOOL_BATCHES_PER_FLUSH = 3;
+// A leftover backlog from a previous run means we start out in spool mode,
+// so fully draining it still reports the "delivery restored" transition.
+let spoolMode = logSpool.hasData();
+
 function enqueue(logEntry) {
   logQueue.push({
     message: logEntry.message || "",
@@ -266,26 +287,105 @@ function enqueue(logEntry) {
   });
 }
 
-async function flushQueue() {
-  if (logQueue.length === 0) return;
+// Queue-health meta events flow through the normal pipeline via enqueue(),
+// rate-limited per kind so a flapping connection can't produce an event loop.
+const QUEUE_META_MIN_INTERVAL_MS = 60_000;
+const queueMetaLastSent = new Map(); // kind -> last emit epoch ms
 
-  const batch = logQueue.splice(0, BATCH_SIZE);
+function queueMetaEvent(kind, message, level, metadata) {
+  const now = Date.now();
+  if (now - (queueMetaLastSent.get(kind) || 0) < QUEUE_META_MIN_INTERVAL_MS) return;
+  queueMetaLastSent.set(kind, now);
+  enqueue({ message, source: "agent-queue", level, category: "agent-health", metadata });
+}
+
+// Journal a batch that failed delivery. Returns false when spooling itself
+// failed (disk error) so the caller can fall back to in-memory requeueing.
+function spoolFailedBatch(batch) {
+  let result;
   try {
-    await sendWithRetry(
-      `${config.url}/api/agents/logs`,
-      "POST",
-      batch,
-    );
-    stats.totalSent += batch.length;
-  } catch (err) {
-    // Put failed entries back if queue isn't too full
-    if (logQueue.length < 5000) {
-      logQueue = batch.concat(logQueue);
-    } else {
-      stats.totalDropped += batch.length;
-    }
-    stats.lastError = err.message;
+    result = logSpool.append(batch);
+  } catch (e) {
+    console.warn("[queue] Failed to spool batch to disk:", e.message);
+    return false;
   }
+  if (!spoolMode) {
+    spoolMode = true;
+    console.warn("[queue] Delivery failing — spooling undelivered events to disk.");
+    queueMetaEvent(
+      "spool-enter",
+      `Log delivery failing — spooling undelivered events to disk (${Math.round(logSpool.sizeBytes() / 1024)} KB spooled)`,
+      "warn",
+      { spoolBytes: logSpool.sizeBytes(), spoolSegments: logSpool.segmentCount(), queueMaxDiskMb: config.queueMaxDiskMb },
+    );
+  }
+  if (result.dropped > 0) {
+    stats.totalDropped += result.dropped;
+    queueMetaEvent(
+      "spool-drop",
+      `Disk spool cap reached — dropped ${result.dropped} oldest spooled events (cap ${config.queueMaxDiskMb} MB)`,
+      "warn",
+      { dropped: result.dropped, spoolBytes: logSpool.sizeBytes(), queueMaxDiskMb: config.queueMaxDiskMb },
+    );
+  }
+  return true;
+}
+
+// Replay spooled segments oldest-first, a bounded number of batches per
+// cycle. Each segment is deleted only after every event in it got a 2xx.
+async function drainSpool() {
+  if (logSpool.hasData()) {
+    for (let i = 0; i < MAX_SPOOL_BATCHES_PER_FLUSH && !shuttingDown; i++) {
+      const next = logSpool.nextBatch(BATCH_SIZE);
+      if (!next) break;
+      try {
+        await sendWithRetry(`${config.url}/api/agents/logs`, "POST", next.events);
+      } catch (err) {
+        stats.lastError = err.message;
+        return; // still unreachable — retry on a later cycle
+      }
+      next.ack();
+      stats.totalSent += next.events.length;
+    }
+  }
+  if (spoolMode && !logSpool.hasData()) {
+    spoolMode = false;
+    console.log("[queue] Delivery restored — disk spool fully drained.");
+    queueMetaEvent(
+      "spool-leave",
+      "Log delivery restored — disk spool fully drained",
+      "info",
+      { totalSent: stats.totalSent, totalDropped: stats.totalDropped },
+    );
+  }
+}
+
+async function flushQueue() {
+  if (logQueue.length > 0) {
+    const batch = logQueue.splice(0, BATCH_SIZE);
+    try {
+      await sendWithRetry(
+        `${config.url}/api/agents/logs`,
+        "POST",
+        batch,
+      );
+      stats.totalSent += batch.length;
+    } catch (err) {
+      stats.lastError = err.message;
+      // Journal the failed batch to disk; fall back to the old in-memory
+      // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
+      if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
+        if (logQueue.length < 5000) {
+          logQueue = batch.concat(logQueue);
+        } else {
+          stats.totalDropped += batch.length;
+        }
+      }
+      return; // delivery just failed — don't attempt spool replay now
+    }
+  }
+  // Live queue delivered (or empty) — interleave a bounded spool replay.
+  await drainSpool();
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
@@ -976,6 +1076,10 @@ async function pullRemoteConfig() {
         managedIntervals.delete("inventory");
       }
     }
+    if (changedKeys.includes("queueMaxDiskMb")) {
+      const dropped = logSpool.setMaxDiskMb(config.queueMaxDiskMb);
+      if (dropped > 0) stats.totalDropped += dropped;
+    }
     if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
       console.log("[config] Log source / syslog changes require an agent restart to take effect.");
     }
@@ -991,6 +1095,7 @@ function logStatus() {
   console.log(
     `[status] uptime=${uptimeStr} sent=${stats.totalSent} dropped=${stats.totalDropped}` +
     ` queue=${logQueue.length} cycles=${stats.cycleCount}` +
+    (logSpool.hasData() ? ` spool=${Math.round(logSpool.sizeBytes() / 1024)}KB` : "") +
     (stats.lastError ? ` lastError="${stats.lastError}"` : ""),
   );
 }
@@ -1020,6 +1125,17 @@ async function shutdown(signal) {
   try {
     await flushQueue();
   } catch {}
+
+  // Anything still undelivered survives on disk and is replayed next start.
+  if (logSpool.enabled() && logQueue.length > 0) {
+    try {
+      const leftover = logQueue.splice(0, logQueue.length);
+      const { appended } = logSpool.append(leftover);
+      console.log(`[queue] Persisted ${appended} undelivered events to the disk spool.`);
+    } catch (e) {
+      console.warn("[queue] Failed to persist queue to disk spool:", e.message);
+    }
+  }
 
   console.log("[agent] Shutdown complete.");
   process.exit(0);
@@ -1078,6 +1194,7 @@ async function main() {
   // Apply any previously centrally-pushed config before the first banner/run
   // so a restart doesn't briefly regress to operator-authored defaults.
   loadRuntimeConfigOverlay();
+  logSpool.setMaxDiskMb(config.queueMaxDiskMb);
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
@@ -1089,7 +1206,14 @@ async function main() {
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
+  console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
+
+  // Leftover spool segments from a previous run (crash or offline shutdown)
+  // are replayed through the normal flush cycle once delivery succeeds.
+  if (logSpool.hasData()) {
+    console.log(`[queue] Found ${Math.round(logSpool.sizeBytes() / 1024)} KB of spooled events from a previous run — will replay after delivery resumes.`);
+  }
 
   // Register with ExSIEM, then pull any centrally-pushed config immediately
   // (don't wait for the first heartbeat cycle to apply it)
@@ -1112,9 +1236,10 @@ async function main() {
   // re-arm this with a new interval without a restart.
   setManagedInterval("metrics", metricsTick, config.intervalSecs * 1000);
 
-  // Flush queued file-watch logs every 5 seconds
+  // Flush queued file-watch logs every 5 seconds (also drains any disk
+  // spool backlog once the queue itself is delivering again)
   const flushInterval = setInterval(async () => {
-    if (shuttingDown || logQueue.length === 0) return;
+    if (shuttingDown || (logQueue.length === 0 && !logSpool.hasData())) return;
     try {
       await flushQueue();
     } catch {}

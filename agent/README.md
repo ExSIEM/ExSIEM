@@ -15,7 +15,8 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
-- **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT
+- **Durable Disk Spool** — undeliverable log batches are journaled to disk (bounded, oldest-first eviction) and replayed once the server is reachable again, so an outage or crash doesn't drop queued events
+- **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT; anything still undelivered is persisted to the disk spool for the next start
 
 ---
 
@@ -56,6 +57,7 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
 | `ENABLE_INVENTORY` | No | `false` | Set `true` to enable asset inventory collection |
 | `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
+| `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 \* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
 
@@ -98,7 +100,8 @@ The agent is managed from the SIEM, not just by hand-editing
 `GET /api/agents/config` and applies anything an admin pushed from the
 **Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
-`enableProcessMonitor`, plus the SCA/inventory toggles described below.
+`enableProcessMonitor`, `queueMaxDiskMb`, plus the SCA/inventory toggles
+described below.
 Interval changes (`intervalSecs`, `fimIntervalSecs`) take effect immediately,
 without a restart; log source and syslog changes are picked up the next time
 the agent restarts. Whatever was last pushed is cached in
@@ -106,6 +109,25 @@ the agent restarts. Whatever was last pushed is cached in
 operator-authored `agent-config.json`) so a restart — even offline — starts
 from the last known-good centrally-managed settings instead of reverting to
 local defaults.
+
+### Durable disk spool
+
+Normally the agent batches events in memory and POSTs them every few seconds.
+When delivery fails (server unreachable, or a non-2xx after the retries), the
+failed batch is journaled to NDJSON segment files under `agent-spool/` (next
+to the agent, one JSON event per line, ~5 MB per segment) instead of being
+dropped. Once delivery works again, spooled segments are replayed
+oldest-first — a few batches per flush cycle so live traffic isn't starved —
+and each segment file is deleted only after the server has acknowledged its
+events. On SIGTERM/SIGINT anything still queued in memory is persisted to the
+spool, and leftover segments (including from a crash) are replayed on the
+next start. Total spool size is capped by `queueMaxDiskMb` (default 50 MB;
+`0` disables spooling and restores the old in-memory-only behavior); at the
+cap the oldest segments are deleted first and the drop is reported. Spool
+state changes (entering/leaving spool mode, drops) are reported as
+rate-limited `agent-queue` / `agent-health` events through the normal
+pipeline. `exsiem-spool.js` must be deployed next to `exsiem-agent.js` (the
+installers do this automatically).
 
 ### Configuration Assessment (SCA)
 
@@ -174,9 +196,9 @@ baked in, so you just run it:
 - **Docker**: `docker compose up -d` with the downloaded `docker-compose.yml`.
 
 All installers require **Node.js 18+** on the target (the scripts check for it;
-the `.deb` declares it as a dependency). Both `exsiem-sca.js` and
-`exsiem-inventory.js` are fetched/installed alongside `exsiem-agent.js`
-automatically. The installer contains the agent's API key — treat it as a
+the `.deb` declares it as a dependency). The companion modules
+(`exsiem-sca.js`, `exsiem-inventory.js`, `exsiem-spool.js`) are
+fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 
 The manual steps below do the same thing by hand if you prefer.

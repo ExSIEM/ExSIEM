@@ -43,6 +43,7 @@ interface AgentConfig {
   scaPolicies?: string[];
   enableInventory?: boolean;
   inventoryIntervalSecs?: number;
+  queueMaxDiskMb?: number;
   reported?: {
     capabilities?: string[];
     nodeVersion?: string;
@@ -72,6 +73,7 @@ export default function AgentsPage() {
     enableProcessMonitor: boolean;
     enableSca: boolean; scaIntervalSecs: string; scaPolicies: string;
     enableInventory: boolean; inventoryIntervalSecs: string;
+    queueMaxDiskMb: string;
   } | null>(null);
 
   const downloadInstaller = async (agent: Agent, os: string, filename: string) => {
@@ -111,6 +113,7 @@ export default function AgentsPage() {
       scaPolicies: arrayToLines(cfg.scaPolicies),
       enableInventory: cfg.enableInventory ?? false,
       inventoryIntervalSecs: String(cfg.inventoryIntervalSecs ?? 86400),
+      queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
     });
   };
 
@@ -216,6 +219,8 @@ export default function AgentsPage() {
         scaPolicies: linesToArray(configForm.scaPolicies),
         enableInventory: configForm.enableInventory,
         inventoryIntervalSecs: parseInt(configForm.inventoryIntervalSecs, 10) || 86400,
+        // 0 is meaningful here (disables disk spooling), so only fall back on NaN
+        queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
       },
     });
   };
@@ -445,6 +450,14 @@ export default function AgentsPage() {
                       type="number"
                       value={configForm.intervalSecs}
                       onChange={(e) => setConfigForm({ ...configForm, intervalSecs: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Offline disk spool cap (MB, 0 disables)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.queueMaxDiskMb}
+                      onChange={(e) => setConfigForm({ ...configForm, queueMaxDiskMb: e.target.value })}
                     />
                   </div>
                 </div>

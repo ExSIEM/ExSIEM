@@ -1728,6 +1728,7 @@ export const updateAgentConfigSchema = z.object({
   scaPolicies: z.array(z.string()).max(50).optional(),
   enableInventory: z.boolean().optional(),
   inventoryIntervalSecs: z.number().int().min(300).max(604800).optional(),
+  queueMaxDiskMb: z.number().int().min(0).max(10240).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;
