@@ -1729,6 +1729,9 @@ export const updateAgentConfigSchema = z.object({
   enableInventory: z.boolean().optional(),
   inventoryIntervalSecs: z.number().int().min(300).max(604800).optional(),
   queueMaxDiskMb: z.number().int().min(0).max(10240).optional(),
+  enableRootcheck: z.boolean().optional(),
+  rootcheckIntervalSecs: z.number().int().min(300).max(604800).optional(),
+  rootcheckPaths: z.array(z.string()).max(64).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;

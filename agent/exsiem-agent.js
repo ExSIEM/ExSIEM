@@ -25,6 +25,7 @@ const readline = require("readline");
 const sca = require("./exsiem-sca");
 const inventory = require("./exsiem-inventory");
 const { createSpool } = require("./exsiem-spool");
+const { createRootcheck } = require("./exsiem-rootcheck");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 const AGENT_VERSION = "1.2.0";
@@ -105,6 +106,12 @@ function loadConfig() {
     scaPolicies: getList("SCA_POLICIES", "scaPolicies"),
     enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", false),
     inventoryIntervalSecs: parseInt(get("INVENTORY_INTERVAL_SECS", "inventoryIntervalSecs", "86400"), 10),
+    // Rootkit & anomaly checks (rootcheck) — off by default, same opt-in
+    // model as SCA/inventory. Interval floor of 300s (the SUID find walk is
+    // not free); rootcheckPaths empty means the module's default path list.
+    enableRootcheck: getBool("ENABLE_ROOTCHECK", "enableRootcheck", false),
+    rootcheckIntervalSecs: Math.max(300, parseInt(get("ROOTCHECK_INTERVAL_SECS", "rootcheckIntervalSecs", "3600"), 10) || 3600),
+    rootcheckPaths: getList("ROOTCHECK_PATHS", "rootcheckPaths"),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -138,6 +145,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableSyslog", "syslogPort", "enableProcessMonitor",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
+  "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -978,6 +986,61 @@ async function scanInventory() {
   }
 }
 
+// ── Rootkit & anomaly checks (rootcheck) ─────────────────────────────────────
+// Cross-view detection via exsiem-rootcheck.js: hidden processes (/proc vs
+// ps), hidden listening ports (/proc/net vs ss/netstat), new SUID/SGID
+// binaries against a persisted baseline (state-dir JSON like the FIM
+// baseline; the first scan establishes it silently), world-writable dirs
+// missing the sticky bit, and unowned files. Off by default — see
+// agent/README.md for what each check can and can't catch.
+const ROOTCHECK_BASELINE_PATH = path.join(process.cwd(), "agent-rootcheck-baseline.json");
+const rootcheck = createRootcheck({ baselinePath: ROOTCHECK_BASELINE_PATH });
+
+function rootcheckIntervalMs() {
+  return Math.max(300, parseInt(config.rootcheckIntervalSecs, 10) || 3600) * 1000;
+}
+
+async function scanRootcheck() {
+  if (!config.enableRootcheck) return;
+
+  try {
+    const result = rootcheck.scan({ paths: config.rootcheckPaths });
+
+    for (const f of result.findings) {
+      enqueue({
+        message: f.message,
+        source: "rootcheck",
+        level: f.level,
+        category: "rootcheck",
+        metadata: { check: f.check, ...f.metadata },
+      });
+    }
+
+    const total = Object.values(result.counts).reduce((a, b) => a + b, 0);
+    enqueue({
+      message: `Rootcheck scan complete: ${total} finding${total === 1 ? "" : "s"} ` +
+        `(hidden-process ${result.counts["hidden-process"]}, hidden-port ${result.counts["hidden-port"]}, ` +
+        `suid-new ${result.counts["suid-new"]}, world-writable ${result.counts["world-writable"]}, ` +
+        `unowned ${result.counts["unowned"]}) in ${result.durationMs}ms` +
+        (result.firstRun ? " — SUID baseline established" : ""),
+      source: "rootcheck",
+      level: "info",
+      category: "rootcheck",
+      metadata: {
+        check: "summary",
+        counts: result.counts,
+        suidTotal: result.suidTotal,
+        firstRun: result.firstRun,
+        truncated: result.truncated,
+        collectorErrors: result.errors,
+        durationMs: result.durationMs,
+      },
+    });
+  } catch (err) {
+    console.warn("[rootcheck] Scan failed:", err.message);
+  }
+}
+
 // ── Self-registration ─────────────────────────────────────────────────────────
 async function register() {
   try {
@@ -987,6 +1050,7 @@ async function register() {
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
     if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
     if (config.enableInventory) capabilities.push("asset-inventory");
+    if (config.enableRootcheck) capabilities.push("rootcheck");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1074,6 +1138,14 @@ async function pullRemoteConfig() {
       } else if (managedIntervals.has("inventory")) {
         clearInterval(managedIntervals.get("inventory"));
         managedIntervals.delete("inventory");
+      }
+    }
+    if (changedKeys.includes("enableRootcheck") || changedKeys.includes("rootcheckIntervalSecs") || changedKeys.includes("rootcheckPaths")) {
+      if (config.enableRootcheck) {
+        setManagedInterval("rootcheck", rootcheckTick, rootcheckIntervalMs());
+      } else if (managedIntervals.has("rootcheck")) {
+        clearInterval(managedIntervals.get("rootcheck"));
+        managedIntervals.delete("rootcheck");
       }
     }
     if (changedKeys.includes("queueMaxDiskMb")) {
@@ -1189,6 +1261,16 @@ async function inventoryTick() {
   }
 }
 
+async function rootcheckTick() {
+  if (shuttingDown || !config.enableRootcheck) return;
+  try {
+    await scanRootcheck();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
 // ── Main loop ─────────────────────────────────────────────────────────────────
 async function main() {
   // Apply any previously centrally-pushed config before the first banner/run
@@ -1206,6 +1288,7 @@ async function main() {
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
+  console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -1269,6 +1352,13 @@ async function main() {
   // Periodic asset inventory scan — same opt-in pattern as SCA.
   if (config.enableInventory) {
     setManagedInterval("inventory", inventoryTick, config.inventoryIntervalSecs * 1000);
+  }
+
+  // Periodic rootkit & anomaly scan — same opt-in pattern. The first scan
+  // (which establishes the SUID baseline silently) runs on the first tick
+  // rather than at startup so it doesn't delay registration.
+  if (config.enableRootcheck) {
+    setManagedInterval("rootcheck", rootcheckTick, rootcheckIntervalMs());
   }
 
   // Keep process alive

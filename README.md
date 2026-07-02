@@ -2638,6 +2638,7 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 
 **Agent hardening (agent 1.2.0)**
 - Durable on-disk log queue: bounded NDJSON spool with oldest-first eviction, at-least-once replay after reconnect, crash-safe shutdown persistence; `queueMaxDiskMb` local/remote config; 43-check CI suite + live crash/replay simulation
+- Rootkit & anomaly checks (`enableRootcheck`): hidden processes (/proc vs ps), kernel-hidden listening ports (/proc/net vs ss), new-SUID/SGID baseline audit with high-risk path escalation, sticky-bit + unowned-file spot checks; 83-check CI suite + live positive detection test
 
 ### v2.5.0 (2026-07-02)
 

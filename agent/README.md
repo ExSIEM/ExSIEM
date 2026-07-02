@@ -12,6 +12,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **File Integrity Monitoring (FIM)** — SHA-256 baseline + periodic re-hash of high-value config/auth files; reports added/modified/deleted changes
 - **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
 - **Asset Inventory** — installed packages, listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory
+- **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
@@ -57,9 +58,14 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
 | `ENABLE_INVENTORY` | No | `false` | Set `true` to enable asset inventory collection |
 | `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
+| `ENABLE_ROOTCHECK` | No | `false` | Set `true` to enable rootkit & anomaly checks |
+| `ROOTCHECK_INTERVAL_SECS` | No | `3600` | Seconds between rootcheck scans (minimum 300) |
+| `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 \* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
+
+\*\* Default rootcheck audit paths: `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/bin`, `/sbin`, `/tmp`, `/var/tmp`, `/dev/shm`. Missing directories are skipped; the walk never crosses filesystems or descends into `/proc`/`/sys`.
 
 ### agent-config.json
 
@@ -100,8 +106,8 @@ The agent is managed from the SIEM, not just by hand-editing
 `GET /api/agents/config` and applies anything an admin pushed from the
 **Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
-`enableProcessMonitor`, `queueMaxDiskMb`, plus the SCA/inventory toggles
-described below.
+`enableProcessMonitor`, `queueMaxDiskMb`, plus the SCA/inventory/rootcheck
+toggles described below.
 Interval changes (`intervalSecs`, `fimIntervalSecs`) take effect immediately,
 without a restart; log source and syslog changes are picked up the next time
 the agent restarts. Whatever was last pushed is cached in
@@ -178,6 +184,59 @@ reported as an `asset-inventory` category event on the
 `inventoryIntervalSecs` interval (default daily), and the full snapshot is
 recorded against the matching network asset (matched by hostname) in ExSIEM.
 
+### Rootkit & anomaly checks (rootcheck)
+
+`exsiem-rootcheck.js` ships alongside the other modules and runs cross-view
+anomaly checks on the `rootcheckIntervalSecs` interval (default hourly,
+minimum 300s). Disabled by default; enable via `enableRootcheck` in the
+Configure dialog. Each finding is reported as a `rootcheck` category event
+(with a `metadata.check` discriminator), plus one summary event per scan.
+What each check does — and honestly, what it can't do:
+
+- **hidden-process** (Linux) — enumerates `/proc/[pid]` and diffs it against
+  `ps` output. Catches userland rootkits that filter `ps`/`readdir` but
+  leave `/proc` intact. Kernel threads (empty cmdline) are excluded, and
+  every suspect is double-checked against a fresh `ps` and a fresh `/proc`
+  lookup so short-lived processes don't false-positive. Can't catch a
+  kernel rootkit that hides the PID from `/proc` itself — no userland scan
+  can. Level `error`, includes pid, cmdline, and the `/proc/[pid]/exe`
+  target when readable.
+- **hidden-port** (Linux) — parses listening sockets straight out of
+  `/proc/net/tcp`, `tcp6`, `udp`, `udp6` and diffs them against `ss -lntu`
+  (fallback `netstat -lntu`). A socket the kernel reports but the tool
+  doesn't suggests the tool (or its libraries) is hooked. Suspects are
+  re-checked against fresh snapshots, and the owning PID is resolved via
+  `/proc/[pid]/fd` socket inodes when permissions allow. Skipped (with a
+  one-time console warning) when neither tool produces usable output —
+  no comparison, no verdict. Can't catch hiding done inside `/proc/net`
+  itself. Level `error`.
+- **suid-new** (Linux/macOS) — `find`s SUID/SGID files across
+  `rootcheckPaths` (capped runtime, `-xdev`, never descends into
+  `/proc`/`/sys`) and diffs against a baseline persisted in
+  `agent-rootcheck-baseline.json` (next to the agent, like the FIM
+  baseline). The first scan establishes the baseline silently; later scans
+  report only NEW binaries — level `error` when they appear in `/tmp`,
+  `/var/tmp`, `/dev/shm`, or under a user home, `warn` elsewhere. Binaries
+  that disappear are pruned from the baseline. This only sees the
+  configured paths — a SUID file elsewhere on disk is out of scope.
+- **world-writable** (Linux) — flags directories in `rootcheckPaths` that
+  are world-writable without the sticky bit (a `chmod 777` waiting to be
+  abused). Cheap stat spot-check of the configured dirs only, not a
+  recursive sweep. Level `warn`.
+- **unowned** (Linux) — files under `/usr/local` owned by a nonexistent
+  uid/gid (deleted-account leftovers or attacker-dropped files), capped at
+  20 findings per scan. Level `warn`.
+- **Windows** — only the hidden-process cross-view runs (`wmic`/PowerShell
+  process list vs `tasklist`, with the same double-check). Hidden-port,
+  SUID, and ownership checks are deliberately not attempted: there is no
+  `/proc/net` second view to diff against and NTFS ACLs don't map to the
+  SUID/world-writable model, so faking them would only produce noise.
+- **macOS** — only the SUID audit runs (no procfs to diff against).
+
+Every collector is individually wrapped: a missing or broken tool logs one
+console warning and the rest of the scan continues — a rootcheck scan never
+crashes the agent.
+
 ---
 
 ## Installation
@@ -197,7 +256,8 @@ baked in, so you just run it:
 
 All installers require **Node.js 18+** on the target (the scripts check for it;
 the `.deb` declares it as a dependency). The companion modules
-(`exsiem-sca.js`, `exsiem-inventory.js`, `exsiem-spool.js`) are
+(`exsiem-sca.js`, `exsiem-inventory.js`, `exsiem-spool.js`,
+`exsiem-rootcheck.js`) are
 fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 

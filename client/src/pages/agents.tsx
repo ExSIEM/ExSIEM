@@ -43,6 +43,9 @@ interface AgentConfig {
   scaPolicies?: string[];
   enableInventory?: boolean;
   inventoryIntervalSecs?: number;
+  enableRootcheck?: boolean;
+  rootcheckIntervalSecs?: number;
+  rootcheckPaths?: string[];
   queueMaxDiskMb?: number;
   reported?: {
     capabilities?: string[];
@@ -73,6 +76,7 @@ export default function AgentsPage() {
     enableProcessMonitor: boolean;
     enableSca: boolean; scaIntervalSecs: string; scaPolicies: string;
     enableInventory: boolean; inventoryIntervalSecs: string;
+    enableRootcheck: boolean; rootcheckIntervalSecs: string; rootcheckPaths: string;
     queueMaxDiskMb: string;
   } | null>(null);
 
@@ -113,6 +117,9 @@ export default function AgentsPage() {
       scaPolicies: arrayToLines(cfg.scaPolicies),
       enableInventory: cfg.enableInventory ?? false,
       inventoryIntervalSecs: String(cfg.inventoryIntervalSecs ?? 86400),
+      enableRootcheck: cfg.enableRootcheck ?? false,
+      rootcheckIntervalSecs: String(cfg.rootcheckIntervalSecs ?? 3600),
+      rootcheckPaths: arrayToLines(cfg.rootcheckPaths),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
     });
   };
@@ -219,6 +226,9 @@ export default function AgentsPage() {
         scaPolicies: linesToArray(configForm.scaPolicies),
         enableInventory: configForm.enableInventory,
         inventoryIntervalSecs: parseInt(configForm.inventoryIntervalSecs, 10) || 86400,
+        enableRootcheck: configForm.enableRootcheck,
+        rootcheckIntervalSecs: Math.max(300, parseInt(configForm.rootcheckIntervalSecs, 10) || 3600),
+        rootcheckPaths: linesToArray(configForm.rootcheckPaths),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
       },
@@ -549,6 +559,36 @@ export default function AgentsPage() {
                       value={configForm.inventoryIntervalSecs}
                       onChange={(e) => setConfigForm({ ...configForm, inventoryIntervalSecs: e.target.value })}
                       disabled={!configForm.enableInventory}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Rootkit &amp; Anomaly Checks</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableRootcheck}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableRootcheck: v })}
+                    />
+                    <Label>Detect hidden processes/ports, new SUID binaries, world-writable and unowned files</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">SUID audit paths (one per line; empty = built-in defaults)</Label>
+                    <Textarea
+                      rows={3}
+                      value={configForm.rootcheckPaths}
+                      onChange={(e) => setConfigForm({ ...configForm, rootcheckPaths: e.target.value })}
+                      disabled={!configForm.enableRootcheck}
+                      placeholder={"/usr/bin\n/usr/local/bin\n/tmp"}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Scan interval (seconds, min 300)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.rootcheckIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, rootcheckIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableRootcheck}
                     />
                   </div>
                 </div>

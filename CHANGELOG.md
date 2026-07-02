@@ -18,6 +18,17 @@ All notable changes to ExSIEM will be documented in this file.
   suite in CI plus a live two-phase crash/replay simulation.
 - Installers and `/downloads/agent/` ship the new runtime module;
   Configure dialog exposes the spool cap.
+- **Rootkit & anomaly checks** (new `agent/exsiem-rootcheck.js`, Wazuh
+  rootcheck equivalent, off by default via `enableRootcheck`): hidden
+  processes (`/proc` vs `ps`, TOCTOU double-checked), kernel-hidden
+  listening ports (`/proc/net/tcp*` hex-decoded vs `ss`/`netstat`, owning
+  PID resolved through socket inodes), new-SUID/SGID baseline audit
+  (high-risk paths like /tmp escalate to error; baseline never wiped on a
+  failed scan), sticky-bit and unowned-file spot checks. Windows gets
+  hidden-process detection; macOS the SUID audit — limits documented
+  honestly in agent/README.md. Findings ride the durable spool; 83-check
+  unit suite in CI plus a live positive test (planted SUID binary in /tmp
+  reported as error).
 
 ## [2.5.0] - 2026-07-02
 
