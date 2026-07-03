@@ -98,6 +98,8 @@ import {
   agentActions,
   threatRules,
   type ThreatRule, type InsertThreatRule,
+  agentDetectionRules,
+  type AgentDetectionRule, type InsertAgentDetectionRule,
   type AgentAction, type InsertAgentAction,
   customDashboards,
   dashboardWidgets,
@@ -371,6 +373,12 @@ export interface IStorage {
   createThreatRule(rule: InsertThreatRule): Promise<ThreatRule>;
   updateThreatRule(id: string, updates: Partial<ThreatRule>): Promise<ThreatRule>;
   deleteThreatRule(id: string, tenantId?: string): Promise<void>;
+
+  getAgentDetectionRules(tenantId?: string, enabledOnly?: boolean): Promise<AgentDetectionRule[]>;
+  getAgentDetectionRuleById(id: string): Promise<AgentDetectionRule | undefined>;
+  createAgentDetectionRule(rule: InsertAgentDetectionRule): Promise<AgentDetectionRule>;
+  updateAgentDetectionRule(id: string, updates: Partial<AgentDetectionRule>): Promise<AgentDetectionRule>;
+  deleteAgentDetectionRule(id: string, tenantId?: string): Promise<void>;
 
   // AI Model operations
   createAiModel(model: InsertAiModel): Promise<AiModel>;
@@ -2417,6 +2425,42 @@ export class DatabaseStorage implements IStorage {
     await db.delete(threatRules).where(whereClause);
   }
 
+  async getAgentDetectionRules(tenantId?: string, enabledOnly = false): Promise<AgentDetectionRule[]> {
+    const conds = [] as any[];
+    if (tenantId) conds.push(eq(agentDetectionRules.tenantId, tenantId));
+    if (enabledOnly) conds.push(eq(agentDetectionRules.enabled, true));
+    const q = db.select().from(agentDetectionRules);
+    const rows = conds.length
+      ? await q.where(conds.length === 1 ? conds[0] : and(...conds)).orderBy(desc(agentDetectionRules.createdAt), desc(agentDetectionRules.id))
+      : await q.orderBy(desc(agentDetectionRules.createdAt), desc(agentDetectionRules.id));
+    return rows;
+  }
+
+  async getAgentDetectionRuleById(id: string): Promise<AgentDetectionRule | undefined> {
+    const [result] = await db.select().from(agentDetectionRules).where(eq(agentDetectionRules.id, id));
+    return result;
+  }
+
+  async createAgentDetectionRule(rule: InsertAgentDetectionRule): Promise<AgentDetectionRule> {
+    const [result] = await db.insert(agentDetectionRules).values(rule).returning();
+    return result;
+  }
+
+  async updateAgentDetectionRule(id: string, updates: Partial<AgentDetectionRule>): Promise<AgentDetectionRule> {
+    const [result] = await db.update(agentDetectionRules)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(agentDetectionRules.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteAgentDetectionRule(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(agentDetectionRules.id, id), eq(agentDetectionRules.tenantId, tenantId))
+      : eq(agentDetectionRules.id, id);
+    await db.delete(agentDetectionRules).where(whereClause);
+  }
+
   async revokeAgent(id: string, revokedBy: string): Promise<Agent> {
     const [result] = await db.update(agents)
       .set({ 
@@ -4080,6 +4124,7 @@ export class MemStorage implements IStorage {
   aiModels: Map<string, any>;
   agentActivities: Map<string, any>;
   threatRules: Map<string, any> = new Map();
+  agentDetectionRules: Map<string, any> = new Map();
 
   constructor() {
     this.users = new Map();
@@ -4407,6 +4452,52 @@ export class MemStorage implements IStorage {
     this.threatRules = this.threatRules || new Map();
     const existing = this.threatRules.get(id);
     if (existing && (!tenantId || existing.tenantId === tenantId)) this.threatRules.delete(id);
+  }
+
+  async getAgentDetectionRules(tenantId?: string, enabledOnly = false): Promise<AgentDetectionRule[]> {
+    this.agentDetectionRules = this.agentDetectionRules || new Map();
+    let rows = Array.from(this.agentDetectionRules.values());
+    if (tenantId) rows = rows.filter((r) => r.tenantId === tenantId);
+    if (enabledOnly) rows = rows.filter((r) => r.enabled !== false);
+    return rows.sort((a: any, b: any) => (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0));
+  }
+
+  async getAgentDetectionRuleById(id: string): Promise<AgentDetectionRule | undefined> {
+    this.agentDetectionRules = this.agentDetectionRules || new Map();
+    return this.agentDetectionRules.get(id);
+  }
+
+  async createAgentDetectionRule(rule: InsertAgentDetectionRule): Promise<AgentDetectionRule> {
+    this.agentDetectionRules = this.agentDetectionRules || new Map();
+    const now = new Date();
+    const row = {
+      id: randomUUID(),
+      severity: "high",
+      enabled: true,
+      mitre: null,
+      source: null,
+      createdBy: null,
+      ...rule,
+      createdAt: now,
+      updatedAt: now,
+    } as any;
+    this.agentDetectionRules.set(row.id, row);
+    return row;
+  }
+
+  async updateAgentDetectionRule(id: string, updates: Partial<AgentDetectionRule>): Promise<AgentDetectionRule> {
+    this.agentDetectionRules = this.agentDetectionRules || new Map();
+    const existing = this.agentDetectionRules.get(id);
+    if (!existing) throw new Error(`Agent detection rule ${id} not found`);
+    const updated = { ...existing, ...updates, updatedAt: new Date() } as any;
+    this.agentDetectionRules.set(id, updated);
+    return updated;
+  }
+
+  async deleteAgentDetectionRule(id: string, tenantId?: string): Promise<void> {
+    this.agentDetectionRules = this.agentDetectionRules || new Map();
+    const existing = this.agentDetectionRules.get(id);
+    if (existing && (!tenantId || existing.tenantId === tenantId)) this.agentDetectionRules.delete(id);
   }
 
   // Agent Activity operations

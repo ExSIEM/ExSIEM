@@ -18,6 +18,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent, surfaced as "missing security updates" (patch inventory, honestly *not* Windows-OS CVE matching)
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
+- **Local Offline Detection (pre-detection)** — a compiled detection-rule engine that evaluates new processes and tailed log lines **on the endpoint**, so high-confidence threats are flagged locally *even when the SIEM manager is unreachable*; the verdicts ride the durable spool and sync on reconnect (unlike a dumb log shipper where every rule runs on the manager). The 11 formerly-hardcoded process patterns ship as built-in rules; server-managed + inline rules add to them. **On by default.** See the dedicated section below for the rule schema and honest limits
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
@@ -75,6 +76,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ACTION_POLL_SECS` | No | `30` | Seconds between polls for pending actions (minimum 10) |
 | `ENABLE_THREAT_SCAN` | No | `false` | Set `true` to scan FIM-flagged files against known-bad hashes + YARA-subset rules |
 | `THREAT_SCAN_MAX_BYTES` | No | `10485760` | Max file size (bytes) content-scanned for MD5/SHA-1/YARA (minimum 4096; SHA-256 hash lookups run regardless of size) |
+| `ENABLE_LOCAL_DETECTION` | No | `true` | Set `false` to disable the on-endpoint pre-detection engine (built-in + server + inline rules over new processes and log lines) |
+| `LOCAL_DETECTION_RULES` | No | — | Inline JSON array of extra detection rules merged with the built-in defaults and the server-pulled set (normally managed centrally) |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normally managed centrally (see the **On-endpoint threat scanning** section) and pulled from the server, but can also be supplied inline via `THREAT_HASHES` / `THREAT_YARA_RULES` (JSON arrays) or `agent-config.json`; the agent merges the pulled and local sets.
@@ -182,7 +185,8 @@ The agent is managed from the SIEM, not just by hand-editing
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
 `enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
 `enableActiveResponse`, `actionPollSecs`, `enableThreatScan`,
-`threatScanMaxBytes`, `threatHashes`, `threatYaraRules`, plus the
+`threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,
+`enableLocalDetection`, `localDetectionRules`, plus the
 SCA/inventory/rootcheck toggles described below. Enabling/disabling active
 response and changing its poll interval take effect live (the poll loop is
 (dis)armed on the next heartbeat). Toggling threat scanning or changing its
@@ -455,6 +459,99 @@ failure is caught inside the module, logged once, and never breaks FIM.
 - It only ever sees files on the FIM watch list, and only when they are
   added/modified — a file that is already malicious at first baseline is not
   scanned until it next changes.
+
+---
+
+### Local offline detection (pre-detection engine)
+
+`exsiem-predetect.js` is a compiled detection-rule engine that runs **on the
+endpoint**. It evaluates a compact JSON rule format against two event streams
+the agent already produces — **new processes** (`{cmd, user, pid}` from the
+process monitor) and the **log lines it already tails** (auth log, syslog,
+custom tails) — and raises a detection the moment a rule matches. Because the
+logic runs locally, a high-confidence threat is flagged *even when the SIEM
+manager is unreachable*; the resulting event rides the **durable disk spool**
+and is delivered when connectivity returns. (Contrast a dumb log shipper, where
+every rule runs on the manager and nothing is detected during an outage.)
+
+**On by default** (`enableLocalDetection`) — it *replaces* the agent's formerly
+hardcoded process patterns, which now ship as **11 built-in process rules** so
+out-of-the-box coverage is preserved with zero server configuration. Rules from
+three sources are merged: the **built-in defaults**, the tenant's
+server-managed rules (`GET /api/agents/detection-rules`, managed on the SIEM's
+**Agent Detection Rules** page), and any inline `localDetectionRules` in local
+config. The process monitor gate (`enableProcessMonitor`) still governs whether
+processes are listed at all.
+
+On a match the agent emits a distinct `source: "pre-detection"`,
+`category: "detection"` event at the rule severity (mapped to `error`/`warn`/
+`info` level), carrying `{ ruleId, ruleName, severity, target, mitre,
+matchedOn (truncated), pid/user (process) or sourceLog (log), count/windowSecs
+(thresholded) }`. These flow through the normal security-log / alert pipeline,
+so they are eligible for correlation and alerting. The engine never re-ingests
+its own output (a `source: "pre-detection"` line is skipped), so there is no
+feedback loop.
+
+**Rule schema**
+
+```json
+{
+  "id": "brute_force_ssh",
+  "name": "SSH brute force",
+  "severity": "high",
+  "target": "log",
+  "match": {
+    "any": [
+      { "field": "line", "contains": "Failed password", "nocase": true }
+    ]
+  },
+  "threshold": { "count": 5, "windowSecs": 60 },
+  "mitre": "T1110",
+  "enabled": true
+}
+```
+
+- **`target`:** `"process"` (condition fields `cmd`, `user`) or `"log"`
+  (condition fields `line`, `source`).
+- **Conditions:** each has exactly one matcher — `regex` (JavaScript `RegExp`),
+  `contains` (substring), or `equals` (exact) — plus an optional `nocase`.
+  `match` holds exactly one of `any` (OR of conditions) or `all` (AND).
+- **Thresholding (optional):** with `threshold`, the rule counts matches in a
+  bounded in-memory sliding window and fires **once** when the Nth match lands
+  inside `windowSecs` (e.g. 5 failed logins in 60s → one brute-force event),
+  then resets and re-arms for the next burst. Without `threshold` a rule is
+  single-shot: it fires immediately on every match.
+
+**Process example (single-shot):**
+
+```json
+{
+  "id": "curl_pipe_shell",
+  "name": "curl piped to shell",
+  "severity": "high",
+  "target": "process",
+  "match": { "any": [{ "field": "cmd", "regex": "curl.*\\|\\s*sh", "nocase": true }] },
+  "mitre": "T1059.004"
+}
+```
+
+**Guardrails / caps.** Regex/matchers are compiled once per rule-set load; a max
+rule count, a per-condition pattern-length cap, a per-event wall-clock budget
+across rules, and a bounded per-rule window keep evaluation cheap. Matched
+content is only ever *searched* — never executed or shelled out. Malformed rules
+are rejected at load (logged, skipped) rather than thrown.
+
+**Honest limits.**
+
+- This is **not** a full SIEM correlation language: conditions are regex /
+  substring / exact only. There are no cross-event joins, no field arithmetic,
+  and no reference to prior events beyond a single rule's threshold counter.
+- Sliding windows live **in memory** — an agent restart resets every counter, so
+  a brute force that straddles a restart may not fire.
+- The engine only sees processes the process monitor lists and log lines the
+  agent already tails; it does not open new log sources of its own.
+- The 11 built-in process rules preserve the previous hardcoded behavior;
+  server + inline rules add to them but cannot remove a built-in.
 
 ---
 

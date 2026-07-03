@@ -135,6 +135,7 @@ const NAV_SECTIONS: NavSection[] = [
       { icon: ShieldAlert, label: "Vulnerabilities", href: "/vulnerabilities" },
       { icon: Laptop,    label: "Agents",           href: "/agents" },
       { icon: Radar,     label: "Fleet",            href: "/fleet-dashboard" },
+      { icon: Crosshair, label: "Agent Detection Rules", href: "/agent-detection-rules", minRole: "content_developer" as const },
     ],
   },
   {

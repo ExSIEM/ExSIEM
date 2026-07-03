@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.10.0] - 2026-07-03
+
+### Agent-side pre-detection — offline local threat detection (agent 1.7.0)
+
+The agent's 11 hardcoded suspicious-process regexes are replaced by a
+server-pushed compiled detection engine that flags high-confidence threats
+**locally, even when the server is unreachable** — the detections buffer in
+the durable disk spool and deliver on reconnect. Wazuh agents are dumb
+shippers (all detection runs on the manager); this runs on the endpoint.
+
+- **Engine** (`agent/exsiem-predetect.js`, new, zero-dep): evaluates JSON
+  rules against two streams — new processes (`cmd`/`user`) and tailed log
+  lines (`line`/`source`). Conditions: `regex`/`contains`/`equals` (+
+  `nocase`), combined with `any`/`all`. Optional thresholding
+  (`{count, windowSecs}`) with a bounded in-memory sliding window fires once
+  at the Nth match (e.g. 5 failed logins in 60s → one brute-force event).
+  Patterns compiled once; matched content only searched, never executed;
+  rule/time/window caps enforced; a feedback-loop guard skips the engine's
+  own events.
+- **Defaults preserved**: the former hardcoded patterns ship as
+  `DEFAULT_PROCESS_RULES` (now MITRE-tagged) compiled first, then server-pulled
+  and inline rules are added (defaults win on id collision) — out-of-box
+  behavior is unchanged. On by default (`enableLocalDetection`).
+- **Central management**: new `agent_detection_rules` table (distinct from the
+  server-side correlation `detection_rules` engine); admin CRUD at
+  `/api/agent-detection-rules`; agents pull enabled rules via a Bearer machine
+  endpoint and merge with inline config. New **Agent Detection Rules** page.
+- Matches emit `source:"pre-detection"`, `category:"detection"` events at rule
+  severity with MITRE id + who-data. **Requires `npm run db:push` on upgrade.**
+- Tests: `agent-predetect` (55) + `agent-detection-rules-api` (24) in CI;
+  verified live on-box (marker process fired once, thresholded brute-force
+  fired only at the 5th line, benign process quiet, feedback-loop guard clean).
+
 ## [2.9.0] - 2026-07-03
 
 ### On-endpoint threat scanning of FIM files — hash + YARA-subset (agent 1.6.0)

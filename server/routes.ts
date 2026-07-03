@@ -88,9 +88,10 @@ import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
-import { updateAgentConfigSchema, THREAT_RULE_KINDS } from '@shared/schema';
+import { updateAgentConfigSchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
 import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
+import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
@@ -1870,6 +1871,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-regfim.js',
         'exsiem-actions.js',
         'exsiem-threatscan.js',
+        'exsiem-predetect.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -3084,6 +3086,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Machine endpoint: the agent pulls the tenant's enabled agent-side detection
+  // rules (evaluated ON THE ENDPOINT against new processes + tailed log lines).
+  // Bearer auth; registered BEFORE /api/agents/:id — like /config — so the
+  // literal path is never captured as an :id. The agent merges this with its
+  // built-in defaults and any inline localDetectionRules from its own config.
+  app.get("/api/agents/detection-rules", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      const rows = await storage.getAgentDetectionRules(agent.tenantId, true);
+      const block = assembleDetectionRuleBlock(rows);
+      const updatedAt = rows.reduce<string | null>((acc, r) => {
+        const t = (r.updatedAt as any) ? new Date(r.updatedAt as any).toISOString() : null;
+        return t && (!acc || t > acc) ? t : acc;
+      }, null);
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ rules: block.rules, updatedAt });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/detection-rules failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch detection rules" });
+    }
+  });
+
   // ── Active Response (server-commanded agent actions) ──────────────────────
   // Machine endpoint: the agent polls this (Bearer auth) to pick up pending
   // privileged actions. Registered BEFORE /api/agents/:id — like /config — so
@@ -3549,7 +3574,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "sca-policies/linux-baseline.json"];
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -9480,6 +9505,117 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error deleting threat rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete threat rule" });
+    }
+  });
+
+  // ── Agent-side pre-detection rules (admin management) ─────────────────────
+  // CRUD for the local detection rules endpoint agents pull and evaluate ON THE
+  // ENDPOINT (source 'pre-detection') against new processes + tailed log lines,
+  // so a high-confidence threat is flagged even when the manager is offline.
+  // Tenant-scoped; mutations require the content-developer role (same bar as
+  // threat-scan rules). The rule JSON is validated with the SAME validator the
+  // agent uses (server/predetect). Distinct from the server-side correlation
+  // detection_rules — these drive the AGENT engine.
+  app.get("/api/agent-detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const rules = await storage.getAgentDetectionRules((req as any).tenantId);
+      res.json(rules);
+    } catch (error: any) {
+      routeLog.error(`Error listing agent detection rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list agent detection rules" });
+    }
+  });
+
+  app.post("/api/agent-detection-rules", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      if (!name || name.length > 200) return res.status(400).json({ message: "name (1-200 chars) is required" });
+      const severity = String(req.body?.severity || "high").toLowerCase();
+      const definition = req.body?.definition;
+      if (definition == null || typeof definition !== "object") {
+        return res.status(400).json({ message: "definition (object) is required" });
+      }
+      // The row's name/severity/target/mitre are authoritative; fold them into
+      // the definition before validating so the stored rule is self-consistent.
+      const target = String(req.body?.target || definition.target || "").toLowerCase();
+      if (!AGENT_DETECTION_TARGETS.includes(target as any)) {
+        return res.status(400).json({ message: `target must be one of: ${AGENT_DETECTION_TARGETS.join(", ")}` });
+      }
+      const mitre = typeof req.body?.mitre === "string" && req.body.mitre.trim() ? req.body.mitre.trim() : (definition.mitre || null);
+      const merged = { ...definition, id: definition.id || name, name, severity, target, ...(mitre ? { mitre } : {}), enabled: true };
+      const check = validateDetectionRule(merged);
+      if (!check.ok) return res.status(400).json({ message: `Invalid detection rule: ${check.reason}` });
+
+      const rule = await storage.createAgentDetectionRule({
+        tenantId: (req as any).tenantId,
+        name,
+        severity,
+        target,
+        definition: merged,
+        mitre,
+        enabled: req.body?.enabled === false ? false : true,
+        source: typeof req.body?.source === "string" ? req.body.source.slice(0, 120) : null,
+        createdBy: (req as any).user?.id ?? null,
+      } as any);
+      res.status(201).json(rule);
+    } catch (error: any) {
+      routeLog.error(`Error creating agent detection rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to create agent detection rule" });
+    }
+  });
+
+  app.patch("/api/agent-detection-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getAgentDetectionRuleById(id);
+      if (!existing) return res.status(404).json({ message: "Agent detection rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Agent detection rule")) return;
+
+      const updates: any = {};
+      if (typeof req.body?.enabled === "boolean") updates.enabled = req.body.enabled;
+      if (typeof req.body?.name === "string" && req.body.name.trim()) updates.name = req.body.name.trim().slice(0, 200);
+      if (typeof req.body?.severity === "string") updates.severity = req.body.severity.toLowerCase();
+      if (typeof req.body?.mitre === "string") updates.mitre = req.body.mitre.trim() || null;
+      if (typeof req.body?.source === "string") updates.source = req.body.source.slice(0, 120);
+      if (req.body?.definition !== undefined) {
+        if (typeof req.body.definition !== "object" || req.body.definition == null) {
+          return res.status(400).json({ message: "definition must be an object" });
+        }
+        const def = req.body.definition;
+        const name = updates.name || existing.name;
+        const severity = updates.severity || existing.severity;
+        const target = String(def.target || (existing as any).target).toLowerCase();
+        if (!AGENT_DETECTION_TARGETS.includes(target as any)) {
+          return res.status(400).json({ message: `target must be one of: ${AGENT_DETECTION_TARGETS.join(", ")}` });
+        }
+        const mitre = updates.mitre !== undefined ? updates.mitre : ((existing as any).mitre || def.mitre || null);
+        const merged = { ...def, id: def.id || name, name, severity, target, ...(mitre ? { mitre } : {}), enabled: true };
+        const check = validateDetectionRule(merged);
+        if (!check.ok) return res.status(400).json({ message: `Invalid detection rule: ${check.reason}` });
+        updates.definition = merged;
+        updates.target = target;
+      }
+      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No updatable fields provided" });
+
+      const updated = await storage.updateAgentDetectionRule(id, updates);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error(`Error updating agent detection rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update agent detection rule" });
+    }
+  });
+
+  app.delete("/api/agent-detection-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getAgentDetectionRuleById(id);
+      if (!existing) return res.status(404).json({ message: "Agent detection rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Agent detection rule")) return;
+      await storage.deleteAgentDetectionRule(id, (req as any).tenantId);
+      res.json({ message: "Agent detection rule deleted" });
+    } catch (error: any) {
+      routeLog.error(`Error deleting agent detection rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete agent detection rule" });
     }
   });
 

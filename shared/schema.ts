@@ -1805,6 +1805,13 @@ export const updateAgentConfigSchema = z.object({
     severity: z.string().max(20).optional(),
   }).passthrough()).max(100000).optional(),
   threatYaraRules: z.array(z.any()).max(2000).optional(),
+  // Agent-side pre-detection (local offline detection engine). On by default —
+  // it replaces the always-on hardcoded process patterns. Rules are managed
+  // centrally in agent_detection_rules and pulled via
+  // GET /api/agents/detection-rules; this optional inline list lets a config
+  // push carry a small extra rule set the agent merges with the pull + defaults.
+  enableLocalDetection: z.boolean().optional(),
+  localDetectionRules: z.array(z.any()).max(2000).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;
@@ -1847,6 +1854,46 @@ export const insertThreatRuleSchema = createInsertSchema(threatRules).omit({
 
 export type ThreatRule = typeof threatRules.$inferSelect;
 export type InsertThreatRule = z.infer<typeof insertThreatRuleSchema>;
+
+// ── Agent-side pre-detection rules (server-managed, agent-distributed) ─────────
+// Central store of the local detection rules endpoint agents pull
+// (GET /api/agents/detection-rules) and evaluate ON THE ENDPOINT against new
+// processes and tailed log lines — so a high-confidence threat is flagged
+// locally even when the manager is offline, and the verdict syncs on reconnect.
+//
+// DISTINCT from the server-side correlation `detection_rules` table (that engine
+// runs on the manager over ingested events); this table drives the agent's
+// pre-detection engine (source 'pre-detection'). `definition` holds the full
+// JSON rule (see agent/exsiem-predetect.js / server/predetect.ts for the schema).
+export const AGENT_DETECTION_TARGETS = ["process", "log"] as const;
+export type AgentDetectionTarget = (typeof AGENT_DETECTION_TARGETS)[number];
+
+export const agentDetectionRules = pgTable("agent_detection_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  severity: text("severity").notNull().default("high"), // critical|high|medium|low
+  target: text("target").notNull(), // one of AGENT_DETECTION_TARGETS
+  definition: jsonb("definition").notNull(), // full detection rule JSON
+  mitre: text("mitre"), // optional MITRE ATT&CK technique id (Txxxx[.yyy])
+  enabled: boolean("enabled").notNull().default(true),
+  source: text("source"), // provenance note (analyst, feed, etc.)
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_agent_detection_rules_tenant").on(table.tenantId),
+  index("idx_agent_detection_rules_tenant_target").on(table.tenantId, table.target),
+]);
+
+export const insertAgentDetectionRuleSchema = createInsertSchema(agentDetectionRules).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type AgentDetectionRule = typeof agentDetectionRules.$inferSelect;
+export type InsertAgentDetectionRule = z.infer<typeof insertAgentDetectionRuleSchema>;
 
 // SOC Dashboard - Data Sources table
 export const dataSources = pgTable("data_sources", {

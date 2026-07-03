@@ -58,6 +58,10 @@ jobs:
         run: npx tsx tests/agent-threatscan.test.ts
       - name: Threat-rules server (YARA-JSON validator, config-pull assembly, RBAC)
         run: npx tsx tests/threat-rules-api.test.ts
+      - name: Agent pre-detection (local offline detection engine, thresholds, built-ins)
+        run: npx tsx tests/agent-predetect.test.ts
+      - name: Agent-detection-rules server (rule validator, config-pull assembly, RBAC)
+        run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit

@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.9.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.10.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.9.0) — On-endpoint threat scanning (agent 1.6.0):** when File
+> **Latest (2.10.0) — Agent-side pre-detection (agent 1.7.0):** the agent now
+> runs a **server-pushed detection engine locally** — matching processes and
+> log lines against JSON rules (single-shot and thresholded, e.g. brute-force),
+> MITRE-tagged — so it flags threats **even when the server is unreachable**,
+> buffering detections in the durable spool to deliver on reconnect. The former
+> hardcoded patterns become preserved defaults. **Wazuh agents are dumb
+> shippers — all detection runs on the manager.** See
+> [CHANGELOG.md](CHANGELOG.md#2100---2026-07-03).
+
+> **2.9.0 — On-endpoint threat scanning (agent 1.6.0):** when File
 > Integrity Monitoring flags a new or modified file, the agent scans it against
 > known-bad hashes and a built-in **YARA-subset engine** (pure JS — no external
 > `yara` binary, no plugin). Rules are managed centrally and pulled over the
@@ -623,6 +632,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Native Endpoint Agent** — Zero-dependency Node.js agent with log collection, file integrity monitoring (with auditd who-data attribution), process monitoring, configuration assessment (SCA), asset inventory, rootkit/anomaly checks, and a durable crash-proof disk queue; one-click per-OS installer generation from the UI; remote config push from the server
 - **Active Response** — Direct an agent to contain a threat: block IP (iptables/netsh), kill process, disable user, or isolate host — over the authenticated channel with a signed audit trail, admin-gated, guardrailed so isolation never severs the SIEM link
 - **On-Endpoint Threat Scanning** — FIM-flagged files are scanned against known-bad hashes and a built-in YARA-subset engine (pure JS, no external binary); rules managed centrally and pulled over the authenticated channel; matches raise malware events with who-data attribution
+- **Agent-Side Pre-Detection** — A server-pushed rule engine runs on the endpoint, matching processes and log lines (single-shot and thresholded, MITRE-tagged) so threats are flagged even while the server is unreachable; detections buffer in the durable spool and deliver on reconnect
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2664,6 +2674,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.10.0 (2026-07-03)
+
+**Agent-side pre-detection (agent 1.7.0)**
+- Server-pushed local detection engine: JSON rules over processes (cmd/user) and log lines (line/source), conditions regex/contains/equals with any/all, optional thresholded sliding windows (e.g. 5 failed logins in 60s → one brute-force event), MITRE-tagged
+- Runs on the endpoint, so threats are flagged even when the server is unreachable; detections buffer in the durable spool and deliver on reconnect
+- Former 11 hardcoded process patterns become preserved MITRE-tagged defaults; server-pulled + inline rules add to them; on by default (`enableLocalDetection`)
+- New `agent_detection_rules` table (distinct from the server correlation engine) + admin CRUD + Agent Detection Rules page; 79-check CI coverage + live on-box verification
 
 ### v2.9.0 (2026-07-03)
 

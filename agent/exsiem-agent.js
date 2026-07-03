@@ -30,10 +30,11 @@ const { createWhodata } = require("./exsiem-whodata");
 const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
 const { createActions } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
+const { createPreDetect } = require("./exsiem-predetect");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.6.0";
+const AGENT_VERSION = "1.7.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -161,6 +162,15 @@ function loadConfig() {
     threatScanMaxBytes: Math.max(4096, parseInt(get("THREAT_SCAN_MAX_BYTES", "threatScanMaxBytes", "10485760"), 10) || 10485760),
     threatHashes: getList("THREAT_HASHES", "threatHashes"),
     threatYaraRules: getList("THREAT_YARA_RULES", "threatYaraRules"),
+    // Agent-side pre-detection: a local compiled detection engine (see
+    // exsiem-predetect.js) that flags high-confidence threats ON THE ENDPOINT —
+    // even when the manager is unreachable — by evaluating detection rules
+    // against new processes and tailed log lines. ON BY DEFAULT: it replaces the
+    // formerly-hardcoded process patterns (shipped now as built-in rules), so
+    // out-of-the-box behavior is preserved. Rules come from those built-ins PLUS
+    // the server (GET /api/agents/detection-rules) PLUS any inline list here.
+    enableLocalDetection: getBool("ENABLE_LOCAL_DETECTION", "enableLocalDetection", true),
+    localDetectionRules: getList("LOCAL_DETECTION_RULES", "localDetectionRules"),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -199,6 +209,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableWhodata", "registryPaths",
   "enableActiveResponse", "actionPollSecs",
   "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
+  "enableLocalDetection", "localDetectionRules",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -704,6 +715,9 @@ function startFileTail(filePath, source, category) {
           category,
           metadata: { file: filePath },
         });
+        // Also evaluate the raw line against local log-target detection rules
+        // (e.g. brute-force thresholds). Guarded against feedback loops.
+        feedDetectionLog(line, source);
       }
     } catch (err) {
       // File may have been deleted during rotation — retry next cycle
@@ -738,13 +752,15 @@ function startSyslogForwarder() {
 
   syslogServer.on("message", (msg, rinfo) => {
     const raw = msg.toString("utf8");
+    const parsed = parseSyslogMessage(raw);
     enqueue({
-      message: parseSyslogMessage(raw),
+      message: parsed,
       source: `syslog:${rinfo.address}`,
       level: detectLogLevel(raw),
       category: "syslog",
       metadata: { raw: raw.slice(0, 1024), remote: rinfo.address, port: rinfo.port },
     });
+    feedDetectionLog(parsed, `syslog:${rinfo.address}`);
   });
 
   syslogServer.bind(config.syslogPort, "127.0.0.1", () => {
@@ -773,24 +789,11 @@ function startCustomLogWatchers() {
 // ── Process monitor ───────────────────────────────────────────────────────────
 let knownPids = new Set();
 
-const SUSPICIOUS_PATTERNS = [
-  /powershell.*-enc(odedcommand)?\s+[a-zA-Z0-9+/]{50,}/i,    // PowerShell encoded command
-  /powershell.*-w\s+hidden/i,                                   // Hidden window
-  /powershell.*downloadstring/i,                               // Download & exec
-  /curl.*\|\s*sh/i,                                            // curl pipe sh
-  /wget.*-O\s*-.*\|\s*sh/i,                                    // wget pipe sh
-  /bash\s+-i\s+>&\s*\/dev\/tcp/i,                             // Reverse shell
-  /nc\s+-e\s+\/bin/i,                                          // Netcat bind shell
-  /python.*-c.*import.*socket/i,                               // Python socket exec
-  /\/tmp\/[a-zA-Z0-9]{8,}\s/,                                  // Execute from /tmp
-  /mshta\s+http/i,                                             // mshta remote exec
-  /regsvr32.*\/s.*\/u.*http/i,                                  // Squiblydoo
-];
-
-function isProcessSuspicious(cmdline) {
-  if (!cmdline) return false;
-  return SUSPICIOUS_PATTERNS.some((p) => p.test(cmdline));
-}
+// The former hardcoded SUSPICIOUS_PATTERNS now live as DEFAULT_PROCESS_RULES
+// inside exsiem-predetect.js, evaluated by the pre-detection engine below (see
+// preDetect / reloadPreDetect). checkProcesses routes each new process through
+// the engine so server-pushed + inline rules extend the built-in coverage, and
+// the same engine runs offline with its verdicts spooled for later delivery.
 
 // Cross-platform process listing — shared with the SCA interpreter's `p:`
 // (process running) rule type so it doesn't need its own ps/tasklist logic.
@@ -835,17 +838,15 @@ async function checkProcesses() {
     const processList = listProcesses();
     const currentPids = new Set(processList.map((p) => p.pid));
 
-    // Check new processes
+    // Route every NEW process through the local pre-detection engine (built-in
+    // rules + server-pushed + inline). Detections ride the durable spool, so a
+    // match made while the manager is offline is buffered and delivered on
+    // reconnect. When local detection is disabled the process monitor still
+    // tracks PIDs but raises no detections.
     for (const proc of processList) {
       if (!knownPids.has(proc.pid)) {
-        if (isProcessSuspicious(proc.cmd)) {
-          enqueue({
-            message: `Suspicious process detected: PID ${proc.pid} - ${proc.cmd.slice(0, 200)}`,
-            source: "process-monitor",
-            level: "error",
-            category: "endpoint-security",
-            metadata: { pid: proc.pid, command: proc.cmd.slice(0, 500) },
-          });
+        if (config.enableLocalDetection) {
+          for (const ev of preDetect.evalProcess(proc)) enqueue(ev);
         }
       }
     }
@@ -948,6 +949,56 @@ async function pullThreatRules() {
       (summary.warnings.length ? ` (${summary.warnings.length} skipped)` : ""));
   } catch (err) {
     stats.lastError = `threat-rules pull failed: ${err.message}`;
+  }
+}
+
+// ── Agent-side pre-detection (local offline detection engine) ─────────────────
+// exsiem-predetect.js evaluates detection rules ON THE ENDPOINT against new
+// processes (checkProcesses) and tailed log lines (feedDetectionLog). Its
+// built-in process rules preserve the agent's original hardcoded coverage;
+// server-pulled (GET /api/agents/detection-rules) + inline localDetectionRules
+// ADD to them. A match rides the durable spool so offline detections deliver on
+// reconnect.
+const preDetect = createPreDetect({ log: (m) => console.warn("[pre-detect] " + m) });
+// Last rule set pulled from the server, kept so we can re-merge with local
+// config whenever either side changes without another network round trip.
+let serverDetectionRules = [];
+
+// Recompile the active rule set: built-in defaults (inside the engine) + server-
+// pulled + any inline localDetectionRules. Cheap and idempotent.
+function reloadPreDetect() {
+  return preDetect.load({
+    rules: [
+      ...(Array.isArray(serverDetectionRules) ? serverDetectionRules : []),
+      ...(Array.isArray(config.localDetectionRules) ? config.localDetectionRules : []),
+    ],
+  });
+}
+
+// Feed one tailed log line to the engine. Never re-ingests the engine's own
+// 'pre-detection' output (guarded in evalLog), so there is no feedback loop.
+function feedDetectionLog(line, source) {
+  if (!config.enableLocalDetection) return;
+  try {
+    for (const ev of preDetect.evalLog({ line, source })) enqueue(ev);
+  } catch {
+    // Isolated inside the engine already; belt-and-suspenders here.
+  }
+}
+
+// Pull the tenant's enabled detection rules from the server and re-merge. Only
+// runs when local detection is enabled; a failure keeps the last-known rules.
+async function pullDetectionRules() {
+  if (!config.enableLocalDetection) return;
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/detection-rules`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    serverDetectionRules = Array.isArray(parsed.rules) ? parsed.rules : [];
+    const summary = reloadPreDetect();
+    console.log(`[pre-detect] Loaded ${summary.ruleCount} rule(s) (${summary.processRuleCount} process, ${summary.logRuleCount} log)` +
+      (summary.warnings.length ? ` (${summary.warnings.length} skipped)` : ""));
+  } catch (err) {
+    stats.lastError = `detection-rules pull failed: ${err.message}`;
   }
 }
 
@@ -1327,6 +1378,7 @@ async function register() {
     if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
     if (config.enableActiveResponse) capabilities.push("active-response");
     if (config.enableThreatScan) capabilities.push("threat-scan");
+    if (config.enableLocalDetection) capabilities.push("local-detection");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1455,6 +1507,17 @@ async function pullRemoteConfig() {
       } else {
         serverThreatRules = { hashes: [], yaraRules: [] };
         reloadThreatScan();
+      }
+    }
+    // Local pre-detection: a change to the toggle or the inline rule list
+    // recompiles the engine live. Enabling also pulls the tenant's server-
+    // managed rules immediately; the built-in defaults are always present.
+    if (changedKeys.some((k) => ["enableLocalDetection", "localDetectionRules"].includes(k))) {
+      if (config.enableLocalDetection) {
+        await pullDetectionRules();
+      } else {
+        serverDetectionRules = [];
+        reloadPreDetect();
       }
     }
     if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
@@ -1587,6 +1650,9 @@ async function main() {
   // so a restart doesn't briefly regress to operator-authored defaults.
   loadRuntimeConfigOverlay();
   logSpool.setMaxDiskMb(config.queueMaxDiskMb);
+  // Compile the local detection rule set (built-in defaults + inline) up front
+  // so the startup banner reflects it and processes/logs are covered from tick 0.
+  reloadPreDetect();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
@@ -1604,6 +1670,7 @@ async function main() {
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
+  console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -1622,6 +1689,10 @@ async function main() {
   // tenant's server-managed hash/YARA rules (no-op when threat scanning is off).
   reloadThreatScan();
   await pullThreatRules();
+
+  // Merge the tenant's server-managed detection rules into the local engine
+  // (built-in defaults + inline are already compiled; no-op when off).
+  await pullDetectionRules();
 
   // Start long-running watchers
   watchAuthLogs();
@@ -1660,6 +1731,7 @@ async function main() {
     await sendHeartbeat();
     await pullRemoteConfig();
     await pullThreatRules();
+    await pullDetectionRules();
   }, 60_000);
 
   // Status to stdout every 60 seconds
