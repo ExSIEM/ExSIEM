@@ -91,6 +91,7 @@ import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
+import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
@@ -1879,6 +1880,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-selfupdate.js',
         'exsiem-selfprotect.js',
         'exsiem-livequery.js',
+        'exsiem-mtls.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -3341,6 +3343,75 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Resolve a SHA-256 client-cert fingerprint from an enrollment request body,
+  // accepting either a ready-made {certificateFingerprint} (colons/case
+  // tolerated) or a {certificatePem} the server hashes itself. Returns the
+  // canonical colon-free uppercase form, or null if neither is valid.
+  function resolveEnrollFingerprint(body: any): string | null {
+    if (body && typeof body.certificateFingerprint === "string" && isValidSha256Fingerprint(body.certificateFingerprint)) {
+      return normalizeFingerprint(body.certificateFingerprint);
+    }
+    if (body && typeof body.certificatePem === "string" && body.certificatePem.trim()) {
+      const fp = fingerprintFromPem(body.certificatePem);
+      if (isValidSha256Fingerprint(fp)) return fp;
+    }
+    return null;
+  }
+
+  // Machine endpoint (Bearer): trust-on-first-use (TOFU) self-enrollment. The
+  // running agent pins ITS OWN client-cert fingerprint. MUST be registered
+  // before GET /api/agents/:id so "enroll-cert" is never captured as an :id.
+  //
+  // TOFU tradeoff (stated honestly): allowing an agent to pin its own cert on
+  // first contact means the FIRST Bearer request establishes the pin — if that
+  // very first request were from an attacker holding a leaked-but-never-yet-used
+  // key, the attacker would pin THEIR cert. That is strictly no worse than the
+  // Bearer-only status quo (the attacker already has the key), and every
+  // SUBSEQUENT request is then hardened. To avoid TOFU entirely, enroll via the
+  // admin route (POST /api/agents/:id/enroll-cert) instead and leave
+  // ALLOW_AGENT_SELF_ENROLL unset. Self-enroll is permitted when the agent has
+  // NO pin yet (first-use) OR when ALLOW_AGENT_SELF_ENROLL=true (re-pin/rotate).
+  app.post("/api/agents/enroll-cert", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const alreadyPinned = !!(agent as any).certificateFingerprint;
+      const selfEnrollAllowed = String(process.env.ALLOW_AGENT_SELF_ENROLL ?? "").toLowerCase() === "true";
+      if (alreadyPinned && !selfEnrollAllowed) {
+        return res.status(403).json({
+          message: "This agent already has a pinned certificate. Set ALLOW_AGENT_SELF_ENROLL=true to permit self re-enrollment, or rotate the pin via the admin route.",
+        });
+      }
+
+      const fingerprint = resolveEnrollFingerprint(req.body ?? {});
+      if (!fingerprint) {
+        return res.status(400).json({ message: "A valid certificateFingerprint (SHA-256, 64 hex) or certificatePem is required" });
+      }
+
+      const updated = await storage.setAgentCertPin(agent.id, fingerprint, "mtls");
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      await storage.recordAgentActivity({
+        agentId: agent.id,
+        activityType: "cert_self_enrolled",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: { fingerprint, mode: alreadyPinned ? "rotate" : "tofu" },
+      } as any);
+
+      res.status(200).json({
+        message: "Certificate pinned",
+        certificateFingerprint: (updated as any).certificateFingerprint,
+        // Derived from pin presence — the reliable, persisted signal.
+        authMethod: (updated as any).certificateFingerprint ? "mtls" : "api_key",
+      });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/enroll-cert failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to enroll certificate" });
+    }
+  });
+
   // Admin-facing: enqueue a privileged action against an agent. Elevated role
   // only (admin/superadmin) — active response executes privileged commands on
   // the endpoint. Tenant-scoped like the other /api/agents management routes.
@@ -3542,6 +3613,67 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Admin: pin (enroll) a client certificate for an agent — turns on mTLS
+  // certificate pinning for it. From now on that agent's Bearer requests must
+  // ALSO present a matching client-cert fingerprint (see authenticateAgent).
+  // Idempotent: re-enrolling rotates the pin. Body: {certificateFingerprint}
+  // (SHA-256 hex, colons tolerated) OR {certificatePem} (server computes it).
+  // Tenant-scoped; a fingerprint is a public cert hash, not a secret, so it's
+  // returned in the clear.
+  app.post("/api/agents/:id/enroll-cert", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const fingerprint = resolveEnrollFingerprint(req.body ?? {});
+      if (!fingerprint) {
+        return res.status(400).json({ message: "A valid certificateFingerprint (SHA-256, 64 hex) or certificatePem is required" });
+      }
+
+      const updated = await storage.setAgentCertPin(id, fingerprint, "mtls");
+      await storage.recordAgentActivity({
+        agentId: id,
+        activityType: "cert_enrolled",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: { fingerprint, by: (req as any).user?.id },
+      } as any);
+      res.json(maskAgent(updated));
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/:id/enroll-cert failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to enroll certificate" });
+    }
+  });
+
+  // Admin: unpin (remove) an agent's client certificate — reverts it to
+  // Bearer-only auth (authMethod back to 'api_key'). For recovery when a cert is
+  // lost/rotated out of band, or to disable pinning for that agent.
+  app.post("/api/agents/:id/unpin-cert", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const updated = await storage.setAgentCertPin(id, null, "api_key");
+      await storage.recordAgentActivity({
+        agentId: id,
+        activityType: "cert_unpinned",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: { by: (req as any).user?.id },
+      } as any);
+      res.json(maskAgent(updated));
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/:id/unpin-cert failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to unpin certificate" });
+    }
+  });
+
   // Shared machine-auth helper for endpoints reachable only with the agent's
   // Bearer API key (no browser session) — used by /api/agents/logs,
   // /register, /heartbeat, /config, and /inventory. Writes the 401 response
@@ -3564,6 +3696,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (agent.status !== 'active') {
       res.status(401).json({ message: "Agent access revoked or suspended" });
       return null;
+    }
+
+    // Certificate pinning (mTLS-style defense-in-depth). If this agent has
+    // enrolled a client certificate (authMethod === 'mtls'), the Bearer key is
+    // no longer sufficient on its own: the request MUST also present a
+    // client-cert fingerprint (from the TLS peer cert or a trusted reverse-proxy
+    // header) that matches the pinned one. Agents whose authMethod is anything
+    // else ('api_key' — the default) are entirely unaffected: Bearer alone still
+    // works, so existing agents keep authenticating unchanged. See
+    // server/agentMtls.ts for the trust model + honest scope.
+    if ((agent as any).certificateFingerprint) {
+      const presented = clientCertFingerprint(req);
+      const verdict = evaluateAgentCertPin(agent as any, presented);
+      if (!verdict.ok) {
+        res.status(401).json({
+          message: verdict.reason === 'missing'
+            ? "Client certificate required for this agent (mTLS enrolled)"
+            : "Client certificate fingerprint does not match the pinned certificate",
+        });
+        return null;
+      }
     }
 
     return agent;
@@ -3808,7 +3961,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "sca-policies/linux-baseline.json"];
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });

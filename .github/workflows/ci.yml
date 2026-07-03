@@ -76,6 +76,10 @@ jobs:
         run: npx tsx tests/agent-selfprotect.test.ts
       - name: Agent groups + version manifest server (CRUD, assign, resolved config-pull, RBAC, signature roundtrip)
         run: npx tsx tests/agent-groups-api.test.ts
+      - name: Agent mTLS (client-cert load/generate, fingerprint compute, graceful degradation, https/header selection)
+        run: npx tsx tests/agent-mtls.test.ts
+      - name: Agent mTLS server (fingerprint normalize/validate/PEM, peer-cert vs trusted-proxy-header priority, pin verdict matrix, enroll/unpin lifecycle, TOFU gate, RBAC)
+        run: npx tsx tests/agent-mtls-api.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit

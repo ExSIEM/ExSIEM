@@ -1673,6 +1673,11 @@ export const agents = pgTable("agents", {
   lastSeen: timestamp("last_seen"),
   lastIpAddress: text("last_ip_address"),
   certificateFingerprint: text("certificate_fingerprint"), // For mTLS
+  // Auth mode for this agent. 'api_key' (default) = Bearer only. 'mtls' = a
+  // client cert is pinned (certificateFingerprint) and enforced in addition to
+  // the Bearer key. Enforcement itself keys off certificateFingerprint presence
+  // (the reliable persisted signal); this column is the human-readable mode.
+  authMethod: text("auth_method").notNull().default("api_key"),
   
   // Audit fields
   createdBy: varchar("created_by").references(() => users.id),
@@ -1933,6 +1938,14 @@ export const updateAgentConfigSchema = z.object({
   // interval floors at 30s so a compromised config can't hot-spin the re-hashing.
   enableSelfProtection: z.boolean().optional(),
   selfProtectionIntervalSecs: z.number().int().min(30).max(86400).optional(),
+  // Certificate-pinned agent auth (mTLS-style defense-in-depth). OFF BY DEFAULT
+  // — opt-in per agent (or fleet-wide via a group template). When on, the agent
+  // presents a client cert and self-enrolls its fingerprint; the server then
+  // pins it (agents.authMethod='mtls') and rejects a Bearer key not accompanied
+  // by the matching client cert. The pin itself lives on the agent row
+  // (certificateFingerprint), set via the enroll routes — not through this
+  // config push, which only toggles the agent-side behavior.
+  enableMtls: z.boolean().optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;

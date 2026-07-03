@@ -357,6 +357,10 @@ export interface IStorage {
   rotateAgentApiKey(id: string): Promise<string | null>;
   updateAgent(id: string, agent: Partial<Agent>): Promise<Agent>;
   revokeAgent(id: string, revokedBy: string): Promise<Agent>;
+  // Certificate pinning (mTLS defense-in-depth): pin a client-cert SHA-256
+  // fingerprint on the agent (fingerprint set, authMethod 'mtls') or clear it
+  // (fingerprint null, authMethod back to 'api_key' — revert to Bearer-only).
+  setAgentCertPin(id: string, fingerprint: string | null, authMethod: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
 
   // Agent groups (fleet ergonomics — shared config templates)
@@ -2417,6 +2421,14 @@ export class DatabaseStorage implements IStorage {
   async updateAgent(id: string, agent: Partial<Agent>): Promise<Agent> {
     const [result] = await db.update(agents)
       .set({ ...agent, updatedAt: new Date() })
+      .where(eq(agents.id, id))
+      .returning();
+    return result;
+  }
+
+  async setAgentCertPin(id: string, fingerprint: string | null, authMethod: string): Promise<Agent> {
+    const [result] = await db.update(agents)
+      .set({ certificateFingerprint: fingerprint, authMethod, updatedAt: new Date() })
       .where(eq(agents.id, id))
       .returning();
     return result;
@@ -4577,6 +4589,13 @@ export class MemStorage implements IStorage {
       revokedBy,
     });
     return updated;
+  }
+
+  async setAgentCertPin(id: string, fingerprint: string | null, authMethod: string): Promise<Agent> {
+    return await this.updateAgent(id, {
+      certificateFingerprint: fingerprint,
+      authMethod,
+    } as any);
   }
 
   async deleteAgent(id: string): Promise<void> {

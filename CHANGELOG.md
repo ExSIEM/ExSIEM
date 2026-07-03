@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.15.0] - 2026-07-03
+
+### Certificate-pinned agent auth — mTLS defense-in-depth (agent 1.12.0)
+
+Optional, backward-compatible client-certificate pinning on top of the Bearer
+API key: a leaked key alone no longer lets an attacker impersonate a pinned
+agent. Off by default; Bearer-only agents are entirely unaffected.
+
+- **Enforcement** (`server/agentMtls.ts`, new): once an agent enrolls a client
+  cert, `authenticateAgent` requires — in addition to the Bearer key — a
+  presented client-cert fingerprint (from the TLS peer cert, or a
+  reverse-proxy `X-SSL-Client-Fingerprint` header trusted only when
+  `TRUSTED_PROXY_CERT_HEADER=true`) that matches the pinned SHA-256
+  (constant-time compare, colon/case-normalized). Enforcement keys off the
+  **pinned fingerprint's presence** — the reliable persisted signal.
+- **Enrollment**: admin `POST /api/agents/:id/enroll-cert` (fingerprint or PEM)
+  and `POST /api/agents/:id/unpin-cert`, plus an optional trust-on-first-use
+  machine self-enroll (`POST /api/agents/enroll-cert`, gated by
+  `ALLOW_AGENT_SELF_ENROLL`). New `agents.auth_method` column (`api_key` default
+  / `mtls`); **run `npm run db:push` on upgrade**.
+- **Agent** (`exsiem-mtls.js`, new): loads a client cert/key or generates a
+  self-signed pair via `openssl` when present, presents it over HTTPS, and
+  self-enrolls; degrades to Bearer-only when `openssl`/cert files are absent.
+  Config `enableMtls` (default false), remote-config pushable, capability
+  `mtls`.
+- **Honest scope**: the TLS client-cert handshake is terminated by the reverse
+  proxy (nginx `ssl_verify_client`) or a Node HTTPS server — an operator concern
+  documented in agent/README.md. This ships the verification + enrollment +
+  pinning logic, which is where the security value lives.
+- **Bug fixed during live testing**: enforcement originally gated on an
+  `authMethod === 'mtls'` field that was never persisted (the agents table had
+  no such column), so pinned agents silently were NOT enforced — a stolen
+  Bearer key would still work. Now enforcement keys off the persisted pinned
+  fingerprint, the missing column was added, and a regression test asserts a
+  fingerprint-only agent still enforces. Verified live: pinned agent with no /
+  wrong cert → 401, matching → 200, unpin → Bearer restored (8/8).
+- Tests: `agent-mtls-api` (54) + `agent-mtls` (21) in CI.
+- Also shipped `exsiem-livequery.js` in the `.deb` embed list (was missing).
+
 ## [2.14.0] - 2026-07-03
 
 ### Live query — on-demand fleet interrogation (agent 1.11.0)

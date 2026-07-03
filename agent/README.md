@@ -91,6 +91,9 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `UPDATE_VERIFY_TOKEN` | No | — | Optional pre-shared secret (== the server's HMAC signing key) enabling end-to-end manifest **signature** verification; without it the trust is sha256-per-file + TLS |
 | `ENABLE_SELF_PROTECTION` | No | `false` | Set `true` to detect + report tampering with the agent's own runtime files / config and record deliberate or unclean (kill -9) stops. **Recommended on** behind a protected systemd service |
 | `SELF_PROTECTION_INTERVAL_SECS` | No | `120` | Seconds between self-protection integrity checks (minimum 30) |
+| `ENABLE_MTLS` | No | `false` | Set `true` to present a client certificate and pin its fingerprint with the SIEM (mTLS-style defense-in-depth). See **Certificate pinning / mTLS** below. **Opt-in.** |
+| `CLIENT_CERT_PATH` | No | `agent-client-cert.pem` (next to config) | Path to the PEM client certificate to present on HTTPS requests |
+| `CLIENT_KEY_PATH` | No | `agent-client-key.pem` (next to config) | Path to the PEM private key for the client certificate |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normally managed centrally (see the **On-endpoint threat scanning** section) and pulled from the server, but can also be supplied inline via `THREAT_HASHES` / `THREAT_YARA_RULES` (JSON arrays) or `agent-config.json`; the agent merges the pulled and local sets.
@@ -783,6 +786,102 @@ resilience, run the agent as a **protected systemd service** (`Restart=always`, 
 hardened unit) so a kill is auto-restarted and the unclean-shutdown event fires on
 the way back up. A scan failure is isolated inside the module, logged once, and
 never throws into the loop or breaks shutdown.
+
+---
+
+### Certificate pinning / mTLS (defense-in-depth for agent auth)
+
+By default an agent authenticates to the SIEM with a **static Bearer API key**
+only. That is simple and works everywhere, but a *leaked* key = full agent
+impersonation. Certificate pinning adds an **optional, per-agent second factor**:
+the agent enrolls a client certificate, the server pins its SHA-256 fingerprint,
+and from then on that agent's requests must present a **matching client-cert
+fingerprint IN ADDITION to** the Bearer key. A stolen Bearer key **alone** is
+then useless — the attacker also needs the private key backing the pinned cert.
+
+**Off by default. Fully backward compatible.** An agent's `authMethod` defaults
+to `api_key`; Bearer-only agents keep working exactly as before and are never
+affected by this feature. Pinning is additive and opt-in *per agent*.
+
+#### Honest scope — what this implements vs. what the proxy/operator does
+
+This feature implements the **verification + enrollment + pinning** logic, which
+is fully testable and backward compatible. It does **not** itself terminate the
+TLS client-certificate handshake. In a real deployment the handshake is done by
+one of:
+
+- **A reverse proxy** (recommended) — e.g. nginx:
+  ```nginx
+  ssl_verify_client on;                 # or optional_no_ca for self-signed clients
+  ssl_client_certificate /etc/nginx/client-ca.pem;
+  proxy_set_header X-SSL-Client-Fingerprint $ssl_client_fingerprint;
+  ```
+  traefik's `passTLSClientCert` is equivalent. The proxy verifies the client
+  cert during *its* TLS handshake and forwards the verified fingerprint in a
+  header the SIEM reads.
+- **A Node HTTPS server** started with `{ requestCert: true }`, where
+  `req.socket.getPeerCertificate()` exposes the peer cert once the socket is
+  `authorized`. The SIEM reads the fingerprint straight from the TLS layer — no
+  header, always trusted.
+
+Either way, the fingerprint reaches the SIEM, which pins/verifies it. The
+security win is real regardless of *which* terminates TLS: an agent pinned to
+`mtls` rejects any request whose presented client-cert fingerprint doesn't match
+the pinned one.
+
+#### The trusted-proxy-header switch (spoof protection)
+
+The SIEM only reads the `X-SSL-Client-Fingerprint` / `X-Client-Cert-Fingerprint`
+header when the server env `TRUSTED_PROXY_CERT_HEADER=true` is set (**default
+OFF**). Without that flag, ANY client could spoof the header and defeat the pin,
+so it is ignored. Set it **only** when a trusted reverse proxy terminates
+client-cert TLS and overwrites/strips that header on inbound requests. The Node
+peer-cert path is always trusted (it comes from the handshake, not a header).
+
+#### Enrolling a certificate
+
+Three ways to pin a fingerprint, all idempotent (re-enrolling rotates the pin):
+
+1. **Admin API (no TOFU, recommended):**
+   `POST /api/agents/:id/enroll-cert` with `{ "certificateFingerprint": "AB:CD:…" }`
+   (SHA-256 hex, colons optional) **or** `{ "certificatePem": "-----BEGIN…" }`
+   (the server computes the fingerprint). Sets `authMethod='mtls'`.
+2. **Admin API — revert:** `POST /api/agents/:id/unpin-cert` clears the pin and
+   sets `authMethod` back to `api_key` (Bearer-only). Use this for recovery if a
+   cert is lost.
+3. **Agent self-enroll (TOFU):** `POST /api/agents/enroll-cert` (Bearer machine
+   endpoint). When `ENABLE_MTLS=true`, the agent loads (or, if absent and
+   `openssl` is installed, **generates**) a self-signed client cert+key next to
+   its config, then self-pins its fingerprint on startup.
+
+#### Trust-on-first-use (TOFU) tradeoff — stated honestly
+
+Self-enroll pins whatever cert the agent presents on its **first** authenticated
+Bearer request. That is convenient (zero-touch) but it means: if a
+leaked-but-never-yet-used key reached an attacker *before* the real agent ever
+checked in, the attacker's first request would pin *their* cert. This is
+**strictly no worse than the Bearer-only status quo** (the attacker already has
+the key), and every subsequent request is then hardened. To avoid TOFU entirely,
+enroll via the **admin API** and leave `ALLOW_AGENT_SELF_ENROLL` unset — self
+re-enroll of an already-pinned agent is refused unless
+`ALLOW_AGENT_SELF_ENROLL=true` on the server. Self-enroll of an agent with **no
+pin yet** (first use) is always permitted.
+
+#### Agent cert handling + graceful degradation
+
+- Over an **https://** SIEM URL the agent attaches `{cert, key}` to its requests
+  so a `requestCert` HTTPS server / client-cert-verifying proxy sees the peer
+  cert.
+- Over **http://** (dev / proxy-terminated TLS) there is no handshake, so the
+  agent sends the fingerprint in `X-SSL-Client-Fingerprint` instead — honored
+  only when `TRUSTED_PROXY_CERT_HEADER=true` on the server.
+- If `ENABLE_MTLS=true` but no cert files exist **and** `openssl` is not
+  installed, the agent **logs once and stays Bearer-only** (nothing is pinned;
+  authentication is unchanged) — honest degradation, never a hard failure.
+
+`enableMtls` is remote-config pushable (a config push can toggle the agent-side
+behavior fleet-wide); the pin itself lives on the agent record and is set only
+via the enroll routes. Reported capability: `mtls`.
 
 ---
 

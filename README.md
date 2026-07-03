@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.14.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.15.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.14.0) — Live query (agent 1.11.0):** ask a live endpoint a
+> **Latest (2.15.0) — Certificate-pinned agent auth (agent 1.12.0):** optional
+> mTLS-style defense-in-depth — an agent can enroll a client certificate, and
+> the server then requires a matching cert fingerprint *in addition to* the
+> Bearer key, so a stolen key alone can't impersonate a pinned agent. Backward
+> compatible (Bearer-only agents unchanged), admin enroll/unpin, graceful
+> degradation. Verified live (pinned agent with no/wrong cert → 401, matching →
+> 200, unpin → Bearer restored). See [CHANGELOG.md](CHANGELOG.md#2150---2026-07-03).
+
+> **2.14.0 — Live query (agent 1.11.0):** ask a live endpoint a
 > one-shot question — running processes, active connections, "is this file
 > present and what's its hash," find-files-by-pattern, package/service status,
 > loaded kernel modules — and get rows back within a poll interval. Signed and
@@ -672,6 +680,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Network Connection Monitoring** — The agent enumerates live connections (with the owning process resolved via `/proc` socket inodes on Linux), reports new external outbound connections, flags C2 beaconing by cadence, and matches connections against detection rules (`connection` target) — the endpoint's first real network visibility
 - **Agent Self-Protection** — Tamper-evident endpoint agent: it hashes its own runtime modules and reports modification/replacement, flags when a monitoring flag is disabled locally, and records stop signals and `kill -9` via the durable spool — so an attacker blinding the agent leaves evidence; a signed self-upgrade re-baselines silently
 - **Live Query** — Ask a live endpoint a one-shot question (processes, connections, file-present-and-hash, find-files, package/service status, kernel modules) and get rows back within a poll interval; signed and TTL-bounded like active response, admin-gated, and read-only by design (a fixed collector allowlist, no arbitrary shell)
+- **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2713,6 +2722,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.15.0 (2026-07-03)
+
+**Certificate-pinned agent auth — mTLS defense-in-depth (agent 1.12.0)**
+- Optional client-cert pinning on top of Bearer: `authenticateAgent` requires a matching cert fingerprint (TLS peer cert or trusted proxy header) whenever an agent has a pinned certificate; backward compatible (Bearer-only agents unaffected)
+- Admin enroll/unpin routes + optional TOFU self-enroll; new `agents.auth_method` column (`npm run db:push` on upgrade); `exsiem-mtls.js` presents/generates a client cert via openssl, degrading to Bearer when absent
+- Fixed a bug found in live testing: enforcement had gated on a never-persisted `authMethod` field, so pinned agents weren't actually enforced — now keyed on the persisted fingerprint, with a regression test; verified live 8/8
+- 75-check CI coverage (`agent-mtls-api` 54 + `agent-mtls` 21). Honest scope: the TLS handshake itself is proxy/operator config, documented in agent/README.md
 
 ### v2.14.0 (2026-07-03)
 

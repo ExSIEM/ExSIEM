@@ -35,12 +35,13 @@ const { createNetMon } = require("./exsiem-netmon");
 const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
 const { createSelfProtect } = require("./exsiem-selfprotect");
+const { createMtls } = require("./exsiem-mtls");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.11.0";
+const AGENT_VERSION = "1.12.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -212,6 +213,16 @@ function loadConfig() {
     // floors at 30s so a compromised config can't hot-spin the re-hashing.
     enableSelfProtection: getBool("ENABLE_SELF_PROTECTION", "enableSelfProtection", false),
     selfProtectionIntervalSecs: Math.max(30, parseInt(get("SELF_PROTECTION_INTERVAL_SECS", "selfProtectionIntervalSecs", "120"), 10) || 120),
+    // Certificate-pinned auth (mTLS-style defense-in-depth; see exsiem-mtls.js).
+    // OFF BY DEFAULT — opt-in. When on, the agent loads (or, if absent and
+    // openssl is installed, generates) a client cert+key, presents it on HTTPS
+    // requests, and self-enrolls its SHA-256 fingerprint with the SIEM so the
+    // server pins it. Thereafter a stolen Bearer key ALONE is rejected. Cert/key
+    // paths default next to the config; if openssl is absent and no cert files
+    // exist, the agent logs once and stays Bearer-only (honest degradation).
+    enableMtls: getBool("ENABLE_MTLS", "enableMtls", false),
+    clientCertPath: get("CLIENT_CERT_PATH", "clientCertPath", path.join(process.cwd(), "agent-client-cert.pem")),
+    clientKeyPath: get("CLIENT_KEY_PATH", "clientKeyPath", path.join(process.cwd(), "agent-client-key.pem")),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -235,6 +246,11 @@ const DEFAULT_FIM_PATHS = {
 
 const config = loadConfig();
 
+// Client-certificate handler for mTLS-style pinned auth. Instantiated in main()
+// only when config.enableMtls is on; doRequest reads it to attach the client
+// cert (over https) and/or the fingerprint header. Null = Bearer-only (default).
+let mtls = null;
+
 // ── Remote configuration ─────────────────────────────────────────────────────
 // Fields the SIEM is allowed to push centrally (mirrors the server's
 // updateAgentConfigSchema). Anything else in agent-config.json/env (url,
@@ -255,6 +271,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
   "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
   "enableSelfProtection", "selfProtectionIntervalSecs",
+  "enableMtls",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -331,6 +348,20 @@ function doRequest(url, method, body, timeoutMs = 10000) {
       timeout: timeoutMs,
       rejectUnauthorized: false, // Allow self-signed certs in enterprise environments
     };
+
+    // mTLS-style pinned auth: present the client cert on HTTPS requests (so a
+    // requestCert HTTPS server / client-cert-verifying proxy sees the peer
+    // cert), and always advertise the fingerprint via header for the
+    // proxy-terminated path (server only trusts it when TRUSTED_PROXY_CERT_HEADER
+    // is set). Both are no-ops unless mTLS is enabled and the cert is loaded.
+    if (mtls && mtls.isReady()) {
+      if (parsed.protocol === "https:") {
+        const tlsOpts = mtls.getTlsOptions(url);
+        if (tlsOpts.cert) { options.cert = tlsOpts.cert; options.key = tlsOpts.key; }
+      }
+      const fp = mtls.getFingerprint();
+      if (fp) options.headers["X-SSL-Client-Fingerprint"] = fp;
+    }
 
     const mod = pickModule(url);
     const req = mod.request(options, (res) => {
@@ -1731,6 +1762,48 @@ async function actionsTick() {
   }
 }
 
+// ── Certificate-pinned auth (mTLS) ────────────────────────────────────────────
+// Instantiate the client-cert handler, load or generate the cert, and remember
+// its fingerprint. Best-effort: any failure degrades to Bearer-only.
+function initMtls() {
+  if (!config.enableMtls) return;
+  try {
+    mtls = createMtls({
+      certPath: config.clientCertPath,
+      keyPath: config.clientKeyPath,
+      subject: `/CN=${(config.hostname || "exsiem-agent").slice(0, 64)}`,
+      log: (m) => console.log(m),
+    });
+    const st = mtls.ensureCert();
+    if (st.ready) {
+      console.log(`[mtls] Client certificate ready (fingerprint ${st.fingerprint.slice(0, 16)}…).`);
+    }
+    // When not ready, ensureCert() already logged the reason once. Keep the
+    // handler (isReady() stays false, getFingerprint() null) so no cert/header
+    // is presented but the banner can still report the reason.
+  } catch (e) {
+    console.warn("[mtls] Initialization failed; staying Bearer-only:", e.message);
+    mtls = null;
+  }
+}
+
+// Self-enroll (TOFU) the client-cert fingerprint with the SIEM so the server
+// pins it. No-op unless mTLS is enabled and the cert is ready. Best-effort: a
+// 403 (already pinned, self-enroll not allowed) or any error is non-fatal — the
+// agent still presents the cert/header, and an admin can pin via the API.
+async function selfEnrollCert() {
+  if (!config.enableMtls || !mtls || !mtls.isReady()) return;
+  const fingerprint = mtls.getFingerprint();
+  if (!fingerprint) return;
+  try {
+    await sendWithRetry(`${config.url}/api/agents/enroll-cert`, "POST", { certificateFingerprint: fingerprint });
+    console.log("[mtls] Certificate fingerprint enrolled with the SIEM (pinned).");
+  } catch (err) {
+    // 403 = already pinned and self re-enroll disabled; that's expected + fine.
+    console.log(`[mtls] Self-enroll skipped (${err.message.slice(0, 80)}); presenting cert regardless.`);
+  }
+}
+
 // ── Self-registration ─────────────────────────────────────────────────────────
 async function register() {
   try {
@@ -1751,6 +1824,7 @@ async function register() {
     if (config.enableLiveQuery) capabilities.push("live-query");
     if (config.enableAutoUpgrade) capabilities.push("auto-upgrade");
     if (config.enableSelfProtection) capabilities.push("self-protection");
+    if (config.enableMtls && mtls && mtls.isReady()) capabilities.push("mtls");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -2119,6 +2193,9 @@ async function main() {
   // Compile the local detection rule set (built-in defaults + inline) up front
   // so the startup banner reflects it and processes/logs are covered from tick 0.
   reloadPreDetect();
+  // Load/generate the client cert up front so the banner + register() capability
+  // reflect it and every request from here on presents it.
+  initMtls();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
@@ -2141,6 +2218,7 @@ async function main() {
   console.log(`  LiveQry  : ${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
+  console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -2153,6 +2231,9 @@ async function main() {
   // Register with ExSIEM, then pull any centrally-pushed config immediately
   // (don't wait for the first heartbeat cycle to apply it)
   await register();
+  // Pin our client-cert fingerprint with the SIEM (TOFU). After this, the server
+  // requires the matching cert on every request — which we now present.
+  await selfEnrollCert();
   await pullRemoteConfig();
 
   // We registered + pulled config successfully — the agent is healthy. Commit a
