@@ -1792,12 +1792,61 @@ export const updateAgentConfigSchema = z.object({
   // must be explicitly enabled per agent. actionPollSecs floors at 10s.
   enableActiveResponse: z.boolean().optional(),
   actionPollSecs: z.number().int().min(10).max(3600).optional(),
+  // On-endpoint threat scanning of FIM-flagged files (hash + YARA-subset).
+  // Rules are primarily managed centrally in the threat_rules table and pulled
+  // via GET /api/agents/threat-rules; these optional inline lists let a config
+  // push carry a small extra hash/rule set the agent merges with the pull.
+  enableThreatScan: z.boolean().optional(),
+  threatScanMaxBytes: z.number().int().min(4096).max(104857600).optional(),
+  threatHashes: z.array(z.object({
+    hash: z.string().min(6).max(128),
+    algo: z.string().max(10).optional(),
+    name: z.string().max(200).optional(),
+    severity: z.string().max(20).optional(),
+  }).passthrough()).max(100000).optional(),
+  threatYaraRules: z.array(z.any()).max(2000).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;
 export type InsertAgent = z.infer<typeof insertAgentSchema>;
 export type AgentActivity = typeof agentActivity.$inferSelect;
 export type InsertAgentActivity = z.infer<typeof insertAgentActivitySchema>;
+
+// ── Endpoint threat-scan rules (server-managed, agent-distributed) ────────────
+// Central store of the known-bad hashes and YARA-subset rules that endpoint
+// agents pull (GET /api/agents/threat-rules) and match against FIM-flagged
+// files. `kind` selects the shape of `definition`:
+//   - 'hash': { hash, algo? }        (algo inferred from length when omitted)
+//   - 'yara': the full YARA-subset JSON rule (see agent/exsiem-threatscan.js /
+//              server/threatScan.ts validateYaraRule for the schema)
+export const THREAT_RULE_KINDS = ["hash", "yara"] as const;
+export type ThreatRuleKind = (typeof THREAT_RULE_KINDS)[number];
+
+export const threatRules = pgTable("threat_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  kind: text("kind").notNull(), // one of THREAT_RULE_KINDS
+  name: text("name").notNull(),
+  severity: text("severity").notNull().default("high"), // critical|high|medium|low
+  enabled: boolean("enabled").notNull().default(true),
+  definition: jsonb("definition").notNull(), // hash: {hash, algo}; yara: rule JSON
+  source: text("source"), // provenance note (feed name, analyst, etc.)
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_threat_rules_tenant").on(table.tenantId),
+  index("idx_threat_rules_tenant_kind").on(table.tenantId, table.kind),
+]);
+
+export const insertThreatRuleSchema = createInsertSchema(threatRules).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type ThreatRule = typeof threatRules.$inferSelect;
+export type InsertThreatRule = z.infer<typeof insertThreatRuleSchema>;
 
 // SOC Dashboard - Data Sources table
 export const dataSources = pgTable("data_sources", {

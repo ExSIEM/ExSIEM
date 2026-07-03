@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.9.0] - 2026-07-03
+
+### On-endpoint threat scanning of FIM files — hash + YARA-subset (agent 1.6.0)
+
+When File Integrity Monitoring flags a new or modified file, the agent now
+scans it against known-bad hashes and a built-in YARA-style rule engine —
+no external `yara` binary, no third-party plugin (Wazuh needs one for this).
+
+- **Known-bad hash matching** (`agent/exsiem-threatscan.js`, new): MD5/SHA-1/
+  SHA-256, O(1) lookup. FIM's existing SHA-256 digest is reused for free;
+  MD5/SHA-1 are computed lazily and only when the loaded list actually
+  contains entries of that algorithm.
+- **YARA-subset engine** (pure JS): string types `text` (nocase/wide/ascii),
+  `hex` (fixed bytes with `??` wildcards), `regex`; conditions `any`, `all`,
+  `N of them`, and boolean expressions over string ids (`and`/`or`/`not`/
+  parens). Patterns compiled once; matched over a byte view; file content is
+  never executed. Honest limits documented — not the full YARA language (no
+  modules, offsets, or `filesize`).
+- **Central management + distribution**: new `threat_rules` table (hash|yara,
+  per-tenant, enable/disable); admin CRUD at `/api/threat-rules` (validated
+  server-side against the same schema the agent enforces); agents pull enabled
+  rules via a Bearer machine endpoint and merge them with inline config. New
+  **Threat Rules** page in the UI.
+- **Guardrails**: off by default (`enableThreatScan`); piggybacks FIM
+  add/modify only (no extra filesystem walk); size cap (`threatScanMaxBytes`,
+  default 10 MB), per-file YARA time budget, per-cycle event cap. A match
+  emits a distinct `source:"threat-scan"`, `category:"malware"` event (with
+  who-data attribution) while preserving the normal FIM event; a scan failure
+  logs once and never breaks FIM. **Requires `npm run db:push` on upgrade.**
+- Tests: `agent-threatscan` (50) + `threat-rules-api` (32) in CI; verified
+  live on-box (both hash and YARA matches fired; 20 MB file skipped by the
+  size cap in 1 ms; clean file quiet).
+
 ## [2.8.0] - 2026-07-03
 
 ### Application-dependency CVE scanning + Windows missing-update inventory (agent 1.5.0)

@@ -29,10 +29,11 @@ const { createRootcheck } = require("./exsiem-rootcheck");
 const { createWhodata } = require("./exsiem-whodata");
 const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
 const { createActions } = require("./exsiem-actions");
+const { createThreatScan } = require("./exsiem-threatscan");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.5.0";
+const AGENT_VERSION = "1.6.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -150,6 +151,16 @@ function loadConfig() {
     // poll interval floors at 10s so a compromised config can't hot-spin it.
     enableActiveResponse: getBool("ENABLE_ACTIVE_RESPONSE", "enableActiveResponse", false),
     actionPollSecs: Math.max(10, parseInt(get("ACTION_POLL_SECS", "actionPollSecs", "30"), 10) || 30),
+    // On-endpoint threat scanning of FIM-flagged files against known-bad hash
+    // lists + a built-in YARA-subset engine (see exsiem-threatscan.js). Off by
+    // default; piggybacks the FIM scan (only added/modified watched files).
+    // Hash lists and YARA-JSON rules arrive from agent config AND are pulled
+    // from the server (GET /api/agents/threat-rules) and merged. The size cap
+    // floors at 4 KB so content matching always reads at least a page.
+    enableThreatScan: getBool("ENABLE_THREAT_SCAN", "enableThreatScan", false),
+    threatScanMaxBytes: Math.max(4096, parseInt(get("THREAT_SCAN_MAX_BYTES", "threatScanMaxBytes", "10485760"), 10) || 10485760),
+    threatHashes: getList("THREAT_HASHES", "threatHashes"),
+    threatYaraRules: getList("THREAT_YARA_RULES", "threatYaraRules"),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -187,6 +198,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
   "enableActiveResponse", "actionPollSecs",
+  "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -899,6 +911,46 @@ function syncWhodata() {
   whodata.start(config.fimPaths.map((p) => (path.isAbsolute(p) ? p : path.join(process.cwd(), p))));
 }
 
+// ── On-endpoint threat scanning (FIM piggyback) ───────────────────────────────
+// exsiem-threatscan.js scans each FIM-flagged (added/modified) file against
+// known-bad hash lists + a YARA-subset engine. Rules come from local config
+// AND from the server (GET /api/agents/threat-rules), merged here. A scan
+// failure is isolated inside the module and never breaks FIM.
+const threatScan = createThreatScan({ log: (m) => console.warn("[threat-scan] " + m) });
+// Last rule set pulled from the server, kept so we can re-merge with local
+// config whenever either side changes without another network round trip.
+let serverThreatRules = { hashes: [], yaraRules: [] };
+
+// Recompile the active rule set from the merge of server-pulled rules and any
+// locally-configured threatHashes/threatYaraRules. Cheap and idempotent.
+function reloadThreatScan() {
+  const summary = threatScan.load({
+    threatScanMaxBytes: config.threatScanMaxBytes,
+    threatHashes: [...(serverThreatRules.hashes || []), ...(Array.isArray(config.threatHashes) ? config.threatHashes : [])],
+    threatYaraRules: [...(serverThreatRules.yaraRules || []), ...(Array.isArray(config.threatYaraRules) ? config.threatYaraRules : [])],
+  });
+  return summary;
+}
+
+// Pull the tenant's enabled hash/YARA rules from the server and re-merge. Only
+// runs when threat scanning is enabled; a failure keeps the last-known rules.
+async function pullThreatRules() {
+  if (!config.enableThreatScan) return;
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/threat-rules`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    serverThreatRules = {
+      hashes: Array.isArray(parsed.hashes) ? parsed.hashes : [],
+      yaraRules: Array.isArray(parsed.yaraRules) ? parsed.yaraRules : [],
+    };
+    const summary = reloadThreatScan();
+    console.log(`[threat-scan] Loaded ${summary.hashCount} hash IOC(s) and ${summary.ruleCount} YARA-subset rule(s)` +
+      (summary.warnings.length ? ` (${summary.warnings.length} skipped)` : ""));
+  } catch (err) {
+    stats.lastError = `threat-rules pull failed: ${err.message}`;
+  }
+}
+
 // ── Windows registry FIM ──────────────────────────────────────────────────────
 // Poll-based value diffing of the configured registry keys (persistence
 // classics by default) on the FIM interval; baseline lives in a sibling
@@ -919,6 +971,10 @@ async function scanRegistry() {
 
 async function scanFim(isInitial) {
   if (!config.enableFim || config.fimPaths.length === 0) return;
+
+  // Reset the threat-scanner's per-cycle event cap so a burst of matches in
+  // one FIM scan can't flood the queue.
+  if (config.enableThreatScan) threatScan.beginCycle();
 
   const seen = new Set();
 
@@ -973,6 +1029,11 @@ async function scanFim(isInitial) {
             ...(who ? { who } : {}),
           },
         });
+        // Threat-scan the newly-appeared file (attacker drop is the primary
+        // case). Distinct higher-severity threat events; the FIM event stays.
+        if (config.enableThreatScan) {
+          for (const ev of threatScan.scan({ filePath, sha256: hash, size: stat.size, who })) enqueue(ev);
+        }
       }
     } else if (prior.hash !== hash) {
       const who = whodata.attributionFor(filePath);
@@ -987,6 +1048,10 @@ async function scanFim(isInitial) {
           ...(who ? { who } : {}),
         },
       });
+      // Trojanized / hot-swapped file — scan the new contents.
+      if (config.enableThreatScan) {
+        for (const ev of threatScan.scan({ filePath, sha256: hash, size: stat.size, who })) enqueue(ev);
+      }
     }
 
     fimBaseline[filePath] = { hash, size: stat.size, mtimeMs: stat.mtimeMs };
@@ -1261,6 +1326,7 @@ async function register() {
     if (PLATFORM === "linux" && config.enableFim && config.enableWhodata) capabilities.push("fim-whodata");
     if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
     if (config.enableActiveResponse) capabilities.push("active-response");
+    if (config.enableThreatScan) capabilities.push("threat-scan");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1378,6 +1444,17 @@ async function pullRemoteConfig() {
       } else if (managedIntervals.has("actions")) {
         clearInterval(managedIntervals.get("actions"));
         managedIntervals.delete("actions");
+      }
+    }
+    // Threat scanning: a change to the toggle, the size cap, or the local
+    // hash/rule lists recompiles the engine live. Enabling also pulls the
+    // tenant's server-managed rules immediately.
+    if (changedKeys.some((k) => ["enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules"].includes(k))) {
+      if (config.enableThreatScan) {
+        await pullThreatRules();
+      } else {
+        serverThreatRules = { hashes: [], yaraRules: [] };
+        reloadThreatScan();
       }
     }
     if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
@@ -1526,6 +1603,7 @@ async function main() {
   console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
+  console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -1539,6 +1617,11 @@ async function main() {
   // (don't wait for the first heartbeat cycle to apply it)
   await register();
   await pullRemoteConfig();
+
+  // Compile any locally-configured threat rules, then pull + merge the
+  // tenant's server-managed hash/YARA rules (no-op when threat scanning is off).
+  reloadThreatScan();
+  await pullThreatRules();
 
   // Start long-running watchers
   watchAuthLogs();
@@ -1576,6 +1659,7 @@ async function main() {
     if (shuttingDown) return;
     await sendHeartbeat();
     await pullRemoteConfig();
+    await pullThreatRules();
   }, 60_000);
 
   // Status to stdout every 60 seconds

@@ -96,6 +96,8 @@ import {
   agents,
   agentActivity,
   agentActions,
+  threatRules,
+  type ThreatRule, type InsertThreatRule,
   type AgentAction, type InsertAgentAction,
   customDashboards,
   dashboardWidgets,
@@ -362,6 +364,13 @@ export interface IStorage {
   getAgentActions(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentAction[]>;
   updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction>;
   expireStaleAgentActions(): Promise<number>;
+
+  // Endpoint threat-scan rules (hash + YARA-subset, distributed to agents)
+  getThreatRules(tenantId?: string, enabledOnly?: boolean): Promise<ThreatRule[]>;
+  getThreatRuleById(id: string): Promise<ThreatRule | undefined>;
+  createThreatRule(rule: InsertThreatRule): Promise<ThreatRule>;
+  updateThreatRule(id: string, updates: Partial<ThreatRule>): Promise<ThreatRule>;
+  deleteThreatRule(id: string, tenantId?: string): Promise<void>;
 
   // AI Model operations
   createAiModel(model: InsertAiModel): Promise<AiModel>;
@@ -2371,6 +2380,43 @@ export class DatabaseStorage implements IStorage {
     await db.delete(agents).where(eq(agents.id, id));
   }
 
+  // ── Endpoint threat-scan rules ──────────────────────────────────────────────
+  async getThreatRules(tenantId?: string, enabledOnly = false): Promise<ThreatRule[]> {
+    const conds = [] as any[];
+    if (tenantId) conds.push(eq(threatRules.tenantId, tenantId));
+    if (enabledOnly) conds.push(eq(threatRules.enabled, true));
+    const q = db.select().from(threatRules);
+    const rows = conds.length
+      ? await q.where(conds.length === 1 ? conds[0] : and(...conds)).orderBy(desc(threatRules.createdAt), desc(threatRules.id))
+      : await q.orderBy(desc(threatRules.createdAt), desc(threatRules.id));
+    return rows;
+  }
+
+  async getThreatRuleById(id: string): Promise<ThreatRule | undefined> {
+    const [result] = await db.select().from(threatRules).where(eq(threatRules.id, id));
+    return result;
+  }
+
+  async createThreatRule(rule: InsertThreatRule): Promise<ThreatRule> {
+    const [result] = await db.insert(threatRules).values(rule).returning();
+    return result;
+  }
+
+  async updateThreatRule(id: string, updates: Partial<ThreatRule>): Promise<ThreatRule> {
+    const [result] = await db.update(threatRules)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(threatRules.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteThreatRule(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(threatRules.id, id), eq(threatRules.tenantId, tenantId))
+      : eq(threatRules.id, id);
+    await db.delete(threatRules).where(whereClause);
+  }
+
   async revokeAgent(id: string, revokedBy: string): Promise<Agent> {
     const [result] = await db.update(agents)
       .set({ 
@@ -4033,6 +4079,7 @@ export class MemStorage implements IStorage {
   agents: Map<string, any>;
   aiModels: Map<string, any>;
   agentActivities: Map<string, any>;
+  threatRules: Map<string, any> = new Map();
 
   constructor() {
     this.users = new Map();
@@ -4314,6 +4361,52 @@ export class MemStorage implements IStorage {
   async deleteAgent(id: string): Promise<void> {
     this.agents = this.agents || new Map();
     this.agents.delete(id);
+  }
+
+  // Endpoint threat-scan rules
+  async getThreatRules(tenantId?: string, enabledOnly = false): Promise<ThreatRule[]> {
+    this.threatRules = this.threatRules || new Map();
+    let rows = Array.from(this.threatRules.values());
+    if (tenantId) rows = rows.filter((r) => r.tenantId === tenantId);
+    if (enabledOnly) rows = rows.filter((r) => r.enabled !== false);
+    return rows.sort((a: any, b: any) => (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0));
+  }
+
+  async getThreatRuleById(id: string): Promise<ThreatRule | undefined> {
+    this.threatRules = this.threatRules || new Map();
+    return this.threatRules.get(id);
+  }
+
+  async createThreatRule(rule: InsertThreatRule): Promise<ThreatRule> {
+    this.threatRules = this.threatRules || new Map();
+    const now = new Date();
+    const row = {
+      id: randomUUID(),
+      severity: "high",
+      enabled: true,
+      source: null,
+      createdBy: null,
+      ...rule,
+      createdAt: now,
+      updatedAt: now,
+    } as any;
+    this.threatRules.set(row.id, row);
+    return row;
+  }
+
+  async updateThreatRule(id: string, updates: Partial<ThreatRule>): Promise<ThreatRule> {
+    this.threatRules = this.threatRules || new Map();
+    const existing = this.threatRules.get(id);
+    if (!existing) throw new Error(`Threat rule ${id} not found`);
+    const updated = { ...existing, ...updates, updatedAt: new Date() } as any;
+    this.threatRules.set(id, updated);
+    return updated;
+  }
+
+  async deleteThreatRule(id: string, tenantId?: string): Promise<void> {
+    this.threatRules = this.threatRules || new Map();
+    const existing = this.threatRules.get(id);
+    if (existing && (!tenantId || existing.tenantId === tenantId)) this.threatRules.delete(id);
   }
 
   // Agent Activity operations

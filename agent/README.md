@@ -17,6 +17,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and reports pinned `{name, version, ecosystem}` for OSV CVE matching. Lockfiles only — no code execution, no installs, no network. **Off by default.**
 - **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent, surfaced as "missing security updates" (patch inventory, honestly *not* Windows-OS CVE matching)
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
+- **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
@@ -72,7 +73,11 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
 | `ENABLE_ACTIVE_RESPONSE` | No | `false` | Set `true` to let the SIEM command privileged actions on this endpoint (**requires root/Administrator**) |
 | `ACTION_POLL_SECS` | No | `30` | Seconds between polls for pending actions (minimum 10) |
+| `ENABLE_THREAT_SCAN` | No | `false` | Set `true` to scan FIM-flagged files against known-bad hashes + YARA-subset rules |
+| `THREAT_SCAN_MAX_BYTES` | No | `10485760` | Max file size (bytes) content-scanned for MD5/SHA-1/YARA (minimum 4096; SHA-256 hash lookups run regardless of size) |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
+
+Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normally managed centrally (see the **On-endpoint threat scanning** section) and pulled from the server, but can also be supplied inline via `THREAT_HASHES` / `THREAT_YARA_RULES` (JSON arrays) or `agent-config.json`; the agent merges the pulled and local sets.
 
 \* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
 
@@ -176,10 +181,13 @@ The agent is managed from the SIEM, not just by hand-editing
 **Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
 `enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
-`enableActiveResponse`, `actionPollSecs`, plus the SCA/inventory/rootcheck
-toggles described below. Enabling/disabling active response and changing its
-poll interval take effect live (the poll loop is (dis)armed on the next
-heartbeat).
+`enableActiveResponse`, `actionPollSecs`, `enableThreatScan`,
+`threatScanMaxBytes`, `threatHashes`, `threatYaraRules`, plus the
+SCA/inventory/rootcheck toggles described below. Enabling/disabling active
+response and changing its poll interval take effect live (the poll loop is
+(dis)armed on the next heartbeat). Toggling threat scanning or changing its
+rule set recompiles the engine and re-pulls the tenant's server-managed rules
+live.
 Interval changes (`intervalSecs`, `fimIntervalSecs`) take effect immediately,
 without a restart; log source and syslog changes are picked up the next time
 the agent restarts. Whatever was last pushed is cached in
@@ -373,6 +381,80 @@ What each check does — and honestly, what it can't do:
 Every collector is individually wrapped: a missing or broken tool logs one
 console warning and the rest of the scan continues — a rootcheck scan never
 crashes the agent.
+
+---
+
+### On-endpoint threat scanning (hash + YARA-subset)
+
+`exsiem-threatscan.js` turns a File Integrity Monitoring change into a detection
+opportunity: whenever FIM flags a watched file as **added or modified**, the
+agent scans that one file (it *piggybacks* FIM — there is no separate
+filesystem walk) against two server-distributed sources. **Off by default;**
+enable per-agent with `enableThreatScan`. Rules are managed centrally on the
+SIEM's **Threat-Scan Rules** page and pulled by the agent
+(`GET /api/agents/threat-rules`, merged with any inline `threatHashes` /
+`threatYaraRules` in local config).
+
+1. **Known-bad hash lists.** FIM already computes a SHA-256 of every watched
+   file, so a SHA-256 match is a free O(1) set lookup that runs regardless of
+   file size. MD5/SHA-1 digests are computed **lazily and only when the loaded
+   hash list actually contains entries of that algorithm** — a pure-SHA-256
+   list never re-reads or re-hashes a file.
+
+2. **A YARA-subset engine** — a pure-JS matcher (no external `yara` binary, no
+   native addon) over a compact JSON rule format the server ships. File content
+   is only *searched*, never executed.
+
+On a match the agent emits a distinct `source: "threat-scan"`,
+`category: "malware"` event at the rule/hash severity (defaulting to `error`
+level), carrying `{ path, hash, matchType, ruleId/ruleName or hashName,
+severity, who }` (reusing the same FIM who-data attribution). The normal FIM
+event is still emitted. These events flow through the SIEM's security-log /
+alert pipeline (not the endpoint-telemetry fast path), so they are eligible for
+correlation and alerting.
+
+**YARA-subset JSON rule schema**
+
+```json
+{
+  "id": "eicar_test",
+  "name": "EICAR test string",
+  "severity": "critical",
+  "meta": { "author": "soc", "ref": "internal-123" },
+  "strings": [
+    { "id": "$a", "text": "X5O!P%@AP", "nocase": true },
+    { "id": "$b", "hex": "4D 5A ?? 00" },
+    { "id": "$c", "regex": "http://[a-z0-9.]+/[a-z]{6,}", "nocase": true },
+    { "id": "$d", "text": "unicode", "wide": true }
+  ],
+  "condition": "$a and ($b or $c)"
+}
+```
+
+- **String types:** `text` (with `nocase`, `wide` = UTF-16LE, `ascii`
+  modifiers), `hex` (fixed bytes with `??` single-byte wildcards), and `regex`
+  (JavaScript `RegExp`; `nocase` adds the `i` flag).
+- **Conditions:** `"any"`, `"all"`, `"N of them"` (also `"all of them"` /
+  `"any of them"`), and boolean expressions over the string ids using
+  `and` / `or` / `not` and parentheses, e.g. `"$a and ($b or $c)"`.
+
+**Guardrails / caps.** File size cap (`threatScanMaxBytes`, default 10 MB, min
+4 KB) — larger files skip content/MD5/SHA-1 matching (their SHA-256 lookup
+still runs); a per-file YARA wall-clock budget; a max rule count; a per-scan-
+cycle event cap. String patterns are compiled once per rule-set load. A scan
+failure is caught inside the module, logged once, and never breaks FIM.
+
+**Honest limits vs. real YARA.**
+
+- This is **not** the YARA language: no modules (`pe`, `math`, `hash`), no
+  offset conditions (`$a at 0`, `in (0..100)`), no `filesize`, no string counts
+  (`#a > 3`), and only fixed-length hex with `??` byte wildcards (no `[4-6]`
+  jumps). Rules are validated JSON — never `.yar` source.
+- `regex` uses JavaScript `RegExp` semantics against a Latin-1 byte view; the
+  `wide` modifier is ignored for regex strings.
+- It only ever sees files on the FIM watch list, and only when they are
+  added/modified — a file that is already malicious at first baseline is not
+  scanned until it next changes.
 
 ---
 

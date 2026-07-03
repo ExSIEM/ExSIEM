@@ -88,8 +88,9 @@ import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
-import { updateAgentConfigSchema } from '@shared/schema';
+import { updateAgentConfigSchema, THREAT_RULE_KINDS } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
+import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
@@ -1868,6 +1869,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-whodata.js',
         'exsiem-regfim.js',
         'exsiem-actions.js',
+        'exsiem-threatscan.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -3056,6 +3058,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`GET /api/agents/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agent config" });
+    }
+  });
+
+  // Machine endpoint: the agent pulls the tenant's enabled threat-scan rules
+  // (known-bad hashes + YARA-subset JSON rules) it matches against FIM-flagged
+  // files. Bearer auth; registered BEFORE /api/agents/:id — like /config — so
+  // the literal path is never captured as an :id. The agent merges this with
+  // any inline rules from its own config.
+  app.get("/api/agents/threat-rules", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      const rules = await storage.getThreatRules(agent.tenantId, true);
+      const block = assembleThreatScanBlock(rules);
+      const updatedAt = rules.reduce<string | null>((acc, r) => {
+        const t = (r.updatedAt as any) ? new Date(r.updatedAt as any).toISOString() : null;
+        return t && (!acc || t > acc) ? t : acc;
+      }, null);
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ hashes: block.hashes, yaraRules: block.yaraRules, updatedAt });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/threat-rules failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch threat rules" });
     }
   });
 
@@ -9364,6 +9389,97 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error deleting IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete IOC" });
+    }
+  });
+
+  // ── Endpoint threat-scan rules (admin management) ─────────────────────────
+  // CRUD for the known-bad hashes + YARA-subset rules that endpoint agents pull
+  // and match against FIM-flagged files. Tenant-scoped; mutations require the
+  // content-developer role (same bar as IOCs / threat-intel feeds). The YARA
+  // JSON is validated with the SAME validator the agent uses (server/threatScan).
+  app.get("/api/threat-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const rules = await storage.getThreatRules((req as any).tenantId);
+      res.json(rules);
+    } catch (error: any) {
+      routeLog.error(`Error listing threat rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list threat rules" });
+    }
+  });
+
+  app.post("/api/threat-rules", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const kind = String(req.body?.kind || "");
+      if (!THREAT_RULE_KINDS.includes(kind as any)) {
+        return res.status(400).json({ message: `kind must be one of: ${THREAT_RULE_KINDS.join(", ")}` });
+      }
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      if (!name || name.length > 200) return res.status(400).json({ message: "name (1-200 chars) is required" });
+      const severity = String(req.body?.severity || "high").toLowerCase();
+      const definition = req.body?.definition;
+      if (definition == null || typeof definition !== "object") {
+        return res.status(400).json({ message: "definition (object) is required" });
+      }
+      const check = validateThreatRuleDefinition(kind, definition);
+      if (!check.ok) return res.status(400).json({ message: `Invalid ${kind} rule: ${check.reason}` });
+
+      const rule = await storage.createThreatRule({
+        tenantId: (req as any).tenantId,
+        kind,
+        name,
+        severity,
+        enabled: req.body?.enabled === false ? false : true,
+        definition,
+        source: typeof req.body?.source === "string" ? req.body.source.slice(0, 120) : null,
+        createdBy: (req as any).user?.id ?? null,
+      } as any);
+      res.status(201).json(rule);
+    } catch (error: any) {
+      routeLog.error(`Error creating threat rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to create threat rule" });
+    }
+  });
+
+  app.patch("/api/threat-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getThreatRuleById(id);
+      if (!existing) return res.status(404).json({ message: "Threat rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Threat rule")) return;
+
+      const updates: any = {};
+      if (typeof req.body?.enabled === "boolean") updates.enabled = req.body.enabled;
+      if (typeof req.body?.name === "string" && req.body.name.trim()) updates.name = req.body.name.trim().slice(0, 200);
+      if (typeof req.body?.severity === "string") updates.severity = req.body.severity.toLowerCase();
+      if (req.body?.definition !== undefined) {
+        if (typeof req.body.definition !== "object" || req.body.definition == null) {
+          return res.status(400).json({ message: "definition must be an object" });
+        }
+        const check = validateThreatRuleDefinition(existing.kind, req.body.definition);
+        if (!check.ok) return res.status(400).json({ message: `Invalid ${existing.kind} rule: ${check.reason}` });
+        updates.definition = req.body.definition;
+      }
+      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No updatable fields provided" });
+
+      const updated = await storage.updateThreatRule(id, updates);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error(`Error updating threat rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update threat rule" });
+    }
+  });
+
+  app.delete("/api/threat-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getThreatRuleById(id);
+      if (!existing) return res.status(404).json({ message: "Threat rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Threat rule")) return;
+      await storage.deleteThreatRule(id, (req as any).tenantId);
+      res.json({ message: "Threat rule deleted" });
+    } catch (error: any) {
+      routeLog.error(`Error deleting threat rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete threat rule" });
     }
   });
 

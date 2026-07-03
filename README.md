@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.8.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.9.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.8.0) — Application-dependency CVE scanning (agent 1.5.0):** the
+> **Latest (2.9.0) — On-endpoint threat scanning (agent 1.6.0):** when File
+> Integrity Monitoring flags a new or modified file, the agent scans it against
+> known-bad hashes and a built-in **YARA-subset engine** (pure JS — no external
+> `yara` binary, no plugin). Rules are managed centrally and pulled over the
+> authenticated channel; matches raise a malware event with who-data
+> attribution. Verified live on-box (hash + YARA both fired). **Wazuh needs a
+> third-party integration for this.** See [CHANGELOG.md](CHANGELOG.md#290---2026-07-03).
+
+> **2.8.0 — Application-dependency CVE scanning (agent 1.5.0):** the
 > agent now walks dependency **lockfiles** (npm, PyPI, Go, RubyGems, Packagist,
 > crates.io, NuGet, Maven) — no code execution — and the server matches them
 > against OSV per ecosystem, so you see CVEs in the *code* deployed on a host,
@@ -614,6 +622,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
 - **Native Endpoint Agent** — Zero-dependency Node.js agent with log collection, file integrity monitoring (with auditd who-data attribution), process monitoring, configuration assessment (SCA), asset inventory, rootkit/anomaly checks, and a durable crash-proof disk queue; one-click per-OS installer generation from the UI; remote config push from the server
 - **Active Response** — Direct an agent to contain a threat: block IP (iptables/netsh), kill process, disable user, or isolate host — over the authenticated channel with a signed audit trail, admin-gated, guardrailed so isolation never severs the SIEM link
+- **On-Endpoint Threat Scanning** — FIM-flagged files are scanned against known-bad hashes and a built-in YARA-subset engine (pure JS, no external binary); rules managed centrally and pulled over the authenticated channel; matches raise malware events with who-data attribution
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2655,6 +2664,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.9.0 (2026-07-03)
+
+**On-endpoint threat scanning (agent 1.6.0)**
+- FIM-flagged files scanned against known-bad hashes (MD5/SHA-1/SHA-256, lazy multi-algo) and a pure-JS YARA-subset engine (text/hex/regex strings; any/all/N-of-them/boolean conditions) — no external yara binary
+- Central `threat_rules` management (admin CRUD, per-tenant enable/disable) pulled over a Bearer machine endpoint and merged with inline config; new Threat Rules page
+- Off by default (`enableThreatScan`), piggybacks FIM add/modify (no extra walk), size cap + time budget + event cap; matches raise `source=threat-scan` malware events with who-data while preserving the FIM event
+- 82-check CI coverage + live on-box verification (hash + YARA both fired, size cap honored)
 
 ### v2.8.0 (2026-07-03)
 
