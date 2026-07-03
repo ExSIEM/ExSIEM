@@ -1865,6 +1865,12 @@ export const updateAgentConfigSchema = z.object({
   enableAutoUpgrade: z.boolean().optional(),
   upgradeCheckSecs: z.number().int().min(300).max(604800).optional(),
   updateVerifyToken: z.string().min(8).max(256).optional(),
+  // Agent self-protection / anti-tamper. OFF BY DEFAULT — opt-in (recommended
+  // ON in a hardened deployment). Detects + reports tampering with the agent's
+  // own runtime files or config and records deliberate/unclean stops. The check
+  // interval floors at 30s so a compromised config can't hot-spin the re-hashing.
+  enableSelfProtection: z.boolean().optional(),
+  selfProtectionIntervalSecs: z.number().int().min(30).max(86400).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;

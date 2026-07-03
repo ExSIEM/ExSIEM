@@ -20,6 +20,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
 - **Local Offline Detection (pre-detection)** — a compiled detection-rule engine that evaluates new processes, tailed log lines, and network connections **on the endpoint**, so high-confidence threats are flagged locally *even when the SIEM manager is unreachable*; the verdicts ride the durable spool and sync on reconnect (unlike a dumb log shipper where every rule runs on the manager). The 11 formerly-hardcoded process patterns ship as built-in rules; server-managed + inline rules add to them. **On by default.** See the dedicated section below for the rule schema and honest limits
 - **Network Connection Monitoring + C2 Detection** — enumerates the host's live connections each cycle and turns three signals into events: **new external connections** (first-seen established connection to a public remote), **possible C2 beaconing** (a destination that re-connects at a roughly regular cadence), and **rule-matched connections** (each connection is evaluated by the pre-detection engine's `connection`-target rules — e.g. `remotePort == 4444`, a bad-CIDR `remoteIp` regex, or `powershell` outbound). **Off by default.** See the dedicated section below for what it catches and its honest limits
+- **Agent Self-Protection / Anti-Tamper** — hashes the agent's own runtime files and config into a baseline and **reports tampering**: a swapped runtime `.js` module (HIGH severity), monitoring **disabled locally** in `agent-config.json` (an `enable*` flag flipped `true → false`), a **deliberate stop** (recorded before flush so a kill is captured), and an **unclean prior termination** (a missing clean-exit marker catches `kill -9`). A legitimate signed self-upgrade re-baselines silently (handshake), so a real upgrade never trips the alarm. **Tamper-evident, not tamper-proof** — off by default; recommended **on** behind a protected systemd service. See the dedicated section below
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
@@ -85,6 +86,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
 | `UPDATE_VERIFY_TOKEN` | No | — | Optional pre-shared secret (== the server's HMAC signing key) enabling end-to-end manifest **signature** verification; without it the trust is sha256-per-file + TLS |
+| `ENABLE_SELF_PROTECTION` | No | `false` | Set `true` to detect + report tampering with the agent's own runtime files / config and record deliberate or unclean (kill -9) stops. **Recommended on** behind a protected systemd service |
+| `SELF_PROTECTION_INTERVAL_SECS` | No | `120` | Seconds between self-protection integrity checks (minimum 30) |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normally managed centrally (see the **On-endpoint threat scanning** section) and pulled from the server, but can also be supplied inline via `THREAT_HASHES` / `THREAT_YARA_RULES` (JSON arrays) or `agent-config.json`; the agent merges the pulled and local sets.
@@ -195,7 +198,8 @@ The agent is managed from the SIEM, not just by hand-editing
 `threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,
 `enableLocalDetection`, `localDetectionRules`,
 `enableNetworkMonitor`, `netMonitorIntervalSecs`, `netMonitorIncludeInternal`,
-`enableAutoUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`, plus the
+`enableAutoUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`,
+`enableSelfProtection`, `selfProtectionIntervalSecs`, plus the
 SCA/inventory/rootcheck toggles described below. Enabling/disabling active
 response and changing its poll interval take effect live (the poll loop is
 (dis)armed on the next heartbeat). Toggling threat scanning or changing its
@@ -706,6 +710,75 @@ fleet-wide from the Configure dialog.
   new-connection + rule-event caps, and the fd-walk budget all have hard ceilings
   with oldest-first eviction. A scan failure is isolated inside the module,
   logged once, and never throws into the loop.
+
+---
+
+### Agent self-protection / anti-tamper
+
+`exsiem-selfprotect.js` closes the "an attacker who lands on the host just blinds
+the agent" gap. An intruder with local access could otherwise kill the agent,
+edit `agent-config.json` to switch monitoring off, or swap out a runtime `.js`
+module — silently. This layer makes all three **tamper-evident**: it detects
+them and **reports** them through the same durable spool every other event rides,
+so the alert survives even if the agent is stopped right after. **Off by default
+(`enableSelfProtection`); `selfProtectionIntervalSecs` floors at 30s.** Every
+event is `source: "agent-selfprotect"`, `category: "agent-tamper"`.
+
+**What it detects**
+
+1. **Runtime-integrity tamper.** On start it sha256-hashes the agent's own
+   runtime files — the exact `RUNTIME_JS` set the signed self-upgrade manages,
+   plus the `sca-policies` it loads, **including `exsiem-selfprotect.js` itself**
+   — into a baseline next to `agent-fim-baseline.json`
+   (`agent-selfprotect-baseline.json`). Each cycle it re-hashes and diffs: a
+   **modified**, **added**, or **removed** runtime `.js` is a HIGH-severity
+   (`level: "error"`) event with `metadata { file, action, previousHash, hash }`.
+   After reporting it re-baselines, so a change is reported **once**.
+
+2. **Config tamper.** It baselines the on-disk `agent-config.json` hash plus a
+   snapshot of its `enable*` flags (**no secrets are stored** — only the boolean
+   toggles). When the file changes it reports a before/after diff. Turning a
+   monitor **off** locally (`enableFim` / `enableThreatScan` /
+   `enableNetworkMonitor` / … `true → false`) is `level: "error"` ("monitoring
+   was disabled locally"); any other edit is a `warn`. An operator editing local
+   config is legitimate and an attacker disabling monitoring is not — the agent's
+   job is to **surface it honestly** and let the server/analyst decide.
+
+3. **Stop / unclean-shutdown recording.** The agent records a deliberate stop in
+   its SIGTERM/SIGINT path **before** flushing, so the event is captured and
+   delivered (via the spool) on the next round trip even if it's killed right
+   after. A managed stop (systemd/launchd, or an in-progress upgrade restart) is
+   `info`; an unexpected one is a `warn` — it never **blocks** the stop, only
+   records intent. A hard `kill -9` fires no handler, so the agent writes a
+   clean-exit marker on graceful stop; on the next start a **missing** marker
+   means the previous run died unexpectedly → "agent previously terminated
+   unexpectedly" (`warn`), catching `kill -9`.
+
+**The self-upgrade handshake (why a real upgrade never false-alarms)**
+
+A signed self-upgrade legitimately rewrites those exact runtime files, so a naive
+integrity check would fire on every upgrade. The agent injects an
+`isUpgradeInProgress()` probe that is true whenever the self-upgrade marker exists
+(the window from a swap's restart until `confirmUpgrade()` commits it). While that
+is true, the integrity check **re-baselines silently instead of alerting**. The
+agent also calls `selfProtect.rebaseline()` explicitly when
+`selfUpdate.confirmUpgrade()` confirms the new version healthy, and when a
+rollback restores the previous files — so the trusted baseline always tracks the
+**authorized** file set. (FIM watching the install dir, if an operator configured
+it, is a different `source` and reports independently — no double-attribution.)
+
+**Honest limits — tamper-EVIDENT, not tamper-PROOF**
+
+This does **not** make the agent unkillable; nothing running as an ordinary
+process on a box a root attacker owns can be. A root attacker who stops the agent
+**and** wipes the on-disk spool before it flushes can still evade detection, and
+could rewrite the baseline file too. What this buys you is that the *ordinary*
+tamper attempts — kill it, disable a monitor, swap a module — now leave a recorded
+trail that reaches the SIEM. It raises the bar and records intent. For real
+resilience, run the agent as a **protected systemd service** (`Restart=always`, a
+hardened unit) so a kill is auto-restarted and the unclean-shutdown event fires on
+the way back up. A scan failure is isolated inside the module, logged once, and
+never throws into the loop or breaks shutdown.
 
 ---
 

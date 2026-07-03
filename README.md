@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.12.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.13.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.12.0) — Network connection monitoring (agent 1.9.0):** the agent
+> **Latest (2.13.0) — Agent self-protection (agent 1.10.0):** the agent now
+> detects tampering with itself — hashing its own runtime modules and reporting
+> if any is modified/replaced, flagging when a monitoring `enable*` flag is
+> disabled locally, and recording stop signals and `kill -9` (via the durable
+> spool + a clean-exit marker) so blinding the agent leaves evidence. A signed
+> self-upgrade re-baselines silently, so it never false-alarms. Tamper-evident,
+> not tamper-proof — run under systemd `Restart=always`. See
+> [CHANGELOG.md](CHANGELOG.md#2130---2026-07-03).
+
+> **2.12.0 — Network connection monitoring (agent 1.9.0):** the agent
 > now watches live network connections — enumerating established/listening
 > sockets with the owning process resolved (via `/proc` socket inodes on
 > Linux), reporting **new external outbound connections**, flagging **C2
@@ -653,6 +662,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Agent-Side Pre-Detection** — A server-pushed rule engine runs on the endpoint, matching processes and log lines (single-shot and thresholded, MITRE-tagged) so threats are flagged even while the server is unreachable; detections buffer in the durable spool and deliver on reconnect
 - **Fleet Management** — Agent groups with config templates (deep-merged with per-agent overrides) to configure a fleet at once, and signed self-upgrade: agents verify a hashed, HMAC-signed runtime manifest, swap atomically with a `.bak` rollback, and restart — with a fail-to-start rollback guard so an upgrade can't brick an agent
 - **Network Connection Monitoring** — The agent enumerates live connections (with the owning process resolved via `/proc` socket inodes on Linux), reports new external outbound connections, flags C2 beaconing by cadence, and matches connections against detection rules (`connection` target) — the endpoint's first real network visibility
+- **Agent Self-Protection** — Tamper-evident endpoint agent: it hashes its own runtime modules and reports modification/replacement, flags when a monitoring flag is disabled locally, and records stop signals and `kill -9` via the durable spool — so an attacker blinding the agent leaves evidence; a signed self-upgrade re-baselines silently
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2694,6 +2704,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.13.0 (2026-07-03)
+
+**Agent self-protection / anti-tamper (agent 1.10.0)**
+- New `exsiem-selfprotect.js`: sha256-baselines the agent's own runtime modules (incl. itself) and reports HIGH-severity tamper on modify/add/remove
+- Config-tamper detection: flipping a monitor `enable*` flag true→false is an error, benign edits warn (before/after flag diff)
+- Records stop signals before flush (survives kill via spool) and catches `kill -9` via a missing clean-exit marker on next start; managed/systemd/upgrade restarts distinguished from suspicious kills
+- Self-upgrade handshake re-baselines silently so a legitimate signed upgrade never false-alarms; off by default (`enableSelfProtection`); 62-check CI suite + live verification. Tamper-evident, not tamper-proof (run under systemd)
 
 ### v2.12.0 (2026-07-03)
 

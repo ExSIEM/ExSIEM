@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.13.0] - 2026-07-03
+
+### Agent self-protection / anti-tamper (agent 1.10.0)
+
+Closes the "attacker just kills the agent or disables a monitor to go dark"
+gap. Off by default (`enableSelfProtection`); recommended on under systemd.
+
+- **Runtime-integrity tamper** (`agent/exsiem-selfprotect.js`, new): sha256-
+  baselines the agent's own runtime modules (the shipped `.js` set — including
+  `exsiem-selfprotect.js` itself — plus sca-policies) and reports a
+  HIGH-severity `agent-tamper` event if any is modified/added/removed.
+- **Config tamper**: baselines `agent-config.json` and its `enable*` flags; a
+  change reports a before/after flag diff — flipping a monitor `enable*` flag
+  `true→false` (disabling monitoring locally) is an `error`, benign edits are
+  `warn`.
+- **Stop / unclean-shutdown recording**: a stop signal is recorded *before*
+  flush (rides the durable spool, so it survives an immediate kill and delivers
+  on restart); a missing clean-exit marker on the next start reports a prior
+  unexpected termination (catches `kill -9`). Managed/systemd/upgrade restarts
+  are distinguished from suspicious kills; the shutdown is recorded, never
+  blocked.
+- **Self-upgrade handshake**: while an upgrade is in progress (or on confirm/
+  rollback) the integrity check re-baselines silently instead of alerting, so a
+  legitimate signed upgrade never trips the alarm.
+- Remote-config pushable; `selfProtectionIntervalSecs` (min 30); capability
+  `self-protection`. Tests: `agent-selfprotect` (62) in CI; verified live
+  (module tamper → error, `enableFim` flip → config-tamper error, upgrade
+  re-baseline suppressed, unclean shutdown caught).
+- Honest scope: this is tamper-**evident**, not tamper-**proof** — it raises the
+  bar and records intent; run under a protected systemd service (`Restart=always`)
+  for real resilience.
+
 ## [2.12.0] - 2026-07-03
 
 ### Network connection monitoring + C2 detection (agent 1.9.0)

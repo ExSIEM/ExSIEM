@@ -19,8 +19,8 @@ import { gzipSync } from "zlib";
 // The canonical agent runtime version. MUST match AGENT_VERSION in
 // agent/exsiem-agent.js — the signed self-upgrade version endpoint
 // (GET /api/agents/version) advertises this and agents semver-compare it.
-export const AGENT_VERSION = "1.9.0";
-export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-selfupdate.js"];
+export const AGENT_VERSION = "1.10.0";
+export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js"];
 const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
 
 export type InstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";

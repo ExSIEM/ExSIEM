@@ -33,12 +33,13 @@ const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
+const { createSelfProtect } = require("./exsiem-selfprotect");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.9.0";
+const AGENT_VERSION = "1.10.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -195,6 +196,13 @@ function loadConfig() {
     enableAutoUpgrade: getBool("ENABLE_AUTO_UPGRADE", "enableAutoUpgrade", false),
     upgradeCheckSecs: Math.max(300, parseInt(get("UPGRADE_CHECK_SECS", "upgradeCheckSecs", "3600"), 10) || 3600),
     updateVerifyToken: get("UPDATE_VERIFY_TOKEN", "updateVerifyToken", null),
+    // Agent self-protection / anti-tamper (see exsiem-selfprotect.js). Detects
+    // and REPORTS tampering with the agent's own runtime files or config, and
+    // records deliberate stops / unclean (kill -9) terminations. OFF BY DEFAULT
+    // — opt-in (recommended ON in a hardened deployment). The check interval
+    // floors at 30s so a compromised config can't hot-spin the re-hashing.
+    enableSelfProtection: getBool("ENABLE_SELF_PROTECTION", "enableSelfProtection", false),
+    selfProtectionIntervalSecs: Math.max(30, parseInt(get("SELF_PROTECTION_INTERVAL_SECS", "selfProtectionIntervalSecs", "120"), 10) || 120),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -236,6 +244,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableLocalDetection", "localDetectionRules",
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
   "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
+  "enableSelfProtection", "selfProtectionIntervalSecs",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -1156,6 +1165,72 @@ async function upgradeCheckTick() {
   }
 }
 
+// ── Agent self-protection / anti-tamper ───────────────────────────────────────
+// exsiem-selfprotect.js hashes the agent's own runtime files + config into a
+// baseline and reports tampering (a swapped module, monitoring disabled locally,
+// a deliberate stop, or a prior kill -9). The runtime file set MUST mirror the
+// signed self-upgrade's RUNTIME_JS (plus the sca-policies it loads) so the
+// integrity baseline covers exactly the files a legitimate upgrade rewrites —
+// exsiem-selfprotect.js is in the list so the module protects ITSELF.
+// UPGRADE HANDSHAKE: isUpgradeInProgress() is true whenever the self-upgrade
+// marker exists (swap-restart until confirmUpgrade), so an upgrade's file
+// changes re-baseline silently instead of alerting; the agent also calls
+// selfProtect.rebaseline() on a confirmed upgrade and on a rollback.
+const SELFPROTECT_BASELINE_PATH = path.join(process.cwd(), "agent-selfprotect-baseline.json");
+const SELFPROTECT_CLEAN_MARKER_PATH = path.join(process.cwd(), "agent-selfprotect-clean.marker");
+const SELFPROTECT_CONFIG_PATH = path.join(process.cwd(), "agent-config.json");
+const SELFPROTECT_RUNTIME_FILES = [
+  "exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js",
+  "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
+  "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
+  "exsiem-netmon.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
+  "sca-policies/linux-baseline.json",
+];
+
+const selfProtect = createSelfProtect({
+  installDir: INSTALL_DIR,
+  runtimeFiles: SELFPROTECT_RUNTIME_FILES,
+  baselinePath: SELFPROTECT_BASELINE_PATH,
+  cleanMarkerPath: SELFPROTECT_CLEAN_MARKER_PATH,
+  configPath: SELFPROTECT_CONFIG_PATH,
+  hashFile, // REUSE FIM's sha256 helper
+  log: (m) => console.warn("[self-protect] " + m),
+  isUpgradeInProgress: () => { try { return fs.existsSync(UPGRADE_MARKER_PATH); } catch { return false; } },
+  serviceManaged: () => !!process.env.INVOCATION_ID || process.env.EXSIEM_SERVICE_MANAGED === "1",
+});
+
+function selfProtectIntervalMs() {
+  return Math.max(30, parseInt(config.selfProtectionIntervalSecs, 10) || 120) * 1000;
+}
+
+// One self-protection cycle. Never throws — the module isolates each stage; a
+// failure warns once and yields no events.
+async function scanSelfProtect() {
+  if (!config.enableSelfProtection) return;
+  try {
+    const result = selfProtect.check();
+    for (const ev of result.events) enqueue(ev);
+  } catch (err) {
+    console.warn("[self-protect] Check failed:", err.message);
+  }
+}
+
+// Load-or-create the integrity baseline, then (startup only) report if the
+// previous run didn't record a clean shutdown. Wrapped so a state-dir problem
+// can't stop the agent from booting.
+function initSelfProtect(reportLiveness) {
+  if (!config.enableSelfProtection) return;
+  try {
+    selfProtect.ensureBaseline();
+    if (reportLiveness) {
+      const unclean = selfProtect.checkStartupLiveness();
+      if (unclean) enqueue(unclean);
+    }
+  } catch (err) {
+    console.warn("[self-protect] Startup init failed:", err.message);
+  }
+}
+
 // ── Windows registry FIM ──────────────────────────────────────────────────────
 // Poll-based value diffing of the configured registry keys (persistence
 // classics by default) on the FIM interval; baseline lives in a sibling
@@ -1584,6 +1659,7 @@ async function register() {
     if (config.enableLocalDetection) capabilities.push("local-detection");
     if (config.enableNetworkMonitor) capabilities.push("network-monitor");
     if (config.enableAutoUpgrade) capabilities.push("auto-upgrade");
+    if (config.enableSelfProtection) capabilities.push("self-protection");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1736,6 +1812,19 @@ async function pullRemoteConfig() {
         managedIntervals.delete("netmon");
       }
     }
+    // Self-protection: a change to the toggle or interval (dis)arms the anti-
+    // tamper check loop live. Enabling establishes the baseline immediately (so
+    // the first tick already has something to diff against); the startup-only
+    // unclean-shutdown check is NOT re-run here (a live enable isn't a restart).
+    if (changedKeys.some((k) => ["enableSelfProtection", "selfProtectionIntervalSecs"].includes(k))) {
+      if (config.enableSelfProtection) {
+        initSelfProtect(false);
+        setManagedInterval("selfprotect", selfProtectTick, selfProtectIntervalMs());
+      } else if (managedIntervals.has("selfprotect")) {
+        clearInterval(managedIntervals.get("selfprotect"));
+        managedIntervals.delete("selfprotect");
+      }
+    }
     // Self-upgrade: (dis)arm the periodic version check live. Enabling also runs
     // an immediate check so a fleet-wide "turn on auto-upgrade" via a group
     // template takes effect without waiting a full interval.
@@ -1776,6 +1865,17 @@ async function shutdown(signal) {
   shuttingDown = true;
   console.log(`\n[agent] ${signal} received — flushing and shutting down...`);
 
+  // Record the stop BEFORE flushing so a deliberate kill is captured and rides
+  // the durable spool to the next successful delivery even if the process is
+  // killed immediately after. A managed/upgrade stop is info; an unexpected one
+  // is a warn. This only RECORDS the stop — it never blocks it.
+  if (config.enableSelfProtection) {
+    try {
+      const ev = selfProtect.stopSignalEvent(signal);
+      if (ev) enqueue(ev);
+    } catch {}
+  }
+
   // Stop file watchers
   for (const [, watcher] of fileWatchers) {
     clearInterval(watcher.interval);
@@ -1807,6 +1907,12 @@ async function shutdown(signal) {
     } catch (e) {
       console.warn("[queue] Failed to persist queue to disk spool:", e.message);
     }
+  }
+
+  // Record a clean shutdown so the next start knows this stop was orderly (a
+  // missing marker there means an unexpected termination — e.g. kill -9).
+  if (config.enableSelfProtection) {
+    try { selfProtect.markCleanExit(); } catch {}
   }
 
   console.log("[agent] Shutdown complete.");
@@ -1882,6 +1988,16 @@ async function netMonTick() {
   }
 }
 
+async function selfProtectTick() {
+  if (shuttingDown || !config.enableSelfProtection) return;
+  try {
+    await scanSelfProtect();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
 // ── Main loop ─────────────────────────────────────────────────────────────────
 async function main() {
   // Apply any previously centrally-pushed config before the first banner/run
@@ -1891,7 +2007,14 @@ async function main() {
   // count this boot and roll back from .bak if the new version keeps failing to
   // start (or the running version isn't the upgrade target). Runs regardless of
   // the current enableAutoUpgrade setting so a pending rollback always resolves.
-  try { selfUpdate.onStartup(); } catch {}
+  let startupUpgrade = null;
+  try { startupUpgrade = selfUpdate.onStartup(); } catch {}
+  // If onStartup ROLLED BACK, the restored (previous-version) files are now the
+  // authorized set — re-baseline so the self-protection integrity check doesn't
+  // flag them (the process may restart momentarily; this is best-effort).
+  if (startupUpgrade && startupUpgrade.status === "rolled-back") {
+    try { if (config.enableSelfProtection) selfProtect.rebaseline("upgrade-rollback"); } catch {}
+  }
   logSpool.setMaxDiskMb(config.queueMaxDiskMb);
   // Compile the local detection rule set (built-in defaults + inline) up front
   // so the startup banner reflects it and processes/logs are covered from tick 0.
@@ -1916,6 +2039,7 @@ async function main() {
   console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection)` : "disabled"}`);
   console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
+  console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -1932,7 +2056,14 @@ async function main() {
 
   // We registered + pulled config successfully — the agent is healthy. Commit a
   // pending self-upgrade (clears the in-progress marker + .bak backup).
-  try { selfUpdate.confirmUpgrade(); } catch {}
+  let confirmUpgradeResult = null;
+  try { confirmUpgradeResult = selfUpdate.confirmUpgrade(); } catch {}
+  // A just-confirmed upgrade means the NEW runtime files are the authorized set:
+  // re-baseline the self-protection integrity check to them so the change the
+  // upgrade made never trips the tamper alarm.
+  if (confirmUpgradeResult && confirmUpgradeResult.status === "confirmed") {
+    try { if (config.enableSelfProtection) selfProtect.rebaseline("upgrade-confirmed"); } catch {}
+  }
 
   // Compile any locally-configured threat rules, then pull + merge the
   // tenant's server-managed hash/YARA rules (no-op when threat scanning is off).
@@ -1956,6 +2087,11 @@ async function main() {
   await scanFim(Object.keys(fimBaseline).length === 0);
   // Registry FIM baseline (win32; first scan of each key is silent)
   await scanRegistry();
+
+  // Self-protection: settle the runtime+config integrity baseline (any just-
+  // confirmed upgrade already re-baselined above) and — startup only — report if
+  // the previous run didn't record a clean shutdown (catches a prior kill -9).
+  initSelfProtect(true);
 
   // Run first cycle immediately
   await metricsTick();
@@ -2014,6 +2150,12 @@ async function main() {
   // registration.
   if (config.enableNetworkMonitor) {
     setManagedInterval("netmon", netMonTick, netMonIntervalMs());
+  }
+
+  // Periodic self-protection / anti-tamper check — same opt-in pattern. The
+  // baseline is already established above; the tick re-hashes and diffs.
+  if (config.enableSelfProtection) {
+    setManagedInterval("selfprotect", selfProtectTick, selfProtectIntervalMs());
   }
 
   // Active response poll loop — only armed when explicitly enabled. Resolves
