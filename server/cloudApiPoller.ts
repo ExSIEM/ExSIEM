@@ -184,7 +184,11 @@ async function pollSource(source: any): Promise<void> {
 
   let responseData: any;
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
+    // redirect: "error" — the endpoint was SSRF-validated above, but the default
+    // redirect:"follow" would let a public endpoint 3xx to an internal/metadata
+    // address (169.254.169.254, 127.0.0.1), which the initial-URL check can't
+    // see. Refuse to follow redirects for these server-side data fetches.
+    const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} ${res.statusText}`);
     }
@@ -391,7 +395,10 @@ export async function validateCloudApiEndpoint(config: {
 
   let responseData: any;
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+    // redirect: "error" — refuse to follow redirects so a public endpoint can't
+    // 3xx-bounce this validation fetch to an internal/metadata address after
+    // passing the initial SSRF check (see production poll path).
+    const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
     if (!res.ok) {
       return { ok: false, eventCount: 0, sample: [], error: `HTTP ${res.status} ${res.statusText}` };
     }

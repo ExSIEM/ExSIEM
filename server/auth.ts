@@ -452,7 +452,11 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     // Absolute session expiry — 12 hours regardless of rolling cookie refresh
     const MAX_NATIVE_SESSION_MS = 12 * 60 * 60 * 1000;
     const loginAt = (req.session as any).loginAt as number | undefined;
-    if (loginAt && Date.now() - loginAt > MAX_NATIVE_SESSION_MS) {
+    // Fail closed: every legitimate native login/MFA/register path stamps
+    // `loginAt`, so a native session missing it is malformed/legacy and must not
+    // be allowed to live for the full 1-week rolling cookie TTL. Treat absent
+    // loginAt as expired.
+    if (!loginAt || Date.now() - loginAt > MAX_NATIVE_SESSION_MS) {
       req.session.destroy(() => {});
       return res.status(401).json({ message: "Session expired, please log in again" });
     }

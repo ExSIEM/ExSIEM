@@ -219,7 +219,7 @@ router.post("/response/unwatch-user", isAuthenticated, requireAnalyst, enforceTe
 
 
 // Ingest batch of log lines — gate-filtered
-router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { logs } = req.body;

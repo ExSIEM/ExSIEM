@@ -2341,13 +2341,17 @@ export class DatabaseStorage implements IStorage {
     const crypto = await import('crypto');
     const apiKey = `exs_${crypto.randomBytes(32).toString('hex')}`;
     const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
-    
+
+    // Store ONLY the SHA-256 hash at rest — never the plaintext secret. A DB
+    // dump / backup leak / SQLi therefore yields no usable agent credential.
+    // The plaintext is surfaced to the caller once (below) so the POST /api/agents
+    // response can show it, mirroring the enterprise api_keys design.
     const [result] = await db.insert(agents).values({
       ...agent,
-      apiKey,
+      apiKey: null,
       apiKeyHash,
     }).returning();
-    return result;
+    return { ...result, apiKey };
   }
 
   async getAgentById(id: string): Promise<Agent | undefined> {
@@ -2381,7 +2385,12 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAgentByApiKey(apiKey: string): Promise<Agent | undefined> {
-    const [result] = await db.select().from(agents).where(eq(agents.apiKey, apiKey));
+    // Look up by SHA-256 hash — the plaintext key is no longer stored (see
+    // createAgent). Agents authenticate by presenting the plaintext, which we
+    // hash and match against the persisted apiKeyHash.
+    const { createHash } = await import('crypto');
+    const apiKeyHash = createHash('sha256').update(apiKey).digest('hex');
+    const [result] = await db.select().from(agents).where(eq(agents.apiKeyHash, apiKeyHash));
     return result;
   }
 
@@ -4239,7 +4248,7 @@ export class MemStorage implements IStorage {
     const agentData = {
       ...agent,
       id: randomUUID(),
-      apiKey,
+      apiKey: null,      // never persist the plaintext secret (parity with DatabaseStorage)
       apiKeyHash,
       lastSeen: null,
       lastIpAddress: null,
@@ -4250,10 +4259,10 @@ export class MemStorage implements IStorage {
       revokedBy: null,
     };
 
-    // For now, store in memory - will be moved to database
     this.agents = this.agents || new Map();
     this.agents.set(agentData.id, agentData);
-    return agentData as any;
+    // Surface the plaintext key once to the caller without storing it.
+    return { ...agentData, apiKey } as any;
   }
 
   async getAgents(tenantId?: string): Promise<Agent[]> {
@@ -4272,7 +4281,8 @@ export class MemStorage implements IStorage {
 
   async getAgentByApiKey(apiKey: string): Promise<Agent | undefined> {
     this.agents = this.agents || new Map();
-    return Array.from(this.agents.values()).find(agent => agent.apiKey === apiKey);
+    const apiKeyHash = createHash('sha256').update(apiKey).digest('hex');
+    return Array.from(this.agents.values()).find(agent => (agent as any).apiKeyHash === apiKeyHash);
   }
 
   async updateAgent(id: string, agent: Partial<Agent>): Promise<Agent> {

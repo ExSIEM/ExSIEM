@@ -288,7 +288,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // POST /api/threat-hunts
-  app.post("/api/threat-hunts", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/threat-hunts", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
@@ -349,7 +349,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // PATCH /api/threat-hunts/:id
-  app.patch("/api/threat-hunts/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.patch("/api/threat-hunts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
@@ -387,7 +387,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // DELETE /api/threat-hunts/:id
-  app.delete("/api/threat-hunts/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.delete("/api/threat-hunts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
@@ -404,7 +404,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // POST /api/threat-hunts/:id/queries — add and execute
-  app.post("/api/threat-hunts/:id/queries", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/threat-hunts/:id/queries", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
@@ -469,7 +469,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // POST /api/threat-hunts/:id/evidence
-  app.post("/api/threat-hunts/:id/evidence", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/threat-hunts/:id/evidence", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
@@ -510,7 +510,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // PATCH /api/threat-hunts/:id/evidence/:evidenceId — update relevance
-  app.patch("/api/threat-hunts/:id/evidence/:evidenceId", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.patch("/api/threat-hunts/:id/evidence/:evidenceId", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id, evidenceId } = req.params;
@@ -541,7 +541,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // DELETE /api/threat-hunts/:id/evidence/:evidenceId
-  app.delete("/api/threat-hunts/:id/evidence/:evidenceId", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.delete("/api/threat-hunts/:id/evidence/:evidenceId", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id, evidenceId } = req.params;
@@ -571,7 +571,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // POST /api/threat-hunts/:id/analyze
-  app.post("/api/threat-hunts/:id/analyze", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/threat-hunts/:id/analyze", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
@@ -607,7 +607,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // POST /api/threat-hunts/:id/conclude
-  app.post("/api/threat-hunts/:id/conclude", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/threat-hunts/:id/conclude", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
@@ -653,7 +653,7 @@ export function registerThreatHuntingRoutes(app: any) {
   });
 
   // POST /api/threat-hunts/:id/escalate — create offense from hunt
-  app.post("/api/threat-hunts/:id/escalate", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/threat-hunts/:id/escalate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
