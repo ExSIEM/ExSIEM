@@ -3606,7 +3606,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await storage.getAgentById(id);
       if (!agent) return res.status(404).json({ message: "Agent not found" });
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
-      if (!agent.apiKey) return res.status(409).json({ message: "Agent has no API key" });
+
+      // The plaintext API key is never stored at rest (only its hash), so we
+      // can't read an existing one back to embed here. Mint a fresh key now,
+      // persist only its hash, and embed the plaintext in this installer — the
+      // key exists only inside the downloaded file. Downloading a new installer
+      // rotates the credential ("latest installer wins").
+      const apiKey = await storage.rotateAgentApiKey(id);
+      if (!apiKey) return res.status(409).json({ message: "Could not issue an API key for this agent" });
 
       // Server base URL: explicit override, else derive from the request
       // (honoring the reverse-proxy forwarded proto/host).
@@ -3634,7 +3641,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const installer = generateInstaller(os as InstallerOs, {
         agentName: agent.name,
-        apiKey: agent.apiKey,
+        apiKey,
         baseUrl,
       }, runtimeFiles);
 

@@ -352,6 +352,7 @@ export interface IStorage {
   getAgents(tenantId?: string): Promise<Agent[]>;
   getAgentById(id: string): Promise<Agent | undefined>;
   getAgentByApiKey(apiKey: string): Promise<Agent | undefined>;
+  rotateAgentApiKey(id: string): Promise<string | null>;
   updateAgent(id: string, agent: Partial<Agent>): Promise<Agent>;
   revokeAgent(id: string, revokedBy: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
@@ -2385,6 +2386,22 @@ export class DatabaseStorage implements IStorage {
   async getAgentById(id: string): Promise<Agent | undefined> {
     const [result] = await db.select().from(agents).where(eq(agents.id, id));
     return result;
+  }
+
+  async rotateAgentApiKey(id: string): Promise<string | null> {
+    // Mint a fresh key, persist only its hash, and return the plaintext ONCE.
+    // Used by installer generation: the plaintext key exists only inside the
+    // downloaded installer, never at rest — so an installer download issues a
+    // working credential without ever storing a retrievable secret. The prior
+    // key stops working, which is the intended "latest installer wins" behavior.
+    const crypto = await import('crypto');
+    const apiKey = `exs_${crypto.randomBytes(32).toString('hex')}`;
+    const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+    const [result] = await db.update(agents)
+      .set({ apiKey: null, apiKeyHash, updatedAt: new Date() })
+      .where(eq(agents.id, id))
+      .returning();
+    return result ? apiKey : null;
   }
 
   async updateAgent(id: string, agent: Partial<Agent>): Promise<Agent> {
@@ -4442,6 +4459,18 @@ export class MemStorage implements IStorage {
   async getAgentById(id: string): Promise<Agent | undefined> {
     this.agents = this.agents || new Map();
     return this.agents.get(id);
+  }
+
+  async rotateAgentApiKey(id: string): Promise<string | null> {
+    this.agents = this.agents || new Map();
+    const agent = this.agents.get(id);
+    if (!agent) return null;
+    const apiKey = `exs_${randomBytes(32).toString('hex')}`;
+    (agent as any).apiKey = null;
+    (agent as any).apiKeyHash = createHash('sha256').update(apiKey).digest('hex');
+    (agent as any).updatedAt = new Date();
+    this.agents.set(id, agent);
+    return apiKey;
   }
 
   async getAgentByApiKey(apiKey: string): Promise<Agent | undefined> {
