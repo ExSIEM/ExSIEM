@@ -288,6 +288,39 @@ async function main() {
     const otlpProto = await fetch(`${BASE}/v1/logs`, { method: "POST", headers: { "content-type": "application/x-protobuf", "x-api-key": "anything" }, body: "binary" });
     check(otlpProto.status === 415, "OTLP: protobuf content-type → 415 (JSON-only, clear error)", `got ${otlpProto.status}`);
 
+    // 14b. Agent installer generation — regression guard for the bug where the
+    //      plaintext API key stopped being persisted (hash-only at rest) but the
+    //      installer route still read agent.apiKey (always null) → 409 for every
+    //      agent, breaking the entire Install feature. The route must now mint a
+    //      fresh key at download time, embed it, and that key must authenticate.
+    {
+      const mk = await api("/api/agents", { method: "POST", auth: true, body: { name: `installer-test-${Date.now()}`, type: "generic" } });
+      check(mk.status === 201 && !!mk.json?.id, "Installer: create agent → 201", `got ${mk.status}`);
+      const agentId = mk.json?.id;
+      if (agentId) {
+        for (const os of ["linux", "windows", "macos", "docker", "debian"]) {
+          const r = await fetch(`${BASE}/api/agents/${agentId}/installer?os=${os}`, { headers: { cookie: cookie || "" } });
+          check(r.status === 200, `Installer: GET installer?os=${os} → 200 (not 409)`, `got ${r.status}`);
+        }
+        // The linux installer must embed a well-formed key that actually works.
+        const lin = await fetch(`${BASE}/api/agents/${agentId}/installer?os=linux`, { headers: { cookie: cookie || "" } });
+        const body = await lin.text();
+        const key = (body.match(/exs_[a-f0-9]{64}/) || [])[0];
+        check(!!key, "Installer: linux installer embeds an exs_ API key", "no key found in installer body");
+        if (key) {
+          const hb = await fetch(`${BASE}/api/agents/heartbeat`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+            body: JSON.stringify({ hostname: "installer-test", metrics: {}, version: "1.0.0" }),
+          });
+          check(hb.status === 200, "Installer: the embedded key authenticates a live agent call", `heartbeat got ${hb.status}`);
+        }
+        // Unauthenticated installer download must be rejected (no key leak).
+        const noauth = await fetch(`${BASE}/api/agents/${agentId}/installer?os=linux`);
+        check(noauth.status === 401, "Installer: unauthenticated download → 401", `got ${noauth.status}`);
+      }
+    }
+
     // 15. Route manifest (audit F12) — every GET API path the frontend requests
     //     on render must be a registered route. Catches the SAML/SOC/dashboard
     //     class of "frontend calls an unregistered endpoint → 404" regressions.
