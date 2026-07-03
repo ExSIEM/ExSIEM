@@ -31,13 +31,14 @@ const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim")
 const { createActions } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
+const { createNetMon } = require("./exsiem-netmon");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.8.0";
+const AGENT_VERSION = "1.9.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -174,6 +175,17 @@ function loadConfig() {
     // the server (GET /api/agents/detection-rules) PLUS any inline list here.
     enableLocalDetection: getBool("ENABLE_LOCAL_DETECTION", "enableLocalDetection", true),
     localDetectionRules: getList("LOCAL_DETECTION_RULES", "localDetectionRules"),
+    // Network connection monitoring + C2 beaconing detection (see
+    // exsiem-netmon.js). Enumerates live connections each cycle, reports NEW
+    // external connections, flags possible beaconing, and evaluates every
+    // connection against the pre-detection engine's connection-target rules.
+    // OFF BY DEFAULT — same opt-in model as rootcheck/inventory. The interval
+    // floors at 15s so a compromised config can't hot-spin the enumeration.
+    // netMonitorIncludeInternal also reports new connections to RFC1918 /
+    // link-local peers (loopback is always skipped).
+    enableNetworkMonitor: getBool("ENABLE_NETWORK_MONITOR", "enableNetworkMonitor", false),
+    netMonitorIntervalSecs: Math.max(15, parseInt(get("NET_MONITOR_INTERVAL_SECS", "netMonitorIntervalSecs", "60"), 10) || 60),
+    netMonitorIncludeInternal: getBool("NET_MONITOR_INCLUDE_INTERNAL", "netMonitorIncludeInternal", false),
     // Signed agent self-upgrade (see exsiem-selfupdate.js). OFF BY DEFAULT — it
     // replaces the running agent binaries, so it must be explicitly opted in
     // (per-agent, or fleet-wide via a group template). The check interval floors
@@ -222,6 +234,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableActiveResponse", "actionPollSecs",
   "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
   "enableLocalDetection", "localDetectionRules",
+  "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
   "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
 ];
 
@@ -1008,10 +1021,40 @@ async function pullDetectionRules() {
     const parsed = JSON.parse(res.body || "{}");
     serverDetectionRules = Array.isArray(parsed.rules) ? parsed.rules : [];
     const summary = reloadPreDetect();
-    console.log(`[pre-detect] Loaded ${summary.ruleCount} rule(s) (${summary.processRuleCount} process, ${summary.logRuleCount} log)` +
+    console.log(`[pre-detect] Loaded ${summary.ruleCount} rule(s) (${summary.processRuleCount} process, ${summary.logRuleCount} log, ${summary.connectionRuleCount} connection)` +
       (summary.warnings.length ? ` (${summary.warnings.length} skipped)` : ""));
   } catch (err) {
     stats.lastError = `detection-rules pull failed: ${err.message}`;
+  }
+}
+
+// ── Network connection monitoring + C2 detection ──────────────────────────────
+// exsiem-netmon.js enumerates the host's live connections each cycle (Linux
+// /proc/net + inode→pid, Windows netstat/tasklist, macOS netstat/lsof), reports
+// NEW external connections, flags possible beaconing, and feeds EACH connection
+// through the pre-detection engine's connection-target rules (so an admin rule
+// like remotePort==4444 fires and rides the durable spool). OFF BY DEFAULT.
+const netMon = createNetMon({
+  platform: PLATFORM,
+  log: (m) => console.warn("[net-monitor] " + m),
+  // Only route connections through pre-detection when local detection is on; the
+  // built-in engine holds the compiled connection rules alongside process/log.
+  evalConnection: (conn) => (config.enableLocalDetection ? preDetect.evalConnection(conn) : []),
+});
+
+function netMonIntervalMs() {
+  return Math.max(15, parseInt(config.netMonitorIntervalSecs, 10) || 60) * 1000;
+}
+
+// One monitoring cycle. Never throws — the module isolates enumeration and each
+// analysis stage; a failure warns once and yields no events.
+async function scanNetwork() {
+  if (!config.enableNetworkMonitor) return;
+  try {
+    const result = netMon.scan({ includeInternal: config.netMonitorIncludeInternal });
+    for (const ev of result.events) enqueue(ev);
+  } catch (err) {
+    console.warn("[net-monitor] Scan failed:", err.message);
   }
 }
 
@@ -1539,6 +1582,7 @@ async function register() {
     if (config.enableActiveResponse) capabilities.push("active-response");
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
+    if (config.enableNetworkMonitor) capabilities.push("network-monitor");
     if (config.enableAutoUpgrade) capabilities.push("auto-upgrade");
 
     await sendWithRetry(
@@ -1681,6 +1725,17 @@ async function pullRemoteConfig() {
         reloadPreDetect();
       }
     }
+    // Network monitor: a change to the toggle or interval (dis)arms the poll
+    // loop live. netMonitorIncludeInternal needs no re-arm — the scan reads it
+    // on every tick.
+    if (changedKeys.some((k) => ["enableNetworkMonitor", "netMonitorIntervalSecs"].includes(k))) {
+      if (config.enableNetworkMonitor) {
+        setManagedInterval("netmon", netMonTick, netMonIntervalMs());
+      } else if (managedIntervals.has("netmon")) {
+        clearInterval(managedIntervals.get("netmon"));
+        managedIntervals.delete("netmon");
+      }
+    }
     // Self-upgrade: (dis)arm the periodic version check live. Enabling also runs
     // an immediate check so a fleet-wide "turn on auto-upgrade" via a group
     // template takes effect without waiting a full interval.
@@ -1817,6 +1872,16 @@ async function rootcheckTick() {
   }
 }
 
+async function netMonTick() {
+  if (shuttingDown || !config.enableNetworkMonitor) return;
+  try {
+    await scanNetwork();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
 // ── Main loop ─────────────────────────────────────────────────────────────────
 async function main() {
   // Apply any previously centrally-pushed config before the first banner/run
@@ -1848,7 +1913,8 @@ async function main() {
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
-  console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log)` : "disabled"}`);
+  console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection)` : "disabled"}`);
+  console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
@@ -1940,6 +2006,14 @@ async function main() {
   // rather than at startup so it doesn't delay registration.
   if (config.enableRootcheck) {
     setManagedInterval("rootcheck", rootcheckTick, rootcheckIntervalMs());
+  }
+
+  // Periodic network connection monitor — same opt-in pattern. The first scan
+  // seeds the connection baseline silently (like the rootcheck SUID baseline)
+  // and runs on the first tick rather than at startup so it doesn't delay
+  // registration.
+  if (config.enableNetworkMonitor) {
+    setManagedInterval("netmon", netMonTick, netMonIntervalMs());
   }
 
   // Active response poll loop — only armed when explicitly enabled. Resolves

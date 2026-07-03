@@ -29,10 +29,13 @@ const MAX_PATTERN_LEN = 8192;
 const MAX_WINDOW_SECS = 86400;
 const MAX_THRESHOLD_COUNT = 100000;
 
-export const VALID_TARGETS = new Set(["process", "log"]);
+export const VALID_TARGETS = new Set(["process", "log", "connection"]);
 const FIELDS_BY_TARGET: Record<string, Set<string>> = {
   process: new Set(["cmd", "user"]),
   log: new Set(["line", "source"]),
+  // Network connections enumerated by exsiem-netmon.js. remotePort/localPort/pid
+  // arrive as numbers; the agent matchers stringify them.
+  connection: new Set(["remoteIp", "remotePort", "localPort", "proto", "direction", "process", "pid", "state"]),
 };
 
 // severity → agent log level; the keys here are the accepted severity values.
@@ -56,7 +59,7 @@ export function validateDetectionRule(rule: any): ValidationResult {
     return { ok: false, reason: `invalid severity '${rule.severity}'` };
   }
   const target = String(rule.target || "").toLowerCase();
-  if (!VALID_TARGETS.has(target)) return { ok: false, reason: `target must be 'process' or 'log'` };
+  if (!VALID_TARGETS.has(target)) return { ok: false, reason: `target must be one of ${[...VALID_TARGETS].join(", ")}` };
   if (rule.mitre !== undefined && rule.mitre !== null && rule.mitre !== "") {
     if (typeof rule.mitre !== "string" || !/^T\d{4}(\.\d{3})?$/.test(rule.mitre)) {
       return { ok: false, reason: `mitre must be a technique id like 'T1059' or 'T1059.001'` };

@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.11.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.12.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.11.0) — Fleet ergonomics (agent 1.8.0):** **agent groups** with
+> **Latest (2.12.0) — Network connection monitoring (agent 1.9.0):** the agent
+> now watches live network connections — enumerating established/listening
+> sockets with the owning process resolved (via `/proc` socket inodes on
+> Linux), reporting **new external outbound connections**, flagging **C2
+> beaconing** (destinations that recur at a regular cadence), and evaluating
+> every connection against the pre-detection engine's new `connection` rule
+> target. Off by default, offline-capable via the durable spool. See
+> [CHANGELOG.md](CHANGELOG.md#2120---2026-07-03).
+
+> **2.11.0 — Fleet ergonomics (agent 1.8.0):** **agent groups** with
 > config templates (deep-merged with per-agent overrides — configure a fleet
 > once, and flip settings like auto-upgrade fleet-wide from one template), plus
 > **signed self-upgrade**: the server publishes a hashed, HMAC-signed runtime
@@ -643,6 +652,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **On-Endpoint Threat Scanning** — FIM-flagged files are scanned against known-bad hashes and a built-in YARA-subset engine (pure JS, no external binary); rules managed centrally and pulled over the authenticated channel; matches raise malware events with who-data attribution
 - **Agent-Side Pre-Detection** — A server-pushed rule engine runs on the endpoint, matching processes and log lines (single-shot and thresholded, MITRE-tagged) so threats are flagged even while the server is unreachable; detections buffer in the durable spool and deliver on reconnect
 - **Fleet Management** — Agent groups with config templates (deep-merged with per-agent overrides) to configure a fleet at once, and signed self-upgrade: agents verify a hashed, HMAC-signed runtime manifest, swap atomically with a `.bak` rollback, and restart — with a fail-to-start rollback guard so an upgrade can't brick an agent
+- **Network Connection Monitoring** — The agent enumerates live connections (with the owning process resolved via `/proc` socket inodes on Linux), reports new external outbound connections, flags C2 beaconing by cadence, and matches connections against detection rules (`connection` target) — the endpoint's first real network visibility
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2684,6 +2694,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.12.0 (2026-07-03)
+
+**Network connection monitoring + C2 detection (agent 1.9.0)**
+- New `exsiem-netmon.js`: enumerates established/listening connections (Linux `/proc/net` hex-parsed with pid/process resolved via socket inodes; Windows netstat/tasklist; macOS best-effort)
+- Reports new external outbound connections (baseline-diffed, internal ranges skipped by default) and flags C2 beaconing via inter-arrival cadence (regular = beacon, irregular/persistent = quiet)
+- Pre-detection engine gains a `connection` target so admins write connection rules (remoteIp/remotePort/proto/process/direction) in the existing UI; matches ride the durable spool
+- Off by default (`enableNetworkMonitor`, min 15s interval); 67-check CI suite + live verification (real connections enumerated with process names)
 
 ### v2.11.0 (2026-07-03)
 

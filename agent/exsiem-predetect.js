@@ -76,10 +76,14 @@ const MAX_MATCHED_LEN = 240;              // truncation of the matched string in
 const MAX_WINDOW_SECS = 86400;            // 24h ceiling on a threshold window
 const MAX_THRESHOLD_COUNT = 100000;
 
-const VALID_TARGETS = new Set(["process", "log"]);
+const VALID_TARGETS = new Set(["process", "log", "connection"]);
 const FIELDS_BY_TARGET = {
   process: new Set(["cmd", "user"]),
   log: new Set(["line", "source"]),
+  // Network connections enumerated by exsiem-netmon.js. remotePort/localPort/pid
+  // arrive as numbers; the matchers stringify, so `equals: "4444"` matches
+  // remotePort 4444 and `regex` works on the stringified value.
+  connection: new Set(["remoteIp", "remotePort", "localPort", "proto", "direction", "process", "pid", "state"]),
 };
 
 // Map a rule `severity` onto the agent log-pipeline levels.
@@ -145,7 +149,7 @@ function validateDetectionRule(rule) {
     return { ok: false, reason: `invalid severity '${rule.severity}'` };
   }
   const target = String(rule.target || "").toLowerCase();
-  if (!VALID_TARGETS.has(target)) return { ok: false, reason: `target must be 'process' or 'log'` };
+  if (!VALID_TARGETS.has(target)) return { ok: false, reason: `target must be one of ${[...VALID_TARGETS].join(", ")}` };
   if (rule.mitre !== undefined && rule.mitre !== null && rule.mitre !== "") {
     if (typeof rule.mitre !== "string" || !/^T\d{4}(\.\d{3})?$/.test(rule.mitre)) {
       return { ok: false, reason: `mitre must be a technique id like 'T1059' or 'T1059.001'` };
@@ -292,6 +296,7 @@ function createPreDetect(deps = {}) {
       ruleCount: compiledRules.length,
       processRuleCount: compiledRules.filter((r) => r.target === "process").length,
       logRuleCount: compiledRules.filter((r) => r.target === "log").length,
+      connectionRuleCount: compiledRules.filter((r) => r.target === "connection").length,
       thresholdRuleCount: compiledRules.filter((r) => r.threshold).length,
       warnings,
     };
@@ -303,6 +308,7 @@ function createPreDetect(deps = {}) {
       ruleCount: compiledRules.length,
       processRuleCount: compiledRules.filter((r) => r.target === "process").length,
       logRuleCount: compiledRules.filter((r) => r.target === "log").length,
+      connectionRuleCount: compiledRules.filter((r) => r.target === "connection").length,
     };
   }
 
@@ -354,6 +360,8 @@ function createPreDetect(deps = {}) {
     const level = severityToLevel(rule.severity);
     const label = target === "process"
       ? `PID ${fields.pid != null ? fields.pid : "?"}`
+      : target === "connection"
+      ? `${fields.remoteIp || "?"}:${fields.remotePort != null ? fields.remotePort : "?"}`
       : `${fields.source || "log"}`;
     const metadata = {
       ruleId: rule.id,
@@ -368,6 +376,15 @@ function createPreDetect(deps = {}) {
       if (fields.pid != null) metadata.pid = fields.pid;
       if (fields.user != null) metadata.user = fields.user;
       if (fields.cmd != null) metadata.command = truncate(fields.cmd, 500);
+    } else if (target === "connection") {
+      if (fields.remoteIp != null) metadata.remoteIp = fields.remoteIp;
+      if (fields.remotePort != null) metadata.remotePort = fields.remotePort;
+      if (fields.localPort != null) metadata.localPort = fields.localPort;
+      if (fields.proto != null) metadata.proto = fields.proto;
+      if (fields.direction != null) metadata.direction = fields.direction;
+      if (fields.state != null) metadata.state = fields.state;
+      if (fields.process != null) metadata.process = fields.process;
+      if (fields.pid != null) metadata.pid = fields.pid;
     } else {
       if (fields.source != null) metadata.sourceLog = fields.source;
     }
@@ -375,6 +392,8 @@ function createPreDetect(deps = {}) {
     if (ctx && ctx.who) metadata.who = ctx.who;
     const detail = target === "process"
       ? `${label} — ${truncate(fields.cmd, 200)}`
+      : target === "connection"
+      ? `${label} — ${fields.proto || "?"} ${fields.direction || ""} ${fields.process ? `(${fields.process})` : ""}`.trim()
       : `${label} — ${truncate(matchedOn, 200)}`;
     return {
       message: `Pre-detection: ${rule.name} [${label}]${windowInfo ? ` (${windowInfo.count} in ${rule.threshold.windowMs / 1000}s)` : ""}`,
@@ -443,7 +462,31 @@ function createPreDetect(deps = {}) {
     }
   }
 
-  return { load, evalProcess, evalLog, isActive, summary };
+  /**
+   * Evaluate one network CONNECTION (from exsiem-netmon.js). `conn`:
+   * { remoteIp, remotePort, localPort, proto, direction, process, pid, state }.
+   * Returns detection events for every matching connection rule.
+   */
+  function evalConnection(conn, ctx) {
+    try {
+      if (!conn) return [];
+      return evalTarget("connection", {
+        remoteIp: conn.remoteIp,
+        remotePort: conn.remotePort,
+        localPort: conn.localPort,
+        proto: conn.proto,
+        direction: conn.direction,
+        process: conn.process,
+        pid: conn.pid,
+        state: conn.state,
+      }, ctx);
+    } catch (e) {
+      logOnce("conn-failure", `Pre-detection connection eval failure (isolated): ${e && e.message ? e.message : String(e)}`);
+      return [];
+    }
+  }
+
+  return { load, evalProcess, evalLog, evalConnection, isActive, summary };
 }
 
 module.exports = {

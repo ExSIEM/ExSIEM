@@ -18,7 +18,8 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent, surfaced as "missing security updates" (patch inventory, honestly *not* Windows-OS CVE matching)
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
-- **Local Offline Detection (pre-detection)** — a compiled detection-rule engine that evaluates new processes and tailed log lines **on the endpoint**, so high-confidence threats are flagged locally *even when the SIEM manager is unreachable*; the verdicts ride the durable spool and sync on reconnect (unlike a dumb log shipper where every rule runs on the manager). The 11 formerly-hardcoded process patterns ship as built-in rules; server-managed + inline rules add to them. **On by default.** See the dedicated section below for the rule schema and honest limits
+- **Local Offline Detection (pre-detection)** — a compiled detection-rule engine that evaluates new processes, tailed log lines, and network connections **on the endpoint**, so high-confidence threats are flagged locally *even when the SIEM manager is unreachable*; the verdicts ride the durable spool and sync on reconnect (unlike a dumb log shipper where every rule runs on the manager). The 11 formerly-hardcoded process patterns ship as built-in rules; server-managed + inline rules add to them. **On by default.** See the dedicated section below for the rule schema and honest limits
+- **Network Connection Monitoring + C2 Detection** — enumerates the host's live connections each cycle and turns three signals into events: **new external connections** (first-seen established connection to a public remote), **possible C2 beaconing** (a destination that re-connects at a roughly regular cadence), and **rule-matched connections** (each connection is evaluated by the pre-detection engine's `connection`-target rules — e.g. `remotePort == 4444`, a bad-CIDR `remoteIp` regex, or `powershell` outbound). **Off by default.** See the dedicated section below for what it catches and its honest limits
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
@@ -78,6 +79,9 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `THREAT_SCAN_MAX_BYTES` | No | `10485760` | Max file size (bytes) content-scanned for MD5/SHA-1/YARA (minimum 4096; SHA-256 hash lookups run regardless of size) |
 | `ENABLE_LOCAL_DETECTION` | No | `true` | Set `false` to disable the on-endpoint pre-detection engine (built-in + server + inline rules over new processes and log lines) |
 | `LOCAL_DETECTION_RULES` | No | — | Inline JSON array of extra detection rules merged with the built-in defaults and the server-pulled set (normally managed centrally) |
+| `ENABLE_NETWORK_MONITOR` | No | `false` | Set `true` to enumerate live connections each cycle and report new external connections, possible C2 beaconing, and rule-matched connections |
+| `NET_MONITOR_INTERVAL_SECS` | No | `60` | Seconds between network-monitor scans (minimum 15) |
+| `NET_MONITOR_INCLUDE_INTERNAL` | No | `false` | Set `true` to also report new connections to RFC1918 / link-local peers (loopback is always skipped) |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
 | `UPDATE_VERIFY_TOKEN` | No | — | Optional pre-shared secret (== the server's HMAC signing key) enabling end-to-end manifest **signature** verification; without it the trust is sha256-per-file + TLS |
@@ -190,6 +194,7 @@ The agent is managed from the SIEM, not just by hand-editing
 `enableActiveResponse`, `actionPollSecs`, `enableThreatScan`,
 `threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,
 `enableLocalDetection`, `localDetectionRules`,
+`enableNetworkMonitor`, `netMonitorIntervalSecs`, `netMonitorIncludeInternal`,
 `enableAutoUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`, plus the
 SCA/inventory/rootcheck toggles described below. Enabling/disabling active
 response and changing its poll interval take effect live (the poll loop is
@@ -638,6 +643,72 @@ are rejected at load (logged, skipped) rather than thrown.
 
 ---
 
+### Network connection monitoring + C2 detection
+
+`exsiem-netmon.js` gives the agent **active network visibility** alongside its
+file (FIM) and process (pre-detect) coverage. Every `netMonitorIntervalSecs`
+(default 60s, minimum 15s) it enumerates the host's live connections from native
+OS interfaces — no packet capture, no bundled binaries — and turns three signals
+into events. **Off by default** (`enableNetworkMonitor`); enable per-agent or
+fleet-wide from the Configure dialog.
+
+**Enumeration per OS.**
+
+- **Linux (fullest)** — parses `/proc/net/{tcp,tcp6,udp,udp6}`. TCP state `01`
+  = ESTABLISHED (→ `outbound`), `0A` = LISTEN (→ `listen`); UDP `01` connected
+  (→ `outbound`), `07` bound (→ `listen`). Local/remote `ip:port` are hex-decoded
+  (v4 + v6). The owning **pid + process** is resolved by mapping the socket inode
+  to a `/proc/<pid>/fd` socket link, then reading `/proc/<pid>/comm`. The fd walk
+  is bounded (cap on pids + fds + a wall-clock budget) so a busy host can't stall
+  a cycle.
+- **Windows** — `netstat -ano` (ESTABLISHED/LISTENING rows → local, remote, pid),
+  with `tasklist /fo csv` mapping pid → process image.
+- **macOS (best-effort)** — `netstat -anv -p tcp` for the endpoints, `lsof -i -n
+  -P` for the owning process when available; degrades honestly (process `null`)
+  when `lsof` isn't present.
+
+**What it catches.**
+
+- **New external connections** — a first-seen established connection to a
+  **public** remote endpoint (loopback / RFC1918 / link-local / multicast are
+  skipped unless `netMonitorIncludeInternal` is set). Only **new**
+  `remoteIp:remotePort:pid` tuples since the last cycle are reported, capped per
+  cycle; the first scan seeds the baseline silently. Emits a
+  `source: "network-monitor"`, `category: "network"`, level `info` event with the
+  remote endpoint, protocol, process, and pid.
+- **Possible C2 beaconing** — a destination (`process → remoteIp:remotePort`)
+  that **re-establishes at a roughly regular cadence** over several observations
+  (low coefficient of variation on the inter-arrival intervals) raises a level
+  `warn` beaconing event carrying the estimated interval and observation count.
+  A single long-lived connection has one rising edge and never beacons; the
+  signal is the drop/re-connect rhythm classic implants exhibit.
+- **Rule-matched connections** — every enumerated connection is fed through the
+  pre-detection engine's **`connection`-target** rules, so admin-authored
+  detection rules fire and ride the same durable spool as other pre-detect
+  events. Condition fields: `remoteIp`, `remotePort`, `localPort`, `proto`,
+  `direction` (`outbound`|`listen`), `process`, `pid`, `state`. Example — a rule
+  with `{ "field": "remotePort", "equals": "4444" }`, or `{ "field": "remoteIp",
+  "regex": "^203\\.0\\.113\\." }`, or `all` of `process contains powershell` +
+  `direction equals outbound`.
+
+**Honest limits.**
+
+- **Poll-based snapshots** — a connection that opens *and* closes entirely
+  between two polls is never seen, and beacons faster than the poll interval can
+  be missed or aliased. This is a periodic snapshot, not a flow/pcap sensor.
+- **Linux is the fullest** (full pid + process attribution via `/proc`);
+  **macOS is best-effort** (process resolution depends on `lsof` being present).
+- Direction is inferred from socket **state**, not from who initiated the socket,
+  so an inbound ESTABLISHED connection is also labelled `outbound`.
+- The beaconing math is deliberately simple (mean interval + coefficient of
+  variation) — a heuristic, not a classifier.
+- Bounded by design: the seen-tuple baseline, the beacon-state map, the per-cycle
+  new-connection + rule-event caps, and the fd-walk budget all have hard ceilings
+  with oldest-first eviction. A scan failure is isolated inside the module,
+  logged once, and never throws into the loop.
+
+---
+
 ### Active Response (server-commanded actions)
 
 `exsiem-actions.js` lets an analyst (or a SOAR playbook) in the SIEM tell this
@@ -719,7 +790,8 @@ baked in, so you just run it:
 All installers require **Node.js 18+** on the target (the scripts check for it;
 the `.deb` declares it as a dependency). The companion modules
 (`exsiem-sca.js`, `exsiem-inventory.js`, `exsiem-spool.js`,
-`exsiem-rootcheck.js`, `exsiem-whodata.js`, `exsiem-regfim.js`) are
+`exsiem-rootcheck.js`, `exsiem-whodata.js`, `exsiem-regfim.js`,
+`exsiem-predetect.js`, `exsiem-netmon.js`) are
 fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 

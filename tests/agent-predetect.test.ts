@@ -165,6 +165,47 @@ section("Rule merge (defaults + inline + server)");
   assert(eng2.evalProcess({ pid: 1, cmd: "srv-bad", user: "x" }).length === 0, "enabled:false rule is not loaded");
 }
 
+// ── Connection target (network monitor) ───────────────────────────────────────
+section("Connection target: evalConnection + rule fields");
+{
+  assert(validateDetectionRule({ id: "c", name: "C", target: "connection", match: { any: [{ field: "remotePort", equals: "4444" }] } }).ok, "connection rule with remotePort field accepted");
+  assert(validateDetectionRule({ id: "c", name: "C", target: "connection", match: { all: [{ field: "process", contains: "powershell" }, { field: "direction", equals: "outbound" }] } }).ok, "connection rule (process + direction, all) accepted");
+  assert(!validateDetectionRule({ id: "c", name: "C", target: "connection", match: { any: [{ field: "cmd", contains: "x" }] } }).ok, "process field on connection target rejected");
+
+  const eng = createPreDetect({});
+  eng.load({ includeDefaults: false, rules: [
+    { id: "c2-port", name: "C2 port 4444", target: "connection", severity: "critical", mitre: "T1571",
+      match: { any: [{ field: "remotePort", equals: "4444" }] } },
+    { id: "bad-cidr", name: "Bad CIDR", target: "connection", severity: "high",
+      match: { any: [{ field: "remoteIp", regex: "^203\\.0\\.113\\." }] } },
+    { id: "ps-out", name: "PowerShell outbound", target: "connection", severity: "high",
+      match: { all: [{ field: "process", contains: "powershell", nocase: true }, { field: "direction", equals: "outbound" }] } },
+  ] });
+  const summary = eng.load({ includeDefaults: false, rules: [
+    { id: "c2-port", name: "C2 port 4444", target: "connection", severity: "critical", match: { any: [{ field: "remotePort", equals: "4444" }] } },
+  ] });
+  assert(summary.connectionRuleCount === 1, "load summary reports connectionRuleCount");
+
+  eng.load({ includeDefaults: false, rules: [
+    { id: "c2-port", name: "C2 port 4444", target: "connection", severity: "critical", mitre: "T1571", match: { any: [{ field: "remotePort", equals: "4444" }] } },
+    { id: "bad-cidr", name: "Bad CIDR", target: "connection", severity: "high", match: { any: [{ field: "remoteIp", regex: "^203\\.0\\.113\\." }] } },
+    { id: "ps-out", name: "PowerShell outbound", target: "connection", severity: "high", match: { all: [{ field: "process", contains: "powershell", nocase: true }, { field: "direction", equals: "outbound" }] } },
+  ] });
+  const portHit = eng.evalConnection({ remoteIp: "198.51.100.7", remotePort: 4444, localPort: 55001, proto: "tcp", direction: "outbound", process: "nc", pid: 900, state: "ESTABLISHED" });
+  assert(portHit.length === 1 && portHit[0].metadata.ruleId === "c2-port", "numeric remotePort matches equals '4444' (matcher stringifies)");
+  assert(portHit[0].metadata.remoteIp === "198.51.100.7" && portHit[0].metadata.remotePort === 4444 && portHit[0].metadata.direction === "outbound", "connection event carries remote endpoint + direction");
+  assert(portHit[0].metadata.target === "connection" && portHit[0].metadata.mitre === "T1571", "connection event target + mitre");
+  assert(eng.evalConnection({ remoteIp: "203.0.113.9", remotePort: 443, direction: "outbound", proto: "tcp", process: "curl", pid: 1 }).some((e: any) => e.metadata.ruleId === "bad-cidr"), "remoteIp regex (CIDR) matches");
+  const ps = eng.evalConnection({ remoteIp: "8.8.8.8", remotePort: 443, direction: "outbound", proto: "tcp", process: "powershell.exe", pid: 2 });
+  assert(ps.some((e: any) => e.metadata.ruleId === "ps-out"), "process contains powershell + outbound (all) matches");
+  assert(eng.evalConnection({ remoteIp: "8.8.8.8", remotePort: 443, direction: "listen", proto: "tcp", process: "powershell.exe", pid: 3 }).every((e: any) => e.metadata.ruleId !== "ps-out"), "listen direction does not satisfy the outbound 'all' rule");
+  assert(eng.evalConnection({ remoteIp: "8.8.8.8", remotePort: 443, direction: "outbound", proto: "tcp", process: "chrome", pid: 4 }).length === 0, "benign connection does not fire any connection rule");
+  // A process rule must not fire on a connection eval (targeting isolation).
+  const eng2 = createPreDetect({});
+  eng2.load({ includeDefaults: false, rules: [{ id: "p", name: "p", target: "process", match: { any: [{ field: "cmd", contains: "nc" }] } }] });
+  assert(eng2.evalConnection({ remoteIp: "8.8.8.8", remotePort: 4444, direction: "outbound", proto: "tcp", process: "nc", pid: 5 }).length === 0, "process-target rule does not fire on evalConnection");
+}
+
 // ── Malformed rules rejected, not thrown ──────────────────────────────────────
 section("Malformed rule handling");
 {

@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.12.0] - 2026-07-03
+
+### Network connection monitoring + C2 detection (agent 1.9.0)
+
+The agent watched files and processes but had no network visibility — its
+biggest remaining EDR gap. It now actively monitors connections.
+
+- **Connection enumeration** (`agent/exsiem-netmon.js`, new, zero-dep): on
+  Linux, parses `/proc/net/{tcp,tcp6,udp,udp6}` (hex-decoded v4/v6, ESTABLISHED
+  vs LISTEN) and resolves the owning pid/process via `/proc/<pid>/fd` socket
+  inodes (bounded pid/fd/time budget) — full process attribution. Windows uses
+  `netstat -ano` + `tasklist`; macOS `netstat`/`lsof` best-effort.
+- **New external connections**: a bounded baseline of `remoteIp:remotePort:pid`
+  tuples; first scan seeds silently, then only NEW connections to public remotes
+  are reported (loopback/RFC1918/link-local skipped unless
+  `netMonitorIncludeInternal`), capped per cycle.
+- **Beaconing heuristic**: tracks rising-edge appearances per
+  `process|remote`; when observations recur at a regular cadence (low
+  coefficient of variation over ≥4 samples) it emits a "possible C2 beaconing"
+  warning with an interval estimate — a long-lived connection has one rising
+  edge and never beacons.
+- **Connection detection rules**: the pre-detection engine gains a
+  `connection` target (fields remoteIp, remotePort, localPort, proto,
+  direction, process, pid, state) with `evalConnection`, so admins author rules
+  like "outbound to port 4444" or "powershell + external connection" in the
+  existing Agent Detection Rules UI — no new server table. Matches ride the
+  durable spool (offline-capable).
+- Off by default (`enableNetworkMonitor`); `netMonitorIntervalSecs` (min 15),
+  remote-config pushable, capability `network-monitor`.
+- Tests: `agent-netmon` (67) + connection cases in `agent-predetect` in CI;
+  verified live (enumerated real connections with resolved process names;
+  fixed-interval beacon fired, random did not).
+
 ## [2.11.0] - 2026-07-03
 
 ### Fleet ergonomics — agent groups + signed self-upgrade (agent 1.8.0)

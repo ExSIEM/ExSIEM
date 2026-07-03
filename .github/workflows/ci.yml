@@ -62,6 +62,8 @@ jobs:
         run: npx tsx tests/agent-predetect.test.ts
       - name: Agent-detection-rules server (rule validator, config-pull assembly, RBAC)
         run: npx tsx tests/agent-detection-rules-api.test.ts
+      - name: Agent network monitor (proc/net parsing, inode→pid, new-connection baseline, C2 beaconing, connection rules)
+        run: npx tsx tests/agent-netmon.test.ts
       - name: Agent config resolution (group template ⊕ agent override deep-merge, max configUpdatedAt)
         run: npx tsx tests/agent-config-resolve.test.ts
       - name: Agent signed self-upgrade (semver, sha256/signature verify, stage→swap→rollback, all-or-nothing)
