@@ -1013,7 +1013,7 @@ export default function AgentsPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => copyToClipboard(agent.apiKey, "API Key")}
+                          onClick={() => copyToClipboard(agent.apiKey ?? "", "API Key")}
                         >
                           <Copy className="w-4 h-4" />
                         </Button>
