@@ -37,6 +37,7 @@ interface VulnFinding {
   cveIds: string[];
   packageName: string;
   packageVersion: string;
+  packageEcosystem: string | null;
   severity: "critical" | "high" | "medium" | "low" | "unknown";
   cvssScore: number | null;
   summary: string;
@@ -70,8 +71,25 @@ const SEVERITY_BADGE_CLASSES: Record<string, string> = {
 
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "unknown"];
 
+// Namespace facet: maps a friendly filter value to the finding `source` sent
+// to the API. "all" clears the filter.
+const SOURCE_FACETS: Array<{ value: string; label: string; source?: string }> = [
+  { value: "all", label: "All Sources" },
+  { value: "os-package", label: "OS Packages", source: "osv" },
+  { value: "app-dependency", label: "App Dependencies", source: "osv-dep" },
+  { value: "windows-update", label: "Missing Windows Updates", source: "windows-update" },
+];
+
 function severityBadgeClass(severity: string): string {
   return SEVERITY_BADGE_CLASSES[severity] || SEVERITY_BADGE_CLASSES.unknown;
+}
+
+// A short, human label for the ecosystem/source of a finding, shown as a badge.
+function ecosystemLabel(finding: { packageEcosystem: string | null; source: string }): string {
+  if (finding.source === "windows-update") return "Windows Update";
+  if (finding.packageEcosystem) return finding.packageEcosystem;
+  if (finding.source === "osv-dep") return "app dependency";
+  return "OS package";
 }
 
 function getInitialParam(name: string): string {
@@ -101,6 +119,11 @@ export default function VulnerabilitiesPage() {
   );
   const [hostnameInput, setHostnameInput] = useState<string>(() => getInitialParam("hostname"));
   const [hostname, setHostname] = useState<string>(hostnameInput);
+  const [sourceFacet, setSourceFacet] = useState<string>(() => {
+    const s = getInitialParam("source");
+    const match = SOURCE_FACETS.find((f) => f.source === s);
+    return match ? match.value : "all";
+  });
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   // Debounce the hostname text filter so we don't refetch on every keystroke.
@@ -113,6 +136,8 @@ export default function VulnerabilitiesPage() {
   if (severity !== "all") params.set("severity", severity);
   params.set("status", status);
   if (hostname) params.set("hostname", hostname);
+  const sourceValue = SOURCE_FACETS.find((f) => f.value === sourceFacet)?.source;
+  if (sourceValue) params.set("source", sourceValue);
   const vulnUrl = `/api/vulnerabilities?${params.toString()}`;
 
   const { data, isLoading, isError } = useQuery<VulnResponse>({
@@ -122,7 +147,7 @@ export default function VulnerabilitiesPage() {
 
   const findings = data?.findings ?? [];
   const summary = data?.summary;
-  const hasFilters = severity !== "all" || !!hostname || status !== "active";
+  const hasFilters = severity !== "all" || !!hostname || status !== "active" || sourceFacet !== "all";
 
   const summaryCards: Array<{ label: string; value: number | undefined; className: string }> = [
     { label: "Total Active", value: summary?.total, className: "" },
@@ -157,7 +182,7 @@ export default function VulnerabilitiesPage() {
                   Vulnerabilities
                 </h1>
                 <p className="text-muted-foreground">
-                  CVE findings matched from agent-reported software inventory
+                  CVE findings from OS packages and application dependencies (npm, PyPI, Maven, and more), plus missing Windows security updates
                 </p>
               </div>
             </div>
@@ -209,6 +234,17 @@ export default function VulnerabilitiesPage() {
               </SelectContent>
             </Select>
 
+            <Select value={sourceFacet} onValueChange={setSourceFacet}>
+              <SelectTrigger className="w-[210px]">
+                <SelectValue placeholder="Source" />
+              </SelectTrigger>
+              <SelectContent>
+                {SOURCE_FACETS.map((f) => (
+                  <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
             <div className="relative">
               <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -228,6 +264,7 @@ export default function VulnerabilitiesPage() {
                   setStatus("active");
                   setHostnameInput("");
                   setHostname("");
+                  setSourceFacet("all");
                 }}
               >
                 Clear filters
@@ -253,8 +290,8 @@ export default function VulnerabilitiesPage() {
                 </h3>
                 <p className="text-muted-foreground text-center max-w-xl">
                   {hasFilters
-                    ? "Try broadening the severity, status, or hostname filters."
-                    : "Findings appear automatically after an agent with software inventory enabled reports in. Packages are matched against known vulnerabilities for Linux ecosystems (Debian, Ubuntu, RHEL, Alpine, and language package managers) — Windows and macOS matching is not yet supported."}
+                    ? "Try broadening the severity, status, source, or hostname filters."
+                    : "Findings appear automatically after an agent with software inventory (or dependency scanning) enabled reports in. OS packages are matched against OSV for Linux distros (Debian, Ubuntu, RHEL, Alpine); application dependencies are matched for npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io, and NuGet on any OS. Windows hosts additionally surface missing security updates (patch inventory, not CVE matching)."}
                 </p>
               </CardContent>
             </Card>
@@ -269,6 +306,7 @@ export default function VulnerabilitiesPage() {
                       <TableHead>Vulnerability</TableHead>
                       <TableHead>CVEs</TableHead>
                       <TableHead>Package</TableHead>
+                      <TableHead>Ecosystem</TableHead>
                       <TableHead>Fixed In</TableHead>
                       <TableHead>Host</TableHead>
                       <TableHead className="text-right">CVSS</TableHead>
@@ -334,7 +372,14 @@ export default function VulnerabilitiesPage() {
                               )}
                             </TableCell>
                             <TableCell className="font-mono text-sm">
-                              {finding.packageName}@{finding.packageVersion}
+                              {finding.source === "windows-update"
+                                ? finding.packageName
+                                : `${finding.packageName}@${finding.packageVersion}`}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="secondary" className="font-mono text-xs">
+                                {ecosystemLabel(finding)}
+                              </Badge>
                             </TableCell>
                             <TableCell>
                               {finding.fixedIn ? (
@@ -359,7 +404,7 @@ export default function VulnerabilitiesPage() {
                           {expanded && (
                             <TableRow className="bg-muted/40 hover:bg-muted/40">
                               <TableCell></TableCell>
-                              <TableCell colSpan={8}>
+                              <TableCell colSpan={9}>
                                 <div className="py-2 space-y-2 text-sm">
                                   <p className="whitespace-pre-wrap">
                                     {finding.summary || "No description available for this finding."}

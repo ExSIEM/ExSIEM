@@ -56,7 +56,7 @@ export type FetchLike = (url: string, init?: any) => Promise<{
 export interface VulnFindingStore {
   getVulnerabilityFindings(
     tenantId: string,
-    filters?: { severity?: string; hostname?: string; status?: string },
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string },
   ): Promise<VulnerabilityFinding[]>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, data: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
@@ -409,9 +409,13 @@ export async function runAssetScan(
   }
 
   const matches = await scanPackages(ecosystem, input.packages ?? [], fetchFn);
+  // Reconcile only within the OS-package namespace (source "osv"), so this
+  // scan never resolves app-dependency ("osv-dep") or missing-KB
+  // ("windows-update") findings for the same host.
   const existing = await storage.getVulnerabilityFindings(input.tenantId, {
     hostname: input.hostname,
     status: "active",
+    source: "osv",
   });
 
   const now = new Date();
@@ -428,6 +432,7 @@ export async function runAssetScan(
       await storage.updateVulnerabilityFinding(prior.id, {
         lastSeen: now,
         packageVersion: m.packageVersion,
+        packageEcosystem: ecosystem,
         severity: m.severity,
         cvssScore: m.cvssScore,
         summary: m.summary,
@@ -447,6 +452,7 @@ export async function runAssetScan(
         cveIds: m.cveIds,
         packageName: m.packageName,
         packageVersion: m.packageVersion,
+        packageEcosystem: ecosystem,
         severity: m.severity,
         cvssScore: m.cvssScore,
         summary: m.summary,
@@ -464,5 +470,267 @@ export async function runAssetScan(
   }
 
   vulnLog.info(`Vuln scan for ${input.hostname} (${ecosystem}): ${matchedKeys.size} active finding(s), ${existing.length - [...existingByKey.keys()].filter((k) => matchedKeys.has(k)).length} resolved`);
+  return matchedKeys.size;
+}
+
+// ── Application-dependency (SCA) scan ─────────────────────────────────────────
+
+/**
+ * A code dependency parsed from a lockfile (see agent/exsiem-deps.js).
+ * Carries its own OSV ecosystem — unlike OS packages, one host mixes many
+ * (npm + PyPI + Go + …), so the ecosystem can't be derived from the OS.
+ */
+export interface DependencyPackage {
+  name: string;
+  version?: string | null;
+  ecosystem: string; // OSV ecosystem: npm, PyPI, Maven, Go, RubyGems, Packagist, crates.io, NuGet
+}
+
+export interface DependencyScanInput {
+  tenantId: string;
+  assetId?: string | null;
+  hostname: string;
+  agentId?: string | null;
+  dependencies: DependencyPackage[];
+}
+
+/** The set of OSV ecosystems endpoint dep-scan is allowed to query. */
+const APP_DEP_ECOSYSTEMS = new Set([
+  "npm", "PyPI", "Maven", "Go", "RubyGems", "Packagist", "crates.io", "NuGet",
+]);
+
+const DEP_SOURCE = "osv-dep";
+
+/**
+ * Correlate an asset's application dependencies against OSV, GROUPED BY
+ * ecosystem (one scanPackages call per distinct ecosystem — the OSV batch
+ * endpoint keys queries by a single ecosystem). Reconciles into
+ * vulnerability_findings within the "osv-dep" namespace only, so it never
+ * touches OS-package ("osv") or missing-KB ("windows-update") findings.
+ *
+ * Reconcile key is (vulnId, packageName, ecosystem): the same package name can
+ * legitimately appear in two ecosystems on one host. Returns the active match
+ * count. Never throws.
+ */
+export async function runDependencyScan(
+  input: DependencyScanInput,
+  storage: VulnFindingStore,
+  fetchFn: FetchLike = fetch as unknown as FetchLike,
+): Promise<number> {
+  // Group valid deps by ecosystem.
+  const byEcosystem = new Map<string, InventoryPackage[]>();
+  for (const d of input.dependencies ?? []) {
+    if (!d || typeof d.name !== "string" || !d.name) continue;
+    if (typeof d.version !== "string" || !d.version) continue;
+    const eco = typeof d.ecosystem === "string" ? d.ecosystem : "";
+    if (!APP_DEP_ECOSYSTEMS.has(eco)) continue;
+    if (!byEcosystem.has(eco)) byEcosystem.set(eco, []);
+    byEcosystem.get(eco)!.push({ name: d.name, version: d.version });
+  }
+
+  // One OSV scan per ecosystem, tagging each match with its ecosystem.
+  const tagged: Array<VulnMatch & { ecosystem: string }> = [];
+  for (const [eco, pkgs] of byEcosystem) {
+    const matches = await scanPackages(eco, pkgs, fetchFn);
+    for (const m of matches) tagged.push({ ...m, ecosystem: eco });
+  }
+
+  const existing = await storage.getVulnerabilityFindings(input.tenantId, {
+    hostname: input.hostname,
+    status: "active",
+    source: DEP_SOURCE,
+  });
+
+  const now = new Date();
+  const keyOf = (vulnId: string, pkg: string, eco: string) => `${vulnId}|${pkg}|${eco}`;
+  const existingByKey = new Map(
+    existing.map((f) => [keyOf(f.vulnId, f.packageName, (f as any).packageEcosystem ?? ""), f]),
+  );
+  const matchedKeys = new Set<string>();
+
+  for (const m of tagged) {
+    const key = keyOf(m.vulnId, m.packageName, m.ecosystem);
+    if (matchedKeys.has(key)) continue;
+    matchedKeys.add(key);
+    const prior = existingByKey.get(key);
+    if (prior) {
+      await storage.updateVulnerabilityFinding(prior.id, {
+        lastSeen: now,
+        packageVersion: m.packageVersion,
+        packageEcosystem: m.ecosystem,
+        severity: m.severity,
+        cvssScore: m.cvssScore,
+        summary: m.summary,
+        fixedIn: m.fixedIn,
+        cveIds: m.cveIds,
+        assetId: input.assetId ?? prior.assetId,
+        agentId: input.agentId ?? prior.agentId,
+      });
+    } else {
+      await storage.createVulnerabilityFinding({
+        tenantId: input.tenantId,
+        assetId: input.assetId ?? null,
+        hostname: input.hostname,
+        agentId: input.agentId ?? null,
+        source: DEP_SOURCE,
+        vulnId: m.vulnId,
+        cveIds: m.cveIds,
+        packageName: m.packageName,
+        packageVersion: m.packageVersion,
+        packageEcosystem: m.ecosystem,
+        severity: m.severity,
+        cvssScore: m.cvssScore,
+        summary: m.summary,
+        fixedIn: m.fixedIn,
+        status: "active",
+      });
+    }
+  }
+
+  for (const f of existing) {
+    const key = keyOf(f.vulnId, f.packageName, (f as any).packageEcosystem ?? "");
+    if (!matchedKeys.has(key)) {
+      await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+    }
+  }
+
+  vulnLog.info(`Dependency scan for ${input.hostname}: ${matchedKeys.size} active finding(s) across ${byEcosystem.size} ecosystem(s)`);
+  return matchedKeys.size;
+}
+
+// ── Windows "missing security updates" (honest: NOT CVE matching) ─────────────
+
+/** Missing/pending Windows update as reported by the Windows Update Agent. */
+export interface PendingWindowsUpdate {
+  kb?: string | null;
+  title?: string | null;
+  severity?: string | null;        // MsrcSeverity: Critical/Important/Moderate/Low
+  classification?: string | null;  // e.g. "Security Updates", "Critical Updates"
+}
+
+export interface WindowsPatchInventory {
+  packageManager?: string;
+  pending?: PendingWindowsUpdate[];
+  pendingAvailable?: boolean;      // did the WUA scan actually run?
+}
+
+export interface WindowsUpdateScanInput {
+  tenantId: string;
+  assetId?: string | null;
+  hostname: string;
+  agentId?: string | null;
+  operatingSystem?: string | null;
+  patches?: WindowsPatchInventory | null;
+}
+
+const WINDOWS_UPDATE_SOURCE = "windows-update";
+
+/**
+ * Surface *missing security updates* for a Windows host as findings.
+ *
+ * This is deliberately NOT CVE matching: OSV has no Windows-OS ecosystem, so
+ * we don't pretend to. We take the Windows Update Agent's list of pending
+ * (not-yet-installed) updates and record one finding per named update, so the
+ * UI can show patch gaps alongside — but clearly distinct from — OSV CVE
+ * findings (source "windows-update").
+ *
+ * Honest guardrails:
+ *   - Only runs for Windows hosts whose agent actually completed a WUA scan
+ *     (patches.pendingAvailable === true). If the scan couldn't run, we touch
+ *     nothing — no findings created, none resolved (a failed scan is not a
+ *     clean bill of health).
+ *   - Severity comes from the update's MsrcSeverity when present, else
+ *     "unknown". No CVSS is fabricated.
+ *
+ * Returns the active missing-update count. Never throws.
+ */
+export async function runWindowsUpdateScan(
+  input: WindowsUpdateScanInput,
+  storage: VulnFindingStore,
+): Promise<number> {
+  const os = input.operatingSystem ?? "";
+  const isWindows = /\b(windows|win32|win64)\b/i.test(os);
+  const patches = input.patches ?? {};
+  if (!isWindows || patches.pendingAvailable !== true) {
+    // No trustworthy scan — leave existing findings untouched.
+    return 0;
+  }
+
+  const pending = Array.isArray(patches.pending) ? patches.pending : [];
+  const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+
+  interface MissingUpdate { vulnId: string; title: string; severity: VulnMatch["severity"]; classification: string | null; }
+  const updates: MissingUpdate[] = [];
+  const seenVuln = new Set<string>();
+  for (const u of pending) {
+    // Normalize the KB id here too, so we're robust whether or not the agent
+    // already prefixed it (e.g. "5001234" and "KB5001234" collapse to one id).
+    const rawKb = typeof u?.kb === "string" && u.kb.trim() ? u.kb.trim() : null;
+    const kb = rawKb ? (/^KB/i.test(rawKb) ? rawKb.toUpperCase() : `KB${rawKb}`) : null;
+    const title = typeof u?.title === "string" && u.title ? u.title : (kb ?? null);
+    if (!kb && !title) continue;
+    const vulnId = kb ?? `WUA-${slug(title!)}`;
+    if (seenVuln.has(vulnId)) continue;
+    seenVuln.add(vulnId);
+    updates.push({
+      vulnId,
+      title: title ?? vulnId,
+      severity: severityFromLabel(u?.severity) ?? "unknown",
+      classification: typeof u?.classification === "string" && u.classification ? u.classification : null,
+    });
+  }
+
+  const existing = await storage.getVulnerabilityFindings(input.tenantId, {
+    hostname: input.hostname,
+    status: "active",
+    source: WINDOWS_UPDATE_SOURCE,
+  });
+
+  const now = new Date();
+  const PKG = "windows-update";
+  const existingByKey = new Map(existing.map((f) => [f.vulnId, f]));
+  const matchedKeys = new Set<string>();
+
+  for (const u of updates) {
+    if (matchedKeys.has(u.vulnId)) continue;
+    matchedKeys.add(u.vulnId);
+    const summary = u.classification ? `${u.title} (${u.classification})` : u.title;
+    const prior = existingByKey.get(u.vulnId);
+    if (prior) {
+      await storage.updateVulnerabilityFinding(prior.id, {
+        lastSeen: now,
+        severity: u.severity,
+        summary,
+        assetId: input.assetId ?? prior.assetId,
+        agentId: input.agentId ?? prior.agentId,
+      });
+    } else {
+      await storage.createVulnerabilityFinding({
+        tenantId: input.tenantId,
+        assetId: input.assetId ?? null,
+        hostname: input.hostname,
+        agentId: input.agentId ?? null,
+        source: WINDOWS_UPDATE_SOURCE,
+        vulnId: u.vulnId,
+        cveIds: [],
+        packageName: PKG,
+        packageVersion: null,
+        packageEcosystem: WINDOWS_UPDATE_SOURCE,
+        severity: u.severity,
+        cvssScore: null,
+        summary,
+        fixedIn: null,
+        status: "active",
+      });
+    }
+  }
+
+  for (const f of existing) {
+    if (!matchedKeys.has(f.vulnId)) {
+      await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
+    }
+  }
+
+  vulnLog.info(`Missing-update scan for ${input.hostname}: ${matchedKeys.size} pending update finding(s)`);
   return matchedKeys.size;
 }

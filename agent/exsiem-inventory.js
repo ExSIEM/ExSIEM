@@ -13,6 +13,7 @@
 const fs = require("fs");
 const os = require("os");
 const { execSync } = require("child_process");
+const deps = require("./exsiem-deps");
 
 const PLATFORM = process.platform;
 
@@ -139,14 +140,79 @@ function collectUsers() {
   }
 }
 
+// Windows KB / update posture. Honest scope: OSV has no Windows-OS ecosystem,
+// so we DON'T claim CVE coverage here. We report installed hotfix KBs, the OS
+// build, and — when the Windows Update Agent can be queried — the list of
+// *missing* (pending) updates so the server can surface them as
+// "missing security updates" (inventory, not CVE matching).
+function normalizeKb(kb) {
+  if (!kb) return null;
+  const first = String(kb).split(",")[0].trim();
+  if (!first) return null;
+  return /^KB/i.test(first) ? first.toUpperCase() : `KB${first}`;
+}
+
+function collectWindowsPatchStatus() {
+  const hotfixOut = safeExec(
+    'powershell -NoProfile -Command "Get-HotFix | Select-Object -ExpandProperty HotFixID"',
+    15000,
+  );
+  const installedKbs = hotfixOut.trim().split(/\r?\n/).map((l) => l.trim()).filter((l) => /^KB/i.test(l));
+
+  const buildOut = safeExec(
+    'powershell -NoProfile -Command "[System.Environment]::OSVersion.Version.ToString()"',
+    8000,
+  );
+  const osBuild = buildOut.trim().split(/\r?\n/)[0] || null;
+
+  // Pending/missing updates via the Windows Update Agent COM API. This kicks
+  // off an online scan that is slow and may be unavailable (WSUS policy, no
+  // network, hardened builds). On ANY failure we report pendingAvailable:false
+  // and the server emits no missing-update findings — we never fabricate a
+  // clean bill of health from a scan that didn't actually run.
+  let pending = [];
+  let pendingAvailable = false;
+  const psPending = [
+    "$ErrorActionPreference='Stop';",
+    "try{",
+    "$s=New-Object -ComObject Microsoft.Update.Session;",
+    "$r=$s.CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0');",
+    "$o=@();",
+    "foreach($u in $r.Updates){$o+=[pscustomobject]@{kb=($u.KBArticleIDs -join ',');title=$u.Title;severity=$u.MsrcSeverity;classification=(($u.Categories|ForEach-Object{$_.Name}) -join '; ')}};",
+    "@{available=$true;updates=@($o)}|ConvertTo-Json -Depth 4 -Compress",
+    "}catch{@{available=$false}|ConvertTo-Json -Compress}",
+  ].join("");
+  const pendOut = safeExec(`powershell -NoProfile -Command "${psPending}"`, 90000);
+  try {
+    const parsed = JSON.parse(pendOut.trim());
+    if (parsed && parsed.available) {
+      pendingAvailable = true;
+      const list = Array.isArray(parsed.updates) ? parsed.updates : (parsed.updates ? [parsed.updates] : []);
+      pending = list.map((u) => ({
+        kb: normalizeKb(u && u.kb),
+        title: u && u.title ? String(u.title).slice(0, 300) : null,
+        severity: u && u.severity ? String(u.severity) : null,
+        classification: u && u.classification ? String(u.classification) : null,
+      })).filter((u) => u.title || u.kb);
+    }
+  } catch {
+    pendingAvailable = false;
+  }
+
+  return {
+    packageManager: "windows-update",
+    upgradable: pending.map((u) => u.kb || u.title).filter(Boolean),
+    pending,
+    pendingAvailable,
+    installedKbs,
+    recentlyInstalled: installedKbs.slice(0, 50),
+    osBuild,
+  };
+}
+
 function collectPatchStatus() {
   if (PLATFORM === "win32") {
-    const out = safeExec(
-      'powershell -NoProfile -Command "Get-HotFix | Select-Object -First 50 HotFixID | ConvertTo-Csv -NoTypeInformation"',
-      15000,
-    );
-    const installed = out.trim().split("\n").slice(1).map((l) => l.replace(/"/g, "")).filter(Boolean);
-    return { packageManager: "windows-update", upgradable: [], recentlyInstalled: installed };
+    return collectWindowsPatchStatus();
   }
 
   let out = safeExec("apt list --upgradable 2>/dev/null | tail -n +2");
@@ -186,6 +252,16 @@ function collectFirewallStatus() {
   return { backend: "unknown", active: null };
 }
 
+// Application-dependency (SCA) collection — off unless the agent enables it
+// and passes roots. Delegates to exsiem-deps.js; never throws.
+function collectDependencies(opts) {
+  try {
+    return deps.collectDependencies(opts || {});
+  } catch (e) {
+    return { dependencies: [], truncated: false, stats: { error: e && e.message ? e.message : String(e) }, warnings: [String(e && e.message ? e.message : e)] };
+  }
+}
+
 function collectInventory() {
   return {
     hostname: os.hostname(),
@@ -205,4 +281,5 @@ module.exports = {
   collectUsers,
   collectPatchStatus,
   collectFirewallStatus,
+  collectDependencies,
 };

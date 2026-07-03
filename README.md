@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.7.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.8.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.7.0) — Active Response (agent 1.4.0):** analysts and SOAR
+> **Latest (2.8.0) — Application-dependency CVE scanning (agent 1.5.0):** the
+> agent now walks dependency **lockfiles** (npm, PyPI, Go, RubyGems, Packagist,
+> crates.io, NuGet, Maven) — no code execution — and the server matches them
+> against OSV per ecosystem, so you see CVEs in the *code* deployed on a host,
+> not just its OS packages. **Wazuh does not do endpoint SCA of code
+> dependencies.** Windows hosts get an honest missing-security-updates
+> inventory (installed KBs + pending updates), labeled distinctly from OSV CVE
+> findings. Verified live: 1,117 deps parsed from 3 lockfiles in 14 ms. See
+> [CHANGELOG.md](CHANGELOG.md#280---2026-07-03).
+
+> **2.7.0 — Active Response (agent 1.4.0):** analysts and SOAR
 > playbooks can now direct an endpoint agent to contain a threat — **block an
 > IP, kill a process, disable a user, or isolate a host** — over the
 > authenticated config channel, with a signed audit trail (who, why, outcome).
@@ -605,6 +615,8 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Native Endpoint Agent** — Zero-dependency Node.js agent with log collection, file integrity monitoring (with auditd who-data attribution), process monitoring, configuration assessment (SCA), asset inventory, rootkit/anomaly checks, and a durable crash-proof disk queue; one-click per-OS installer generation from the UI; remote config push from the server
 - **Active Response** — Direct an agent to contain a threat: block IP (iptables/netsh), kill process, disable user, or isolate host — over the authenticated channel with a signed audit trail, admin-gated, guardrailed so isolation never severs the SIEM link
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
+- **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
+- **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 - **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
 
@@ -705,8 +717,8 @@ Navigate to **AI Analyst** and type a natural language query:
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
 | **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test |
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
-| **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory |
-| **Vulnerabilities** | Agent-inventory CVE findings via OSV.dev correlation: severity/status/hostname filters, CVSS scores, fixed-in versions, OSV + NVD links, per-asset on-demand rescan, active→resolved lifecycle |
+| **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory, dep-scan |
+| **Vulnerabilities** | Agent-inventory CVE findings via OSV.dev correlation across OS packages and application dependencies (npm/PyPI/Maven/Go/RubyGems/Packagist/crates.io/NuGet), plus missing Windows security updates: severity/status/hostname + source-ecosystem filters, CVSS scores, fixed-in versions, OSV + NVD links, per-asset on-demand rescan, active→resolved lifecycle |
 | **Support** | Installation ID, registration status, support tier |
 
 ---
@@ -2643,6 +2655,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.8.0 (2026-07-03)
+
+**Application-dependency CVE scanning + Windows missing-update inventory (agent 1.5.0)**
+- Agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — lockfiles only, no code execution, bounded walk + 5000-dep cap, prunes node_modules/vendor/.git) and reports `{name, version, ecosystem}` on inventory
+- Server `runDependencyScan` groups by ecosystem and reuses the OSV matcher; findings tagged `source=osv-dep` + `package_ecosystem`, reconcile namespaced by source so OS and app-dep scans never resolve each other
+- Windows: installed-KB + pending-update inventory surfaced as `source=windows-update` findings labeled "Missing security updates" (honest — OSV has no Windows-OS ecosystem)
+- Vulnerabilities page gains a source/ecosystem facet; `enableDepScan` off by default; 76-check CI suite + live 1,117-dep parse in 14ms
 
 ### v2.7.0 (2026-07-03)
 

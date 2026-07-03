@@ -14,6 +14,8 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
 - **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
 - **Asset Inventory** — installed packages, listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory
+- **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and reports pinned `{name, version, ecosystem}` for OSV CVE matching. Lockfiles only — no code execution, no installs, no network. **Off by default.**
+- **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent, surfaced as "missing security updates" (patch inventory, honestly *not* Windows-OS CVE matching)
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
@@ -63,6 +65,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
 | `ENABLE_INVENTORY` | No | `false` | Set `true` to enable asset inventory collection |
 | `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
+| `ENABLE_DEP_SCAN` | No | `false` | Set `true` to scan deployed code roots for dependency lockfiles (app SCA); reported with the inventory snapshot |
+| `DEP_SCAN_PATHS` | No | platform default**** | JSON array of directory roots to walk for lockfiles |
 | `ENABLE_ROOTCHECK` | No | `false` | Set `true` to enable rootkit & anomaly checks |
 | `ROOTCHECK_INTERVAL_SECS` | No | `3600` | Seconds between rootcheck scans (minimum 300) |
 | `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
@@ -75,6 +79,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 \*\* Default rootcheck audit paths: `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/bin`, `/sbin`, `/tmp`, `/var/tmp`, `/dev/shm`. Missing directories are skipped; the walk never crosses filesystems or descends into `/proc`/`/sys`.
 
 \*\*\* Default registry watch list: `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` + `RunOnce`, the `HKCU` equivalents, `HKLM\SYSTEM\CurrentControlSet\Services`, `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`, and `...\Winlogon`. In `agent-config.json` / remote config, `registryPaths` is a normal JSON string array; an explicitly empty array disables registry FIM (unset means the defaults).
+
+\*\*\*\* Default dependency-scan roots: Linux — `/var/www`, `/opt`, `/srv`, `/home`. macOS — `/Users`, `/opt`, `/srv`, `/Library/WebServer`. Windows — `C:\inetpub\wwwroot`, `C:\Apps`, `C:\Users`. In `agent-config.json` / remote config, `depScanPaths` is a normal JSON string array. Nonexistent roots are skipped.
 
 ### agent-config.json
 
@@ -249,6 +255,71 @@ default; enable via `enableInventory` in the Configure dialog. A summary is
 reported as an `asset-inventory` category event on the
 `inventoryIntervalSecs` interval (default daily), and the full snapshot is
 recorded against the matching network asset (matched by hostname) in ExSIEM.
+
+### Application-dependency scanning (SCA)
+
+`exsiem-deps.js` walks a configurable set of filesystem roots (`depScanPaths`,
+per-platform defaults above) looking for **lockfiles** — the resolved, pinned
+dependency manifests package managers write — and reports each dependency as
+`{name, version, ecosystem}` on the inventory POST (`dependencies` field,
+separate from OS `packages`). The server groups them by ecosystem and matches
+each against OSV.dev, producing findings with source `osv-dep` alongside the
+OS-package (`osv`) findings. Off by default; enable via `enableDepScan`. This
+is endpoint SCA of the *code* deployed on a host — most agents don't do it.
+
+Ecosystems and lockfiles supported (OSV ecosystem in parentheses):
+
+- **npm** (`npm`) — `package-lock.json` / `npm-shrinkwrap.json` (v1
+  `dependencies{}` and v2/v3 `packages{}`), `yarn.lock` (best-effort),
+  `pnpm-lock.yaml` (best-effort)
+- **Python** (`PyPI`) — `requirements.txt` (**pinned `==` only**),
+  `poetry.lock`, `Pipfile.lock`
+- **Go** (`Go`) — `go.mod` require blocks (preferred), `go.sum`
+- **Ruby** (`RubyGems`) — `Gemfile.lock`
+- **PHP** (`Packagist`) — `composer.lock`
+- **Rust** (`crates.io`) — `Cargo.lock`
+- **.NET** (`NuGet`) — `packages.lock.json`
+- **Java/Kotlin** (`Maven`) — `gradle.lockfile`
+
+Honest limits — read before enabling:
+
+- **Lockfiles only. Nothing is executed.** The agent never runs
+  `npm`/`pip`/`mvn`/`go`/`bundler`/etc., never installs anything, and never
+  reaches the network. It reads and parses files — no arbitrary-code
+  execution surface.
+- **Unpinned manifests are skipped, not guessed.** `pom.xml` has no resolved
+  versions, so it is skipped with a note (add a `gradle.lockfile` for Maven
+  coverage). `requirements.txt` lines without an exact `==` pin, `package.json`
+  ranges, and git/url/`file:` versions are ignored — only resolved versions
+  are queryable against OSV.
+- **`node_modules`, `vendor`, `.git`** (and common cache/virtualenv dirs) are
+  pruned so transitive copies aren't double-counted — the lockfile already
+  lists the full resolved tree.
+- **Bounded.** Walk depth, directories visited, lockfiles parsed, total
+  dependencies (cap 5000), and wall-clock time are all capped; a truncated
+  result is flagged. A malformed or oversized lockfile is skipped with a
+  warning — the collector never throws into the ingest path.
+
+### Windows: missing security updates (not CVE matching)
+
+OSV has **no Windows-OS ecosystem**, so ExSIEM does **not** claim CVE coverage
+for the Windows OS itself. Instead the agent's Windows patch collector reports:
+
+- installed hotfix KBs (`Get-HotFix`) and the OS build,
+- and, best-effort, the list of **pending (missing) updates** via the Windows
+  Update Agent COM API (`Microsoft.Update.Session`).
+
+The server surfaces each named pending update as a finding with source
+`windows-update` — clearly labelled **"Missing security updates"** in the UI,
+distinct from OSV CVE findings. Severity comes from the update's `MsrcSeverity`
+when present, else `unknown`; no CVSS is fabricated. This is an inventory of
+missing patches, **not** CVE-to-package matching.
+
+Honest limits: the pending-update query kicks off an online scan that is slow
+and can be unavailable (WSUS policy, no network, hardened/older builds). When
+it can't run, the agent reports `pendingAvailable: false` and the server emits
+**no** missing-update findings and resolves none — a scan that didn't run is
+never treated as a clean bill of health.
 
 ### Rootkit & anomaly checks (rootcheck)
 

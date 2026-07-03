@@ -1181,10 +1181,14 @@ export const vulnerabilityFindings = pgTable("vulnerability_findings", {
   assetId: varchar("asset_id").references(() => networkAssets.id, { onDelete: "set null" }),
   hostname: text("hostname").notNull(),
   agentId: varchar("agent_id"),
-  source: text("source").notNull().default("osv"), // vulnerability data provider
+  source: text("source").notNull().default("osv"), // vulnerability data provider: osv (OS pkg), osv-dep (app dependency), windows-update (missing KB)
   vulnId: text("vuln_id").notNull(), // OSV/CVE identifier (e.g. CVE-2024-1234, USN-6432-1)
   cveIds: jsonb("cve_ids").notNull().default(sql`'[]'::jsonb`), // string[] of CVE aliases
   packageName: text("package_name").notNull(),
+  // OSV ecosystem this finding came from (e.g. "Ubuntu:22.04", "npm", "PyPI",
+  // "windows-update"). Nullable for legacy rows. Reconcile is namespaced by
+  // `source` so an OS-package scan never resolves an app-dependency finding.
+  packageEcosystem: text("package_ecosystem"),
   packageVersion: text("package_version"),
   severity: text("severity", { enum: ["critical", "high", "medium", "low", "unknown"] }).notNull().default("unknown"),
   cvssScore: real("cvss_score"),
@@ -1776,6 +1780,8 @@ export const updateAgentConfigSchema = z.object({
   scaPolicies: z.array(z.string()).max(50).optional(),
   enableInventory: z.boolean().optional(),
   inventoryIntervalSecs: z.number().int().min(300).max(604800).optional(),
+  enableDepScan: z.boolean().optional(),
+  depScanPaths: z.array(z.string().max(512)).max(64).optional(),
   queueMaxDiskMb: z.number().int().min(0).max(10240).optional(),
   enableRootcheck: z.boolean().optional(),
   rootcheckIntervalSecs: z.number().int().min(300).max(604800).optional(),

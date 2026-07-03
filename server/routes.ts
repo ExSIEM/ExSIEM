@@ -58,7 +58,7 @@ import { registerDataExportRoutes } from "./dataExportRoutes";
 import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
-import { runAssetScan } from "./vulnScanner";
+import { runAssetScan, runDependencyScan, runWindowsUpdateScan } from "./vulnScanner";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
@@ -1860,6 +1860,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-agent.js',
         'exsiem-sca.js',
         'exsiem-inventory.js',
+        'exsiem-deps.js',
         'exsiem-spool.js',
         'exsiem-rootcheck.js',
         'exsiem-whodata.js',
@@ -3497,7 +3498,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "sca-policies/linux-baseline.json"];
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -3530,11 +3531,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
 
-      const { hostname, operatingSystem, packages, ports, users, patches, firewall } = req.body ?? {};
+      const { hostname, operatingSystem, packages, ports, users, patches, firewall, dependencies } = req.body ?? {};
       const targetHostname = (typeof hostname === "string" && hostname) ? hostname : agent.hostname;
       if (!targetHostname) {
         return res.status(400).json({ message: "hostname is required" });
       }
+
+      // Application-dependency (SCA) list: [{name, version, ecosystem}], capped.
+      const depList = (Array.isArray(dependencies) ? dependencies : [])
+        .filter((d: any) => d && typeof d.name === "string" && d.name
+          && typeof d.version === "string" && d.version
+          && typeof d.ecosystem === "string" && d.ecosystem)
+        .slice(0, 5000)
+        .map((d: any) => ({ name: String(d.name).slice(0, 300), version: String(d.version).slice(0, 100), ecosystem: String(d.ecosystem).slice(0, 40) }));
 
       const metadata = {
         source: "exsiem-agent",
@@ -3544,6 +3553,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         users: Array.isArray(users) ? users.slice(0, 500) : [],
         patches: patches && typeof patches === "object" ? patches : {},
         firewall: firewall && typeof firewall === "object" ? firewall : {},
+        dependencies: depList,
         collectedAt: new Date().toISOString(),
       };
 
@@ -3574,15 +3584,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Fire-and-forget CVE correlation against the fresh package snapshot.
       // Never blocks the agent's check-in response; failures are logged only.
+      const scanOs = typeof operatingSystem === "string" ? operatingSystem : (existing?.operatingSystem ?? null);
       runAssetScan({
         tenantId: agent.tenantId,
         assetId,
         hostname: targetHostname,
         agentId: agent.id,
-        operatingSystem: typeof operatingSystem === "string" ? operatingSystem : (existing?.operatingSystem ?? null),
+        operatingSystem: scanOs,
         packages: metadata.packages,
       }, storage).catch((err: any) => {
         routeLog.error(`Vulnerability scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      });
+
+      // Application-dependency (npm/PyPI/Maven/…) CVE correlation — separate
+      // "osv-dep" namespace, grouped by ecosystem inside runDependencyScan.
+      if (depList.length > 0) {
+        runDependencyScan({
+          tenantId: agent.tenantId,
+          assetId,
+          hostname: targetHostname,
+          agentId: agent.id,
+          dependencies: depList,
+        }, storage).catch((err: any) => {
+          routeLog.error(`Dependency scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        });
+      }
+
+      // Windows "missing security updates" (honest: not CVE matching) — only
+      // acts when the agent completed a Windows Update Agent scan.
+      runWindowsUpdateScan({
+        tenantId: agent.tenantId,
+        assetId,
+        hostname: targetHostname,
+        agentId: agent.id,
+        operatingSystem: scanOs,
+        patches: metadata.patches as any,
+      }, storage).catch((err: any) => {
+        routeLog.error(`Windows update scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
       });
 
       res.json({ message: "Inventory recorded" });
@@ -7067,8 +7105,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const severity = typeof req.query.severity === "string" && req.query.severity ? req.query.severity : undefined;
       const hostname = typeof req.query.hostname === "string" && req.query.hostname ? req.query.hostname : undefined;
       const status = typeof req.query.status === "string" && req.query.status ? req.query.status : "active";
+      // Namespace facet: os-package (osv) vs app-dependency (osv-dep) vs
+      // missing Windows updates (windows-update).
+      const source = typeof req.query.source === "string" && req.query.source ? req.query.source : undefined;
 
-      const findings = await storage.getVulnerabilityFindings(tenantId, { severity, hostname, status });
+      const findings = await storage.getVulnerabilityFindings(tenantId, { severity, hostname, status, source });
 
       const summary = {
         total: findings.length,
@@ -7101,20 +7142,43 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const meta = (asset as any).metadata as any;
       const packages = Array.isArray(meta?.packages) ? meta.packages : [];
-      if (packages.length === 0) {
+      const dependencies = Array.isArray(meta?.dependencies) ? meta.dependencies : [];
+      if (packages.length === 0 && dependencies.length === 0) {
         return res.status(404).json({ message: "Asset has no inventory package data — no agent inventory snapshot recorded yet" });
       }
+
+      const hostname = asset.hostname ?? asset.name;
+      const agentId = typeof meta?.agentId === "string" ? meta.agentId : null;
 
       const findings = await runAssetScan({
         tenantId: (asset as any).tenantId,
         assetId: asset.id,
-        hostname: asset.hostname ?? asset.name,
-        agentId: typeof meta?.agentId === "string" ? meta.agentId : null,
+        hostname,
+        agentId,
         operatingSystem: asset.operatingSystem,
         packages,
       }, storage);
 
-      res.json({ message: "Vulnerability scan completed", findings });
+      const depFindings = dependencies.length > 0
+        ? await runDependencyScan({
+            tenantId: (asset as any).tenantId,
+            assetId: asset.id,
+            hostname,
+            agentId,
+            dependencies,
+          }, storage)
+        : 0;
+
+      const updateFindings = await runWindowsUpdateScan({
+        tenantId: (asset as any).tenantId,
+        assetId: asset.id,
+        hostname,
+        agentId,
+        operatingSystem: asset.operatingSystem,
+        patches: meta?.patches,
+      }, storage);
+
+      res.json({ message: "Vulnerability scan completed", findings, depFindings, updateFindings });
     } catch (error: any) {
       routeLog.error(`Error running asset vulnerability scan: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to run vulnerability scan" });

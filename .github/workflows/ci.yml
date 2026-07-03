@@ -38,6 +38,8 @@ jobs:
         run: npx tsx tests/parser-corpus.test.ts
       - name: Vulnerability scanner (CVE matching)
         run: npx tsx tests/vuln-scanner.test.ts
+      - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)
+        run: npx tsx tests/dep-scan.test.ts
       - name: Microsoft parsers
         run: npx tsx tests/microsoft-parsers.test.ts
       - name: EDR collectors (mock)

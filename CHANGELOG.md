@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.8.0] - 2026-07-03
+
+### Application-dependency CVE scanning + Windows missing-update inventory (agent 1.5.0)
+
+Extends OSV CVE correlation beyond OS packages to the *code* dependencies
+deployed on a host, and adds an honest Windows patch-gap inventory.
+
+- **Application-dependency SCA (agent)**: new `agent/exsiem-deps.js` walks
+  configurable roots (`depScanPaths`) for dependency **lockfiles** and reports
+  pinned `{name, version, ecosystem}` on the inventory POST (`dependencies`).
+  Lockfiles only — no code execution, no installs, no network; bounded walk
+  (depth/dirs/files/time + 5000-dep cap) that prunes `node_modules`/`vendor`/
+  `.git` and skips malformed files with a warning. Ecosystems: npm
+  (`package-lock`/`yarn.lock`/`pnpm-lock`), PyPI (`requirements.txt` pinned-only/
+  `poetry.lock`/`Pipfile.lock`), Go (`go.mod`/`go.sum`), RubyGems
+  (`Gemfile.lock`), Packagist (`composer.lock`), crates.io (`Cargo.lock`),
+  NuGet (`packages.lock.json`), Maven (`gradle.lockfile`; unpinned `pom.xml`
+  skipped). Off by default (`enableDepScan`), remote-config pushable,
+  capability `dep-scan`.
+- **Server**: `runDependencyScan` groups dependencies by ecosystem and reuses
+  the existing OSV matcher per ecosystem, writing findings with source
+  `osv-dep`. New nullable `package_ecosystem` column distinguishes OS-package,
+  app-dependency, and missing-update findings; reconcile is **namespaced by
+  `source`** so an OS-package scan never resolves an app-dependency finding
+  (and vice-versa).
+- **Windows missing updates (honest, not CVE matching)**: the Windows patch
+  collector also gathers installed hotfix KBs, the OS build, and — best-effort
+  via the Windows Update Agent — pending updates. `runWindowsUpdateScan`
+  surfaces each named pending update as a source `windows-update` finding
+  labelled "Missing security updates", severity from `MsrcSeverity` else
+  `unknown`. When the update scan can't run, nothing is emitted or resolved.
+- **UI**: vulnerabilities page gains a source/ecosystem facet (OS packages /
+  app dependencies / missing Windows updates) and an ecosystem badge per
+  finding.
+
 ## [2.7.0] - 2026-07-03
 
 ### Active response — server-commanded agent actions (agent 1.4.0)

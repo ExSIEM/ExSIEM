@@ -253,7 +253,7 @@ export interface IStorage {
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
 
   // Vulnerability finding operations (agent-inventory CVE correlation)
-  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string }): Promise<VulnerabilityFinding[]>;
+  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string }): Promise<VulnerabilityFinding[]>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
 
@@ -2019,12 +2019,13 @@ export class DatabaseStorage implements IStorage {
   // Vulnerability finding operations (agent-inventory CVE correlation)
   async getVulnerabilityFindings(
     tenantId: string,
-    filters?: { severity?: string; hostname?: string; status?: string },
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string },
   ): Promise<VulnerabilityFinding[]> {
     const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
     if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
     if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
     if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
+    if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
     return await db.select().from(vulnerabilityFindings)
       .where(and(...conditions))
       // Severity rank (critical first), then most recently seen.

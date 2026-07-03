@@ -1,0 +1,425 @@
+/**
+ * ExSIEM application-dependency (SCA) collector.
+ *
+ * Walks a bounded set of filesystem roots looking for *lockfiles* — the
+ * resolved, pinned dependency manifests that package managers write — and
+ * parses them into a flat {name, version, ecosystem} list for OSV.dev CVE
+ * correlation on the server. This is endpoint Software Composition Analysis
+ * of the CODE dependencies deployed on a host, distinct from the OS package
+ * inventory collected by exsiem-inventory.js.
+ *
+ * Honest, safe-by-construction:
+ *   - Lockfiles ONLY. We never execute npm/pip/mvn/go/etc. — no arbitrary
+ *     code runs, nothing is installed, nothing hits the network.
+ *   - Unpinned manifests (pom.xml, bare requirements without ==, package.json)
+ *     are skipped with a note rather than guessed at.
+ *   - node_modules/vendor/.git (and common cache/virtualenv dirs) are pruned
+ *     so we don't double-count the transitive copies a lockfile already lists.
+ *   - Bounded: walk depth, dirs visited, lockfiles parsed, total deps, and a
+ *     wall-clock time budget are all capped. A bad/huge file is skipped with a
+ *     warning; nothing here ever throws into the agent's ingest path.
+ *
+ * Ecosystems (OSV names): npm, PyPI, Maven, Go, RubyGems, Packagist,
+ * crates.io, NuGet.
+ */
+
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+// ── Bounds ─────────────────────────────────────────────────────────────────
+const DEFAULT_MAX_DEPS = 5000;      // total parsed dependencies (then truncate)
+const DEFAULT_MAX_FILES = 4000;     // lockfiles parsed
+const DEFAULT_MAX_DIRS = 200000;    // directories visited
+const DEFAULT_MAX_DEPTH = 12;       // directory recursion depth from each root
+const DEFAULT_TIME_BUDGET_MS = 20000;
+const MAX_FILE_BYTES = 16 * 1024 * 1024; // skip individual lockfiles bigger than this
+
+// Directory names never descended into: transitive-copy trees (already listed
+// in the lockfile), VCS metadata, virtualenvs, and package-manager caches.
+const SKIP_DIRS = new Set([
+  "node_modules", "vendor", "bower_components",
+  ".git", ".hg", ".svn",
+  ".venv", "venv", "env", ".tox", "site-packages", "__pycache__",
+  ".gradle", ".m2", ".cargo", ".terraform", ".serverless",
+]);
+
+// ── Version cleaning helpers ────────────────────────────────────────────────
+function isPlainVersion(v) {
+  // A version OSV can query: starts with a digit, no scheme/path/range junk.
+  return typeof v === "string" && /^[0-9]/.test(v) && !/[\s:/\\<>|^~*]/.test(v);
+}
+
+function normalizePyPI(name) {
+  // PEP 503 canonical name (OSV keys PyPI advisories this way).
+  return String(name).toLowerCase().replace(/[-_.]+/g, "-");
+}
+
+function cleanGoVersion(v) {
+  return String(v).replace(/^v/, "").replace(/\+incompatible$/, "");
+}
+
+// ── Parsers (pure: (text) -> [{name, version, ecosystem}]) ──────────────────
+
+function parseNpmLock(text) {
+  const json = JSON.parse(text);
+  const deps = [];
+  if (json && json.packages && typeof json.packages === "object") {
+    // lockfileVersion 2/3: flat "packages" map keyed by install path.
+    for (const key of Object.keys(json.packages)) {
+      if (!key) continue; // "" is the project root itself
+      const val = json.packages[key];
+      if (!val || typeof val !== "object" || val.link) continue;
+      const version = val.version;
+      if (!isPlainVersion(version)) continue;
+      const idx = key.lastIndexOf("node_modules/");
+      const name = idx >= 0 ? key.slice(idx + "node_modules/".length) : (val.name || key);
+      if (name) deps.push({ name, version, ecosystem: "npm" });
+    }
+  } else if (json && json.dependencies && typeof json.dependencies === "object") {
+    // lockfileVersion 1: nested "dependencies" tree.
+    const walk = (obj) => {
+      for (const name of Object.keys(obj)) {
+        const val = obj[name];
+        if (!val || typeof val !== "object") continue;
+        if (isPlainVersion(val.version)) deps.push({ name, version: val.version, ecosystem: "npm" });
+        if (val.dependencies && typeof val.dependencies === "object") walk(val.dependencies);
+      }
+    };
+    walk(json.dependencies);
+  }
+  return deps;
+}
+
+function yarnDescriptorName(desc) {
+  const d = desc.trim().replace(/^"|"$/g, "");
+  const at = d.lastIndexOf("@");
+  return at > 0 ? d.slice(0, at) : d; // scoped names start with '@'
+}
+
+function parseYarnLock(text) {
+  const deps = [];
+  const lines = text.split(/\r?\n/);
+  let names = [];
+  for (const line of lines) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    if (!/^\s/.test(line)) {
+      // Header: one or more comma-separated "name@range" descriptors ending ":"
+      const header = line.replace(/:\s*$/, "");
+      names = header.split(",").map(yarnDescriptorName).filter(Boolean);
+    } else {
+      const m = line.match(/^\s+version:?\s+"?([^"\s]+)"?/);
+      if (m && names.length) {
+        if (isPlainVersion(m[1])) for (const n of names) deps.push({ name: n, version: m[1], ecosystem: "npm" });
+        names = [];
+      }
+    }
+  }
+  return deps;
+}
+
+function parsePnpmLock(text) {
+  // Best-effort: match package keys like "/lodash@4.17.21:",
+  // "/@scope/name@1.2.3:", or the older "/lodash/4.17.21:".
+  const deps = [];
+  const re = /^\s+\/?((?:@[^/\s]+\/)?[^@/\s]+)[@/](\d[^\s:(_]*)\s*:/;
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(re);
+    if (m && isPlainVersion(m[2])) deps.push({ name: m[1], version: m[2], ecosystem: "npm" });
+  }
+  return deps;
+}
+
+function parseRequirementsTxt(text) {
+  const deps = [];
+  for (let line of text.split(/\r?\n/)) {
+    line = line.replace(/#.*$/, "").trim();
+    if (!line || line.startsWith("-")) continue; // options: -r, -e, --hash, etc.
+    const m = line.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([A-Za-z0-9][A-Za-z0-9._!+-]*)/);
+    if (m && isPlainVersion(m[2])) deps.push({ name: normalizePyPI(m[1]), version: m[2], ecosystem: "PyPI" });
+  }
+  return deps;
+}
+
+function parseTomlPackages(text, ecosystem, pypiNormalize) {
+  // Shared [[package]] name/version reader for poetry.lock and Cargo.lock.
+  const deps = [];
+  let name = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const t = raw.trim();
+    if (t === "[[package]]") { name = null; continue; }
+    let m = t.match(/^name\s*=\s*"([^"]+)"/);
+    if (m) { name = m[1]; continue; }
+    m = t.match(/^version\s*=\s*"([^"]+)"/);
+    if (m && name && isPlainVersion(m[1])) {
+      deps.push({ name: pypiNormalize ? normalizePyPI(name) : name, version: m[1], ecosystem });
+      name = null;
+    }
+  }
+  return deps;
+}
+
+function parsePipfileLock(text) {
+  const json = JSON.parse(text);
+  const deps = [];
+  for (const section of ["default", "develop"]) {
+    const obj = json && json[section];
+    if (!obj || typeof obj !== "object") continue;
+    for (const name of Object.keys(obj)) {
+      const v = obj[name] && obj[name].version;
+      const m = typeof v === "string" ? v.match(/^==\s*(.+)$/) : null;
+      if (m && isPlainVersion(m[1])) deps.push({ name: normalizePyPI(name), version: m[1], ecosystem: "PyPI" });
+    }
+  }
+  return deps;
+}
+
+function parseGemfileLock(text) {
+  const deps = [];
+  // Spec lines under GEM/specs: are indented exactly four spaces: "    name (1.2.3)".
+  const re = /^ {4}([A-Za-z0-9][A-Za-z0-9._-]*) \(([0-9][^)]*)\)\s*$/;
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(re);
+    if (m) {
+      const version = m[2].split("-")[0]; // drop platform suffix (e.g. 1.2.3-x86_64-linux)
+      if (isPlainVersion(version)) deps.push({ name: m[1], version, ecosystem: "RubyGems" });
+    }
+  }
+  return deps;
+}
+
+function parseComposerLock(text) {
+  const json = JSON.parse(text);
+  const deps = [];
+  for (const section of ["packages", "packages-dev"]) {
+    const arr = json && json[section];
+    if (!Array.isArray(arr)) continue;
+    for (const p of arr) {
+      if (!p || typeof p !== "object" || typeof p.name !== "string") continue;
+      const version = typeof p.version === "string" ? p.version.replace(/^v(?=\d)/, "") : null;
+      if (isPlainVersion(version)) deps.push({ name: p.name, version, ecosystem: "Packagist" });
+    }
+  }
+  return deps;
+}
+
+function parseGoMod(text) {
+  const deps = [];
+  const add = (s) => {
+    const m = s.match(/^(\S+)\s+(v\S+)/);
+    if (m) { const v = cleanGoVersion(m[2]); if (isPlainVersion(v)) deps.push({ name: m[1], version: v, ecosystem: "Go" }); }
+  };
+  let inBlock = false;
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.replace(/\/\/.*$/, "").trim();
+    if (!line) continue;
+    if (line.startsWith("require (")) { inBlock = true; const rest = line.slice(9).trim(); if (rest) add(rest); continue; }
+    if (inBlock) { if (line === ")") { inBlock = false; continue; } add(line); continue; }
+    if (line.startsWith("require ")) add(line.slice(8).trim());
+  }
+  return deps;
+}
+
+function parseGoSum(text) {
+  const deps = [];
+  const seen = new Set(); // go.sum lists each module twice (hash + /go.mod hash)
+  for (const line of text.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 2) continue;
+    const name = parts[0];
+    const v = cleanGoVersion(parts[1].replace(/\/go\.mod$/, ""));
+    if (!name || !isPlainVersion(v)) continue;
+    const key = `${name}@${v}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deps.push({ name, version: v, ecosystem: "Go" });
+  }
+  return deps;
+}
+
+function parseGradleLockfile(text) {
+  const deps = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const t = raw.trim();
+    if (!t || t.startsWith("#") || t.startsWith("empty=")) continue;
+    const eq = t.indexOf("=");
+    const coord = eq >= 0 ? t.slice(0, eq) : t;
+    const parts = coord.split(":");
+    if (parts.length >= 3 && isPlainVersion(parts[2])) {
+      deps.push({ name: `${parts[0]}:${parts[1]}`, version: parts[2], ecosystem: "Maven" });
+    }
+  }
+  return deps;
+}
+
+function parseDotnetPackagesLock(text) {
+  const json = JSON.parse(text);
+  const deps = [];
+  const frameworks = json && json.dependencies;
+  if (frameworks && typeof frameworks === "object") {
+    for (const fw of Object.values(frameworks)) {
+      if (!fw || typeof fw !== "object") continue;
+      for (const name of Object.keys(fw)) {
+        const resolved = fw[name] && fw[name].resolved;
+        if (isPlainVersion(resolved)) deps.push({ name, version: resolved, ecosystem: "NuGet" });
+      }
+    }
+  }
+  return deps;
+}
+
+// filename → parser. pom.xml is intentionally absent: it's unpinned, so we
+// note it and move on rather than guess resolved versions.
+const LOCKFILE_PARSERS = {
+  "package-lock.json": parseNpmLock,
+  "npm-shrinkwrap.json": parseNpmLock,
+  "yarn.lock": parseYarnLock,
+  "pnpm-lock.yaml": parsePnpmLock,
+  "requirements.txt": parseRequirementsTxt,
+  "poetry.lock": (t) => parseTomlPackages(t, "PyPI", true),
+  "Pipfile.lock": parsePipfileLock,
+  "Cargo.lock": (t) => parseTomlPackages(t, "crates.io", false),
+  "Gemfile.lock": parseGemfileLock,
+  "composer.lock": parseComposerLock,
+  "go.mod": parseGoMod,
+  "go.sum": parseGoSum,
+  "gradle.lockfile": parseGradleLockfile,
+  "packages.lock.json": parseDotnetPackagesLock,
+};
+
+// ── Default roots per platform ──────────────────────────────────────────────
+function defaultRoots(platform) {
+  if (platform === "win32") return ["C:\\inetpub\\wwwroot", "C:\\Apps", "C:\\Users"];
+  if (platform === "darwin") return ["/Users", "/opt", "/srv", "/Library/WebServer"];
+  return ["/var/www", "/opt", "/srv", "/home"];
+}
+
+// ── Walk + collect ──────────────────────────────────────────────────────────
+/**
+ * Collect application dependencies from lockfiles under `roots`.
+ *
+ * opts: { roots?, platform?, maxDeps?, maxFiles?, maxDirs?, maxDepth?,
+ *         timeBudgetMs?, now? }  (now() injectable for tests)
+ * Returns: { dependencies, truncated, stats, warnings } — never throws.
+ */
+function collectDependencies(opts = {}) {
+  const platform = opts.platform || process.platform;
+  const roots = (Array.isArray(opts.roots) && opts.roots.length ? opts.roots : defaultRoots(platform))
+    .filter((r) => typeof r === "string" && r.trim());
+  const maxDeps = opts.maxDeps || DEFAULT_MAX_DEPS;
+  const maxFiles = opts.maxFiles || DEFAULT_MAX_FILES;
+  const maxDirs = opts.maxDirs || DEFAULT_MAX_DIRS;
+  const maxDepth = opts.maxDepth || DEFAULT_MAX_DEPTH;
+  const timeBudgetMs = opts.timeBudgetMs || DEFAULT_TIME_BUDGET_MS;
+  const now = typeof opts.now === "function" ? opts.now : () => Date.now();
+
+  const started = now();
+  const warnings = [];
+  const seen = new Set();            // dedup key -> ecosystem|name|version
+  const dependencies = [];
+  const stats = { roots: roots.slice(), dirsScanned: 0, filesParsed: 0, pomSkipped: 0, durationMs: 0 };
+  let truncated = false;
+
+  const outOfTime = () => (now() - started) > timeBudgetMs;
+
+  const addDep = (d) => {
+    if (!d || typeof d.name !== "string" || !d.name || !isPlainVersion(d.version)) return;
+    const key = `${d.ecosystem}|${d.name}|${d.version}`;
+    if (seen.has(key)) return;
+    if (dependencies.length >= maxDeps) { truncated = true; return; }
+    seen.add(key);
+    dependencies.push({ name: d.name, version: d.version, ecosystem: d.ecosystem });
+  };
+
+  const parseFile = (filePath, parser) => {
+    if (stats.filesParsed >= maxFiles) { truncated = true; return; }
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size > MAX_FILE_BYTES) {
+        if (st.size > MAX_FILE_BYTES) warnings.push(`skipped oversized lockfile ${filePath} (${st.size} bytes)`);
+        return;
+      }
+      const text = fs.readFileSync(filePath, "utf8");
+      const parsed = parser(text) || [];
+      stats.filesParsed++;
+      for (const d of parsed) {
+        addDep(d);
+        if (dependencies.length >= maxDeps) { truncated = true; break; }
+      }
+    } catch (e) {
+      warnings.push(`skipped unreadable/malformed lockfile ${filePath}: ${e && e.message ? e.message : String(e)}`);
+    }
+  };
+
+  const walk = (root) => {
+    // Iterative DFS so a deep tree can't blow the call stack.
+    const stack = [{ dir: root, depth: 0 }];
+    while (stack.length) {
+      if (outOfTime()) { truncated = true; warnings.push("dependency walk hit time budget"); return; }
+      if (stats.dirsScanned >= maxDirs) { truncated = true; return; }
+      if (dependencies.length >= maxDeps) { truncated = true; return; }
+      const { dir, depth } = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue; // unreadable dir (permissions / gone) — skip
+      }
+      stats.dirsScanned++;
+
+      // Parse lockfiles in this directory. If go.mod is present, skip go.sum
+      // in the same dir (go.mod's require block already has the resolved set).
+      const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
+      if (names.has("pom.xml") && !names.has("gradle.lockfile")) {
+        stats.pomSkipped++;
+        warnings.push(`skipped unpinned pom.xml (no resolved lockfile) in ${dir}`);
+      }
+      for (const name of names) {
+        if (name === "go.sum" && names.has("go.mod")) continue;
+        const parser = LOCKFILE_PARSERS[name];
+        if (parser) parseFile(path.join(dir, name), parser);
+      }
+
+      if (depth >= maxDepth) continue;
+      for (const e of entries) {
+        if (!e.isDirectory() || e.isSymbolicLink()) continue;
+        if (SKIP_DIRS.has(e.name)) continue;
+        stack.push({ dir: path.join(dir, e.name), depth: depth + 1 });
+      }
+    }
+  };
+
+  for (const root of roots) {
+    if (outOfTime() || dependencies.length >= maxDeps) { truncated = true; break; }
+    try {
+      if (fs.existsSync(root)) walk(root);
+    } catch (e) {
+      warnings.push(`root ${root} failed: ${e && e.message ? e.message : String(e)}`);
+    }
+  }
+
+  stats.durationMs = now() - started;
+  return { dependencies, truncated, stats, warnings };
+}
+
+module.exports = {
+  collectDependencies,
+  defaultRoots,
+  // parsers exported for unit testing
+  parseNpmLock,
+  parseYarnLock,
+  parsePnpmLock,
+  parseRequirementsTxt,
+  parsePoetryLock: (t) => parseTomlPackages(t, "PyPI", true),
+  parseCargoLock: (t) => parseTomlPackages(t, "crates.io", false),
+  parsePipfileLock,
+  parseGemfileLock,
+  parseComposerLock,
+  parseGoMod,
+  parseGoSum,
+  parseGradleLockfile,
+  parseDotnetPackagesLock,
+  isPlainVersion,
+  normalizePyPI,
+};

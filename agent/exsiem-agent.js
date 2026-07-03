@@ -32,7 +32,7 @@ const { createActions } = require("./exsiem-actions");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.4.0";
+const AGENT_VERSION = "1.5.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -125,6 +125,12 @@ function loadConfig() {
     scaPolicies: getList("SCA_POLICIES", "scaPolicies"),
     enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", false),
     inventoryIntervalSecs: parseInt(get("INVENTORY_INTERVAL_SECS", "inventoryIntervalSecs", "86400"), 10),
+    // Application-dependency (SCA) scanning: walk deployed code roots for
+    // lockfiles and report {name, version, ecosystem} for OSV CVE matching.
+    // Off by default; piggybacks on the inventory scan. depScanPaths empty
+    // means the module's per-platform defaults.
+    enableDepScan: getBool("ENABLE_DEP_SCAN", "enableDepScan", false),
+    depScanPaths: getList("DEP_SCAN_PATHS", "depScanPaths"),
     // Rootkit & anomaly checks (rootcheck) — off by default, same opt-in
     // model as SCA/inventory. Interval floor of 300s (the SUID find walk is
     // not free); rootcheckPaths empty means the module's default path list.
@@ -177,6 +183,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableSyslog", "syslogPort", "enableProcessMonitor",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
+  "enableDepScan", "depScanPaths",
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
   "enableActiveResponse", "actionPollSecs",
@@ -1037,10 +1044,19 @@ async function scanInventory() {
   try {
     const data = inventory.collectInventory();
 
+    // Application-dependency (SCA) scan — only when enabled. Walks deployed
+    // code roots for lockfiles (no code execution, no installs). Bounded and
+    // never throws; a failure just yields an empty dependency list.
+    let depResult = { dependencies: [], truncated: false, stats: {}, warnings: [] };
+    if (config.enableDepScan) {
+      depResult = inventory.collectDependencies({ roots: config.depScanPaths, platform: PLATFORM });
+    }
+
     enqueue({
       message: `Asset inventory: ${data.packages.length} packages, ${data.ports.length} listening ports, ` +
         `${data.users.length} local users, ${data.patches.upgradable?.length ?? 0} pending updates, ` +
-        `firewall ${data.firewall.active === null ? "unknown" : data.firewall.active ? "active" : "inactive"}`,
+        `firewall ${data.firewall.active === null ? "unknown" : data.firewall.active ? "active" : "inactive"}` +
+        (config.enableDepScan ? `, ${depResult.dependencies.length} app dependencies` : ""),
       source: "asset-inventory",
       level: "info",
       category: "asset-inventory",
@@ -1051,6 +1067,11 @@ async function scanInventory() {
         pendingUpdates: data.patches.upgradable?.length ?? 0,
         firewallActive: data.firewall.active,
         firewallBackend: data.firewall.backend,
+        ...(config.enableDepScan ? {
+          dependencyCount: depResult.dependencies.length,
+          dependenciesTruncated: !!depResult.truncated,
+          depScanDurationMs: depResult.stats && depResult.stats.durationMs,
+        } : {}),
       },
     });
 
@@ -1062,6 +1083,7 @@ async function scanInventory() {
       users: data.users,
       patches: data.patches,
       firewall: data.firewall,
+      dependencies: depResult.dependencies,
     });
   } catch (err) {
     console.warn("[inventory] Scan failed:", err.message);
@@ -1234,6 +1256,7 @@ async function register() {
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
     if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
     if (config.enableInventory) capabilities.push("asset-inventory");
+    if (config.enableDepScan) capabilities.push("dep-scan");
     if (config.enableRootcheck) capabilities.push("rootcheck");
     if (PLATFORM === "linux" && config.enableFim && config.enableWhodata) capabilities.push("fim-whodata");
     if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
@@ -1500,6 +1523,7 @@ async function main() {
   console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
+  console.log(`  DepScan  : ${config.enableDepScan ? `enabled (lockfile SCA${config.depScanPaths.length ? `, ${config.depScanPaths.length} roots` : ", default roots"})` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
