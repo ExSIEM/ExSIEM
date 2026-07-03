@@ -10,13 +10,73 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
-import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity } from "lucide-react";
-import { apiRequest } from "@/lib/queryClient";
+import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert } from "lucide-react";
+import { apiRequest, apiJson } from "@/lib/queryClient";
+
+// Per-OS installer metadata for the Install dialog. `os` maps to the
+// ?os= query param accepted by GET /api/agents/:id/installer.
+const INSTALLER_OPTIONS: { os: string; label: string; filename: string; blurb: string }[] = [
+  { os: "windows", label: "Windows", filename: "exsiem-agent-install-windows.ps1", blurb: "PowerShell installer — registers a startup scheduled task running as SYSTEM. Run in an elevated PowerShell." },
+  { os: "linux", label: "Linux", filename: "exsiem-agent-install-linux.sh", blurb: "Shell installer — installs a systemd service. Run as root (sudo bash …)." },
+  { os: "debian", label: "Debian / Ubuntu", filename: "exsiem-agent.deb", blurb: "Native .deb package — install with 'sudo dpkg -i exsiem-agent.deb' (or 'sudo apt install ./exsiem-agent.deb')." },
+  { os: "macos", label: "macOS", filename: "exsiem-agent-install-macos.command", blurb: "Double-clickable installer — installs a launchd daemon. Requires Homebrew Node." },
+  { os: "docker", label: "Docker", filename: "docker-compose.yml", blurb: "docker-compose.yml with the key baked in — run 'docker compose up -d'." },
+];
+
+interface AgentConfig {
+  fimPaths?: string[];
+  fimIntervalSecs?: number;
+  enableFim?: boolean;
+  intervalSecs?: number;
+  logSources?: string[];
+  enableSyslog?: boolean;
+  syslogPort?: number;
+  enableProcessMonitor?: boolean;
+  enableSca?: boolean;
+  scaIntervalSecs?: number;
+  scaPolicies?: string[];
+  enableInventory?: boolean;
+  inventoryIntervalSecs?: number;
+  enableRootcheck?: boolean;
+  rootcheckIntervalSecs?: number;
+  rootcheckPaths?: string[];
+  enableWhodata?: boolean;
+  registryPaths?: string[];
+  enableActiveResponse?: boolean;
+  actionPollSecs?: number;
+  queueMaxDiskMb?: number;
+  reported?: {
+    capabilities?: string[];
+    nodeVersion?: string;
+    intervalSeconds?: number;
+  };
+}
+
+function getAgentConfig(agent: Agent): AgentConfig {
+  return (agent.config as AgentConfig | null) ?? {};
+}
+
+const linesToArray = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+const arrayToLines = (arr?: string[]) => (arr ?? []).join("\n");
+
+// Mirrors the agent's built-in registry FIM defaults (exsiem-regfim.js) so
+// the Configure dialog shows what an unconfigured agent actually watches.
+// Pushing an empty list disables registry FIM.
+const DEFAULT_REGISTRY_PATHS = [
+  "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+  "HKLM\\SYSTEM\\CurrentControlSet\\Services",
+  "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options",
+  "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+];
 
 export default function AgentsPage() {
   const { toast } = useToast();
@@ -24,6 +84,76 @@ export default function AgentsPage() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
   const [showApiKey, setShowApiKey] = useState<string | null>(null);
+  const [configAgent, setConfigAgent] = useState<Agent | null>(null);
+  const [installAgent, setInstallAgent] = useState<Agent | null>(null);
+  const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
+  const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
+  const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
+  const [responseForm, setResponseForm] = useState<{
+    actionType: string; ip: string; pid: string; processName: string;
+    username: string; reason: string; ttlSecs: string;
+  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
+  const [configForm, setConfigForm] = useState<{
+    fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
+    intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
+    enableProcessMonitor: boolean;
+    enableSca: boolean; scaIntervalSecs: string; scaPolicies: string;
+    enableInventory: boolean; inventoryIntervalSecs: string;
+    enableRootcheck: boolean; rootcheckIntervalSecs: string; rootcheckPaths: string;
+    enableWhodata: boolean; registryPaths: string;
+    enableActiveResponse: boolean; actionPollSecs: string;
+    queueMaxDiskMb: string;
+  } | null>(null);
+
+  const downloadInstaller = async (agent: Agent, os: string, filename: string) => {
+    setDownloadingOs(os);
+    try {
+      const res = await apiRequest(`/api/agents/${agent.id}/installer?os=${os}`, "GET");
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (error: any) {
+      toast({ title: "Download failed", description: error?.message || "Could not generate installer", variant: "destructive" });
+    } finally {
+      setDownloadingOs(null);
+    }
+  };
+
+  const openConfigDialog = (agent: Agent) => {
+    const cfg = getAgentConfig(agent);
+    setConfigAgent(agent);
+    setConfigForm({
+      fimPaths: arrayToLines(cfg.fimPaths),
+      fimIntervalSecs: String(cfg.fimIntervalSecs ?? 300),
+      enableFim: cfg.enableFim ?? true,
+      intervalSecs: String(cfg.intervalSecs ?? 30),
+      logSources: arrayToLines(cfg.logSources),
+      enableSyslog: cfg.enableSyslog ?? false,
+      syslogPort: String(cfg.syslogPort ?? 514),
+      enableProcessMonitor: cfg.enableProcessMonitor ?? true,
+      enableSca: cfg.enableSca ?? false,
+      scaIntervalSecs: String(cfg.scaIntervalSecs ?? 86400),
+      scaPolicies: arrayToLines(cfg.scaPolicies),
+      enableInventory: cfg.enableInventory ?? false,
+      inventoryIntervalSecs: String(cfg.inventoryIntervalSecs ?? 86400),
+      enableRootcheck: cfg.enableRootcheck ?? false,
+      rootcheckIntervalSecs: String(cfg.rootcheckIntervalSecs ?? 3600),
+      rootcheckPaths: arrayToLines(cfg.rootcheckPaths),
+      enableWhodata: cfg.enableWhodata ?? false,
+      // undefined = agent built-in defaults; show them so clearing the box
+      // is an explicit "disable registry FIM" (empty list).
+      registryPaths: arrayToLines(cfg.registryPaths ?? DEFAULT_REGISTRY_PATHS),
+      enableActiveResponse: cfg.enableActiveResponse ?? false,
+      actionPollSecs: String(cfg.actionPollSecs ?? 30),
+      queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
+    });
+  };
 
   const { data: agents = [] as Agent[], isLoading, isError: agentsError } = useQuery<Agent[]>({
     queryKey: ["/api/agents"],
@@ -86,6 +216,119 @@ export default function AgentsPage() {
       });
     },
   });
+
+  const updateConfigMutation = useMutation({
+    mutationFn: async ({ agentId, config }: { agentId: string; config: Record<string, unknown> }) => {
+      return await apiJson(`/api/agents/${agentId}/config`, "PATCH", config);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      setConfigAgent(null);
+      setConfigForm(null);
+      toast({
+        title: "Configuration Updated",
+        description: "The agent will pick up these settings on its next heartbeat.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to update agent configuration",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Active response: enqueue a privileged action against an agent.
+  const createActionMutation = useMutation({
+    mutationFn: async ({ agentId, body }: { agentId: string; body: Record<string, unknown> }) => {
+      return await apiJson(`/api/agents/${agentId}/actions`, "POST", body);
+    },
+    onSuccess: () => {
+      if (responseAgent) queryClient.invalidateQueries({ queryKey: [`/api/agents/${responseAgent.id}/actions`] });
+      setResponseAgent(null);
+      toast({
+        title: "Action queued",
+        description: "The agent will pick it up on its next poll and report the outcome.",
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Action rejected", description: error.message || "Failed to queue action", variant: "destructive" });
+    },
+  });
+
+  // Action history for the audit view (only fetched while the dialog is open).
+  const { data: actionHistory = [] as any[] } = useQuery<any[]>({
+    queryKey: [`/api/agents/${historyAgent?.id}/actions`],
+    enabled: !!historyAgent,
+  });
+
+  const openResponseDialog = (agent: Agent) => {
+    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
+    setResponseAgent(agent);
+  };
+
+  const submitAction = () => {
+    if (!responseAgent) return;
+    const { actionType, ip, pid, processName, username, reason, ttlSecs } = responseForm;
+    if (!reason.trim() || reason.trim().length < 3) {
+      toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" });
+      return;
+    }
+    let params: Record<string, unknown> = {};
+    if (actionType === "block_ip" || actionType === "unblock_ip") params = { ip: ip.trim() };
+    else if (actionType === "kill_process") {
+      params = {};
+      if (pid.trim()) (params as any).pid = parseInt(pid.trim(), 10);
+      if (processName.trim()) (params as any).processName = processName.trim();
+    } else if (actionType === "disable_user") params = { username: username.trim() };
+    createActionMutation.mutate({
+      agentId: responseAgent.id,
+      body: { actionType, params, reason: reason.trim(), ttlSecs: parseInt(ttlSecs, 10) || 900 },
+    });
+  };
+
+  const actionStatusColor = (status: string) => {
+    switch (status) {
+      case 'completed': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
+      case 'failed': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
+      case 'expired': return 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200';
+      case 'pending': case 'sent': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
+      default: return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200';
+    }
+  };
+
+  const submitConfig = () => {
+    if (!configAgent || !configForm) return;
+    updateConfigMutation.mutate({
+      agentId: configAgent.id,
+      config: {
+        fimPaths: linesToArray(configForm.fimPaths),
+        fimIntervalSecs: parseInt(configForm.fimIntervalSecs, 10) || 300,
+        enableFim: configForm.enableFim,
+        intervalSecs: parseInt(configForm.intervalSecs, 10) || 30,
+        logSources: linesToArray(configForm.logSources),
+        enableSyslog: configForm.enableSyslog,
+        syslogPort: parseInt(configForm.syslogPort, 10) || 514,
+        enableProcessMonitor: configForm.enableProcessMonitor,
+        enableSca: configForm.enableSca,
+        scaIntervalSecs: parseInt(configForm.scaIntervalSecs, 10) || 86400,
+        scaPolicies: linesToArray(configForm.scaPolicies),
+        enableInventory: configForm.enableInventory,
+        inventoryIntervalSecs: parseInt(configForm.inventoryIntervalSecs, 10) || 86400,
+        enableRootcheck: configForm.enableRootcheck,
+        rootcheckIntervalSecs: Math.max(300, parseInt(configForm.rootcheckIntervalSecs, 10) || 3600),
+        rootcheckPaths: linesToArray(configForm.rootcheckPaths),
+        enableWhodata: configForm.enableWhodata,
+        // Empty list is meaningful: it disables registry FIM on the agent
+        registryPaths: linesToArray(configForm.registryPaths),
+        enableActiveResponse: configForm.enableActiveResponse,
+        actionPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.actionPollSecs, 10) || 30)),
+        // 0 is meaningful here (disables disk spooling), so only fall back on NaN
+        queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
+      },
+    });
+  };
 
   const onSubmit = (data: InsertAgent) => {
     createAgentMutation.mutate(data);
@@ -267,6 +510,405 @@ export default function AgentsPage() {
           </Dialog>
         </div>
 
+        <Dialog open={!!configAgent} onOpenChange={(open) => { if (!open) { setConfigAgent(null); setConfigForm(null); } }}>
+          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Configure {configAgent?.name}</DialogTitle>
+              <DialogDescription>
+                Pushed centrally — the agent applies this on its next heartbeat (interval/toggle changes
+                take effect immediately; log source and syslog changes need an agent restart).
+              </DialogDescription>
+            </DialogHeader>
+
+            {configForm && (
+              <div className="space-y-6">
+                <div className="space-y-3">
+                  <h4 className="text-sm font-semibold">Log Collection</h4>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Custom log sources (one path per line)</Label>
+                    <Textarea
+                      rows={3}
+                      value={configForm.logSources}
+                      onChange={(e) => setConfigForm({ ...configForm, logSources: e.target.value })}
+                      placeholder="/var/log/nginx/access.log"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4 items-center">
+                    <div className="flex items-center space-x-2">
+                      <Switch
+                        checked={configForm.enableSyslog}
+                        onCheckedChange={(v) => setConfigForm({ ...configForm, enableSyslog: v })}
+                      />
+                      <Label>Enable syslog listener</Label>
+                    </div>
+                    <Input
+                      type="number"
+                      value={configForm.syslogPort}
+                      onChange={(e) => setConfigForm({ ...configForm, syslogPort: e.target.value })}
+                      disabled={!configForm.enableSyslog}
+                      placeholder="Syslog port"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Metric collection interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.intervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, intervalSecs: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Offline disk spool cap (MB, 0 disables)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.queueMaxDiskMb}
+                      onChange={(e) => setConfigForm({ ...configForm, queueMaxDiskMb: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">File Integrity Monitoring</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableFim}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableFim: v })}
+                    />
+                    <Label>Enable FIM</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Watched paths (one per line)</Label>
+                    <Textarea
+                      rows={4}
+                      value={configForm.fimPaths}
+                      onChange={(e) => setConfigForm({ ...configForm, fimPaths: e.target.value })}
+                      disabled={!configForm.enableFim}
+                      placeholder="/etc/passwd"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Re-scan interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.fimIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, fimIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableFim}
+                    />
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableWhodata}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableWhodata: v })}
+                      disabled={!configForm.enableFim}
+                    />
+                    <Label>Who-data: attribute FIM changes to user/process via auditd (Linux; needs auditd installed)</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">
+                      Windows registry keys to monitor (one per line; clear to disable registry FIM)
+                    </Label>
+                    <Textarea
+                      rows={4}
+                      value={configForm.registryPaths}
+                      onChange={(e) => setConfigForm({ ...configForm, registryPaths: e.target.value })}
+                      disabled={!configForm.enableFim}
+                      placeholder={"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Process Monitor</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableProcessMonitor}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableProcessMonitor: v })}
+                    />
+                    <Label>Detect suspicious processes</Label>
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Configuration Assessment (SCA)</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableSca}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableSca: v })}
+                    />
+                    <Label>Enable compliance benchmark scanning</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Policy files (one per line)</Label>
+                    <Textarea
+                      rows={2}
+                      value={configForm.scaPolicies}
+                      onChange={(e) => setConfigForm({ ...configForm, scaPolicies: e.target.value })}
+                      disabled={!configForm.enableSca}
+                      placeholder="linux-baseline.yml"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Scan interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.scaIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, scaIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableSca}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Asset Inventory</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableInventory}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableInventory: v })}
+                    />
+                    <Label>Collect installed packages, ports, users, patches, firewall status</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Collection interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.inventoryIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, inventoryIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableInventory}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Rootkit &amp; Anomaly Checks</h4>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableRootcheck}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableRootcheck: v })}
+                    />
+                    <Label>Detect hidden processes/ports, new SUID binaries, world-writable and unowned files</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">SUID audit paths (one per line; empty = built-in defaults)</Label>
+                    <Textarea
+                      rows={3}
+                      value={configForm.rootcheckPaths}
+                      onChange={(e) => setConfigForm({ ...configForm, rootcheckPaths: e.target.value })}
+                      disabled={!configForm.enableRootcheck}
+                      placeholder={"/usr/bin\n/usr/local/bin\n/tmp"}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Scan interval (seconds, min 300)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.rootcheckIntervalSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, rootcheckIntervalSecs: e.target.value })}
+                      disabled={!configForm.enableRootcheck}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold text-red-600 dark:text-red-400">Active Response (privileged)</h4>
+                  <p className="text-xs text-muted-foreground">
+                    Lets analysts command this agent to block IPs, kill processes, disable users, or isolate the
+                    host. The agent must run as root/Administrator. Off by default — enable only for endpoints you
+                    intend to respond on. Guardrails on the agent refuse self-harm (blocking the SIEM/gateway,
+                    killing PID 1 or the agent, disabling root, isolating without a reachable SIEM link).
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableActiveResponse}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableActiveResponse: v })}
+                    />
+                    <Label>Enable active response on this agent</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Action poll interval (seconds, min 10)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.actionPollSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, actionPollSecs: e.target.value })}
+                      disabled={!configForm.enableActiveResponse}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => { setConfigAgent(null); setConfigForm(null); }}>
+                Cancel
+              </Button>
+              <Button onClick={submitConfig} disabled={updateConfigMutation.isPending}>
+                {updateConfigMutation.isPending ? "Saving..." : "Save Configuration"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Install dialog — per-OS downloadable installers with the key baked in */}
+        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) setInstallAgent(null); }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>Install agent: {installAgent?.name}</DialogTitle>
+              <DialogDescription>
+                Download a ready-to-run installer with this agent's server URL and API key already baked in.
+                Run it on the endpoint and the agent registers, applies its config, and starts reporting.
+              </DialogDescription>
+            </DialogHeader>
+
+            {installAgent && (
+              <Tabs defaultValue="windows">
+                <TabsList className="grid grid-cols-5 w-full">
+                  {INSTALLER_OPTIONS.map((opt) => (
+                    <TabsTrigger key={opt.os} value={opt.os}>{opt.label}</TabsTrigger>
+                  ))}
+                </TabsList>
+                {INSTALLER_OPTIONS.map((opt) => (
+                  <TabsContent key={opt.os} value={opt.os} className="space-y-4 pt-2">
+                    <p className="text-sm text-muted-foreground">{opt.blurb}</p>
+                    <div className="rounded-lg border p-3 bg-muted/50">
+                      <code className="text-xs break-all">{opt.filename}</code>
+                    </div>
+                    <Button
+                      onClick={() => downloadInstaller(installAgent, opt.os, opt.filename)}
+                      disabled={downloadingOs === opt.os}
+                    >
+                      {downloadingOs === opt.os
+                        ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating…</>
+                        : <><Download className="w-4 h-4 mr-2" />Download {opt.label} installer</>}
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      The installer contains this agent's API key — treat it as a secret. Requires Node.js 18+
+                      on the target (the installer checks for it; the Debian package declares it as a dependency).
+                    </p>
+                  </TabsContent>
+                ))}
+              </Tabs>
+            )}
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setInstallAgent(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Active Response dialog — enqueue a privileged action with a required reason */}
+        <Dialog open={!!responseAgent} onOpenChange={(open) => { if (!open) setResponseAgent(null); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-red-500" />
+                Active Response: {responseAgent?.name}
+              </DialogTitle>
+              <DialogDescription>
+                Command this endpoint to take a privileged action. The agent verifies structure and enforces
+                safety guardrails before executing, then reports the outcome. This is audited.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4">
+              <div>
+                <Label className="text-xs text-muted-foreground">Action</Label>
+                <Select value={responseForm.actionType} onValueChange={(v) => setResponseForm({ ...responseForm, actionType: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="block_ip">Block IP</SelectItem>
+                    <SelectItem value="unblock_ip">Unblock IP</SelectItem>
+                    <SelectItem value="kill_process">Kill Process</SelectItem>
+                    <SelectItem value="disable_user">Disable User</SelectItem>
+                    <SelectItem value="isolate_host">Isolate Host</SelectItem>
+                    <SelectItem value="unisolate_host">Un-isolate Host</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {(responseForm.actionType === "block_ip" || responseForm.actionType === "unblock_ip") && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">IP address (IPv4 or IPv6)</Label>
+                  <Input value={responseForm.ip} onChange={(e) => setResponseForm({ ...responseForm, ip: e.target.value })} placeholder="203.0.113.10" />
+                </div>
+              )}
+
+              {responseForm.actionType === "kill_process" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-muted-foreground">PID</Label>
+                    <Input type="number" value={responseForm.pid} onChange={(e) => setResponseForm({ ...responseForm, pid: e.target.value })} placeholder="12345" />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">or Process name</Label>
+                    <Input value={responseForm.processName} onChange={(e) => setResponseForm({ ...responseForm, processName: e.target.value })} placeholder="malware.exe" />
+                  </div>
+                </div>
+              )}
+
+              {responseForm.actionType === "disable_user" && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">Username</Label>
+                  <Input value={responseForm.username} onChange={(e) => setResponseForm({ ...responseForm, username: e.target.value })} placeholder="compromised.user" />
+                </div>
+              )}
+
+              {(responseForm.actionType === "isolate_host" || responseForm.actionType === "unisolate_host") && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50">
+                  {responseForm.actionType === "isolate_host"
+                    ? "Installs a default-drop firewall policy that permits only the SIEM link, DNS and DHCP. The prior ruleset is snapshotted so it can be restored."
+                    : "Restores the firewall ruleset snapshotted when the host was isolated."}
+                </p>
+              )}
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Reason (required — for audit)</Label>
+                <Textarea rows={2} value={responseForm.reason} onChange={(e) => setResponseForm({ ...responseForm, reason: e.target.value })} placeholder="Confirmed C2 beacon to this IP in offense #1234" />
+              </div>
+              <div>
+                <Label className="text-xs text-muted-foreground">Time-to-live (seconds — expires if the agent is offline)</Label>
+                <Input type="number" value={responseForm.ttlSecs} onChange={(e) => setResponseForm({ ...responseForm, ttlSecs: e.target.value })} />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setResponseAgent(null)}>Cancel</Button>
+              <Button variant="destructive" onClick={submitAction} disabled={createActionMutation.isPending}>
+                {createActionMutation.isPending ? "Queuing…" : "Queue action"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Action history — audit view of issued actions and their outcomes */}
+        <Dialog open={!!historyAgent} onOpenChange={(open) => { if (!open) setHistoryAgent(null); }}>
+          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Response history: {historyAgent?.name}</DialogTitle>
+              <DialogDescription>Privileged actions issued to this agent and their reported outcomes.</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3">
+              {actionHistory.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No actions issued yet.</p>
+              ) : (
+                actionHistory.map((a: any) => (
+                  <div key={a.id} className="rounded border p-3 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-sm">{a.actionType}</span>
+                      <Badge className={actionStatusColor(a.status)}>{(a.status || "").toUpperCase()}</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground break-all">params: {JSON.stringify(a.params)}</p>
+                    <p className="text-xs">Reason: {a.reason}</p>
+                    {a.result?.message && <p className="text-xs text-muted-foreground">Result: {a.result.message}</p>}
+                    <p className="text-xs text-muted-foreground">{a.createdAt ? new Date(a.createdAt).toLocaleString() : ""}</p>
+                  </div>
+                ))
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setHistoryAgent(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <div className="grid gap-6">
           {agents.length === 0 ? (
             <Card>
@@ -317,6 +959,15 @@ export default function AgentsPage() {
                 <CardContent className="space-y-4">
                   {agent.description && (
                     <p className="text-muted-foreground">{agent.description}</p>
+                  )}
+
+                  {!!getAgentConfig(agent).reported?.capabilities?.length && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Label className="text-muted-foreground text-xs mr-1">Capabilities:</Label>
+                      {getAgentConfig(agent).reported!.capabilities!.map((cap) => (
+                        <Badge key={cap} variant="secondary" className="text-xs">{cap}</Badge>
+                      ))}
+                    </div>
                   )}
 
                   <div className="grid grid-cols-2 gap-4 text-sm">
@@ -422,7 +1073,11 @@ service:
 
                   <div className="flex items-center justify-between pt-4 border-t">
                     <div className="flex items-center space-x-2">
-                      <Button variant="outline" size="sm">
+                      <Button variant="outline" size="sm" onClick={() => setInstallAgent(agent)}>
+                        <Download className="w-4 h-4 mr-2" />
+                        Install
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => openConfigDialog(agent)}>
                         <Settings2 className="w-4 h-4 mr-2" />
                         Configure
                       </Button>
@@ -430,6 +1085,23 @@ service:
                         <Activity className="w-4 h-4 mr-2" />
                         View Activity
                       </Button>
+                      {getAgentConfig(agent).reported?.capabilities?.includes("active-response") && agent.status === 'active' && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="border-red-300 text-red-600 hover:text-red-700 dark:border-red-800 dark:text-red-400"
+                            onClick={() => openResponseDialog(agent)}
+                            data-testid={`button-response-${agent.id}`}
+                          >
+                            <Zap className="w-4 h-4 mr-2" />
+                            Response
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => setHistoryAgent(agent)}>
+                            History
+                          </Button>
+                        </>
+                      )}
                     </div>
 
                     {agent.status === 'active' && (

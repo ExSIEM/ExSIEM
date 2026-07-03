@@ -32,6 +32,7 @@ import {
   tenants,
   logOffenseMapping,
   offenses,
+  networkAssets,
   type AiTaskAssignment,
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema
@@ -4974,6 +4975,16 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
     const [corrRuleCount] = await db.select({ n: count() }).from(correlationRules)
       .where(eq(correlationRules.tenantId, effectiveTenant));
 
+    // Asset inventory — total assets vs. how many have checked in recently
+    // (via the agent's /api/agents/inventory reports) for NIST CSF ID.AM.
+    const [assetTotal] = await db.select({ n: count() }).from(networkAssets)
+      .where(eq(networkAssets.tenantId, effectiveTenant));
+    const [assetFresh] = await db.select({ n: count() }).from(networkAssets)
+      .where(and(
+        eq(networkAssets.tenantId, effectiveTenant),
+        gte(networkAssets.lastSeen, since30d),
+      ));
+
     const evidence = {
       logEvents7d:   Number(logs7d?.n  ?? 0),
       logEvents30d:  Number(logs30d?.n ?? 0),
@@ -4984,6 +4995,8 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
       disabledRules,
       failedLogins30d: Number(failedLogins?.n ?? 0),
       correlationRules: Number(corrRuleCount?.n ?? 0),
+      assetTotal: Number(assetTotal?.n ?? 0),
+      assetFresh30d: Number(assetFresh?.n ?? 0),
     };
 
     // ── Framework → controls mapping ─────────────────────────────────────────
@@ -5004,6 +5017,26 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
     }
     function hasMonitoring(): ControlStatus {
       return evidence.logEvents30d > 0 && enabledRules > 0 ? "pass" : "partial";
+    }
+
+    // Looks up the most recent agent-reported SCA (configuration assessment)
+    // check whose title matches titlePattern. Returns null when no such
+    // check has ever run for this tenant — callers should fall back to an
+    // honest "not yet assessed" status rather than presenting a false pass.
+    async function getScaCheckResult(titlePattern: string): Promise<"pass" | "fail" | null> {
+      const [row] = await db.select({
+        result: sql<string>`${securityLogs.rawPayload}->>'result'`,
+      }).from(securityLogs)
+        .where(and(
+          eq(securityLogs.tenantId, effectiveTenant),
+          eq(securityLogs.category, "compliance-sca"),
+          sql`${securityLogs.rawPayload}->>'title' ILIKE ${'%' + titlePattern + '%'}`,
+        ))
+        .orderBy(desc(securityLogs.createdAt))
+        .limit(1);
+      if (row?.result === "passed") return "pass";
+      if (row?.result === "failed") return "fail";
+      return null;
     }
 
     let controls: Control[] = [];
@@ -5040,6 +5073,11 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
         },
       ];
     } else if (framework === "HIPAA") {
+      // No shipped SCA policy currently checks TLS/transmission-security
+      // configuration, so this normally stays "partial" with honest text —
+      // it only flips to a real pass/fail once a check matching "TLS" or
+      // "encrypt" has actually run for this tenant.
+      const transmissionResult = (await getScaCheckResult("TLS")) ?? (await getScaCheckResult("encrypt"));
       controls = [
         {
           controlId: "§164.312(a)(1)",
@@ -5065,12 +5103,17 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
         {
           controlId: "§164.312(e)(1)",
           controlName: "Transmission Security",
-          status: "partial",
-          evidence: "Log transmission security enforced via TLS on all agent connections.",
-          recommendation: "Verify all log sources use TLS; disable unencrypted syslog.",
+          status: transmissionResult ?? "partial",
+          evidence: transmissionResult
+            ? `Endpoint configuration assessment ${transmissionResult === "pass" ? "confirmed" : "flagged a failure in"} TLS/transmission-security settings.`
+            : "No endpoint configuration check for TLS/transmission security has run yet. Log transmission to ExSIEM itself uses TLS.",
+          recommendation: transmissionResult === "fail"
+            ? "Investigate and remediate the failed transmission-security check."
+            : "Enable Configuration Assessment (SCA) scanning with a policy covering TLS/transmission security.",
         },
       ];
     } else if (framework === "PCI_DSS") {
+      const auditLogProtectionResult = await getScaCheckResult("log directory");
       controls = [
         {
           controlId: "Req 10.2",
@@ -5082,9 +5125,13 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
         {
           controlId: "Req 10.5",
           controlName: "Secure Audit Logs",
-          status: "pass",
-          evidence: "Log data stored with tenant isolation and access controls.",
-          recommendation: "Implement log tamper-evidence (cryptographic hash chains).",
+          status: auditLogProtectionResult ?? "partial",
+          evidence: auditLogProtectionResult
+            ? `Endpoint configuration assessment ${auditLogProtectionResult === "pass" ? "confirmed" : "flagged a failure in"} log directory permissions, in addition to tenant-isolated storage in ExSIEM.`
+            : "Log data stored with tenant isolation and access controls. No endpoint check on local log file permissions has run yet.",
+          recommendation: auditLogProtectionResult === "fail"
+            ? "Correct log directory permissions on the flagged host(s)."
+            : "Enable Configuration Assessment (SCA) scanning to verify log file permissions on endpoints.",
         },
         {
           controlId: "Req 10.6",
@@ -5102,13 +5149,22 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
         },
       ];
     } else if (framework === "NIST_CSF") {
+      const assetStatus: ControlStatus =
+        evidence.assetTotal === 0 ? "fail" :
+        evidence.assetFresh30d >= evidence.assetTotal ? "pass" : "partial";
       controls = [
         {
           controlId: "ID.AM",
           controlName: "Asset Management (Identify)",
-          status: "partial",
-          evidence: `Log sources actively monitored. ${evidence.logEvents30d} events captured in 30 days.`,
-          recommendation: "Complete asset inventory and ensure all assets send logs to SIEM.",
+          status: assetStatus,
+          evidence: evidence.assetTotal === 0
+            ? `No assets in inventory. ${evidence.logEvents30d} log events captured in 30 days from unidentified sources.`
+            : `${evidence.assetTotal} assets in inventory, ${evidence.assetFresh30d} reporting within the last 30 days.`,
+          recommendation: evidence.assetTotal === 0
+            ? "Enable asset inventory collection on agents, or add assets manually."
+            : evidence.assetFresh30d < evidence.assetTotal
+              ? "Investigate assets that haven't reported recently — they may be offline or missing agent coverage."
+              : "Continue periodic asset inventory collection.",
         },
         {
           controlId: "PR.AC",
@@ -5140,6 +5196,7 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
         },
       ];
     } else { // ISO27001
+      const logProtectionResult = await getScaCheckResult("log directory");
       controls = [
         {
           controlId: "A.12.4.1",
@@ -5151,9 +5208,13 @@ router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async
         {
           controlId: "A.12.4.2",
           controlName: "Protection of Log Information",
-          status: "pass",
-          evidence: "Logs stored with tenant isolation, access controls enforced.",
-          recommendation: "Implement immutable log storage for audit integrity.",
+          status: logProtectionResult ?? "partial",
+          evidence: logProtectionResult
+            ? `Endpoint configuration assessment ${logProtectionResult === "pass" ? "confirmed" : "flagged a failure in"} log directory permissions, in addition to tenant-isolated storage in ExSIEM.`
+            : "Logs stored with tenant isolation, access controls enforced. No endpoint check on local log file permissions has run yet.",
+          recommendation: logProtectionResult === "fail"
+            ? "Correct log directory permissions on the flagged host(s)."
+            : "Enable Configuration Assessment (SCA) scanning to verify log file permissions on endpoints.",
         },
         {
           controlId: "A.12.4.3",

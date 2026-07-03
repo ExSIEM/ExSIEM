@@ -2,9 +2,8 @@
 
 **ExSIEM is 100% free and open source.** The entire product — everything in this
 repository — is licensed under the **GNU General Public License, version 2**
-(see [`LICENSE`](LICENSE)). This is the same licensing approach used by
-[Wazuh](https://wazuh.com): a fully open-source product, funded by optional paid
-services rather than by restricting the code.
+(see [`LICENSE`](LICENSE)). It's a fully open-source product, funded by
+optional paid services rather than by restricting the code.
 
 ## Your rights (GPLv2)
 

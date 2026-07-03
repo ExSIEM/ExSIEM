@@ -131,6 +131,138 @@ An explicit `tenantId` in the body is still honored, so cross-tenant provisionin
 from the "all tenants" view is unchanged. Verified live: create → the row lands
 in `default`, and the subsequent edit returns 200.
 
+## [2.7.0] - 2026-07-03
+
+### Active response — server-commanded agent actions (agent 1.4.0)
+
+Analysts (and SOAR playbooks) can now direct an endpoint agent to contain a
+threat. Off by default (`enableActiveResponse`), admin-gated, guardrailed.
+
+- **Actions** (`agent/exsiem-actions.js`, new): `block_ip`/`unblock_ip`
+  (iptables in+out / netsh firewall rule), `kill_process` (by pid or name),
+  `disable_user` (usermod -L / net user /active:no), `isolate_host`/
+  `unisolate_host` (default-drop policy permitting only the SIEM link, DNS,
+  DHCP, loopback, established — prior policy snapshotted for restore).
+- **Trust model** (honest): the agent's Bearer key over TLS is the trust
+  boundary; an HMAC-SHA256 signature over the action payload is defense-in-
+  depth the **server** re-verifies on the result callback (tamper/replay
+  detection). The agent validates structure + hard guardrails only.
+- **Guardrails** (refused before any command runs): never kill pid 0/1,
+  kernel threads, or the agent's own process; never disable root/
+  Administrator/SYSTEM or the agent's own account; never block loopback, the
+  SIEM server IP, the default gateway, or this host's own IPs; never isolate
+  if the SIEM IP can't be determined, and isolation always preserves the SIEM/
+  DNS/DHCP path. A failed command reports `failed` — it never crashes the poll
+  loop. The server expires stale actions past their TTL every 60s.
+- **Server**: `agent_actions` table (signed, full audit trail — who requested,
+  why, and the agent's outcome), admin-only enqueue + audit-list routes, two
+  Bearer machine endpoints (pending-pull marks sent; result callback verifies
+  agent ownership + signature). **Requires `npm run db:push` on upgrade.**
+- **UI**: per-agent Response dialog (params + a required reason field + TTL)
+  and an action-history audit view, shown only to admins and only when the
+  agent reports the `active-response` capability.
+- Installers and `/downloads/agent/` ship the new module. Tests:
+  `agent-actions` (50) + `active-response-api` (32) in CI; verified live with
+  a real iptables block/unblock on-box (SIEM-IP guardrail correctly refused).
+
+## [2.6.0] - 2026-07-02
+
+### Agent hardening wave — beyond-Wazuh endpoint reliability (agent 1.3.0)
+
+- **Durable on-disk log queue** (new `agent/exsiem-spool.js`): the agent's
+  queue was memory-only — a crash or extended server outage dropped events.
+  Failed batches now spool to bounded NDJSON segment files (`queueMaxDiskMb`,
+  default 50 MB, `0` disables; remote-config pushable) and replay oldest-first
+  on reconnect, capped per flush cycle so backlog never starves live traffic.
+  Segments delete only after full acknowledgment (at-least-once delivery);
+  corrupt lines are skipped, never looped on. SIGTERM/SIGINT persists the
+  in-memory queue; leftovers replay at startup. Rate-limited agent-health
+  meta events on spool-enter, drops, and delivery-restored. 43-check unit
+  suite in CI plus a live two-phase crash/replay simulation.
+- Installers and `/downloads/agent/` ship the new runtime module;
+  Configure dialog exposes the spool cap.
+- **Rootkit & anomaly checks** (new `agent/exsiem-rootcheck.js`, Wazuh
+  rootcheck equivalent, off by default via `enableRootcheck`): hidden
+  processes (`/proc` vs `ps`, TOCTOU double-checked), kernel-hidden
+  listening ports (`/proc/net/tcp*` hex-decoded vs `ss`/`netstat`, owning
+  PID resolved through socket inodes), new-SUID/SGID baseline audit
+  (high-risk paths like /tmp escalate to error; baseline never wiped on a
+  failed scan), sticky-bit and unowned-file spot checks. Windows gets
+  hidden-process detection; macOS the SUID audit — limits documented
+  honestly in agent/README.md. Findings ride the durable spool; 83-check
+  unit suite in CI plus a live positive test (planted SUID binary in /tmp
+  reported as error).
+- **FIM who-data** (new `agent/exsiem-whodata.js`, Linux, off by default via
+  `enableWhodata`): with auditd present, the agent installs one watch rule
+  per FIM path (key `exsiem_fim`), tails audit.log rotation-aware,
+  correlates SYSCALL/CWD/PATH record groups by event id (hex-encoded names
+  decoded, auid→username via /etc/passwd, unset-auid fallback to uid), and
+  joins the freshest actor (~5 min window) into FIM change events as
+  `metadata.who` {user, auid, uid, pid, exe, comm, syscall, timestamp}. No
+  auditd → one honest log line and FIM runs unchanged. Shutdown removes
+  ONLY the rules we added (`auditctl -W` per path; `-D` is never issued);
+  leftover keyed rules from a crashed run are adopted and cleaned up.
+- **Windows registry FIM** (new `agent/exsiem-regfim.js`): polls
+  `registryPaths` (default: HKLM/HKCU Run + RunOnce, Services, Image File
+  Execution Options, Winlogon) with `reg query /s` on the FIM interval,
+  diffs parsed values against a persisted baseline (first run silent), and
+  reports added/removed/changed values as `file-integrity` events with
+  `metadata.kind: "registry"` and old/new data truncated to 200 chars
+  (hash-compared beyond that). Run/RunOnce/IFEO/Winlogon changes are
+  `error`, Services `warn`. Poll-based only — no SACL-based who-data for
+  registry; a failed reg query never wipes the baseline. Env
+  `REGISTRY_PATHS` is semicolon-separated (registry paths are full of
+  backslashes); JSON array in file/remote config; empty list disables.
+  Non-win32: silent no-op. Both modules ship via installers and
+  `/downloads/agent/`; 146-check unit suite (`tests/agent-whodata.test.ts`)
+  in CI plus live degradation and fixture-driven attribution runs.
+
+## [2.5.0] - 2026-07-02
+
+### CVE vulnerability detection (new)
+
+Agent package inventory is now correlated against the OSV.dev vulnerability
+feed — the missing half of Wazuh-style vulnerability detection:
+
+- **server/vulnScanner.ts**: OS→ecosystem mapping (Ubuntu, Debian, Alpine,
+  Rocky, Alma, openSUSE; Windows/macOS honestly skipped pending an MSRC-style
+  feed), CVSS v3.0/3.1 base-score computation, batched OSV querybatch + detail
+  fetch with 24 h caches, and reconcile logic with active→resolved lifecycle
+  (no false resolves when the OS is unmappable).
+- **Automatic**: every agent inventory push triggers a fire-and-forget scan;
+  per-asset on-demand rescan via `POST /api/assets/:id/vuln-scan`.
+- **Vulnerabilities page** (`/vulnerabilities`): summary cards, severity/
+  status/hostname filters, OSV + NVD links, fixed-in versions; "Scan for
+  CVEs" action on endpoint assets deep-links into filtered findings.
+- New `vulnerability_findings` table (requires `npm run db:push`);
+  `GET /api/vulnerabilities` with summary counts; 71-check unit suite in CI.
+
+### Log parsers validated against real data
+
+Audited the parser pipeline with 397 authentic vendor log lines across ~180
+products (firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, email/VPN/network).
+Baseline: 88% routed correctly, 48 generic fallbacks, 215 field gaps.
+Final: **100% routed, 0 fallbacks, 0 field gaps.** Highlights:
+
+- Added 15 parsers, extended 34 (Zscaler NSS, Cylance, Cortex XDR, Cybereason,
+  Auth0, Cloudflare Access/Gateway, Docker, Snort3 JSON, IIS W3C, Exchange
+  message tracking, Cisco Umbrella, Oracle/MSSQL/MariaDB/Elasticsearch logs…).
+- Fixed 24 misroutes (Malwarebytes→ESET, FireEye→Proofpoint, Check Point/
+  WatchGuard/Barracuda→authlog, Sophos XG matching the Versa parser via the
+  substring "tra**versa**l"…).
+- Fixed ~150 extraction bugs (Cisco ASA action regex never matched "Built",
+  pfSense IPv6 returned the port as the source IP, SonicWall ip:port:iface,
+  Windows event-ID→action mapping, CEF dvchost→hostname, sshd port, auditd
+  op= swallowed by the generic KV pass…).
+- The corpus is now a permanent CI gate: `tests/parser-corpus.test.ts` +
+  `tests/fixtures/parser-corpus/` assert routing and field extraction for
+  every line.
+
+### Docs
+
+- README: native endpoint agent + agent API reference, Vulnerabilities and
+  Agents feature rows, CVE detection section, parser-corpus quality gate.
+
 ### Accessibility — icon-only controls labeled across the data tables
 
 Continued the a11y pass to the high-traffic data pages, adding `aria-label`

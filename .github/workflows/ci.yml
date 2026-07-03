@@ -34,10 +34,24 @@ jobs:
         run: npx tsx tests/smoke.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
+      - name: Parser real-data corpus
+        run: npx tsx tests/parser-corpus.test.ts
+      - name: Vulnerability scanner (CVE matching)
+        run: npx tsx tests/vuln-scanner.test.ts
       - name: Microsoft parsers
         run: npx tsx tests/microsoft-parsers.test.ts
       - name: EDR collectors (mock)
         run: npx tsx tests/edr-collectors-mock.test.ts
+      - name: Agent durable disk queue (spool append/evict/replay/ack)
+        run: npx tsx tests/agent-queue.test.ts
+      - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)
+        run: npx tsx tests/agent-rootcheck.test.ts
+      - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
+        run: npx tsx tests/agent-whodata.test.ts
+      - name: Agent active response (guardrails, per-OS commands, structure)
+        run: npx tsx tests/agent-actions.test.ts
+      - name: Active response server (signature roundtrip, RBAC, lifecycle)
+        run: npx tsx tests/active-response-api.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit

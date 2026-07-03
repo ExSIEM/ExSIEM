@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +9,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import {
-  ClipboardCheck, Loader2, Download, CheckCircle, XCircle, AlertCircle, RefreshCw,
+  ClipboardCheck, Loader2, Download, CheckCircle, XCircle, AlertCircle, RefreshCw, FileSearch, ShieldCheck,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
@@ -64,6 +64,47 @@ const FRAMEWORKS: { id: Framework; label: string; description: string; color: st
     color: "bg-red-500",
   },
 ];
+
+interface FimLogEntry {
+  id: string;
+  timestamp: string;
+  level: string;
+  message: string;
+  metadata?: { path?: string; action?: "added" | "modified" | "deleted"; hash?: string; previousHash?: string; size?: number };
+}
+
+function fimActionBadge(action?: string) {
+  switch (action) {
+    case "modified":
+      return <Badge className="bg-yellow-500 text-black">Modified</Badge>;
+    case "deleted":
+      return <Badge className="bg-red-500 text-white">Deleted</Badge>;
+    case "added":
+      return <Badge className="bg-blue-500 text-white">Added</Badge>;
+    default:
+      return <Badge variant="secondary">Unknown</Badge>;
+  }
+}
+
+interface ScaLogEntry {
+  id: string;
+  timestamp: string;
+  message: string;
+  metadata?: { policyId?: string; checkId?: string; title?: string; result?: "passed" | "failed" | "not_applicable" };
+}
+
+function scaResultBadge(result?: string) {
+  switch (result) {
+    case "passed":
+      return <Badge className="bg-green-500 text-white gap-1"><CheckCircle className="h-3 w-3" />Passed</Badge>;
+    case "failed":
+      return <Badge className="bg-red-500 text-white gap-1"><XCircle className="h-3 w-3" />Failed</Badge>;
+    case "not_applicable":
+      return <Badge variant="secondary">N/A</Badge>;
+    default:
+      return <Badge variant="secondary">Unknown</Badge>;
+  }
+}
 
 function statusBadge(status: string) {
   switch (status) {
@@ -129,6 +170,30 @@ export default function Compliance() {
     scorePercent >= 60 ? "text-yellow-600" :
     "text-red-600";
 
+  const { data: fimEvents = [], isLoading: fimLoading, refetch: refetchFim } = useQuery<FimLogEntry[]>({
+    queryKey: ["/api/logs/management", "file-integrity"],
+    queryFn: async () => {
+      const res = await apiJson<{ logs: FimLogEntry[] }>(
+        "/api/logs/management?component=file-integrity&timeRange=30d&limit=100",
+        "GET",
+      );
+      return res.logs ?? [];
+    },
+    refetchInterval: 30_000,
+  });
+
+  const { data: scaEvents = [], isLoading: scaLoading, refetch: refetchSca } = useQuery<ScaLogEntry[]>({
+    queryKey: ["/api/logs/management", "compliance-sca"],
+    queryFn: async () => {
+      const res = await apiJson<{ logs: ScaLogEntry[] }>(
+        "/api/logs/management?component=compliance-sca&timeRange=30d&limit=200",
+        "GET",
+      );
+      return res.logs ?? [];
+    },
+    refetchInterval: 30_000,
+  });
+
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -141,6 +206,131 @@ export default function Compliance() {
               Generate compliance assessment reports for major security frameworks.
             </p>
           </div>
+
+          {/* File Integrity Monitoring */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <FileSearch className="h-5 w-5" />
+                  File Integrity Monitoring
+                </span>
+                <Button variant="outline" size="sm" onClick={() => refetchFim()} disabled={fimLoading}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${fimLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </Button>
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {fimLoading ? (
+                <div className="py-8 flex justify-center">
+                  <Loader2 className="h-6 w-6 animate-spin text-sky-500" />
+                </div>
+              ) : fimEvents.length > 0 ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-44">Time</TableHead>
+                      <TableHead className="w-24">Change</TableHead>
+                      <TableHead>Path</TableHead>
+                      <TableHead className="w-32">Hash</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {fimEvents.map((evt) => (
+                      <TableRow key={evt.id}>
+                        <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                          {new Date(evt.timestamp).toLocaleString()}
+                        </TableCell>
+                        <TableCell>{fimActionBadge(evt.metadata?.action)}</TableCell>
+                        <TableCell className="text-sm font-mono">{evt.metadata?.path ?? "—"}</TableCell>
+                        <TableCell className="text-xs font-mono text-gray-500 dark:text-gray-400 truncate">
+                          {evt.metadata?.hash ? evt.metadata.hash.slice(0, 12) : "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              ) : (
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">
+                  No file integrity changes detected in the last 30 days. Install the ExSIEM agent with FIM
+                  enabled to monitor critical system files.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Configuration Assessment (SCA) */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <ShieldCheck className="h-5 w-5" />
+                  Configuration Assessment
+                </span>
+                <Button variant="outline" size="sm" onClick={() => refetchSca()} disabled={scaLoading}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${scaLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </Button>
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {scaLoading ? (
+                <div className="py-8 flex justify-center">
+                  <Loader2 className="h-6 w-6 animate-spin text-sky-500" />
+                </div>
+              ) : scaEvents.length > 0 ? (
+                (() => {
+                  // Keep only the most recent result per check — scaEvents
+                  // includes every historical scan, not just the latest run.
+                  const latestByCheck = new Map<string, ScaLogEntry>();
+                  for (const evt of scaEvents) {
+                    const key = `${evt.metadata?.policyId}:${evt.metadata?.checkId}`;
+                    const existing = latestByCheck.get(key);
+                    if (!existing || new Date(evt.timestamp) > new Date(existing.timestamp)) {
+                      latestByCheck.set(key, evt);
+                    }
+                  }
+                  const latest = Array.from(latestByCheck.values())
+                    .sort((a, b) => (a.metadata?.title ?? "").localeCompare(b.metadata?.title ?? ""));
+                  const passedCount = latest.filter((e) => e.metadata?.result === "passed").length;
+
+                  return (
+                    <>
+                      <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">
+                        {passedCount}/{latest.length} checks passing (most recent scan per check)
+                      </p>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Check</TableHead>
+                            <TableHead className="w-28">Result</TableHead>
+                            <TableHead className="w-44">Last Scanned</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {latest.map((evt) => (
+                            <TableRow key={`${evt.metadata?.policyId}:${evt.metadata?.checkId}`}>
+                              <TableCell className="text-sm">{evt.metadata?.title ?? evt.metadata?.checkId}</TableCell>
+                              <TableCell>{scaResultBadge(evt.metadata?.result)}</TableCell>
+                              <TableCell className="text-xs text-gray-500 dark:text-gray-400">
+                                {new Date(evt.timestamp).toLocaleString()}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </>
+                  );
+                })()
+              ) : (
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">
+                  No configuration assessment results in the last 30 days. Enable SCA scanning for an agent
+                  from the Agents page to start benchmarking endpoint configuration.
+                </p>
+              )}
+            </CardContent>
+          </Card>
 
           {/* Framework selector */}
           <Card>

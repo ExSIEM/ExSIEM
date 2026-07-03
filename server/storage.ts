@@ -95,6 +95,8 @@ import {
   onboardingProgress,
   agents,
   agentActivity,
+  agentActions,
+  type AgentAction, type InsertAgentAction,
   customDashboards,
   dashboardWidgets,
   dashboardSharedAccess,
@@ -154,7 +156,8 @@ import {
   type ComplianceFramework, type InsertComplianceFramework, complianceFrameworks,
   type EntityProfile, type InsertEntityProfile, entityProfiles,
   type EntitySighting, type InsertEntitySighting, entitySightings,
-  type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
+  type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs,
+  type VulnerabilityFinding, type InsertVulnerabilityFinding, vulnerabilityFindings
 } from "@shared/schema";
 import { db, pool, copyPool } from "./db";
 import { eq, desc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
@@ -248,6 +251,11 @@ export interface IStorage {
   updateNetworkAsset(id: string, asset: Partial<NetworkAsset>): Promise<NetworkAsset>;
   deleteNetworkAsset(id: string, tenantId?: string): Promise<void>;
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
+
+  // Vulnerability finding operations (agent-inventory CVE correlation)
+  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string }): Promise<VulnerabilityFinding[]>;
+  createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
+  updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
 
   // Network segment operations
   createNetworkSegment(segment: InsertNetworkSegment): Promise<NetworkSegment>;
@@ -346,6 +354,14 @@ export interface IStorage {
   recordAgentActivity(activity: InsertAgentActivity): Promise<AgentActivity>;
   getAgentActivity(agentId: string, limit?: number): Promise<AgentActivity[]>;
   updateAgentLastSeen(agentId: string, ipAddress?: string): Promise<void>;
+
+  // Active Response (server-commanded agent actions)
+  createAgentAction(action: InsertAgentAction): Promise<AgentAction>;
+  getAgentActionById(id: string): Promise<AgentAction | undefined>;
+  getPendingAgentActions(agentId: string): Promise<AgentAction[]>;
+  getAgentActions(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentAction[]>;
+  updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction>;
+  expireStaleAgentActions(): Promise<number>;
 
   // AI Model operations
   createAiModel(model: InsertAiModel): Promise<AiModel>;
@@ -2004,6 +2020,38 @@ export class DatabaseStorage implements IStorage {
       .limit(500);
   }
 
+  // Vulnerability finding operations (agent-inventory CVE correlation)
+  async getVulnerabilityFindings(
+    tenantId: string,
+    filters?: { severity?: string; hostname?: string; status?: string },
+  ): Promise<VulnerabilityFinding[]> {
+    const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
+    if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
+    if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
+    if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
+    return await db.select().from(vulnerabilityFindings)
+      .where(and(...conditions))
+      // Severity rank (critical first), then most recently seen.
+      .orderBy(
+        sql`CASE ${vulnerabilityFindings.severity} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`,
+        desc(vulnerabilityFindings.lastSeen),
+      )
+      .limit(1000);
+  }
+
+  async createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding> {
+    const [result] = await db.insert(vulnerabilityFindings).values(finding).returning();
+    return result;
+  }
+
+  async updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding> {
+    const [result] = await db.update(vulnerabilityFindings)
+      .set(finding)
+      .where(eq(vulnerabilityFindings.id, id))
+      .returning();
+    return result;
+  }
+
   // MISP configuration operations
   async createMispConfiguration(config: InsertMispConfiguration): Promise<MispConfiguration> {
     const [result] = await db.insert(mispConfigurations).values(config).returning();
@@ -2358,6 +2406,70 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(agentActivity.timestamp))
       .limit(limit);
   }
+
+  // ── Active Response (server-commanded agent actions) ────────────────────
+  async createAgentAction(action: InsertAgentAction): Promise<AgentAction> {
+    const [result] = await db.insert(agentActions).values(action as any).returning();
+    return result;
+  }
+
+  async getAgentActionById(id: string): Promise<AgentAction | undefined> {
+    const [result] = await db.select().from(agentActions).where(eq(agentActions.id, id));
+    return result;
+  }
+
+  // Actions the agent still needs to act on: pending or already-sent (so a
+  // dropped poll response re-delivers), and not past their TTL.
+  async getPendingAgentActions(agentId: string): Promise<AgentAction[]> {
+    const nowSec = sql`EXTRACT(EPOCH FROM (now() - ${agentActions.createdAt}))`;
+    return await db.select()
+      .from(agentActions)
+      .where(and(
+        eq(agentActions.agentId, agentId),
+        inArray(agentActions.status, ["pending", "sent"]),
+        sql`${nowSec} < ${agentActions.ttlSecs}`,
+      ))
+      .orderBy(agentActions.createdAt)
+      .limit(100);
+  }
+
+  async getAgentActions(tenantId: string, filters: { agentId?: string; status?: string; limit?: number } = {}): Promise<AgentAction[]> {
+    const conds = [eq(agentActions.tenantId, tenantId)];
+    if (filters.agentId) conds.push(eq(agentActions.agentId, filters.agentId));
+    if (filters.status) conds.push(eq(agentActions.status, filters.status));
+    return await db.select()
+      .from(agentActions)
+      .where(and(...conds))
+      .orderBy(desc(agentActions.createdAt))
+      .limit(Math.min(filters.limit ?? 200, 1000));
+  }
+
+  async updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction> {
+    const patch: any = { status };
+    if (result !== undefined) patch.result = result;
+    if (status === "sent") patch.sentAt = new Date();
+    if (status === "completed" || status === "failed") patch.completedAt = new Date();
+    const [updated] = await db.update(agentActions)
+      .set(patch)
+      .where(eq(agentActions.id, id))
+      .returning();
+    return updated;
+  }
+
+  // Sweep: mark pending/sent actions whose TTL elapsed as expired so a
+  // long-offline agent never executes a stale command. Returns count expired.
+  async expireStaleAgentActions(): Promise<number> {
+    const nowSec = sql`EXTRACT(EPOCH FROM (now() - ${agentActions.createdAt}))`;
+    const updated = await db.update(agentActions)
+      .set({ status: "expired" })
+      .where(and(
+        inArray(agentActions.status, ["pending", "sent"]),
+        sql`${nowSec} >= ${agentActions.ttlSecs}`,
+      ))
+      .returning({ id: agentActions.id });
+    return updated.length;
+  }
+
   async getAiModels(tenantId?: string): Promise<AiModel[]> {
     if (tenantId) {
       // Return tenant-owned models PLUS platform-wide models (tenantId IS NULL).
@@ -4213,6 +4325,81 @@ export class MemStorage implements IStorage {
       .slice(0, limit);
   }
 
+  // ── Active Response (server-commanded agent actions) ────────────────────
+  private agentActionsMap?: Map<string, AgentAction>;
+  private actionExpired(a: AgentAction): boolean {
+    const created = a.createdAt ? new Date(a.createdAt).getTime() : Date.now();
+    return (Date.now() - created) / 1000 >= (a.ttlSecs ?? 900);
+  }
+
+  async createAgentAction(action: InsertAgentAction): Promise<AgentAction> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    const record: AgentAction = {
+      ...(action as any),
+      id: randomUUID(),
+      status: (action as any).status ?? "pending",
+      result: (action as any).result ?? null,
+      ttlSecs: (action as any).ttlSecs ?? 900,
+      signature: (action as any).signature ?? null,
+      createdAt: (action as any).createdAt ?? new Date(),
+      sentAt: null,
+      completedAt: null,
+    } as any;
+    this.agentActionsMap.set(record.id, record);
+    return record;
+  }
+
+  async getAgentActionById(id: string): Promise<AgentAction | undefined> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    return this.agentActionsMap.get(id);
+  }
+
+  async getPendingAgentActions(agentId: string): Promise<AgentAction[]> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    return Array.from(this.agentActionsMap.values())
+      .filter(a => a.agentId === agentId
+        && (a.status === "pending" || a.status === "sent")
+        && !this.actionExpired(a))
+      .sort((a, b) => new Date(a.createdAt as any).getTime() - new Date(b.createdAt as any).getTime());
+  }
+
+  async getAgentActions(tenantId: string, filters: { agentId?: string; status?: string; limit?: number } = {}): Promise<AgentAction[]> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    return Array.from(this.agentActionsMap.values())
+      .filter(a => a.tenantId === tenantId
+        && (!filters.agentId || a.agentId === filters.agentId)
+        && (!filters.status || a.status === filters.status))
+      .sort((a, b) => new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime())
+      .slice(0, Math.min(filters.limit ?? 200, 1000));
+  }
+
+  async updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    const existing = this.agentActionsMap.get(id);
+    if (!existing) throw new Error(`Agent action ${id} not found`);
+    const updated: AgentAction = {
+      ...existing,
+      status: status as any,
+      ...(result !== undefined ? { result } : {}),
+      ...(status === "sent" ? { sentAt: new Date() } : {}),
+      ...(status === "completed" || status === "failed" ? { completedAt: new Date() } : {}),
+    } as any;
+    this.agentActionsMap.set(id, updated);
+    return updated;
+  }
+
+  async expireStaleAgentActions(): Promise<number> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    let n = 0;
+    for (const a of this.agentActionsMap.values()) {
+      if ((a.status === "pending" || a.status === "sent") && this.actionExpired(a)) {
+        this.agentActionsMap.set(a.id, { ...a, status: "expired" } as any);
+        n++;
+      }
+    }
+    return n;
+  }
+
   async updateAgentLastSeen(agentId: string, ipAddress?: string): Promise<void> {
     const updateData: any = {
       lastSeen: new Date(),
@@ -5627,6 +5814,9 @@ export class MemStorage implements IStorage {
   async getNetworkAsset(_id: string): Promise<any> { return undefined; }
   async updateNetworkAsset(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async deleteNetworkAsset(_id: string, _tenantId?: string): Promise<void> {}
+  async getVulnerabilityFindings(_tenantId: string, _filters?: any): Promise<any[]> { return []; }
+  async createVulnerabilityFinding(_f: any): Promise<any> { throw new Error("Not implemented"); }
+  async updateVulnerabilityFinding(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async createNetworkSegment(_s: any): Promise<any> { throw new Error("Not implemented"); }
   async getNetworkSegments(_tenantId: string): Promise<any[]> { return []; }
   async getNetworkSegment(_id: string): Promise<any> { return undefined; }

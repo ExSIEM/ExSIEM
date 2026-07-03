@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * ExSIEM Endpoint Agent v1.0.0
+ * ExSIEM Endpoint Agent v1.1.0
  *
  * Lightweight Node.js agent for Windows, Linux, and macOS.
  * Collects system metrics, watches log files, forwards syslog,
- * monitors processes, and ships everything to ExSIEM.
+ * monitors processes, tracks file integrity (FIM), and ships
+ * everything to ExSIEM.
  *
  * Requirements: Node.js 18+
  * Usage: node exsiem-agent.js
@@ -17,12 +18,21 @@ const fs = require("fs");
 const path = require("path");
 const http = require("http");
 const https = require("https");
+const crypto = require("crypto");
 const { execSync, exec } = require("child_process");
 const dgram = require("dgram");
 const readline = require("readline");
+const sca = require("./exsiem-sca");
+const inventory = require("./exsiem-inventory");
+const { createSpool } = require("./exsiem-spool");
+const { createRootcheck } = require("./exsiem-rootcheck");
+const { createWhodata } = require("./exsiem-whodata");
+const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
+const { createActions } = require("./exsiem-actions");
+const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.0.0";
+const AGENT_VERSION = "1.4.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -43,6 +53,27 @@ function loadConfig() {
     return defaultVal;
   };
 
+  // Booleans need their own helper: env vars only ever arrive as strings
+  // ("true"/"false"), but agent-config.json (and a centrally-pushed config)
+  // naturally use real JSON booleans — comparing a JSON `false` against the
+  // string `"false"` is always false, which silently ignored the setting.
+  const getBool = (envKey, fileKey, defaultBool) => {
+    const v = get(envKey, fileKey, defaultBool);
+    return typeof v === "boolean" ? v : String(v) === "true";
+  };
+
+  const getList = (envKey, fileKey) => {
+    const raw = get(envKey, fileKey, null);
+    if (!raw) return [];
+    try {
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      console.warn(`[config] Failed to parse ${envKey}:`, e.message);
+      return [];
+    }
+  };
+
   const exsiemUrl = get("EXSIEM_URL", "url", null);
   if (!exsiemUrl) {
     console.error("[config] EXSIEM_URL is required. Set it via env or agent-config.json.");
@@ -55,15 +86,24 @@ function loadConfig() {
     process.exit(1);
   }
 
-  let logSources = [];
-  const logSourcesRaw = get("LOG_SOURCES", "logSources", null);
-  if (logSourcesRaw) {
-    try {
-      logSources = typeof logSourcesRaw === "string" ? JSON.parse(logSourcesRaw) : logSourcesRaw;
-    } catch (e) {
-      console.warn("[config] Failed to parse LOG_SOURCES:", e.message);
+  const logSources = getList("LOG_SOURCES", "logSources");
+  const fimPathsConfigured = getList("FIM_PATHS", "fimPaths");
+  const fimPaths = fimPathsConfigured.length > 0 ? fimPathsConfigured : (DEFAULT_FIM_PATHS[PLATFORM] || []);
+
+  // Registry key paths are full of backslashes, so the env form is
+  // SEMICOLON-separated (registry paths never contain semicolons) rather
+  // than JSON: REGISTRY_PATHS="HKLM\...\Run;HKCU\...\Run".
+  // agent-config.json and remote config use a real JSON string array.
+  // Unset means the built-in persistence-key defaults; explicitly empty
+  // ([] in JSON, or REGISTRY_PATHS="") disables registry FIM.
+  const getRegistryPaths = () => {
+    const raw = get("REGISTRY_PATHS", "registryPaths", undefined);
+    if (raw === undefined || raw === null) return DEFAULT_REGISTRY_PATHS.slice();
+    if (Array.isArray(raw)) {
+      return raw.filter((p) => typeof p === "string" && p.trim()).map((p) => p.trim());
     }
-  }
+    return String(raw).split(";").map((s) => s.trim()).filter(Boolean);
+  };
 
   return {
     url: exsiemUrl.replace(/\/$/, ""),
@@ -71,14 +111,122 @@ function loadConfig() {
     tenantId: get("EXSIEM_TENANT_ID", "tenantId", null),
     intervalSecs: parseInt(get("AGENT_INTERVAL", "intervalSecs", "30"), 10),
     hostname: get("AGENT_HOSTNAME", "hostname", os.hostname()),
-    logSources: Array.isArray(logSources) ? logSources : [],
+    logSources,
     syslogPort: parseInt(get("SYSLOG_PORT", "syslogPort", "514"), 10),
-    enableSyslog: get("ENABLE_SYSLOG", "enableSyslog", "false") === "true",
-    enableProcessMonitor: get("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", "true") !== "false",
+    enableSyslog: getBool("ENABLE_SYSLOG", "enableSyslog", false),
+    enableProcessMonitor: getBool("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", true),
+    fimPaths,
+    fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
+    enableFim: getBool("ENABLE_FIM", "enableFim", true),
+    // Configuration Assessment (SCA) and asset inventory — off by default
+    // until an admin opts in centrally; see pullRemoteConfig().
+    enableSca: getBool("ENABLE_SCA", "enableSca", false),
+    scaIntervalSecs: parseInt(get("SCA_INTERVAL_SECS", "scaIntervalSecs", "86400"), 10),
+    scaPolicies: getList("SCA_POLICIES", "scaPolicies"),
+    enableInventory: getBool("ENABLE_INVENTORY", "enableInventory", false),
+    inventoryIntervalSecs: parseInt(get("INVENTORY_INTERVAL_SECS", "inventoryIntervalSecs", "86400"), 10),
+    // Rootkit & anomaly checks (rootcheck) — off by default, same opt-in
+    // model as SCA/inventory. Interval floor of 300s (the SUID find walk is
+    // not free); rootcheckPaths empty means the module's default path list.
+    enableRootcheck: getBool("ENABLE_ROOTCHECK", "enableRootcheck", false),
+    rootcheckIntervalSecs: Math.max(300, parseInt(get("ROOTCHECK_INTERVAL_SECS", "rootcheckIntervalSecs", "3600"), 10) || 3600),
+    rootcheckPaths: getList("ROOTCHECK_PATHS", "rootcheckPaths"),
+    // FIM who-data: Linux-only attribution of FIM changes via auditd watch
+    // rules. Off by default; only meaningful with FIM on. Requires auditd —
+    // when absent the agent logs once and FIM runs without attribution.
+    enableWhodata: getBool("ENABLE_WHODATA", "enableWhodata", false),
+    // Windows registry FIM (win32 only; silently inert elsewhere). Polled
+    // on the FIM interval and gated by enableFim like the file scan.
+    registryPaths: getRegistryPaths(),
+    // Active Response — server-commanded privileged actions (block IP, kill
+    // process, disable user, isolate host). OFF BY DEFAULT: must be explicitly
+    // enabled, and the agent must run as root/Administrator to execute. The
+    // poll interval floors at 10s so a compromised config can't hot-spin it.
+    enableActiveResponse: getBool("ENABLE_ACTIVE_RESPONSE", "enableActiveResponse", false),
+    actionPollSecs: Math.max(10, parseInt(get("ACTION_POLL_SECS", "actionPollSecs", "30"), 10) || 30),
+    // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
+    queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
 }
 
+// Default watch list of high-value config/auth files per platform — the kind
+// of paths host-based file integrity tools commonly track; only paths that
+// exist on the host are ever baselined.
+const DEFAULT_FIM_PATHS = {
+  linux: [
+    "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/group",
+    "/etc/hosts", "/etc/crontab", "/etc/ssh/sshd_config",
+  ],
+  darwin: [
+    "/etc/passwd", "/etc/sudoers", "/etc/hosts", "/etc/ssh/sshd_config",
+  ],
+  win32: [
+    "C:\\Windows\\System32\\drivers\\etc\\hosts",
+  ],
+};
+
 const config = loadConfig();
+
+// ── Remote configuration ─────────────────────────────────────────────────────
+// Fields the SIEM is allowed to push centrally (mirrors the server's
+// updateAgentConfigSchema). Anything else in agent-config.json/env (url,
+// apiKey, tenantId, hostname) stays purely local — never sent or persisted
+// from a remote push.
+const REMOTE_CONFIG_KEYS = [
+  "fimPaths", "fimIntervalSecs", "enableFim", "intervalSecs", "logSources",
+  "enableSyslog", "syslogPort", "enableProcessMonitor",
+  "enableSca", "scaIntervalSecs", "scaPolicies",
+  "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
+  "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
+  "enableWhodata", "registryPaths",
+  "enableActiveResponse", "actionPollSecs",
+];
+
+// Centrally-pushed config is persisted here (separate from the
+// operator-authored agent-config.json) so a restart picks up the latest
+// known-good push even before the next successful network round trip, and so
+// a push never clobbers what an operator hand-edited.
+const RUNTIME_CONFIG_PATH = path.join(process.cwd(), "agent-runtime-config.json");
+let lastConfigUpdatedAt = null;
+
+function loadRuntimeConfigOverlay() {
+  try {
+    if (!fs.existsSync(RUNTIME_CONFIG_PATH)) return;
+    const overlay = JSON.parse(fs.readFileSync(RUNTIME_CONFIG_PATH, "utf8"));
+    for (const key of REMOTE_CONFIG_KEYS) {
+      if (overlay.config && overlay.config[key] !== undefined) config[key] = overlay.config[key];
+    }
+    lastConfigUpdatedAt = overlay.configUpdatedAt || null;
+  } catch (e) {
+    console.warn("[config] Failed to load persisted runtime config:", e.message);
+  }
+}
+
+function persistRuntimeConfig(configUpdatedAt) {
+  try {
+    const subset = {};
+    for (const key of REMOTE_CONFIG_KEYS) subset[key] = config[key];
+    fs.writeFileSync(
+      RUNTIME_CONFIG_PATH,
+      JSON.stringify({ config: subset, configUpdatedAt }),
+      "utf8",
+    );
+  } catch (e) {
+    console.warn("[config] Failed to persist runtime config:", e.message);
+  }
+}
+
+// Interval handles keyed by name so a config push can re-arm a running
+// setInterval with a new period instead of requiring a process restart.
+const managedIntervals = new Map();
+function setManagedInterval(key, fn, ms) {
+  if (managedIntervals.has(key)) clearInterval(managedIntervals.get(key));
+  managedIntervals.set(key, setInterval(fn, ms));
+}
+function clearManagedIntervals() {
+  for (const handle of managedIntervals.values()) clearInterval(handle);
+  managedIntervals.clear();
+}
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────────
 const MAX_RETRY = 3;
@@ -100,7 +248,7 @@ function doRequest(url, method, body, timeoutMs = 10000) {
       headers: {
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(data),
-        "X-Api-Key": config.apiKey,
+        "Authorization": `Bearer ${config.apiKey}`,
         "X-Agent-Version": AGENT_VERSION,
         "X-Agent-Hostname": config.hostname,
         ...(config.tenantId ? { "X-Tenant-Id": config.tenantId } : {}),
@@ -151,6 +299,24 @@ function sleep(ms) {
 let logQueue = [];
 const BATCH_SIZE = 100;
 
+// Durable spillover: batches that can't be delivered (server unreachable /
+// non-2xx after retries) are journaled to NDJSON segment files under
+// agent-spool/ (next to the agent, same state-dir convention as
+// agent-fim-baseline.json) instead of being dropped, bounded by
+// config.queueMaxDiskMb with oldest-first eviction. Replay happens in
+// drainSpool() once live delivery works again; leftover segments from a
+// previous run (including a crash) are picked up the same way at startup.
+const logSpool = createSpool({
+  dir: path.join(process.cwd(), "agent-spool"),
+  maxDiskMb: config.queueMaxDiskMb,
+});
+// At most this many spooled batches are replayed per flush cycle so a large
+// backlog can't starve live traffic.
+const MAX_SPOOL_BATCHES_PER_FLUSH = 3;
+// A leftover backlog from a previous run means we start out in spool mode,
+// so fully draining it still reports the "delivery restored" transition.
+let spoolMode = logSpool.hasData();
+
 function enqueue(logEntry) {
   logQueue.push({
     message: logEntry.message || "",
@@ -163,26 +329,105 @@ function enqueue(logEntry) {
   });
 }
 
-async function flushQueue() {
-  if (logQueue.length === 0) return;
+// Queue-health meta events flow through the normal pipeline via enqueue(),
+// rate-limited per kind so a flapping connection can't produce an event loop.
+const QUEUE_META_MIN_INTERVAL_MS = 60_000;
+const queueMetaLastSent = new Map(); // kind -> last emit epoch ms
 
-  const batch = logQueue.splice(0, BATCH_SIZE);
+function queueMetaEvent(kind, message, level, metadata) {
+  const now = Date.now();
+  if (now - (queueMetaLastSent.get(kind) || 0) < QUEUE_META_MIN_INTERVAL_MS) return;
+  queueMetaLastSent.set(kind, now);
+  enqueue({ message, source: "agent-queue", level, category: "agent-health", metadata });
+}
+
+// Journal a batch that failed delivery. Returns false when spooling itself
+// failed (disk error) so the caller can fall back to in-memory requeueing.
+function spoolFailedBatch(batch) {
+  let result;
   try {
-    await sendWithRetry(
-      `${config.url}/api/logs/ingest/batch`,
-      "POST",
-      { logs: batch },
-    );
-    stats.totalSent += batch.length;
-  } catch (err) {
-    // Put failed entries back if queue isn't too full
-    if (logQueue.length < 5000) {
-      logQueue = batch.concat(logQueue);
-    } else {
-      stats.totalDropped += batch.length;
-    }
-    stats.lastError = err.message;
+    result = logSpool.append(batch);
+  } catch (e) {
+    console.warn("[queue] Failed to spool batch to disk:", e.message);
+    return false;
   }
+  if (!spoolMode) {
+    spoolMode = true;
+    console.warn("[queue] Delivery failing — spooling undelivered events to disk.");
+    queueMetaEvent(
+      "spool-enter",
+      `Log delivery failing — spooling undelivered events to disk (${Math.round(logSpool.sizeBytes() / 1024)} KB spooled)`,
+      "warn",
+      { spoolBytes: logSpool.sizeBytes(), spoolSegments: logSpool.segmentCount(), queueMaxDiskMb: config.queueMaxDiskMb },
+    );
+  }
+  if (result.dropped > 0) {
+    stats.totalDropped += result.dropped;
+    queueMetaEvent(
+      "spool-drop",
+      `Disk spool cap reached — dropped ${result.dropped} oldest spooled events (cap ${config.queueMaxDiskMb} MB)`,
+      "warn",
+      { dropped: result.dropped, spoolBytes: logSpool.sizeBytes(), queueMaxDiskMb: config.queueMaxDiskMb },
+    );
+  }
+  return true;
+}
+
+// Replay spooled segments oldest-first, a bounded number of batches per
+// cycle. Each segment is deleted only after every event in it got a 2xx.
+async function drainSpool() {
+  if (logSpool.hasData()) {
+    for (let i = 0; i < MAX_SPOOL_BATCHES_PER_FLUSH && !shuttingDown; i++) {
+      const next = logSpool.nextBatch(BATCH_SIZE);
+      if (!next) break;
+      try {
+        await sendWithRetry(`${config.url}/api/agents/logs`, "POST", next.events);
+      } catch (err) {
+        stats.lastError = err.message;
+        return; // still unreachable — retry on a later cycle
+      }
+      next.ack();
+      stats.totalSent += next.events.length;
+    }
+  }
+  if (spoolMode && !logSpool.hasData()) {
+    spoolMode = false;
+    console.log("[queue] Delivery restored — disk spool fully drained.");
+    queueMetaEvent(
+      "spool-leave",
+      "Log delivery restored — disk spool fully drained",
+      "info",
+      { totalSent: stats.totalSent, totalDropped: stats.totalDropped },
+    );
+  }
+}
+
+async function flushQueue() {
+  if (logQueue.length > 0) {
+    const batch = logQueue.splice(0, BATCH_SIZE);
+    try {
+      await sendWithRetry(
+        `${config.url}/api/agents/logs`,
+        "POST",
+        batch,
+      );
+      stats.totalSent += batch.length;
+    } catch (err) {
+      stats.lastError = err.message;
+      // Journal the failed batch to disk; fall back to the old in-memory
+      // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
+      if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
+        if (logQueue.length < 5000) {
+          logQueue = batch.concat(logQueue);
+        } else {
+          stats.totalDropped += batch.length;
+        }
+      }
+      return; // delivery just failed — don't attempt spool replay now
+    }
+  }
+  // Live queue delivered (or empty) — interleave a bounded spool replay.
+  await drainSpool();
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
@@ -528,12 +773,11 @@ function isProcessSuspicious(cmdline) {
   return SUSPICIOUS_PATTERNS.some((p) => p.test(cmdline));
 }
 
-async function checkProcesses() {
-  if (!config.enableProcessMonitor) return;
-
+// Cross-platform process listing — shared with the SCA interpreter's `p:`
+// (process running) rule type so it doesn't need its own ps/tasklist logic.
+function listProcesses() {
+  let processList = [];
   try {
-    let processList = [];
-
     if (PLATFORM === "win32") {
       const out = execSync(
         "wmic process get processid,commandline /format:csv 2>nul",
@@ -559,7 +803,17 @@ async function checkProcesses() {
         if (m) processList.push({ pid: parseInt(m[1], 10), cmd: m[2] });
       }
     }
+  } catch {
+    // Non-fatal — ps/wmic may not be available in restricted environments
+  }
+  return processList;
+}
 
+async function checkProcesses() {
+  if (!config.enableProcessMonitor) return;
+
+  try {
+    const processList = listProcesses();
     const currentPids = new Set(processList.map((p) => p.pid));
 
     // Check new processes
@@ -583,12 +837,407 @@ async function checkProcesses() {
   }
 }
 
+// ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
+// Hash-based change tracking for a fixed list of high-value files. The first
+// scan only establishes the baseline (no events); later scans diff against it
+// and emit added/modified/deleted events through the normal log pipeline.
+const FIM_BASELINE_PATH = path.join(process.cwd(), "agent-fim-baseline.json");
+let fimBaseline = {};
+
+// Paths whose modification is treated as higher severity (auth/access control
+// surfaces) vs. general config files.
+const FIM_HIGH_SEVERITY = /passwd|shadow|sudoers|sshd_config|drivers.etc.hosts/i;
+
+function loadFimBaseline() {
+  try {
+    if (fs.existsSync(FIM_BASELINE_PATH)) {
+      fimBaseline = JSON.parse(fs.readFileSync(FIM_BASELINE_PATH, "utf8"));
+    }
+  } catch (e) {
+    console.warn("[fim] Failed to load baseline, starting fresh:", e.message);
+    fimBaseline = {};
+  }
+}
+
+function saveFimBaseline() {
+  try {
+    fs.writeFileSync(FIM_BASELINE_PATH, JSON.stringify(fimBaseline), "utf8");
+  } catch (e) {
+    console.warn("[fim] Failed to persist baseline:", e.message);
+  }
+}
+
+function hashFile(filePath) {
+  const buf = fs.readFileSync(filePath);
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+// ── FIM who-data (Linux attribution via auditd) ──────────────────────────────
+// exsiem-whodata.js installs one auditd watch rule per FIM path (key
+// "exsiem_fim"), tails audit.log, and keeps a short path -> who ring buffer.
+// scanFim() joins the freshest record into the event's metadata as `who`;
+// with no auditd (or no matching record) the FIM event ships unchanged.
+const whodata = createWhodata();
+
+// Bring the whodata rules/tail in line with the current config — called at
+// startup and whenever a remote push touches enableWhodata/enableFim/fimPaths.
+// start() is idempotent (adds/removes only OUR rule delta) and stop() only
+// removes rules we added; the audit ruleset is never flushed.
+function syncWhodata() {
+  const want = PLATFORM === "linux" && config.enableFim && config.enableWhodata && config.fimPaths.length > 0;
+  if (!want) {
+    whodata.stop();
+    return;
+  }
+  whodata.start(config.fimPaths.map((p) => (path.isAbsolute(p) ? p : path.join(process.cwd(), p))));
+}
+
+// ── Windows registry FIM ──────────────────────────────────────────────────────
+// Poll-based value diffing of the configured registry keys (persistence
+// classics by default) on the FIM interval; baseline lives in a sibling
+// state file. No-op off win32. See exsiem-regfim.js for parsing/severity.
+const REGISTRY_BASELINE_PATH = path.join(process.cwd(), "agent-registry-baseline.json");
+const registryFim = createRegistryFim({ baselinePath: REGISTRY_BASELINE_PATH });
+
+async function scanRegistry() {
+  if (PLATFORM !== "win32" || !config.enableFim) return;
+  if (!Array.isArray(config.registryPaths) || config.registryPaths.length === 0) return;
+  try {
+    const result = registryFim.scan(config.registryPaths);
+    for (const ev of result.events) enqueue(ev);
+  } catch (err) {
+    console.warn("[fim] Registry scan failed:", err.message);
+  }
+}
+
+async function scanFim(isInitial) {
+  if (!config.enableFim || config.fimPaths.length === 0) return;
+
+  const seen = new Set();
+
+  for (const rawPath of config.fimPaths) {
+    const filePath = path.isAbsolute(rawPath) ? rawPath : path.join(process.cwd(), rawPath);
+    seen.add(filePath);
+
+    let stat;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      // File doesn't exist (or isn't readable). If it used to, that's a deletion.
+      if (fimBaseline[filePath]) {
+        const who = whodata.attributionFor(filePath);
+        enqueue({
+          message: `File integrity: watched file removed — ${filePath}`,
+          source: "file-integrity",
+          level: "error",
+          category: "file-integrity",
+          metadata: {
+            path: filePath, action: "deleted", previousHash: fimBaseline[filePath].hash,
+            ...(who ? { who } : {}),
+          },
+        });
+        delete fimBaseline[filePath];
+      }
+      continue;
+    }
+
+    if (!stat.isFile()) continue;
+
+    let hash;
+    try {
+      hash = hashFile(filePath);
+    } catch {
+      continue; // Unreadable (permissions) — skip rather than spam errors
+    }
+
+    const prior = fimBaseline[filePath];
+    const severity = FIM_HIGH_SEVERITY.test(filePath) ? "error" : "warn";
+
+    if (!prior) {
+      if (!isInitial) {
+        const who = whodata.attributionFor(filePath);
+        enqueue({
+          message: `File integrity: new file now being tracked — ${filePath}`,
+          source: "file-integrity",
+          level: severity,
+          category: "file-integrity",
+          metadata: {
+            path: filePath, action: "added", hash, size: stat.size,
+            ...(who ? { who } : {}),
+          },
+        });
+      }
+    } else if (prior.hash !== hash) {
+      const who = whodata.attributionFor(filePath);
+      enqueue({
+        message: `File integrity: watched file modified — ${filePath}`,
+        source: "file-integrity",
+        level: severity,
+        category: "file-integrity",
+        metadata: {
+          path: filePath, action: "modified",
+          previousHash: prior.hash, hash, size: stat.size,
+          ...(who ? { who } : {}),
+        },
+      });
+    }
+
+    fimBaseline[filePath] = { hash, size: stat.size, mtimeMs: stat.mtimeMs };
+  }
+
+  // Drop baseline entries for paths no longer configured (e.g. config reload)
+  for (const knownPath of Object.keys(fimBaseline)) {
+    if (!seen.has(knownPath)) delete fimBaseline[knownPath];
+  }
+
+  saveFimBaseline();
+}
+
+// ── Configuration Assessment (SCA) ───────────────────────────────────────────
+// Runs whatever policy files are listed in config.scaPolicies (filenames
+// relative to sca-policies/ next to this script) through exsiem-sca.js and
+// reports one event per check. Off by default — see agent/README.md.
+const SCA_POLICIES_DIR = path.join(__dirname, "sca-policies");
+
+async function scanSca() {
+  if (!config.enableSca || !Array.isArray(config.scaPolicies) || config.scaPolicies.length === 0) return;
+
+  for (const filename of config.scaPolicies) {
+    const filePath = path.isAbsolute(filename) ? filename : path.join(SCA_POLICIES_DIR, filename);
+    try {
+      if (!fs.existsSync(filePath)) {
+        console.warn(`[sca] Policy file not found: ${filePath}`);
+        continue;
+      }
+      const policy = sca.loadPolicyFile(filePath);
+      const { policyId, results } = sca.runScaPolicy(policy, { listProcesses });
+      for (const r of results) {
+        enqueue({
+          message: `Configuration assessment: ${r.title} — ${r.result}`,
+          source: "compliance-sca",
+          level: r.result === "failed" ? "warn" : "info",
+          category: "compliance-sca",
+          metadata: { policyId, checkId: r.checkId, title: r.title, result: r.result },
+        });
+      }
+    } catch (e) {
+      console.warn(`[sca] Failed to run policy ${filename}:`, e.message);
+    }
+  }
+}
+
+// ── Asset Inventory ───────────────────────────────────────────────────────────
+// Native-command collection (installed packages, listening ports, local
+// users, pending OS updates, firewall status) — off by default. Reports a
+// summary event through the normal log pipeline and POSTs the full snapshot
+// to /api/agents/inventory so it can be surfaced as a network asset.
+async function scanInventory() {
+  if (!config.enableInventory) return;
+
+  try {
+    const data = inventory.collectInventory();
+
+    enqueue({
+      message: `Asset inventory: ${data.packages.length} packages, ${data.ports.length} listening ports, ` +
+        `${data.users.length} local users, ${data.patches.upgradable?.length ?? 0} pending updates, ` +
+        `firewall ${data.firewall.active === null ? "unknown" : data.firewall.active ? "active" : "inactive"}`,
+      source: "asset-inventory",
+      level: "info",
+      category: "asset-inventory",
+      metadata: {
+        packageCount: data.packages.length,
+        portCount: data.ports.length,
+        userCount: data.users.length,
+        pendingUpdates: data.patches.upgradable?.length ?? 0,
+        firewallActive: data.firewall.active,
+        firewallBackend: data.firewall.backend,
+      },
+    });
+
+    await sendWithRetry(`${config.url}/api/agents/inventory`, "POST", {
+      hostname: config.hostname,
+      operatingSystem: data.operatingSystem,
+      packages: data.packages,
+      ports: data.ports,
+      users: data.users,
+      patches: data.patches,
+      firewall: data.firewall,
+    });
+  } catch (err) {
+    console.warn("[inventory] Scan failed:", err.message);
+  }
+}
+
+// ── Rootkit & anomaly checks (rootcheck) ─────────────────────────────────────
+// Cross-view detection via exsiem-rootcheck.js: hidden processes (/proc vs
+// ps), hidden listening ports (/proc/net vs ss/netstat), new SUID/SGID
+// binaries against a persisted baseline (state-dir JSON like the FIM
+// baseline; the first scan establishes it silently), world-writable dirs
+// missing the sticky bit, and unowned files. Off by default — see
+// agent/README.md for what each check can and can't catch.
+const ROOTCHECK_BASELINE_PATH = path.join(process.cwd(), "agent-rootcheck-baseline.json");
+const rootcheck = createRootcheck({ baselinePath: ROOTCHECK_BASELINE_PATH });
+
+function rootcheckIntervalMs() {
+  return Math.max(300, parseInt(config.rootcheckIntervalSecs, 10) || 3600) * 1000;
+}
+
+async function scanRootcheck() {
+  if (!config.enableRootcheck) return;
+
+  try {
+    const result = rootcheck.scan({ paths: config.rootcheckPaths });
+
+    for (const f of result.findings) {
+      enqueue({
+        message: f.message,
+        source: "rootcheck",
+        level: f.level,
+        category: "rootcheck",
+        metadata: { check: f.check, ...f.metadata },
+      });
+    }
+
+    const total = Object.values(result.counts).reduce((a, b) => a + b, 0);
+    enqueue({
+      message: `Rootcheck scan complete: ${total} finding${total === 1 ? "" : "s"} ` +
+        `(hidden-process ${result.counts["hidden-process"]}, hidden-port ${result.counts["hidden-port"]}, ` +
+        `suid-new ${result.counts["suid-new"]}, world-writable ${result.counts["world-writable"]}, ` +
+        `unowned ${result.counts["unowned"]}) in ${result.durationMs}ms` +
+        (result.firstRun ? " — SUID baseline established" : ""),
+      source: "rootcheck",
+      level: "info",
+      category: "rootcheck",
+      metadata: {
+        check: "summary",
+        counts: result.counts,
+        suidTotal: result.suidTotal,
+        firstRun: result.firstRun,
+        truncated: result.truncated,
+        collectorErrors: result.errors,
+        durationMs: result.durationMs,
+      },
+    });
+  } catch (err) {
+    console.warn("[rootcheck] Scan failed:", err.message);
+  }
+}
+
+// ── Active Response (server-commanded actions) ───────────────────────────────
+// Polls GET /api/agents/actions/pending (gated by enableActiveResponse, OFF by
+// default), executes each action through exsiem-actions.js with strict
+// guardrails, reports the outcome, and emits an audit event per action. See
+// that module's header for the honest trust model. Everything here is wrapped
+// so a failed action reports status 'failed' and never crashes the poll loop.
+let siemServerIp = null;
+let siemServerPort = 443;
+let defaultGatewayIp = null;
+
+function siemHostPort() {
+  try {
+    const u = new URL(config.url);
+    return { host: u.hostname, port: parseInt(u.port, 10) || (u.protocol === "https:" ? 443 : 80) };
+  } catch { return { host: null, port: 443 }; }
+}
+
+// Resolve the facts the guardrails need: the SIEM server IP (isolation must
+// keep this reachable), its port, and the default gateway (never block it).
+async function resolveActiveResponseContext() {
+  const { host, port } = siemHostPort();
+  siemServerPort = port;
+  if (host) {
+    if (/^[0-9.]+$/.test(host) || host.includes(":")) {
+      siemServerIp = host; // already a literal IP
+    } else {
+      siemServerIp = await new Promise((resolve) => {
+        try { dns.lookup(host, (err, addr) => resolve(err ? null : addr)); }
+        catch { resolve(null); }
+      });
+    }
+  }
+  if (PLATFORM === "linux") {
+    try {
+      const out = execSync("ip route show default 2>/dev/null || route -n 2>/dev/null", { encoding: "utf8", timeout: 5000 });
+      const m = out.match(/default via ([0-9.]+)/) || out.match(/^0\.0\.0\.0\s+([0-9.]+)/m);
+      if (m) defaultGatewayIp = m[1];
+    } catch {}
+  }
+}
+
+function makeActionRunner() {
+  return createActions({
+    platform: PLATFORM,
+    siemServerIp,
+    siemServerPort,
+    gatewayIp: defaultGatewayIp,
+    snapshotPath: path.join(process.cwd(), PLATFORM === "win32" ? "agent-isolation-snapshot.wfw" : "agent-isolation-snapshot.rules"),
+  });
+}
+
+async function actionsTick() {
+  if (shuttingDown || !config.enableActiveResponse) return;
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/actions/pending`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
+    if (actions.length === 0) return;
+
+    const runner = makeActionRunner();
+    for (const action of actions) {
+      let outcome;
+      try {
+        outcome = runner.execute(action);
+      } catch (e) {
+        outcome = { status: "failed", result: { message: `execute threw: ${e.message}`, stdout: "", stderr: "", exitCode: null, commands: [] } };
+      }
+
+      enqueue({
+        message: `Active response ${action.actionType} -> ${outcome.status}` +
+          (outcome.result && outcome.result.message ? `: ${outcome.result.message}` : ""),
+        source: "active-response",
+        level: "warn",
+        category: "active-response",
+        metadata: {
+          actionId: action.id,
+          actionType: action.actionType,
+          params: action.params,
+          status: outcome.status,
+          exitCode: outcome.result ? outcome.result.exitCode : null,
+          reason: action.reason,
+        },
+      });
+
+      // Report the outcome; a failed report must never crash the loop.
+      try {
+        await sendWithRetry(
+          `${config.url}/api/agents/actions/${encodeURIComponent(action.id)}/result`,
+          "POST",
+          { status: outcome.status, result: outcome.result },
+        );
+      } catch (e) {
+        stats.lastError = `action-result report failed: ${e.message}`;
+      }
+    }
+    await flushQueue();
+  } catch (err) {
+    // Non-fatal — polling resumes on the next tick.
+    stats.lastError = err.message;
+  }
+}
+
 // ── Self-registration ─────────────────────────────────────────────────────────
 async function register() {
   try {
     const capabilities = ["metrics", "auth-logs", "process-monitor"];
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
+    if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
+    if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
+    if (config.enableInventory) capabilities.push("asset-inventory");
+    if (config.enableRootcheck) capabilities.push("rootcheck");
+    if (PLATFORM === "linux" && config.enableFim && config.enableWhodata) capabilities.push("fim-whodata");
+    if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
+    if (config.enableActiveResponse) capabilities.push("active-response");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -629,6 +1278,93 @@ async function sendHeartbeat() {
   }
 }
 
+// ── Remote config pull ────────────────────────────────────────────────────────
+// Polled once at startup and on every heartbeat. Cheap no-op when nothing
+// changed: the server returns configUpdatedAt unconditionally, compared
+// against what we last applied before doing any merge work.
+async function pullRemoteConfig() {
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/config`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    if (!parsed || parsed.configUpdatedAt === lastConfigUpdatedAt) return;
+
+    const remote = parsed.config || {};
+    const changedKeys = [];
+    for (const key of REMOTE_CONFIG_KEYS) {
+      if (remote[key] === undefined) continue;
+      if (JSON.stringify(config[key]) !== JSON.stringify(remote[key])) {
+        changedKeys.push(key);
+        config[key] = remote[key];
+      }
+    }
+    lastConfigUpdatedAt = parsed.configUpdatedAt;
+    persistRuntimeConfig(lastConfigUpdatedAt);
+
+    if (changedKeys.length === 0) return;
+    console.log(`[config] Applied centrally-pushed config: ${changedKeys.join(", ")}`);
+
+    // Re-arm whatever can take effect live. logSources/syslog changes are
+    // picked up on the next restart — watchers aren't torn down/rebuilt here.
+    if (changedKeys.includes("intervalSecs")) {
+      setManagedInterval("metrics", metricsTick, config.intervalSecs * 1000);
+    }
+    if (changedKeys.includes("fimIntervalSecs") || changedKeys.includes("enableFim")) {
+      setManagedInterval("fim", fimTick, config.fimIntervalSecs * 1000);
+    }
+    if (changedKeys.includes("enableSca") || changedKeys.includes("scaIntervalSecs") || changedKeys.includes("scaPolicies")) {
+      if (config.enableSca) {
+        setManagedInterval("sca", scaTick, config.scaIntervalSecs * 1000);
+      } else if (managedIntervals.has("sca")) {
+        clearInterval(managedIntervals.get("sca"));
+        managedIntervals.delete("sca");
+      }
+    }
+    if (changedKeys.includes("enableInventory") || changedKeys.includes("inventoryIntervalSecs")) {
+      if (config.enableInventory) {
+        setManagedInterval("inventory", inventoryTick, config.inventoryIntervalSecs * 1000);
+      } else if (managedIntervals.has("inventory")) {
+        clearInterval(managedIntervals.get("inventory"));
+        managedIntervals.delete("inventory");
+      }
+    }
+    if (changedKeys.includes("enableRootcheck") || changedKeys.includes("rootcheckIntervalSecs") || changedKeys.includes("rootcheckPaths")) {
+      if (config.enableRootcheck) {
+        setManagedInterval("rootcheck", rootcheckTick, rootcheckIntervalMs());
+      } else if (managedIntervals.has("rootcheck")) {
+        clearInterval(managedIntervals.get("rootcheck"));
+        managedIntervals.delete("rootcheck");
+      }
+    }
+    // Whodata follows FIM: a change to its toggle, the FIM toggle, or the
+    // watched path set re-syncs the auditd rules/tail live (only our rule
+    // delta is touched). registryPaths needs no re-arm — the registry scan
+    // reads config on every FIM tick.
+    if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
+      syncWhodata();
+    }
+    if (changedKeys.includes("queueMaxDiskMb")) {
+      const dropped = logSpool.setMaxDiskMb(config.queueMaxDiskMb);
+      if (dropped > 0) stats.totalDropped += dropped;
+    }
+    // Active response: (dis)arm the poll loop live. Enabling re-resolves the
+    // SIEM IP/gateway context the guardrails depend on.
+    if (changedKeys.some((k) => ["enableActiveResponse", "actionPollSecs"].includes(k))) {
+      if (config.enableActiveResponse) {
+        await resolveActiveResponseContext();
+        setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+      } else if (managedIntervals.has("actions")) {
+        clearInterval(managedIntervals.get("actions"));
+        managedIntervals.delete("actions");
+      }
+    }
+    if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
+      console.log("[config] Log source / syslog changes require an agent restart to take effect.");
+    }
+  } catch {
+    // Non-fatal — keep running on the last-known config
+  }
+}
+
 // ── Status logging ────────────────────────────────────────────────────────────
 function logStatus() {
   const uptime = Math.round((Date.now() - stats.startedAt.getTime()) / 1000);
@@ -636,6 +1372,7 @@ function logStatus() {
   console.log(
     `[status] uptime=${uptimeStr} sent=${stats.totalSent} dropped=${stats.totalDropped}` +
     ` queue=${logQueue.length} cycles=${stats.cycleCount}` +
+    (logSpool.hasData() ? ` spool=${Math.round(logSpool.sizeBytes() / 1024)}KB` : "") +
     (stats.lastError ? ` lastError="${stats.lastError}"` : ""),
   );
 }
@@ -656,6 +1393,10 @@ async function shutdown(signal) {
   // Stop Windows event watcher
   if (winEventInterval) clearInterval(winEventInterval);
 
+  // Remove ONLY the auditd watch rules this agent added (whodata tracks
+  // them per path); the system audit ruleset is never flushed.
+  try { whodata.stop(); } catch {}
+
   // Close syslog server
   if (syslogServer) {
     try { syslogServer.close(); } catch {}
@@ -666,6 +1407,17 @@ async function shutdown(signal) {
     await flushQueue();
   } catch {}
 
+  // Anything still undelivered survives on disk and is replayed next start.
+  if (logSpool.enabled() && logQueue.length > 0) {
+    try {
+      const leftover = logQueue.splice(0, logQueue.length);
+      const { appended } = logSpool.append(leftover);
+      console.log(`[queue] Persisted ${appended} undelivered events to the disk spool.`);
+    } catch (e) {
+      console.warn("[queue] Failed to persist queue to disk spool:", e.message);
+    }
+  }
+
   console.log("[agent] Shutdown complete.");
   process.exit(0);
 }
@@ -673,8 +1425,69 @@ async function shutdown(signal) {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT",  () => shutdown("SIGINT"));
 
+// ── Recurring tick callbacks ──────────────────────────────────────────────────
+// Named (not inline in main()) so pullRemoteConfig() can re-arm them via
+// setManagedInterval when a centrally-pushed interval value changes.
+async function metricsTick() {
+  if (shuttingDown) return;
+  try {
+    await collectMetrics();
+    await checkProcesses();
+    await flushQueue();
+    stats.cycleCount++;
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
+async function fimTick() {
+  if (shuttingDown || !config.enableFim) return;
+  try {
+    await scanFim(false);
+    await scanRegistry();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
+async function scaTick() {
+  if (shuttingDown || !config.enableSca) return;
+  try {
+    await scanSca();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
+async function inventoryTick() {
+  if (shuttingDown || !config.enableInventory) return;
+  try {
+    await scanInventory();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
+async function rootcheckTick() {
+  if (shuttingDown || !config.enableRootcheck) return;
+  try {
+    await scanRootcheck();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
 // ── Main loop ─────────────────────────────────────────────────────────────────
 async function main() {
+  // Apply any previously centrally-pushed config before the first banner/run
+  // so a restart doesn't briefly regress to operator-authored defaults.
+  loadRuntimeConfigOverlay();
+  logSpool.setMaxDiskMb(config.queueMaxDiskMb);
+
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
   console.log(`  Hostname : ${config.hostname}`);
@@ -682,47 +1495,63 @@ async function main() {
   console.log(`  Interval : ${config.intervalSecs}s`);
   console.log(`  Syslog   : ${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
+  console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
+  console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
+  console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
+  console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
+  console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
+  console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
+  console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
+  console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
-  // Register with ExSIEM
+  // Leftover spool segments from a previous run (crash or offline shutdown)
+  // are replayed through the normal flush cycle once delivery succeeds.
+  if (logSpool.hasData()) {
+    console.log(`[queue] Found ${Math.round(logSpool.sizeBytes() / 1024)} KB of spooled events from a previous run — will replay after delivery resumes.`);
+  }
+
+  // Register with ExSIEM, then pull any centrally-pushed config immediately
+  // (don't wait for the first heartbeat cycle to apply it)
   await register();
+  await pullRemoteConfig();
 
   // Start long-running watchers
   watchAuthLogs();
   startCustomLogWatchers();
   startSyslogForwarder();
 
+  // Establish FIM baseline (no events on the very first scan). Whodata
+  // rules/tail come up first so changes during the run are attributable;
+  // if auditd is missing this logs once and FIM continues without it.
+  loadFimBaseline();
+  syncWhodata();
+  await scanFim(Object.keys(fimBaseline).length === 0);
+  // Registry FIM baseline (win32; first scan of each key is silent)
+  await scanRegistry();
+
   // Run first cycle immediately
-  await collectMetrics();
-  await checkProcesses();
-  await flushQueue();
-  stats.cycleCount++;
+  await metricsTick();
 
-  // Periodic metric collection + flush
-  const collectionInterval = setInterval(async () => {
-    if (shuttingDown) return;
-    try {
-      await collectMetrics();
-      await checkProcesses();
-      await flushQueue();
-      stats.cycleCount++;
-    } catch (err) {
-      stats.lastError = err.message;
-    }
-  }, config.intervalSecs * 1000);
+  // Periodic metric collection + flush — managed so a remote config push can
+  // re-arm this with a new interval without a restart.
+  setManagedInterval("metrics", metricsTick, config.intervalSecs * 1000);
 
-  // Flush queued file-watch logs every 5 seconds
+  // Flush queued file-watch logs every 5 seconds (also drains any disk
+  // spool backlog once the queue itself is delivering again)
   const flushInterval = setInterval(async () => {
-    if (shuttingDown || logQueue.length === 0) return;
+    if (shuttingDown || (logQueue.length === 0 && !logSpool.hasData())) return;
     try {
       await flushQueue();
     } catch {}
   }, 5000);
 
-  // Heartbeat every 60 seconds
+  // Heartbeat every 60 seconds — also where the agent checks in for new
+  // centrally-pushed config (mirrors how the FIM/metrics loops already work).
   const heartbeatInterval = setInterval(async () => {
     if (shuttingDown) return;
     await sendHeartbeat();
+    await pullRemoteConfig();
   }, 60_000);
 
   // Status to stdout every 60 seconds
@@ -730,9 +1559,36 @@ async function main() {
     if (!shuttingDown) logStatus();
   }, 60_000);
 
+  // Periodic FIM scan — managed for the same reason as the metrics tick.
+  setManagedInterval("fim", fimTick, config.fimIntervalSecs * 1000);
+
+  // Periodic SCA scan — only armed once an admin has enabled it centrally.
+  if (config.enableSca) {
+    setManagedInterval("sca", scaTick, config.scaIntervalSecs * 1000);
+  }
+
+  // Periodic asset inventory scan — same opt-in pattern as SCA.
+  if (config.enableInventory) {
+    setManagedInterval("inventory", inventoryTick, config.inventoryIntervalSecs * 1000);
+  }
+
+  // Periodic rootkit & anomaly scan — same opt-in pattern. The first scan
+  // (which establishes the SUID baseline silently) runs on the first tick
+  // rather than at startup so it doesn't delay registration.
+  if (config.enableRootcheck) {
+    setManagedInterval("rootcheck", rootcheckTick, rootcheckIntervalMs());
+  }
+
+  // Active response poll loop — only armed when explicitly enabled. Resolves
+  // the SIEM IP + gateway the guardrails need before the first poll.
+  if (config.enableActiveResponse) {
+    await resolveActiveResponseContext();
+    setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+  }
+
   // Keep process alive
   process.on("exit", () => {
-    clearInterval(collectionInterval);
+    clearManagedIntervals();
     clearInterval(flushInterval);
     clearInterval(heartbeatInterval);
     clearInterval(statusInterval);

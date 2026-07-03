@@ -1,0 +1,85 @@
+{
+  "id": "linux-baseline",
+  "title": "ExSIEM Linux Security Baseline",
+  "description": "A small set of original, publicly-documented Linux hardening checks (SSH configuration, password policy, sensitive file permissions, and expected services). Not a full compliance benchmark — a starting point.",
+  "checks": [
+    {
+      "id": "ssh_root_login_disabled",
+      "title": "SSH: PermitRootLogin should be disabled",
+      "condition": "all",
+      "rules": [
+        "f:/etc/ssh/sshd_config -> r:^\\s*PermitRootLogin\\s+no\\b"
+      ]
+    },
+    {
+      "id": "ssh_password_auth_configured",
+      "title": "SSH: PasswordAuthentication should be explicitly set (not left at the implicit default)",
+      "condition": "any",
+      "rules": [
+        "f:/etc/ssh/sshd_config -> r:^\\s*PasswordAuthentication\\s+no\\b",
+        "f:/etc/ssh/sshd_config -> r:^\\s*PasswordAuthentication\\s+yes\\b"
+      ]
+    },
+    {
+      "id": "password_min_length",
+      "title": "Minimum password length should be at least 14 characters",
+      "condition": "any",
+      "rules": [
+        "f:/etc/login.defs -> r:^\\s*PASS_MIN_LEN\\s+(1[4-9]|[2-9]\\d|\\d{3,})\\b"
+      ]
+    },
+    {
+      "id": "shadow_file_not_world_readable",
+      "title": "/etc/shadow permissions should not grant access to others",
+      "condition": "none",
+      "rules": [
+        "c:stat -c %a /etc/shadow -> r:[1-7]$"
+      ]
+    },
+    {
+      "id": "passwd_file_present",
+      "title": "/etc/passwd should exist",
+      "condition": "all",
+      "rules": [
+        "f:/etc/passwd"
+      ]
+    },
+    {
+      "id": "telnet_service_not_running",
+      "title": "Telnet service should not be running",
+      "condition": "none",
+      "rules": [
+        "p:telnetd",
+        "p:in.telnetd"
+      ]
+    },
+    {
+      "id": "logging_daemon_running",
+      "title": "A system logging daemon should be running",
+      "condition": "any",
+      "rules": [
+        "p:auditd",
+        "p:rsyslogd",
+        "p:syslog-ng",
+        "p:journald"
+      ]
+    },
+    {
+      "id": "cron_daemon_running",
+      "title": "A scheduling (cron) daemon should be running",
+      "condition": "any",
+      "rules": [
+        "p:cron",
+        "p:crond"
+      ]
+    },
+    {
+      "id": "log_directory_not_world_writable",
+      "title": "Log directory should not be world-writable",
+      "condition": "none",
+      "rules": [
+        "c:stat -c %a /var/log -> r:[2367]$"
+      ]
+    }
+  ]
+}

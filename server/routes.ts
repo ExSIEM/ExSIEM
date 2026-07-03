@@ -58,6 +58,7 @@ import { registerDataExportRoutes } from "./dataExportRoutes";
 import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
+import { runAssetScan } from "./vulnScanner";
 import { handleForensicExportRequest } from "./forensicExporter";
 import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
@@ -87,6 +88,8 @@ import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
+import { updateAgentConfigSchema } from '@shared/schema';
+import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
@@ -108,8 +111,9 @@ import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './ne
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
-import { resolve as pathResolve, dirname as pathDirname } from 'path';
-import { existsSync } from 'fs';
+import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { generateInstaller, INSTALLER_OS_LIST, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import { applySecurityMiddleware } from './securityHardening';
@@ -1840,6 +1844,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  // Serve the agent runtime files so generated installers (and the README's
+  // download commands) can fetch them. These are public GPLv2 source with NO
+  // secrets — and the endpoints running the installer have no browser session —
+  // so this is unauthenticated (rate-limited) by necessity and by design.
+  // Whitelisted to the known runtime files; no directory traversal.
+  {
+    const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+    const agentDir = [
+      pathResolve(process.cwd(), 'agent'),
+      pathResolve(_serverDir, '..', 'agent'),
+      pathResolve(_serverDir, '..', '..', 'agent'),
+    ].find((p) => existsSync(p));
+    if (agentDir) {
+      const AGENT_DOWNLOADABLES = new Set([
+        'exsiem-agent.js',
+        'exsiem-sca.js',
+        'exsiem-inventory.js',
+        'exsiem-spool.js',
+        'exsiem-rootcheck.js',
+        'exsiem-whodata.js',
+        'exsiem-regfim.js',
+        'exsiem-actions.js',
+        'sca-policies/linux-baseline.json',
+      ]);
+      app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
+        const rel = String(req.params.file || '');
+        if (!AGENT_DOWNLOADABLES.has(rel)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        const filePath = pathResolve(agentDir, rel);
+        // Defense in depth: ensure the resolved path is still inside agentDir.
+        if (filePath !== agentDir && !filePath.startsWith(agentDir + pathSep)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        res.setHeader('Content-Type', rel.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/javascript; charset=utf-8');
+        res.sendFile(filePath);
+      });
+      routeLog.info(`Serving agent runtime files from ${agentDir} at /downloads/agent/`);
+    } else {
+      routeLog.warn('agent/ directory not found — /downloads/agent/ links will 404');
+    }
+  }
+
   // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
   app.use('/api/siem', productionSiemRoutes);
 
@@ -2931,7 +2978,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // or unexpected internal field (apiKeyHash, tenantId override) can't
       // slip into storage.createAgent.
       const _agentSchema = z.object({
-        name:            z.string().trim().min(1).max(200),
+        name:            z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/, "Name must not contain control characters"),
         type:            z.string().trim().min(1).max(50),
         description:     z.string().max(2000).optional(),
         hostname:        z.string().max(253).optional(),
@@ -2974,12 +3021,196 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Machine endpoint: the agent polls this (Bearer auth) to pick up
+  // centrally-pushed config. MUST be registered before GET /api/agents/:id —
+  // otherwise "config" is captured as an :id and the session-gated :id route
+  // 401s the session-less agent, silently breaking centralized config pull.
+  app.get("/api/agents/config", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      res.json({
+        config: agent.config ?? {},
+        configUpdatedAt: agent.configUpdatedAt,
+      });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch agent config" });
+    }
+  });
+
+  // ── Active Response (server-commanded agent actions) ──────────────────────
+  // Machine endpoint: the agent polls this (Bearer auth) to pick up pending
+  // privileged actions. Registered BEFORE /api/agents/:id — like /config — so
+  // the multi-segment literal path is never captured as an :id.
+  // Marks each returned action 'sent' (sets sentAt) and includes the HMAC
+  // signature so the pipeline is tamper-evident end to end.
+  app.get("/api/agents/actions/pending", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const pending = await storage.getPendingAgentActions(agent.id);
+      const out: any[] = [];
+      for (const action of pending) {
+        // Flip pending -> sent on first delivery (idempotent for re-polls of
+        // already-sent actions, which we still redeliver until acked/expired).
+        if (action.status === "pending") {
+          try { await storage.updateAgentActionStatus(action.id, "sent"); } catch {}
+        }
+        out.push({
+          id: action.id,
+          actionType: action.actionType,
+          params: action.params ?? {},
+          reason: action.reason,
+          ttlSecs: action.ttlSecs,
+          createdAt: action.createdAt,
+          signature: action.signature,
+        });
+      }
+
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ actions: out });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/actions/pending failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch pending actions" });
+    }
+  });
+
+  // Machine endpoint: the agent reports the outcome of an action it executed.
+  // Verifies the reporting agent OWNS the action, then re-verifies the HMAC
+  // signature (tamper/replay detection) before recording the result.
+  app.post("/api/agents/actions/:actionId/result", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const { actionId } = req.params;
+      const action = await storage.getAgentActionById(actionId);
+      if (!action) return res.status(404).json({ message: "Action not found" });
+      if (action.agentId !== agent.id) {
+        // Cross-agent result report — refuse and log.
+        routeLog.warn(`Agent ${agent.id} attempted to report result for action ${actionId} owned by ${action.agentId}`);
+        return res.status(403).json({ message: "Action does not belong to this agent" });
+      }
+
+      const status = String(req.body?.status || "");
+      if (status !== "completed" && status !== "failed") {
+        return res.status(400).json({ message: "status must be 'completed' or 'failed'" });
+      }
+
+      // Re-verify the signature the server minted at enqueue time. A mismatch
+      // means the params/ttl were altered in flight — reject the result.
+      const okSig = verifyActionSignature({
+        agentId: action.agentId,
+        actionType: action.actionType,
+        params: (action.params as any) ?? {},
+        createdAt: action.createdAt as any,
+        ttlSecs: action.ttlSecs,
+      }, action.signature);
+      if (!okSig) {
+        routeLog.warn(`Signature verification FAILED for action ${actionId} on result callback — refusing.`);
+        return res.status(409).json({ message: "Action signature verification failed" });
+      }
+
+      const result = (req.body?.result && typeof req.body.result === "object") ? req.body.result : {};
+      const updated = await storage.updateAgentActionStatus(actionId, status, result);
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ message: "recorded", status: updated.status });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/actions/:actionId/result failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to record action result" });
+    }
+  });
+
+  // Admin-facing: enqueue a privileged action against an agent. Elevated role
+  // only (admin/superadmin) — active response executes privileged commands on
+  // the endpoint. Tenant-scoped like the other /api/agents management routes.
+  app.post("/api/agents/:id/actions", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const { actionType, params, reason, ttlSecs } = req.body ?? {};
+      const validated = validateAction(actionType, params);
+      if (!validated.ok) {
+        return res.status(400).json({ message: `Validation failed: ${validated.error}` });
+      }
+      if (typeof reason !== "string" || reason.trim().length < 3) {
+        return res.status(400).json({ message: "A reason (min 3 chars) is required for audit." });
+      }
+      const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 60), 86400) : 900;
+
+      const userId = (req as any).user?.id;
+      const createdAt = new Date();
+      const signature = computeActionSignature({
+        agentId: agent.id,
+        actionType: validated.actionType!,
+        params: validated.params!,
+        createdAt,
+        ttlSecs: ttl,
+      });
+
+      const action = await storage.createAgentAction({
+        tenantId: (agent as any).tenantId,
+        agentId: agent.id,
+        actionType: validated.actionType!,
+        params: validated.params!,
+        status: "pending",
+        reason: reason.trim().slice(0, 2000),
+        requestedBy: userId,
+        ttlSecs: ttl,
+        signature,
+        createdAt,
+      } as any);
+
+      // Bump configUpdatedAt so the agent polls promptly on its next heartbeat.
+      try { await storage.updateAgent(agent.id, { configUpdatedAt: new Date() } as any); } catch {}
+
+      await storage.recordAgentActivity({
+        agentId: agent.id,
+        activityType: "active_response_enqueued",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: { actionType: validated.actionType, actionId: action.id, requestedBy: userId },
+      } as any);
+
+      res.status(201).json(action);
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/:id/actions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to enqueue action" });
+    }
+  });
+
+  // Admin-facing audit view: list actions issued to an agent.
+  app.get("/api/agents/:id/actions", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      const actions = await storage.getAgentActions((agent as any).tenantId, {
+        agentId: id,
+        status,
+        limit: 200,
+      });
+      res.json(actions);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/:id/actions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch actions" });
+    }
+  });
+
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
       const { id } = req.params;
-      // Don't let the :id param swallow the literal /api/agents/recent-logs
-      // route (registered later in a mounted router) — fall through to it.
-      if (id === "recent-logs") return next();
+      // Don't let the :id param swallow sibling literal routes — fall through.
+      if (id === "recent-logs" || id === "config" || id === "actions") return next();
       const agent = await storage.getAgentById(id);
       if (!agent) {
         return res.status(404).json({ message: "Agent not found" });
@@ -3014,46 +3245,76 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Shared machine-auth helper for endpoints reachable only with the agent's
+  // Bearer API key (no browser session) — used by /api/agents/logs,
+  // /register, /heartbeat, /config, and /inventory. Writes the 401 response
+  // itself and returns null on failure so callers can `if (!agent) return;`.
+  async function authenticateAgent(req: any, res: any) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ message: "Missing or invalid API key" });
+      return null;
+    }
+
+    const apiKey = authHeader.substring(7); // Remove 'Bearer ' prefix
+    const agent = await storage.getAgentByApiKey(apiKey);
+
+    if (!agent) {
+      res.status(401).json({ message: "Invalid API key" });
+      return null;
+    }
+
+    if (agent.status !== 'active') {
+      res.status(401).json({ message: "Agent access revoked or suspended" });
+      return null;
+    }
+
+    return agent;
+  }
+
+  // Categories the ExSIEM lightweight agent uses for its own structured
+  // telemetry (FIM, SCA, inventory, metrics, curated process-monitor hits).
+  // These are compliance/operational evidence, not arbitrary tailed log
+  // text — they're always persisted, bypassing the noise-reduction gate
+  // built for raw third-party log lines (which would otherwise drop
+  // unexciting-but-required evidence like a "passed" SCA check).
+  const AGENT_TELEMETRY_CATEGORIES = new Set([
+    "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
+  ]);
+
+  function normalizeAgentLogLevel(v: any): "error" | "warn" | "info" | "debug" {
+    const s = String(v ?? "").toLowerCase();
+    if (["emergency", "alert", "critical", "fatal", "severe", "high", "error"].includes(s)) return "error";
+    if (["warn", "warning", "notice", "medium"].includes(s)) return "warn";
+    if (["debug", "trace", "verbose", "low"].includes(s)) return "debug";
+    return "info";
+  }
+
   // Modern secure log ingestion endpoint using API key authentication.
   // Machine endpoint — authenticated by the agent's Bearer API key inside the
-  // handler (getAgentByApiKey + active-status check), NOT a browser session.
+  // handler (authenticateAgent), NOT a browser session.
   // isAuthenticated must NOT gate this: remote agents have no session cookie, so
   // it would 401 every real agent. Mirrors the OTLP /v1/logs endpoint.
   app.post("/api/agents/logs", apiLimiter, async (req, res) => {
     try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ message: "Missing or invalid API key" });
-      }
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
 
-      const apiKey = authHeader.substring(7); // Remove 'Bearer ' prefix
-      const agent = await storage.getAgentByApiKey(apiKey);
-      
-      if (!agent) {
-        return res.status(401).json({ message: "Invalid API key" });
-      }
-
-      if (agent.status !== 'active') {
-        return res.status(401).json({ message: "Agent access revoked or suspended" });
-      }
+      const entries: any[] = Array.isArray(req.body) ? req.body : [];
 
       // Bound per-request work. This endpoint is reachable with only a Bearer
       // API key (no browser session), so cap the batch — otherwise a single
       // 10 MB POST of tiny objects could enqueue ~1M entries and stringify the
       // body repeatedly. Real agents batch hundreds–low thousands per push.
       const MAX_LOGS_PER_REQUEST = 10_000;
-      if (Array.isArray(req.body) && req.body.length > MAX_LOGS_PER_REQUEST) {
+      if (entries.length > MAX_LOGS_PER_REQUEST) {
         return res.status(413).json({
-          message: `Too many log entries (${req.body.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
+          message: `Too many log entries (${entries.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
         });
       }
-      // Serialize once and reuse (was stringified 3× per request).
-      const bodyJson = JSON.stringify(req.body);
+      const bodyJson = JSON.stringify(entries);
 
-      // Update agent last seen
       await storage.updateAgentLastSeen(agent.id, req.ip);
-
-      // Record agent activity
       await storage.recordAgentActivity({
         agentId: agent.id,
         activityType: 'log_upload',
@@ -3061,36 +3322,280 @@ export async function registerRoutes(app: Express): Promise<Server> {
         userAgent: req.headers['user-agent'] || undefined,
         bytesTransferred: bodyJson.length,
         status: 'success',
-        logsProcessed: Array.isArray(req.body) ? req.body.length : 1,
+        logsProcessed: entries.length,
       });
 
-      // Process logs through AI pipeline
-      const fileData = {
-        filename: `agent-logs-${agent.name}-${Date.now()}.json`,
-        fileType: "application/json",
-        fileSize: bodyJson.length,
-        tenantId: agent.tenantId,
-        userId: null,
-        status: "pending"
-      };
+      let accepted = 0, dropped = 0;
+      const gatedEntries: IngestableLog[] = [];
 
-      const uploadedFile = await storage.createUploadedFile(fileData);
-      const tenant = await storage.getTenantById(agent.tenantId);
+      for (const entry of entries) {
+        const message = entry?.message || entry?.raw || "";
+        if (!message) { dropped++; continue; }
+        const category = entry?.category || "general";
+        const level = normalizeAgentLogLevel(entry?.level);
+        const source = entry?.source || agent.name || "agent";
+        const timestamp = entry?.timestamp ? new Date(entry.timestamp) : new Date();
 
-      if (tenant) {
-        // Use the existing AI processing pipeline
-        await performFluentbitLogProcessing(uploadedFile, tenant, Buffer.from(bodyJson));
+        if (AGENT_TELEMETRY_CATEGORIES.has(category)) {
+          batchLogWriter.enqueue({
+            tenantId: agent.tenantId,
+            source, level, category, message,
+            timestamp,
+            rawPayload: entry?.metadata || {},
+          } as any);
+          accepted++;
+        } else {
+          gatedEntries.push({ timestamp, source, level, category, message, rawPayload: entry?.metadata || {} });
+        }
+      }
+
+      if (gatedEntries.length > 0) {
+        const result = await processIngestedLogs(gatedEntries, agent.tenantId, randomUUID(), "agent");
+        accepted += result.accepted;
+        dropped += result.dropped;
       }
 
       res.status(201).json({
         message: "Logs processed successfully",
         agent: agent.name,
-        recordsReceived: Array.isArray(req.body) ? req.body.length : 1,
+        accepted,
+        dropped,
+        total: entries.length,
       });
 
     } catch (error: any) {
       routeLog.error(`Agent log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to process logs" });
+    }
+  });
+
+  // Agent self-registration / check-in. The agent record itself is created
+  // ahead of time by an admin via POST /api/agents (that's where the API key
+  // comes from) — this just lets the running agent enrich its own record with
+  // what it discovers about itself (hostname, OS, version, capabilities) on
+  // every startup. Machine endpoint, Bearer-authenticated like /api/agents/logs.
+  app.post("/api/agents/register", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const { hostname, platform, version, capabilities, nodeVersion, intervalSeconds } = req.body ?? {};
+
+      await storage.updateAgent(agent.id, {
+        hostname: typeof hostname === "string" ? hostname.slice(0, 253) : agent.hostname,
+        operatingSystem: typeof platform === "string" ? platform.slice(0, 100) : agent.operatingSystem,
+        agentVersion: typeof version === "string" ? version.slice(0, 50) : agent.agentVersion,
+        config: {
+          ...(agent.config as any ?? {}),
+          reported: {
+            capabilities: Array.isArray(capabilities) ? capabilities.slice(0, 50) : [],
+            nodeVersion: typeof nodeVersion === "string" ? nodeVersion.slice(0, 50) : undefined,
+            intervalSeconds: typeof intervalSeconds === "number" ? intervalSeconds : undefined,
+          },
+        } as any,
+      });
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      await storage.recordAgentActivity({
+        agentId: agent.id,
+        activityType: "register",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+      });
+
+      res.json({ message: "Registered", agentId: agent.id });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/register failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Registration failed" });
+    }
+  });
+
+  // Periodic agent check-in: updates lastSeen and basic health stats. Bearer-
+  // authenticated like /api/agents/logs and /register.
+  app.post("/api/agents/heartbeat", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const { queueDepth, totalSent, uptime } = req.body ?? {};
+
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      await storage.recordAgentActivity({
+        agentId: agent.id,
+        activityType: "heartbeat",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: {
+          queueDepth: typeof queueDepth === "number" ? queueDepth : undefined,
+          totalSent: typeof totalSent === "number" ? totalSent : undefined,
+          uptime: typeof uptime === "number" ? uptime : undefined,
+        },
+      });
+
+      res.json({ message: "ok" });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/heartbeat failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Heartbeat failed" });
+    }
+  });
+
+  // The agent polls this once per heartbeat cycle to pick up centrally-pushed
+  // config (FIM paths, intervals, SCA/inventory toggles) without a restart.
+  // Admin-facing: push config to a specific agent from the SIEM UI.
+  app.patch("/api/agents/:id/config", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) {
+        return res.status(404).json({ message: "Agent not found" });
+      }
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const parsed = updateAgentConfigSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      }
+
+      const mergedConfig = { ...(agent.config as any ?? {}), ...parsed.data };
+      const updated = await storage.updateAgent(id, {
+        config: mergedConfig as any,
+        configUpdatedAt: new Date(),
+      });
+
+      res.json({ config: updated.config, configUpdatedAt: updated.configUpdatedAt });
+    } catch (error: any) {
+      routeLog.error(`PATCH /api/agents/:id/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update agent config" });
+    }
+  });
+
+  // Generate a ready-to-run, per-agent installer for a given OS with the
+  // agent's server URL + API key baked in. Admin-only, tenant-scoped; the
+  // plaintext key is read server-side and written only into the returned file
+  // body (never a URL), over a no-store response.
+  app.get("/api/agents/:id/installer", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const os = String(req.query.os || "").toLowerCase();
+      if (!INSTALLER_OS_LIST.includes(os as InstallerOs)) {
+        return res.status(400).json({ message: `os must be one of: ${INSTALLER_OS_LIST.join(", ")}` });
+      }
+
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+      if (!agent.apiKey) return res.status(409).json({ message: "Agent has no API key" });
+
+      // Server base URL: explicit override, else derive from the request
+      // (honoring the reverse-proxy forwarded proto/host).
+      const fwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+      const fwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+      const baseUrl = (process.env.PUBLIC_BASE_URL
+        || `${fwdProto || req.protocol}://${fwdHost || req.get("host")}`).replace(/\/+$/, "");
+
+      // The .deb embeds the runtime files; read them from disk for that OS.
+      let runtimeFiles: RuntimeFile[] = [];
+      if (os === "debian") {
+        const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+        const agentDir = [
+          pathResolve(process.cwd(), "agent"),
+          pathResolve(_serverDir, "..", "agent"),
+          pathResolve(_serverDir, "..", "..", "agent"),
+        ].find((p) => existsSync(p));
+        if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "sca-policies/linux-baseline.json"];
+        for (const name of names) {
+          const p = pathResolve(agentDir, name);
+          if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
+        }
+      }
+
+      const installer = generateInstaller(os as InstallerOs, {
+        agentName: agent.name,
+        apiKey: agent.apiKey,
+        baseUrl,
+      }, runtimeFiles);
+
+      res.setHeader("Content-Type", installer.contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${installer.filename.replace(/[\r\n"\\]/g, "_")}"`);
+      res.setHeader("Cache-Control", "no-store");
+      res.send(installer.body);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/:id/installer failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to generate installer" });
+    }
+  });
+
+  // Asset inventory snapshot from an agent (installed packages, listening
+  // ports, local users, pending OS updates, firewall status). Upserts into
+  // the existing networkAssets table, matched by (tenantId, hostname) — no
+  // agentId FK yet, since that would need a migration/backfill plan for
+  // pre-existing manually-entered or discovery-scanned assets.
+  app.post("/api/agents/inventory", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const { hostname, operatingSystem, packages, ports, users, patches, firewall } = req.body ?? {};
+      const targetHostname = (typeof hostname === "string" && hostname) ? hostname : agent.hostname;
+      if (!targetHostname) {
+        return res.status(400).json({ message: "hostname is required" });
+      }
+
+      const metadata = {
+        source: "exsiem-agent",
+        agentId: agent.id,
+        packages: Array.isArray(packages) ? packages.slice(0, 2000) : [],
+        ports: Array.isArray(ports) ? ports.slice(0, 500) : [],
+        users: Array.isArray(users) ? users.slice(0, 500) : [],
+        patches: patches && typeof patches === "object" ? patches : {},
+        firewall: firewall && typeof firewall === "object" ? firewall : {},
+        collectedAt: new Date().toISOString(),
+      };
+
+      const existingAssets = await storage.getNetworkAssets(agent.tenantId);
+      const existing = existingAssets.find((a: any) => a.hostname === targetHostname);
+
+      let assetId: string | null = null;
+      if (existing) {
+        assetId = existing.id;
+        await storage.updateNetworkAsset(existing.id, {
+          operatingSystem: typeof operatingSystem === "string" ? operatingSystem : existing.operatingSystem,
+          lastSeen: new Date(),
+          metadata,
+        } as any);
+      } else {
+        const created = await storage.createNetworkAsset({
+          name: targetHostname,
+          assetType: "endpoint",
+          hostname: targetHostname,
+          operatingSystem: typeof operatingSystem === "string" ? operatingSystem : undefined,
+          tenantId: agent.tenantId,
+          status: "active",
+          lastSeen: new Date(),
+          metadata,
+        } as any);
+        assetId = created?.id ?? null;
+      }
+
+      // Fire-and-forget CVE correlation against the fresh package snapshot.
+      // Never blocks the agent's check-in response; failures are logged only.
+      runAssetScan({
+        tenantId: agent.tenantId,
+        assetId,
+        hostname: targetHostname,
+        agentId: agent.id,
+        operatingSystem: typeof operatingSystem === "string" ? operatingSystem : (existing?.operatingSystem ?? null),
+        packages: metadata.packages,
+      }, storage).catch((err: any) => {
+        routeLog.error(`Vulnerability scan failed for ${targetHostname}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      });
+
+      res.json({ message: "Inventory recorded" });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/inventory failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to record inventory" });
     }
   });
 
@@ -6562,6 +7067,69 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       routeLog.error(`Error calculating asset risk score: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to calculate asset risk score" });
+    }
+  });
+
+  // CVE vulnerability findings correlated from agent inventory (OSV-backed).
+  // ?severity= / ?hostname= / ?status= filters; status defaults to 'active'.
+  // Findings arrive pre-sorted severity desc then lastSeen desc, capped at 1000.
+  app.get('/api/vulnerabilities', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const severity = typeof req.query.severity === "string" && req.query.severity ? req.query.severity : undefined;
+      const hostname = typeof req.query.hostname === "string" && req.query.hostname ? req.query.hostname : undefined;
+      const status = typeof req.query.status === "string" && req.query.status ? req.query.status : "active";
+
+      const findings = await storage.getVulnerabilityFindings(tenantId, { severity, hostname, status });
+
+      const summary = {
+        total: findings.length,
+        critical: 0,
+        high: 0,
+        medium: 0,
+        low: 0,
+        hostsAffected: new Set(findings.map((f: any) => f.hostname)).size,
+      };
+      for (const f of findings) {
+        if (f.severity === "critical") summary.critical++;
+        else if (f.severity === "high") summary.high++;
+        else if (f.severity === "medium") summary.medium++;
+        else if (f.severity === "low") summary.low++;
+      }
+
+      res.json({ findings, summary });
+    } catch (error: any) {
+      routeLog.error(`Error fetching vulnerabilities: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch vulnerabilities" });
+    }
+  });
+
+  // On-demand re-scan of one asset from its stored inventory snapshot.
+  app.post('/api/assets/:id/vuln-scan', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const asset = await storage.getNetworkAsset(req.params.id);
+      if (!asset) return res.status(404).json({ message: "Asset not found" });
+      if (!assertTenantAccess(req, res, (asset as any).tenantId, "Asset")) return;
+
+      const meta = (asset as any).metadata as any;
+      const packages = Array.isArray(meta?.packages) ? meta.packages : [];
+      if (packages.length === 0) {
+        return res.status(404).json({ message: "Asset has no inventory package data — no agent inventory snapshot recorded yet" });
+      }
+
+      const findings = await runAssetScan({
+        tenantId: (asset as any).tenantId,
+        assetId: asset.id,
+        hostname: asset.hostname ?? asset.name,
+        agentId: typeof meta?.agentId === "string" ? meta.agentId : null,
+        operatingSystem: asset.operatingSystem,
+        packages,
+      }, storage);
+
+      res.json({ message: "Vulnerability scan completed", findings });
+    } catch (error: any) {
+      routeLog.error(`Error running asset vulnerability scan: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to run vulnerability scan" });
     }
   });
 
