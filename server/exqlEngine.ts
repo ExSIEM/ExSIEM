@@ -2581,13 +2581,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     return { success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [], error: "Query too long or empty" };
   }
 
-  // Short-circuit on cached result for non-live sources
-  const parsed0 = parseExQL(query);
-  if (_CACHEABLE_SOURCES.has(parsed0.source)) {
-    const cacheKey = _resultCacheKey(query, tenantId, offset);
-    const cached = _getResultCache(cacheKey);
-    if (cached) return { ...cached, executionMs: Date.now() - t0 };
-  }
+  // Short-circuit on cached result for non-live sources. Parsing can throw on
+  // invalid user input (e.g. a bad `last N` time range), and this pre-cache
+  // parse sits outside the main try/catch below — an escaped throw here became
+  // a 500. Swallow it and fall through: the main path re-parses inside the
+  // try/catch and returns a graceful { success:false, error } result, matching
+  // how the empty/too-long-query case is handled.
+  try {
+    const parsed0 = parseExQL(query);
+    if (_CACHEABLE_SOURCES.has(parsed0.source)) {
+      const cacheKey = _resultCacheKey(query, tenantId, offset);
+      const cached = _getResultCache(cacheKey);
+      if (cached) return { ...cached, executionMs: Date.now() - t0 };
+    }
+  } catch { /* fall through to the guarded parse+execute below */ }
 
   try {
     const parsed = parseExQL(query);

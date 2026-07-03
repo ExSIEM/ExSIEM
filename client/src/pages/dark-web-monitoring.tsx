@@ -320,7 +320,7 @@ export default function DarkWebMonitoringPage() {
                               <p className="text-xs text-muted-foreground">Breaches</p>
                             </div>
                             <div className="flex gap-2">
-                              <Button variant="outline" size="sm">
+                              <Button variant="outline" size="sm" aria-label="Refresh breach data" title="Refresh breach data">
                                 <RefreshCw className="h-4 w-4" />
                               </Button>
                               <Button
@@ -328,6 +328,8 @@ export default function DarkWebMonitoringPage() {
                                 size="sm"
                                 onClick={() => deleteDomainMutation.mutate(domain.id)}
                                 disabled={deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id}
+                                aria-label="Remove monitored domain"
+                                title="Remove domain"
                               >
                                 {deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id ? (
                                   <Loader2 className="h-4 w-4 animate-spin text-red-600" />

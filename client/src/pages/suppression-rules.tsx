@@ -301,6 +301,8 @@ export default function SuppressionRules() {
                                   deleteMutation.mutate(rule.id);
                                 }
                               }}
+                              aria-label="Delete suppression rule"
+                              title="Delete rule"
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>

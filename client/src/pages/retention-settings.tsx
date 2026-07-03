@@ -435,6 +435,8 @@ export default function RetentionSettings() {
                             onClick={() => handleEdit(policy)}
                             className="text-gray-400 hover:text-white"
                             data-testid={`button-edit-policy-${policy.id}`}
+                            aria-label="Edit retention policy"
+                            title="Edit policy"
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
@@ -446,6 +448,8 @@ export default function RetentionSettings() {
                                   variant="ghost"
                                   className="text-red-400 hover:text-red-300"
                                   data-testid={`button-delete-policy-${policy.id}`}
+                                  aria-label="Delete retention policy"
+                                  title="Delete policy"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </Button>
