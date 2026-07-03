@@ -1023,6 +1023,8 @@ export function DashboardWidget({
                   onClick={onEdit}
                   className="h-6 w-6 p-0"
                   data-testid="button-edit-widget"
+                  aria-label="Edit widget"
+                  title="Edit widget"
                 >
                   <Edit3 className="h-3 w-3" />
                 </Button>
@@ -1032,6 +1034,8 @@ export function DashboardWidget({
                   onClick={onDelete}
                   className="h-6 w-6 p-0 text-red-600"
                   data-testid="button-delete-widget"
+                  aria-label="Delete widget"
+                  title="Delete widget"
                 >
                   <Trash2 className="h-3 w-3" />
                 </Button>
@@ -1043,6 +1047,8 @@ export function DashboardWidget({
               onClick={handleRefresh}
               className="h-6 w-6 p-0"
               data-testid="button-refresh-widget"
+              aria-label="Refresh widget"
+              title="Refresh widget"
             >
               <RefreshCw className="h-3 w-3" />
             </Button>

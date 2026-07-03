@@ -635,7 +635,7 @@ export default function BillingDashboard() {
                             <><Clock className="h-3 w-3 mr-1" /> Pending</>
                           )}
                         </Badge>
-                        <Button variant="ghost" size="sm" className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">
+                        <Button variant="ghost" size="sm" className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" aria-label="Download invoice" title="Download invoice">
                           <Download className="h-4 w-4" />
                         </Button>
                       </div>

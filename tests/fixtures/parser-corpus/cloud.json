@@ -1,0 +1,644 @@
+[
+  {
+    "label": "aws-cloudtrail-consolelogin",
+    "line": "{\"eventVersion\":\"1.08\",\"userIdentity\":{\"type\":\"IAMUser\",\"principalId\":\"AIDAJ45Q7YFFAREXAMPLE\",\"arn\":\"arn:aws:iam::123456789012:user/alice\",\"accountId\":\"123456789012\",\"userName\":\"alice\"},\"eventTime\":\"2026-06-30T14:22:11Z\",\"eventSource\":\"signin.amazonaws.com\",\"eventName\":\"ConsoleLogin\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"203.0.113.45\",\"userAgent\":\"Mozilla/5.0\",\"requestParameters\":null,\"responseElements\":{\"ConsoleLogin\":\"Success\"},\"additionalEventData\":{\"MFAUsed\":\"Yes\",\"MobileVersion\":\"No\"},\"eventID\":\"9f4b2c1a-3d5e-4f6a-8b7c-1d2e3f4a5b6c\",\"eventType\":\"AwsConsoleSignIn\",\"recipientAccountId\":\"123456789012\"}",
+    "wantSourceIp": "203.0.113.45",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "aws-cloudtrail-runinstances",
+    "line": "{\"eventVersion\":\"1.09\",\"userIdentity\":{\"type\":\"AssumedRole\",\"principalId\":\"AROAEXAMPLEID:i-0abc\",\"arn\":\"arn:aws:sts::123456789012:assumed-role/EC2Admin/i-0abc\",\"accountId\":\"123456789012\",\"sessionContext\":{\"sessionIssuer\":{\"type\":\"Role\",\"arn\":\"arn:aws:iam::123456789012:role/EC2Admin\",\"userName\":\"EC2Admin\"}}},\"eventTime\":\"2026-06-30T15:03:44Z\",\"eventSource\":\"ec2.amazonaws.com\",\"eventName\":\"RunInstances\",\"awsRegion\":\"us-west-2\",\"sourceIPAddress\":\"198.51.100.23\",\"userAgent\":\"aws-cli/2.15.0\",\"requestParameters\":{\"instancesSet\":{\"items\":[{\"imageId\":\"ami-0abcd1234\",\"minCount\":1,\"maxCount\":1}]},\"instanceType\":\"t3.micro\"},\"responseElements\":{\"instancesSet\":{\"items\":[{\"instanceId\":\"i-0e1f2a3b4c5d6e7f8\"}]}},\"eventID\":\"a1b2c3d4-e5f6-7890-ab12-cd34ef56ab78\",\"eventType\":\"AwsApiCall\",\"recipientAccountId\":\"123456789012\"}",
+    "wantSourceIp": "198.51.100.23",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "aws-cloudtrail-createuser",
+    "line": "{\"eventVersion\":\"1.08\",\"userIdentity\":{\"type\":\"IAMUser\",\"principalId\":\"AIDAEXAMPLEROOT\",\"arn\":\"arn:aws:iam::123456789012:user/admin\",\"accountId\":\"123456789012\",\"userName\":\"admin\"},\"eventTime\":\"2026-06-29T09:15:02Z\",\"eventSource\":\"iam.amazonaws.com\",\"eventName\":\"CreateUser\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"192.0.2.77\",\"userAgent\":\"console.amazonaws.com\",\"requestParameters\":{\"userName\":\"bob\"},\"responseElements\":{\"user\":{\"userName\":\"bob\",\"userId\":\"AIDANEWUSER123\",\"arn\":\"arn:aws:iam::123456789012:user/bob\"}},\"eventID\":\"b2c3d4e5-f6a7-8901-bc23-de45fa67bc89\",\"eventType\":\"AwsApiCall\",\"recipientAccountId\":\"123456789012\"}",
+    "wantSourceIp": "192.0.2.77",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "aws-cloudtrail-assumerole",
+    "line": "{\"eventVersion\":\"1.08\",\"userIdentity\":{\"type\":\"AWSService\",\"invokedBy\":\"ec2.amazonaws.com\"},\"eventTime\":\"2026-06-29T10:00:00Z\",\"eventSource\":\"sts.amazonaws.com\",\"eventName\":\"AssumeRole\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"ec2.amazonaws.com\",\"userAgent\":\"ec2.amazonaws.com\",\"requestParameters\":{\"roleArn\":\"arn:aws:iam::123456789012:role/AppRole\",\"roleSessionName\":\"app-session\"},\"responseElements\":{\"credentials\":{\"accessKeyId\":\"ASIAEXAMPLE\",\"expiration\":\"Jun 29, 2026 11:00:00 AM\"}},\"eventID\":\"c3d4e5f6-a7b8-9012-cd34-ef56ab78cd90\",\"eventType\":\"AwsApiCall\",\"recipientAccountId\":\"123456789012\"}",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "aws-cloudtrail-s3-deletebucket-denied",
+    "line": "{\"eventVersion\":\"1.09\",\"userIdentity\":{\"type\":\"IAMUser\",\"arn\":\"arn:aws:iam::123456789012:user/carol\",\"accountId\":\"123456789012\",\"userName\":\"carol\"},\"eventTime\":\"2026-06-28T22:41:19Z\",\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"DeleteBucket\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"203.0.113.200\",\"userAgent\":\"[aws-sdk-go/1.44.0]\",\"errorCode\":\"AccessDenied\",\"errorMessage\":\"Access Denied\",\"requestParameters\":{\"bucketName\":\"prod-secrets\"},\"responseElements\":null,\"eventID\":\"d4e5f6a7-b8c9-0123-de45-fa67bc89de01\",\"eventType\":\"AwsApiCall\",\"recipientAccountId\":\"123456789012\"}",
+    "wantSourceIp": "203.0.113.200",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "aws-vpc-flowlog-accept",
+    "line": "2 123456789012 eni-0abc123def456 172.31.16.139 172.31.16.21 20641 22 6 20 4249 1624553758 1624553818 ACCEPT OK",
+    "wantSourceIp": "172.31.16.139",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "aws-vpc-flowlog-reject",
+    "line": "2 123456789012 eni-1a2b3c4d 203.0.113.12 172.31.9.50 45231 3389 6 3 120 1624554000 1624554060 REJECT OK",
+    "wantSourceIp": "203.0.113.12",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "aws-guardduty-finding",
+    "line": "{\"schemaVersion\":\"2.0\",\"accountId\":\"123456789012\",\"region\":\"us-east-1\",\"partition\":\"aws\",\"id\":\"5cb3d3f6a1b2c3d4e5f6a7b8c9d0e1f2\",\"arn\":\"arn:aws:guardduty:us-east-1:123456789012:detector/aecb3d/finding/5cb3d3f6\",\"type\":\"UnauthorizedAccess:EC2/SSHBruteForce\",\"resource\":{\"resourceType\":\"Instance\",\"instanceDetails\":{\"instanceId\":\"i-0e1f2a3b4c5d6e7f8\"}},\"severity\":5,\"createdAt\":\"2026-06-30T03:12:44.000Z\",\"updatedAt\":\"2026-06-30T03:42:44.000Z\",\"title\":\"SSH brute force attacks against i-0e1f2a3b4c5d6e7f8.\",\"description\":\"198.51.100.99 is performing SSH brute force attacks against i-0e1f2a3b4c5d6e7f8.\",\"service\":{\"action\":{\"actionType\":\"NETWORK_CONNECTION\",\"networkConnectionAction\":{\"remoteIpDetails\":{\"ipAddressV4\":\"198.51.100.99\",\"country\":{\"countryName\":\"Russia\"}}}},\"eventFirstSeen\":\"2026-06-30T03:00:00Z\",\"count\":42}}",
+    "wantSourceIp": "198.51.100.99",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "aws-alb-access-log",
+    "line": "https 2026-06-30T14:00:00.123456Z app/my-alb/50dc6c495c0c9188 203.0.113.99:52134 10.0.1.20:443 0.001 0.045 0.000 200 200 512 1024 \"GET https://api.example.com:443/v1/users HTTP/2.0\" \"Mozilla/5.0\" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2 arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/my-tg/abc \"Root=1-5f3e2c1a-abcdef0123456789\" \"api.example.com\" \"arn:aws:acm:us-east-1:123456789012:certificate/12345\" 0 2026-06-30T14:00:00.077000Z \"forward\" \"-\" \"-\" \"10.0.1.20:443\" \"200\" \"-\" \"-\"",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "aws-elb-classic-access-log",
+    "line": "2026-06-30T14:05:11.111111Z my-loadbalancer 192.0.2.44:2817 10.0.0.5:80 0.000073 0.001048 0.000057 200 200 0 29 \"GET http://www.example.com:80/ HTTP/1.1\" \"curl/7.88.1\" - -",
+    "wantSourceIp": "192.0.2.44",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "aws-s3-access-log",
+    "line": "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be my-bucket [30/Jun/2026:14:10:22 +0000] 198.51.100.5 arn:aws:iam::123456789012:user/dave 3E57427F33A59F07 REST.GET.OBJECT reports/q2.pdf \"GET /reports/q2.pdf HTTP/1.1\" 200 - 4096 4096 18 17 \"-\" \"aws-cli/2.15.0\" - abc123 SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader my-bucket.s3.amazonaws.com TLSv1.2 - -",
+    "wantSourceIp": "198.51.100.5",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "aws-waf-log",
+    "line": "{\"timestamp\":1656597022000,\"formatVersion\":1,\"webaclId\":\"arn:aws:wafv2:us-east-1:123456789012:regional/webacl/my-acl/abc\",\"terminatingRuleId\":\"SQLiRule\",\"terminatingRuleType\":\"REGULAR\",\"action\":\"BLOCK\",\"httpSourceName\":\"ALB\",\"httpSourceId\":\"123456789012-app/my-alb\",\"httpRequest\":{\"clientIp\":\"203.0.113.7\",\"country\":\"CN\",\"uri\":\"/login\",\"args\":\"user=admin%27+OR+1%3D1\",\"httpMethod\":\"POST\",\"httpVersion\":\"HTTP/1.1\",\"headers\":[{\"name\":\"Host\",\"value\":\"example.com\"},{\"name\":\"User-Agent\",\"value\":\"sqlmap/1.7\"}]}}",
+    "wantSourceIp": "203.0.113.7",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "azure-activity-log-write",
+    "line": "{\"time\":\"2026-06-30T12:00:00.1234567Z\",\"resourceId\":\"/SUBSCRIPTIONS/1234ABCD-12AB-34CD-56EF-1234567890AB/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.COMPUTE/VIRTUALMACHINES/WEB01\",\"operationName\":\"MICROSOFT.COMPUTE/VIRTUALMACHINES/WRITE\",\"category\":\"Administrative\",\"resultType\":\"Success\",\"resultSignature\":\"Succeeded.Created\",\"durationMs\":30000,\"callerIpAddress\":\"52.168.1.10\",\"correlationId\":\"aaaa1111-bbbb-2222-cccc-3333dddd4444\",\"identity\":{\"claims\":{\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name\":\"jsmith@contoso.com\"}},\"level\":\"Informational\",\"location\":\"eastus\",\"properties\":{\"statusCode\":\"Created\",\"serviceRequestId\":\"req-9999\"}}",
+    "wantSourceIp": "52.168.1.10",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "azuread-signin-log",
+    "line": "{\"time\":\"2026-06-30T08:15:33.000Z\",\"resourceId\":\"/tenants/1234abcd-12ab-34cd-56ef-1234567890ab/providers/Microsoft.aadiam\",\"operationName\":\"Sign-in activity\",\"operationVersion\":\"1.0\",\"category\":\"SignInLogs\",\"tenantId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"resultType\":\"0\",\"resultSignature\":\"None\",\"resultDescription\":\"\",\"properties\":{\"id\":\"aaaa-bbbb-cccc-dddd\",\"createdDateTime\":\"2026-06-30T08:15:33Z\",\"userDisplayName\":\"Jane Smith\",\"userPrincipalName\":\"jsmith@contoso.com\",\"userId\":\"9f9f9f9f-1111-2222-3333-444455556666\",\"appDisplayName\":\"Office 365 Exchange Online\",\"ipAddress\":\"52.168.1.10\",\"clientAppUsed\":\"Browser\",\"conditionalAccessStatus\":\"success\",\"status\":{\"errorCode\":0},\"location\":{\"city\":\"Seattle\",\"state\":\"Washington\",\"countryOrRegion\":\"US\"},\"deviceDetail\":{\"operatingSystem\":\"Windows 10\",\"browser\":\"Edge 120\"}}}",
+    "wantSourceIp": "52.168.1.10",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "azuread-signin-failure",
+    "line": "{\"time\":\"2026-06-30T08:20:00.000Z\",\"category\":\"SignInLogs\",\"tenantId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"operationName\":\"Sign-in activity\",\"properties\":{\"userPrincipalName\":\"jsmith@contoso.com\",\"appDisplayName\":\"Azure Portal\",\"ipAddress\":\"185.220.101.5\",\"clientAppUsed\":\"Browser\",\"status\":{\"errorCode\":50126,\"failureReason\":\"Invalid username or password.\"},\"conditionalAccessStatus\":\"notApplied\",\"location\":{\"city\":\"Amsterdam\",\"countryOrRegion\":\"NL\"}}}",
+    "wantSourceIp": "185.220.101.5",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "azuread-audit-log-adduser",
+    "line": "{\"time\":\"2026-06-29T16:44:12.000Z\",\"category\":\"AuditLogs\",\"tenantId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"operationName\":\"Add user\",\"properties\":{\"activityDisplayName\":\"Add user\",\"category\":\"UserManagement\",\"result\":\"success\",\"initiatedBy\":{\"user\":{\"userPrincipalName\":\"admin@contoso.com\",\"ipAddress\":\"52.168.1.10\"}},\"targetResources\":[{\"type\":\"User\",\"userPrincipalName\":\"newhire@contoso.com\",\"displayName\":\"New Hire\"}]}}",
+    "wantSourceIp": "52.168.1.10",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "o365-unified-audit-mailboxlogin",
+    "line": "{\"CreationTime\":\"2026-06-30T09:00:00\",\"Id\":\"d1e2f3a4-b5c6-7890-de12-f3a4b5c67890\",\"Operation\":\"MailItemsAccessed\",\"OrganizationId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"RecordType\":50,\"ResultStatus\":\"Succeeded\",\"UserKey\":\"10032000ABCDEF\",\"UserType\":0,\"Version\":1,\"Workload\":\"Exchange\",\"ClientIP\":\"52.168.1.10\",\"UserId\":\"jsmith@contoso.com\",\"MailboxOwnerUPN\":\"jsmith@contoso.com\",\"LogonType\":0,\"ClientInfoString\":\"Client=OWA\"}",
+    "wantSourceIp": "52.168.1.10",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "o365-unified-audit-filedownloaded",
+    "line": "{\"CreationTime\":\"2026-06-30T09:30:00\",\"Id\":\"e2f3a4b5-c6d7-8901-ef23-a4b5c6d78901\",\"Operation\":\"FileDownloaded\",\"OrganizationId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"RecordType\":6,\"ResultStatus\":\"Succeeded\",\"UserKey\":\"i:0h.f|membership|jsmith@contoso.com\",\"UserType\":0,\"Workload\":\"SharePoint\",\"ClientIP\":\"203.0.113.55\",\"UserId\":\"jsmith@contoso.com\",\"SiteUrl\":\"https://contoso.sharepoint.com/sites/finance/\",\"SourceFileName\":\"budget.xlsx\",\"SourceRelativeUrl\":\"Shared Documents\"}",
+    "wantSourceIp": "203.0.113.55",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "defender-cloud-apps-alert",
+    "line": "{\"id\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"status\":\"newAlert\",\"severity\":\"high\",\"title\":\"Impossible travel activity\",\"category\":\"ImpossibleTravel\",\"createdDateTime\":\"2026-06-30T10:00:00Z\",\"serviceSource\":\"microsoftCloudAppSecurity\",\"evidence\":[{\"@odata.type\":\"#microsoft.graph.security.userEvidence\",\"userAccount\":{\"userPrincipalName\":\"jsmith@contoso.com\"}},{\"@odata.type\":\"#microsoft.graph.security.ipEvidence\",\"ipAddress\":\"203.0.113.88\",\"countryLetterCode\":\"BR\"}],\"tenantId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\"}",
+    "wantSourceIp": "203.0.113.88",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "gcp-audit-log-setiam",
+    "line": "{\"protoPayload\":{\"@type\":\"type.googleapis.com/google.cloud.audit.AuditLog\",\"authenticationInfo\":{\"principalEmail\":\"alice@example.com\"},\"requestMetadata\":{\"callerIp\":\"35.191.2.10\",\"callerSuppliedUserAgent\":\"google-cloud-sdk/470.0.0\"},\"serviceName\":\"cloudresourcemanager.googleapis.com\",\"methodName\":\"SetIamPolicy\",\"authorizationInfo\":[{\"resource\":\"projects/my-prod-project\",\"permission\":\"resourcemanager.projects.setIamPolicy\",\"granted\":true}],\"resourceName\":\"projects/my-prod-project\"},\"insertId\":\"abc123def\",\"resource\":{\"type\":\"project\",\"labels\":{\"project_id\":\"my-prod-project\"}},\"timestamp\":\"2026-06-30T11:22:33.444Z\",\"severity\":\"NOTICE\",\"logName\":\"projects/my-prod-project/logs/cloudaudit.googleapis.com%2Factivity\"}",
+    "wantSourceIp": "35.191.2.10",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gcp-audit-log-bigquery",
+    "line": "{\"protoPayload\":{\"@type\":\"type.googleapis.com/google.cloud.audit.AuditLog\",\"authenticationInfo\":{\"principalEmail\":\"svc-etl@my-prod-project.iam.gserviceaccount.com\"},\"requestMetadata\":{\"callerIp\":\"10.128.0.4\"},\"serviceName\":\"bigquery.googleapis.com\",\"methodName\":\"google.cloud.bigquery.v2.JobService.InsertJob\",\"resourceName\":\"projects/my-prod-project/datasets/analytics/tables/events\"},\"insertId\":\"xyz789\",\"resource\":{\"type\":\"bigquery_dataset\",\"labels\":{\"project_id\":\"my-prod-project\",\"dataset_id\":\"analytics\"}},\"timestamp\":\"2026-06-30T11:40:00Z\",\"severity\":\"INFO\",\"logName\":\"projects/my-prod-project/logs/cloudaudit.googleapis.com%2Fdata_access\"}",
+    "wantSourceIp": "10.128.0.4",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gcp-vpc-flow-log",
+    "line": "{\"insertId\":\"1abc2def\",\"jsonPayload\":{\"connection\":{\"src_ip\":\"10.128.0.5\",\"src_port\":49152,\"dest_ip\":\"10.128.0.9\",\"dest_port\":443,\"protocol\":6},\"start_time\":\"2026-06-30T12:00:00.000000000Z\",\"end_time\":\"2026-06-30T12:00:30.000000000Z\",\"bytes_sent\":\"1024\",\"packets_sent\":\"8\",\"reporter\":\"SRC\",\"src_instance\":{\"vm_name\":\"web01\"},\"dest_instance\":{\"vm_name\":\"db01\"}},\"resource\":{\"type\":\"gce_subnetwork\"},\"timestamp\":\"2026-06-30T12:00:31Z\",\"logName\":\"projects/my-prod-project/logs/compute.googleapis.com%2Fvpc_flows\"}",
+    "wantSourceIp": "10.128.0.5",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "gworkspace-admin-audit",
+    "line": "{\"kind\":\"admin#reports#activity\",\"id\":{\"time\":\"2026-06-30T13:00:00.000Z\",\"uniqueQualifier\":\"-1234567890\",\"applicationName\":\"admin\",\"customerId\":\"C01abc23\"},\"actor\":{\"email\":\"admin@example.com\",\"profileId\":\"114511147312345678901\"},\"ipAddress\":\"203.0.113.150\",\"events\":[{\"type\":\"USER_SETTINGS\",\"name\":\"CHANGE_PASSWORD\",\"parameters\":[{\"name\":\"USER_EMAIL\",\"value\":\"user@example.com\"}]}]}",
+    "wantSourceIp": "203.0.113.150",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gworkspace-login-audit",
+    "line": "{\"kind\":\"admin#reports#activity\",\"id\":{\"time\":\"2026-06-30T13:15:00.000Z\",\"uniqueQualifier\":\"9988776655\",\"applicationName\":\"login\",\"customerId\":\"C01abc23\"},\"actor\":{\"email\":\"user@example.com\",\"profileId\":\"114511147398765432109\"},\"ipAddress\":\"198.51.100.222\",\"events\":[{\"type\":\"login\",\"name\":\"login_success\",\"parameters\":[{\"name\":\"login_type\",\"value\":\"google_password\"},{\"name\":\"is_suspicious\",\"boolValue\":false}]}]}",
+    "wantSourceIp": "198.51.100.222",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "okta-syslog-login-success",
+    "line": "{\"uuid\":\"aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb\",\"published\":\"2026-06-30T14:00:00.000Z\",\"eventType\":\"user.session.start\",\"version\":\"0\",\"severity\":\"INFO\",\"displayMessage\":\"User login to Okta\",\"actor\":{\"id\":\"00u1abcdefGHIJ2345\",\"type\":\"User\",\"alternateId\":\"jsmith@example.com\",\"displayName\":\"Jane Smith\"},\"client\":{\"userAgent\":{\"rawUserAgent\":\"Mozilla/5.0\",\"os\":\"Windows 10\",\"browser\":\"CHROME\"},\"ipAddress\":\"203.0.113.10\",\"geographicalContext\":{\"city\":\"Seattle\",\"country\":\"United States\"}},\"outcome\":{\"result\":\"SUCCESS\"},\"eventDetail\":null,\"transaction\":{\"type\":\"WEB\",\"id\":\"XYZabc123\"},\"authenticationContext\":{\"authenticationStep\":0}}",
+    "wantSourceIp": "203.0.113.10",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "okta-syslog-auth-failure",
+    "line": "{\"uuid\":\"cccccccc-4444-5555-6666-dddddddddddd\",\"published\":\"2026-06-30T14:05:00.000Z\",\"eventType\":\"user.authentication.auth_via_mfa\",\"version\":\"0\",\"severity\":\"WARN\",\"displayMessage\":\"Authentication of user via MFA\",\"actor\":{\"id\":\"00u1abcdefGHIJ2345\",\"type\":\"User\",\"alternateId\":\"jsmith@example.com\",\"displayName\":\"Jane Smith\"},\"client\":{\"userAgent\":{\"rawUserAgent\":\"okta-mobile\",\"os\":\"iOS\",\"browser\":\"UNKNOWN\"},\"ipAddress\":\"185.220.101.44\",\"geographicalContext\":{\"country\":\"Netherlands\"}},\"outcome\":{\"result\":\"FAILURE\",\"reason\":\"INVALID_CREDENTIALS\"},\"transaction\":{\"type\":\"WEB\",\"id\":\"DEFghi456\"}}",
+    "wantSourceIp": "185.220.101.44",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "okta-syslog-policy-update",
+    "line": "{\"uuid\":\"eeeeeeee-7777-8888-9999-ffffffffffff\",\"published\":\"2026-06-29T18:00:00.000Z\",\"eventType\":\"policy.lifecycle.update\",\"version\":\"0\",\"severity\":\"INFO\",\"displayMessage\":\"Update policy\",\"actor\":{\"id\":\"00uADMIN12345\",\"type\":\"User\",\"alternateId\":\"admin@example.com\",\"displayName\":\"Admin User\"},\"client\":{\"ipAddress\":\"203.0.113.99\",\"userAgent\":{\"rawUserAgent\":\"Mozilla/5.0\",\"browser\":\"FIREFOX\",\"os\":\"Mac OS X\"}},\"outcome\":{\"result\":\"SUCCESS\"},\"target\":[{\"id\":\"00pPOLICY123\",\"type\":\"PolicyEntity\",\"displayName\":\"MFA Policy\"}]}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "auth0-log-success-login",
+    "line": "{\"date\":\"2026-06-30T14:30:00.000Z\",\"type\":\"s\",\"description\":\"Successful login\",\"connection\":\"Username-Password-Authentication\",\"connection_id\":\"con_abc123\",\"client_id\":\"aBcDeFgHiJkLmNoP\",\"client_name\":\"My SPA\",\"ip\":\"203.0.113.60\",\"user_agent\":\"Chrome 120.0 / Windows 10\",\"user_id\":\"auth0|64abc1234def5678\",\"user_name\":\"jsmith@example.com\",\"log_id\":\"90020240630143000123456789\",\"tenant_name\":\"my-tenant\"}",
+    "wantSourceIp": "203.0.113.60",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "auth0-log-failed-login",
+    "line": "{\"date\":\"2026-06-30T14:32:00.000Z\",\"type\":\"fp\",\"description\":\"Wrong email or password\",\"connection\":\"Username-Password-Authentication\",\"client_id\":\"aBcDeFgHiJkLmNoP\",\"client_name\":\"My SPA\",\"ip\":\"185.220.101.7\",\"user_agent\":\"curl/8.0\",\"user_name\":\"admin@example.com\",\"log_id\":\"90020240630143200987654321\",\"tenant_name\":\"my-tenant\"}",
+    "wantSourceIp": "185.220.101.7",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "pingone-audit-signon",
+    "line": "{\"id\":\"a1b2c3d4-e5f6-7890-1234-56789abcdef0\",\"recordedAt\":\"2026-06-30T15:00:00.000Z\",\"action\":{\"type\":\"USER.AUTHENTICATION.SIGN_ON\"},\"actors\":{\"user\":{\"id\":\"9f9f9f9f-1111-2222-3333-444455556666\",\"name\":\"jsmith\",\"type\":\"USER\"}},\"resources\":[{\"id\":\"env-abc\",\"type\":\"ENVIRONMENT\"}],\"result\":{\"status\":\"SUCCESS\",\"description\":\"User signed on successfully\"},\"client\":{\"ip\":\"203.0.113.33\",\"userAgent\":\"Mozilla/5.0\"},\"organization\":{\"id\":\"org-123\"}}",
+    "wantSourceIp": "203.0.113.33",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "onelogin-event-login",
+    "line": "{\"id\":123456789,\"created_at\":\"2026-06-30T15:30:00Z\",\"event_type_id\":5,\"account_id\":98765,\"user_id\":44556677,\"user_name\":\"Jane Smith\",\"actor_user_id\":44556677,\"actor_user_name\":\"Jane Smith\",\"ipaddr\":\"203.0.113.71\",\"notes\":\"Authenticated user succeeded\",\"resolution\":null,\"app_name\":\"OneLogin Portal\"}",
+    "wantSourceIp": "203.0.113.71",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "duo-auth-log",
+    "line": "{\"timestamp\":1656601800,\"isotimestamp\":\"2026-06-30T16:30:00+00:00\",\"access_device\":{\"browser\":\"Chrome\",\"os\":\"Windows\",\"ip\":\"203.0.113.80\"},\"auth_device\":{\"ip\":\"203.0.113.81\",\"location\":{\"city\":\"Seattle\",\"country\":\"US\"},\"name\":\"iPhone\"},\"application\":{\"key\":\"DIABCDEF1234567890\",\"name\":\"Corporate VPN\"},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"user_approved\",\"result\":\"success\",\"user\":{\"key\":\"DUABCDEF12345\",\"name\":\"jsmith@example.com\"},\"eventtype\":\"authentication\",\"txid\":\"abcd1234-5678-90ef-ghij-klmnopqrstuv\"}",
+    "wantSourceIp": "203.0.113.80",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "duo-auth-denied",
+    "line": "{\"timestamp\":1656601900,\"isotimestamp\":\"2026-06-30T16:31:40+00:00\",\"access_device\":{\"ip\":\"185.220.101.9\",\"os\":\"Unknown\"},\"application\":{\"key\":\"DIABCDEF1234567890\",\"name\":\"Corporate VPN\"},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"user_denied\",\"result\":\"denied\",\"user\":{\"name\":\"jsmith@example.com\"},\"eventtype\":\"authentication\",\"txid\":\"deadbeef-0000-1111-2222-333344445555\"}",
+    "wantSourceIp": "185.220.101.9",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "jumpcloud-event-login",
+    "line": "{\"id\":\"64abc1234def567890abcdef\",\"service\":\"sso\",\"timestamp\":\"2026-06-30T17:00:00Z\",\"event_type\":\"sso_auth\",\"success\":true,\"username\":\"jsmith\",\"organization\":\"5f0abc123\",\"client_ip\":\"203.0.113.90\",\"application\":{\"display_label\":\"AWS SSO\"},\"useragent\":{\"name\":\"Chrome\",\"os\":\"macOS\"},\"geoip\":{\"country_code\":\"US\",\"city\":\"Seattle\"}}",
+    "wantSourceIp": "203.0.113.90",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cloudflare-http-request",
+    "line": "{\"ClientIP\":\"203.0.113.120\",\"ClientRequestHost\":\"www.example.com\",\"ClientRequestMethod\":\"GET\",\"ClientRequestURI\":\"/api/v1/data\",\"EdgeResponseStatus\":200,\"EdgeStartTimestamp\":\"2026-06-30T18:00:00Z\",\"RayID\":\"7a1b2c3d4e5f6a7b\",\"ClientCountry\":\"us\",\"ClientRequestUserAgent\":\"Mozilla/5.0\",\"OriginResponseStatus\":200,\"WAFAction\":\"unknown\",\"EdgeResponseBytes\":2048,\"ClientRequestProtocol\":\"HTTP/2\"}",
+    "wantSourceIp": "203.0.113.120",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cloudflare-firewall-event",
+    "line": "{\"Action\":\"block\",\"ClientIP\":\"185.220.101.20\",\"ClientCountry\":\"ru\",\"ClientRequestHost\":\"www.example.com\",\"ClientRequestMethod\":\"POST\",\"ClientRequestPath\":\"/wp-login.php\",\"Datetime\":\"2026-06-30T18:05:00Z\",\"RuleID\":\"a1b2c3d4e5f6\",\"Source\":\"firewallrules\",\"ClientRequestUserAgent\":\"python-requests/2.31\",\"EdgeResponseStatus\":403,\"RayName\":\"7a1b2c3d4e5f6a7c\"}",
+    "wantSourceIp": "185.220.101.20",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cloudflare-access-login",
+    "line": "{\"Event\":\"login\",\"UserEmail\":\"jsmith@example.com\",\"IPAddress\":\"203.0.113.130\",\"Allowed\":true,\"AppDomain\":\"internal.example.com\",\"AppUUID\":\"abcd1234-5678-90ef-1234-567890abcdef\",\"Connection\":\"onetimepin\",\"Country\":\"US\",\"CreatedAt\":\"2026-06-30T18:10:00Z\",\"RayID\":\"7a1b2c3d4e5f6a7d\"}",
+    "wantSourceIp": "203.0.113.130",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "salesforce-eventlog-login",
+    "line": "{\"EVENT_TYPE\":\"Login\",\"TIMESTAMP\":\"20260630180000.000\",\"REQUEST_ID\":\"4 abc123\",\"ORGANIZATION_ID\":\"00D000000000abc\",\"USER_ID\":\"005000000000xyz\",\"LOGIN_KEY\":\"abcDEF123\",\"SESSION_KEY\":\"session123\",\"USER_NAME\":\"jsmith@example.com\",\"LOGIN_TYPE\":\"Application\",\"LOGIN_STATUS\":\"LOGIN_NO_ERROR\",\"SOURCE_IP\":\"203.0.113.140\",\"BROWSER_TYPE\":\"Chrome\",\"API_TYPE\":\"\",\"URI\":\"/index.jsp\"}",
+    "wantSourceIp": "203.0.113.140",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "salesforce-eventlog-reportexport",
+    "line": "{\"EVENT_TYPE\":\"ReportExport\",\"TIMESTAMP\":\"20260630181500.000\",\"REQUEST_ID\":\"5 def456\",\"ORGANIZATION_ID\":\"00D000000000abc\",\"USER_ID\":\"005000000000xyz\",\"USER_NAME\":\"jsmith@example.com\",\"REPORT_ID\":\"00O000000000rep\",\"REPORT_DESCRIPTION\":\"All Contacts\",\"NUMBER_OF_RECORDS\":\"5000\",\"SOURCE_IP\":\"203.0.113.140\",\"CLIENT_IP\":\"203.0.113.140\"}",
+    "wantSourceIp": "203.0.113.140",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "box-event-download",
+    "line": "{\"type\":\"event\",\"event_id\":\"aaaa1111-bbbb-2222-cccc-3333dddd4444\",\"created_at\":\"2026-06-30T18:30:00-07:00\",\"event_type\":\"DOWNLOAD\",\"created_by\":{\"type\":\"user\",\"id\":\"11446498\",\"name\":\"Jane Smith\",\"login\":\"jsmith@example.com\"},\"source\":{\"type\":\"file\",\"id\":\"5000948880\",\"name\":\"financials.xlsx\",\"parent\":{\"type\":\"folder\",\"id\":\"0\",\"name\":\"All Files\"}},\"ip_address\":\"203.0.113.145\",\"session_id\":\"session-abc\"}",
+    "wantSourceIp": "203.0.113.145",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "dropbox-team-event-login",
+    "line": "{\"timestamp\":\"2026-06-30T19:00:00Z\",\"event_category\":{\".tag\":\"logins\"},\"event_type\":{\".tag\":\"login_success\",\"description\":\"Signed in\"},\"actor\":{\".tag\":\"user\",\"user\":{\".tag\":\"team_member\",\"account_id\":\"dbid:AABBCCDDEEFF\",\"display_name\":\"Jane Smith\",\"email\":\"jsmith@example.com\",\"team_member_id\":\"dbmid:12345\"}},\"origin\":{\"geo_location\":{\"ip_address\":\"203.0.113.150\",\"city\":\"Seattle\",\"country\":\"US\"},\"access_method\":{\".tag\":\"end_user\"}},\"involve_non_team_member\":false,\"assets\":[]}",
+    "wantSourceIp": "203.0.113.150",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "github-audit-log-repo-access",
+    "line": "{\"action\":\"repo.access\",\"actor\":\"jsmith\",\"actor_id\":1234567,\"actor_ip\":\"203.0.113.160\",\"created_at\":1656615000000,\"org\":\"my-org\",\"org_id\":9876543,\"repo\":\"my-org/secret-repo\",\"repository\":\"my-org/secret-repo\",\"repository_public\":false,\"user\":\"jsmith\",\"visibility\":\"private\",\"@timestamp\":1656615000000,\"_document_id\":\"abcDEF123456\"}",
+    "wantSourceIp": "203.0.113.160",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "github-audit-log-member-removed",
+    "line": "{\"action\":\"org.remove_member\",\"actor\":\"admin-user\",\"actor_id\":7654321,\"actor_ip\":\"203.0.113.161\",\"created_at\":1656615600000,\"org\":\"my-org\",\"org_id\":9876543,\"user\":\"former-employee\",\"user_id\":5555555,\"@timestamp\":1656615600000,\"_document_id\":\"defABC654321\"}",
+    "wantSourceIp": "203.0.113.161",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gitlab-audit-event",
+    "line": "{\"id\":98765,\"author_id\":42,\"author_name\":\"Jane Smith\",\"entity_id\":123,\"entity_type\":\"Project\",\"entity_path\":\"my-group/my-project\",\"created_at\":\"2026-06-30T19:30:00.000Z\",\"ip_address\":\"203.0.113.170\",\"target_details\":\"secret-token\",\"target_type\":\"PersonalAccessToken\",\"target_id\":55,\"details\":{\"custom_message\":\"Personal access token created\",\"author_name\":\"Jane Smith\",\"target_details\":\"secret-token\"}}",
+    "wantSourceIp": "203.0.113.170",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "atlassian-audit-record",
+    "line": "{\"id\":\"abc123\",\"type\":\"user_management\",\"attributes\":{\"time\":\"2026-06-30T20:00:00.000Z\",\"action\":\"user_added_to_group\",\"actor\":{\"id\":\"557058:abc-123\",\"name\":\"admin@example.com\",\"email\":\"admin@example.com\"},\"context\":[{\"id\":\"557058:def-456\",\"type\":\"user\",\"attributes\":{\"name\":\"newuser@example.com\"}}],\"container\":[{\"id\":\"grp-1\",\"type\":\"group\",\"attributes\":{\"name\":\"jira-administrators\"}}]},\"message\":{\"content\":\"User added to group jira-administrators\",\"format\":\"simple\"}}",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "slack-audit-log-user-login",
+    "line": "{\"id\":\"abcd1234efgh5678\",\"date_create\":1656619200,\"action\":\"user_login\",\"actor\":{\"type\":\"user\",\"user\":{\"id\":\"W012ABC3DE\",\"name\":\"Jane Smith\",\"email\":\"jsmith@example.com\",\"team\":\"T024BE7LD\"}},\"entity\":{\"type\":\"user\",\"user\":{\"id\":\"W012ABC3DE\",\"name\":\"Jane Smith\",\"email\":\"jsmith@example.com\",\"team\":\"T024BE7LD\"}},\"context\":{\"location\":{\"type\":\"workspace\",\"id\":\"T024BE7LD\",\"name\":\"Acme\",\"domain\":\"acme\"},\"ua\":\"Mozilla/5.0\",\"ip_address\":\"203.0.113.180\"}}",
+    "wantSourceIp": "203.0.113.180",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "slack-audit-log-file-downloaded",
+    "line": "{\"id\":\"ijkl9012mnop3456\",\"date_create\":1656619500,\"action\":\"file_downloaded\",\"actor\":{\"type\":\"user\",\"user\":{\"id\":\"W099XYZ8AB\",\"name\":\"Bob Jones\",\"email\":\"bjones@example.com\",\"team\":\"T024BE7LD\"}},\"entity\":{\"type\":\"file\",\"file\":{\"id\":\"F0123ABCD\",\"name\":\"roadmap.pdf\",\"filetype\":\"pdf\",\"title\":\"Roadmap\"}},\"context\":{\"location\":{\"type\":\"workspace\",\"id\":\"T024BE7LD\",\"name\":\"Acme\",\"domain\":\"acme\"},\"ua\":\"Slack/4.35\",\"ip_address\":\"203.0.113.181\"}}",
+    "wantSourceIp": "203.0.113.181",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "zoom-operationlog-signin",
+    "line": "{\"event\":\"user.signed_in\",\"event_ts\":1656620000000,\"payload\":{\"account_id\":\"aBcD1234EfGh\",\"object\":{\"id\":\"z8s8Xa1bCdEfGh\",\"email\":\"jsmith@example.com\",\"first_name\":\"Jane\",\"last_name\":\"Smith\",\"date_time\":\"2026-06-30T20:15:00Z\"},\"operator\":\"jsmith@example.com\",\"operator_id\":\"z8s8Xa1bCdEfGh\"}}",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "kubernetes-audit-log-create-pod",
+    "line": "{\"kind\":\"Event\",\"apiVersion\":\"audit.k8s.io/v1\",\"level\":\"RequestResponse\",\"auditID\":\"aaaa-bbbb-cccc-dddd\",\"stage\":\"ResponseComplete\",\"requestURI\":\"/api/v1/namespaces/prod/pods\",\"verb\":\"create\",\"user\":{\"username\":\"system:serviceaccount:prod:deployer\",\"groups\":[\"system:serviceaccounts\"]},\"sourceIPs\":[\"10.240.0.15\"],\"userAgent\":\"kubectl/v1.29.0\",\"objectRef\":{\"resource\":\"pods\",\"namespace\":\"prod\",\"name\":\"web-abc123\",\"apiVersion\":\"v1\"},\"responseStatus\":{\"metadata\":{},\"code\":201},\"requestReceivedTimestamp\":\"2026-06-30T20:30:00.123456Z\",\"stageTimestamp\":\"2026-06-30T20:30:00.234567Z\"}",
+    "wantSourceIp": "10.240.0.15",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "kubernetes-audit-log-forbidden",
+    "line": "{\"kind\":\"Event\",\"apiVersion\":\"audit.k8s.io/v1\",\"level\":\"Metadata\",\"auditID\":\"eeee-ffff-0000-1111\",\"stage\":\"ResponseComplete\",\"requestURI\":\"/api/v1/namespaces/kube-system/secrets\",\"verb\":\"list\",\"user\":{\"username\":\"dev-user\",\"groups\":[\"developers\"]},\"sourceIPs\":[\"10.240.0.99\"],\"userAgent\":\"kubectl/v1.29.0\",\"objectRef\":{\"resource\":\"secrets\",\"namespace\":\"kube-system\"},\"responseStatus\":{\"metadata\":{},\"status\":\"Failure\",\"reason\":\"Forbidden\",\"code\":403},\"requestReceivedTimestamp\":\"2026-06-30T20:35:00.000000Z\",\"stageTimestamp\":\"2026-06-30T20:35:00.010000Z\",\"annotations\":{\"authorization.k8s.io/decision\":\"forbid\"}}",
+    "wantSourceIp": "10.240.0.99",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "docker-container-event",
+    "line": "{\"status\":\"start\",\"id\":\"9f2e4b7c1a3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f\",\"from\":\"nginx:1.25\",\"Type\":\"container\",\"Action\":\"start\",\"Actor\":{\"ID\":\"9f2e4b7c1a3d5e6f7a8b9c0d1e2f3a4b\",\"Attributes\":{\"image\":\"nginx:1.25\",\"name\":\"web-proxy\"}},\"scope\":\"local\",\"time\":1656620500,\"timeNano\":1656620500123456789}",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "aws-cloudtrail-s3-getobject",
+    "line": "{\"eventVersion\":\"1.09\",\"userIdentity\":{\"type\":\"AssumedRole\",\"arn\":\"arn:aws:sts::123456789012:assumed-role/AppRole/session\",\"accountId\":\"123456789012\"},\"eventTime\":\"2026-06-30T21:00:00Z\",\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"GetObject\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"10.0.5.20\",\"userAgent\":\"[aws-sdk-python/1.34]\",\"requestParameters\":{\"bucketName\":\"data-lake\",\"key\":\"pii/customers.csv\"},\"resources\":[{\"type\":\"AWS::S3::Object\",\"ARN\":\"arn:aws:s3:::data-lake/pii/customers.csv\"}],\"eventID\":\"f0a1b2c3-d4e5-6789-f012-a3b4c5d6e7f8\",\"readOnly\":true,\"eventType\":\"AwsApiCall\",\"managementEvent\":false,\"recipientAccountId\":\"123456789012\"}",
+    "wantSourceIp": "10.0.5.20",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "azure-keyvault-secretget",
+    "line": "{\"time\":\"2026-06-30T21:15:00.000Z\",\"resourceId\":\"/SUBSCRIPTIONS/1234ABCD-12AB-34CD-56EF-1234567890AB/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV\",\"operationName\":\"SecretGet\",\"category\":\"AuditEvent\",\"resultType\":\"Success\",\"resultSignature\":\"OK\",\"callerIpAddress\":\"52.168.4.5\",\"identity\":{\"claim\":{\"appid\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"oid\":\"9f9f9f9f-1111-2222-3333-444455556666\"}},\"properties\":{\"id\":\"https://prod-kv.vault.azure.net/secrets/db-password/abc123\",\"clientInfo\":\"azsdk-python-keyvault-secrets/4.7\"},\"durationMs\":\"12\"}",
+    "wantSourceIp": "52.168.4.5",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "gcp-audit-gke-create-cluster",
+    "line": "{\"protoPayload\":{\"@type\":\"type.googleapis.com/google.cloud.audit.AuditLog\",\"authenticationInfo\":{\"principalEmail\":\"devops@example.com\"},\"requestMetadata\":{\"callerIp\":\"35.191.10.5\",\"callerSuppliedUserAgent\":\"google-cloud-sdk\"},\"serviceName\":\"container.googleapis.com\",\"methodName\":\"google.container.v1.ClusterManager.CreateCluster\",\"resourceName\":\"projects/my-prod-project/locations/us-central1/clusters/prod-gke\"},\"resource\":{\"type\":\"gke_cluster\",\"labels\":{\"project_id\":\"my-prod-project\",\"cluster_name\":\"prod-gke\"}},\"timestamp\":\"2026-06-30T21:30:00Z\",\"severity\":\"NOTICE\",\"logName\":\"projects/my-prod-project/logs/cloudaudit.googleapis.com%2Factivity\"}",
+    "wantSourceIp": "35.191.10.5",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "okta-syslog-app-assignment",
+    "line": "{\"uuid\":\"11112222-3333-4444-5555-666677778888\",\"published\":\"2026-06-29T12:00:00.000Z\",\"eventType\":\"application.user_membership.add\",\"version\":\"0\",\"severity\":\"INFO\",\"displayMessage\":\"Add user to application membership\",\"actor\":{\"id\":\"00uADMIN12345\",\"type\":\"User\",\"alternateId\":\"admin@example.com\",\"displayName\":\"Admin User\"},\"client\":{\"ipAddress\":\"203.0.113.201\",\"userAgent\":{\"rawUserAgent\":\"Mozilla/5.0\",\"browser\":\"CHROME\",\"os\":\"Windows 10\"}},\"outcome\":{\"result\":\"SUCCESS\"},\"target\":[{\"id\":\"0oaAPP123\",\"type\":\"AppInstance\",\"displayName\":\"Salesforce.com\",\"alternateId\":\"Salesforce.com\"},{\"id\":\"00uUSER456\",\"type\":\"AppUser\",\"displayName\":\"Jane Smith\",\"alternateId\":\"jsmith@example.com\"}]}",
+    "wantSourceIp": "203.0.113.201",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "o365-unified-audit-userloggedin",
+    "line": "{\"CreationTime\":\"2026-06-30T22:00:00\",\"Id\":\"ffff0000-1111-2222-3333-444455556666\",\"Operation\":\"UserLoggedIn\",\"OrganizationId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"RecordType\":15,\"ResultStatus\":\"Success\",\"UserKey\":\"9f9f9f9f-1111-2222-3333-444455556666\",\"UserType\":0,\"Workload\":\"AzureActiveDirectory\",\"ClientIP\":\"52.168.9.9\",\"ObjectId\":\"00000002-0000-0ff1-ce00-000000000000\",\"UserId\":\"jsmith@contoso.com\",\"ApplicationId\":\"00000003-0000-0000-c000-000000000000\"}",
+    "wantSourceIp": "52.168.9.9",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cloudflare-gateway-dns",
+    "line": "{\"Datetime\":\"2026-06-30T22:15:00Z\",\"DeviceID\":\"abcd1234-5678-90ef-1234-567890abcdef\",\"Email\":\"jsmith@example.com\",\"QueryName\":\"malware-c2.example.net\",\"QueryType\":\"A\",\"ResolverDecision\":\"blockedError\",\"SrcIP\":\"100.64.0.5\",\"DstIP\":\"172.64.36.1\",\"PolicyName\":\"Block Malware\",\"Action\":\"block\",\"Location\":\"HQ\"}",
+    "wantSourceIp": "100.64.0.5",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "aws-cloudtrail-kms-decrypt",
+    "line": "{\"eventVersion\":\"1.08\",\"userIdentity\":{\"type\":\"AssumedRole\",\"arn\":\"arn:aws:sts::123456789012:assumed-role/LambdaRole/func\",\"accountId\":\"123456789012\"},\"eventTime\":\"2026-06-30T22:30:00Z\",\"eventSource\":\"kms.amazonaws.com\",\"eventName\":\"Decrypt\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"10.0.9.14\",\"userAgent\":\"aws-internal\",\"requestParameters\":{\"encryptionAlgorithm\":\"SYMMETRIC_DEFAULT\",\"keyId\":\"arn:aws:kms:us-east-1:123456789012:key/abcd-1234\"},\"responseElements\":null,\"eventID\":\"01234567-89ab-cdef-0123-456789abcdef\",\"readOnly\":true,\"eventType\":\"AwsApiCall\",\"recipientAccountId\":\"123456789012\"}",
+    "wantSourceIp": "10.0.9.14",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "azuread-riskdetection",
+    "line": "{\"time\":\"2026-06-30T22:45:00.000Z\",\"category\":\"RiskyUsers\",\"tenantId\":\"1234abcd-12ab-34cd-56ef-1234567890ab\",\"operationName\":\"User Risk Detection\",\"properties\":{\"userPrincipalName\":\"jsmith@contoso.com\",\"userDisplayName\":\"Jane Smith\",\"riskLevel\":\"high\",\"riskState\":\"atRisk\",\"riskDetail\":\"none\",\"riskEventType\":\"unfamiliarFeatures\",\"ipAddress\":\"185.220.102.8\",\"detectionTimingType\":\"realtime\",\"location\":{\"city\":\"Moscow\",\"countryOrRegion\":\"RU\"}}}",
+    "wantSourceIp": "185.220.102.8",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "jumpcloud-ldap-bind",
+    "line": "{\"id\":\"64def567890abcdef1234567\",\"service\":\"ldap\",\"timestamp\":\"2026-06-30T23:00:00Z\",\"event_type\":\"bind\",\"success\":false,\"error\":\"invalid credentials\",\"username\":\"svc-app\",\"organization\":\"5f0abc123\",\"client_ip\":\"10.0.20.5\",\"message\":\"LDAP bind failed\"}",
+    "wantSourceIp": "10.0.20.5",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "github-audit-2fa-disabled",
+    "line": "{\"action\":\"org.disable_two_factor_requirement\",\"actor\":\"admin-user\",\"actor_id\":7654321,\"actor_ip\":\"203.0.113.210\",\"created_at\":1656622800000,\"org\":\"my-org\",\"org_id\":9876543,\"@timestamp\":1656622800000,\"_document_id\":\"twofa123disable\"}",
+    "wantSourceIp": "203.0.113.210",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gworkspace-drive-audit",
+    "line": "{\"kind\":\"admin#reports#activity\",\"id\":{\"time\":\"2026-06-30T23:15:00.000Z\",\"uniqueQualifier\":\"1122334455\",\"applicationName\":\"drive\",\"customerId\":\"C01abc23\"},\"actor\":{\"email\":\"user@example.com\",\"profileId\":\"114511147300112233445\"},\"ipAddress\":\"198.51.100.240\",\"events\":[{\"type\":\"access\",\"name\":\"download\",\"parameters\":[{\"name\":\"doc_title\",\"value\":\"Confidential Plan\"},{\"name\":\"doc_type\",\"value\":\"document\"},{\"name\":\"owner\",\"value\":\"boss@example.com\"}]}]}",
+    "wantSourceIp": "198.51.100.240",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "auth0-log-mfa-enroll",
+    "line": "{\"date\":\"2026-06-30T23:30:00.000Z\",\"type\":\"gd_enrollment_complete\",\"description\":\"Guardian enrollment complete\",\"client_id\":\"aBcDeFgHiJkLmNoP\",\"client_name\":\"My SPA\",\"ip\":\"203.0.113.220\",\"user_id\":\"auth0|64abc1234def5678\",\"user_name\":\"jsmith@example.com\",\"log_id\":\"90020240630233000111111111\",\"tenant_name\":\"my-tenant\"}",
+    "wantSourceIp": "203.0.113.220",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "box-shield-alert",
+    "line": "{\"type\":\"event\",\"event_id\":\"cccc3333-dddd-4444-eeee-5555ffff6666\",\"created_at\":\"2026-06-30T23:45:00-07:00\",\"event_type\":\"SHIELD_ALERT\",\"created_by\":{\"type\":\"user\",\"id\":\"2\",\"name\":\"Box Shield\",\"login\":\"AutomationUser@example.com\"},\"source\":{\"type\":\"user\",\"id\":\"11446498\",\"name\":\"Jane Smith\",\"login\":\"jsmith@example.com\"},\"ip_address\":\"185.220.103.10\",\"additional_details\":{\"shield_alert\":{\"rule_category\":\"Anomalous Download\",\"risk_score\":85}}}",
+    "wantSourceIp": "185.220.103.10",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "zoom-meeting-participant-joined",
+    "line": "{\"event\":\"meeting.participant_joined\",\"event_ts\":1656623700000,\"payload\":{\"account_id\":\"aBcD1234EfGh\",\"object\":{\"id\":\"98765432101\",\"uuid\":\"abcdEFGH1234==\",\"host_id\":\"z8s8Xa1bCdEfGh\",\"topic\":\"Board Meeting\",\"participant\":{\"user_id\":\"16778240\",\"user_name\":\"External Guest\",\"id\":\"\",\"join_time\":\"2026-07-01T00:15:00Z\",\"email\":\"guest@partner.com\"}}}}",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "aws-route53-resolver-query",
+    "line": "{\"version\":\"1.100000\",\"account_id\":\"123456789012\",\"region\":\"us-east-1\",\"vpc_id\":\"vpc-0abc123\",\"query_timestamp\":\"2026-07-01T00:30:00Z\",\"query_name\":\"suspicious-domain.example.com.\",\"query_type\":\"A\",\"query_class\":\"IN\",\"rcode\":\"NOERROR\",\"answers\":[{\"Rdata\":\"203.0.113.250\",\"Type\":\"A\",\"Class\":\"IN\"}],\"srcaddr\":\"10.0.1.99\",\"srcport\":\"52341\",\"transport\":\"UDP\",\"srcids\":{\"instance\":\"i-0e1f2a3b4c5d6e7f8\"}}",
+    "wantSourceIp": "10.0.1.99",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "cloudflare-access-denied",
+    "line": "{\"Event\":\"login\",\"UserEmail\":\"contractor@external.com\",\"IPAddress\":\"185.220.104.11\",\"Allowed\":false,\"AppDomain\":\"admin.example.com\",\"AppUUID\":\"efgh5678-9012-34ab-cd56-7890efgh1234\",\"Connection\":\"github\",\"Country\":\"RU\",\"CreatedAt\":\"2026-07-01T00:45:00Z\",\"RayID\":\"7a1b2c3d4e5f6a8e\"}",
+    "wantSourceIp": "185.220.104.11",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  }
+]

@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.0.0) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, and macOS with Node.js 18+.
+Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, and macOS with Node.js 18+.
 
 ## Features
 
@@ -9,9 +9,20 @@ Lightweight Node.js agent (v1.0.0) for shipping logs, system metrics, and securi
 - **Syslog Forwarding** — Optional UDP :514 listener, forwards to ExSIEM
 - **Custom Log Files** — Tail any files you specify; rotation-aware
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)
+- **File Integrity Monitoring (FIM)** — SHA-256 baseline + periodic re-hash of high-value config/auth files; reports added/modified/deleted changes
+- **FIM who-data (Linux)** — optional auditd-based attribution: FIM change events carry *who* made the change (user, auid, pid, exe, comm, syscall) when auditd is available
+- **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
+- **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
+- **Asset Inventory** — installed packages, listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory
+- **Application-Dependency Scanning (SCA)** — walks deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and reports pinned `{name, version, ecosystem}` for OSV CVE matching. Lockfiles only — no code execution, no installs, no network. **Off by default.**
+- **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent, surfaced as "missing security updates" (patch inventory, honestly *not* Windows-OS CVE matching)
+- **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
+- **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
+- **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
-- **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT
+- **Durable Disk Spool** — undeliverable log batches are journaled to disk (bounded, oldest-first eviction) and replayed once the server is reachable again, so an outage or crash doesn't drop queued events
+- **Graceful Shutdown** — Flushes queue on SIGTERM/SIGINT; anything still undelivered is persisted to the disk spool for the next start
 
 ---
 
@@ -19,7 +30,11 @@ Lightweight Node.js agent (v1.0.0) for shipping logs, system metrics, and securi
 
 - Node.js 18 or newer (`node --version`)
 - Network access to your ExSIEM server
-- An API key from ExSIEM (Settings → API Keys)
+- An agent API key: in ExSIEM, go to **Agents** and create a new agent — this
+  generates the key the agent authenticates with (`Authorization: Bearer`).
+  The agent record must exist before the agent process is started; the agent
+  enriches that existing record (hostname, OS, version, capabilities) on
+  every startup rather than creating its own record.
 
 ---
 
@@ -40,6 +55,32 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_SYSLOG` | No | `false` | Set `true` to enable UDP syslog listener |
 | `SYSLOG_PORT` | No | `514` | UDP syslog port |
 | `ENABLE_PROCESS_MONITOR` | No | `true` | Set `false` to disable process monitoring |
+| `ENABLE_FIM` | No | `true` | Set `false` to disable file integrity monitoring |
+| `FIM_PATHS` | No | platform default* | JSON array of absolute file paths to baseline and watch |
+| `FIM_INTERVAL_SECS` | No | `300` | Seconds between file integrity re-scans |
+| `ENABLE_WHODATA` | No | `false` | Set `true` to attribute FIM changes via auditd (Linux only; needs auditd) |
+| `REGISTRY_PATHS` | No | persistence keys*** | **Semicolon**-separated registry keys for Windows registry FIM (registry paths contain backslashes, so the env form is `;`-separated, not JSON; set to an empty string to disable) |
+| `ENABLE_SCA` | No | `false` | Set `true` to enable configuration assessment scanning |
+| `SCA_POLICIES` | No | `[]` | JSON array of policy filenames (in `sca-policies/`) to run |
+| `SCA_INTERVAL_SECS` | No | `86400` | Seconds between configuration assessment scans |
+| `ENABLE_INVENTORY` | No | `false` | Set `true` to enable asset inventory collection |
+| `INVENTORY_INTERVAL_SECS` | No | `86400` | Seconds between inventory collection runs |
+| `ENABLE_DEP_SCAN` | No | `false` | Set `true` to scan deployed code roots for dependency lockfiles (app SCA); reported with the inventory snapshot |
+| `DEP_SCAN_PATHS` | No | platform default**** | JSON array of directory roots to walk for lockfiles |
+| `ENABLE_ROOTCHECK` | No | `false` | Set `true` to enable rootkit & anomaly checks |
+| `ROOTCHECK_INTERVAL_SECS` | No | `3600` | Seconds between rootcheck scans (minimum 300) |
+| `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
+| `ENABLE_ACTIVE_RESPONSE` | No | `false` | Set `true` to let the SIEM command privileged actions on this endpoint (**requires root/Administrator**) |
+| `ACTION_POLL_SECS` | No | `30` | Seconds between polls for pending actions (minimum 10) |
+| `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
+
+\* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
+
+\*\* Default rootcheck audit paths: `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/bin`, `/sbin`, `/tmp`, `/var/tmp`, `/dev/shm`. Missing directories are skipped; the walk never crosses filesystems or descends into `/proc`/`/sys`.
+
+\*\*\* Default registry watch list: `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` + `RunOnce`, the `HKCU` equivalents, `HKLM\SYSTEM\CurrentControlSet\Services`, `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`, and `...\Winlogon`. In `agent-config.json` / remote config, `registryPaths` is a normal JSON string array; an explicitly empty array disables registry FIM (unset means the defaults).
+
+\*\*\*\* Default dependency-scan roots: Linux — `/var/www`, `/opt`, `/srv`, `/home`. macOS — `/Users`, `/opt`, `/srv`, `/Library/WebServer`. Windows — `C:\inetpub\wwwroot`, `C:\Apps`, `C:\Users`. In `agent-config.json` / remote config, `depScanPaths` is a normal JSON string array. Nonexistent roots are skipped.
 
 ### agent-config.json
 
@@ -56,13 +97,371 @@ Configuration is read from **environment variables** first, then from `agent-con
   ],
   "enableSyslog": false,
   "syslogPort": 514,
-  "enableProcessMonitor": true
+  "enableProcessMonitor": true,
+  "enableFim": true,
+  "fimPaths": ["/etc/passwd", "/etc/shadow", "/etc/ssh/sshd_config"],
+  "fimIntervalSecs": 300
 }
 ```
+
+### File Integrity Monitoring (FIM)
+
+On startup, the agent SHA-256-hashes every existing path in `fimPaths` and writes a
+local baseline to `agent-fim-baseline.json` next to the agent (no events fire on
+this first scan). On every `fimIntervalSecs` interval afterward, it re-hashes and
+reports any `added`, `modified`, or `deleted` paths as `file-integrity` category
+events through the normal log pipeline. The baseline persists across restarts, so
+restarting the agent doesn't generate false "added" events for files it already
+knew about.
+
+### FIM who-data (Linux, via auditd)
+
+With `enableWhodata` on (and FIM on), `exsiem-whodata.js` installs one auditd
+watch rule per FIM path — `auditctl -w <path> -p wa -k exsiem_fim` — tails
+`/var/log/audit/audit.log` (rotation-aware), and correlates SYSCALL/CWD/PATH
+record groups by audit event id into a short ring buffer of
+path → recent actors (~5 minute window). When the FIM scan then reports an
+added/modified/deleted path, the freshest matching record is joined into the
+event as `metadata.who`:
+
+```json
+"who": { "user": "alice", "auid": 1000, "uid": 0, "pid": 4242,
+         "exe": "/usr/bin/vim", "comm": "vim", "syscall": "openat",
+         "timestamp": "2026-07-02T12:34:56.789Z" }
+```
+
+`user` resolves the **login** uid (`auid`) via `/etc/passwd` — so a change
+made under `sudo` is attributed to the human who logged in, not to root. An
+unset auid (4294967295 — daemons, boot-time changes) falls back to resolving
+the effective uid. Honest limits:
+
+- **Linux + auditd only.** If `auditctl` is missing or unresponsive, who-data
+  disables itself with a single console line and FIM continues exactly as
+  before — events simply have no `who` field. Nothing retries or errors.
+- Attribution is a **best-effort join by path and time**, not a kernel
+  guarantee: if several actors touch the same file within one FIM interval,
+  the most recent one wins; if the change is older than the window (5 min),
+  the event ships without `who`, unchanged.
+- Rule hygiene: the agent tracks exactly which watch rules it added and
+  removes only those on shutdown (`auditctl -W` per path). It never flushes
+  the audit ruleset (`auditctl -D` is never issued). A leftover
+  `exsiem_fim`-keyed rule from a crashed run is adopted and cleaned up on the
+  next shutdown.
+- Running as root (or with CAP_AUDIT_CONTROL + read access to audit.log) is
+  required — the same privilege FIM on `/etc/shadow` already needs.
+
+### Windows registry FIM
+
+On win32, the FIM interval also polls the registry keys in `registryPaths`
+(default: the persistence classics — HKLM/HKCU `Run` + `RunOnce`,
+`Services`, `Image File Execution Options`, `Winlogon`) via
+`reg query <key> /s`, parses the value lines, and diffs them against a
+baseline persisted in `agent-registry-baseline.json` (sibling of the file
+baseline). The first scan of each key is silent; afterwards every
+added/removed/changed **value** is reported as a `file-integrity` event with
+`metadata.kind = "registry"`, the value name, and old/new data truncated to
+200 characters. Changes under Run/RunOnce/IFEO/Winlogon are level `error`;
+the high-churn `Services` tree is `warn`. Honest limits: this is
+**poll-based**, not real-time (a change reverted between scans is
+invisible), there is no who-data for registry changes (no SACL auditing is
+configured), a failed/empty `reg query` never wipes the baseline (warned
+once, no false "removed" flood), and events are capped at 50 per key per
+scan. On Linux/macOS the registry scan is a silent no-op.
+
+### Centralized configuration
+
+The agent is managed from the SIEM, not just by hand-editing
+`agent-config.json`. On every heartbeat (every 60s), it calls
+`GET /api/agents/config` and applies anything an admin pushed from the
+**Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
+`enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
+`enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
+`enableActiveResponse`, `actionPollSecs`, plus the SCA/inventory/rootcheck
+toggles described below. Enabling/disabling active response and changing its
+poll interval take effect live (the poll loop is (dis)armed on the next
+heartbeat).
+Interval changes (`intervalSecs`, `fimIntervalSecs`) take effect immediately,
+without a restart; log source and syslog changes are picked up the next time
+the agent restarts. Whatever was last pushed is cached in
+`agent-runtime-config.json` (next to the agent, separate from the
+operator-authored `agent-config.json`) so a restart — even offline — starts
+from the last known-good centrally-managed settings instead of reverting to
+local defaults.
+
+### Durable disk spool
+
+Normally the agent batches events in memory and POSTs them every few seconds.
+When delivery fails (server unreachable, or a non-2xx after the retries), the
+failed batch is journaled to NDJSON segment files under `agent-spool/` (next
+to the agent, one JSON event per line, ~5 MB per segment) instead of being
+dropped. Once delivery works again, spooled segments are replayed
+oldest-first — a few batches per flush cycle so live traffic isn't starved —
+and each segment file is deleted only after the server has acknowledged its
+events. On SIGTERM/SIGINT anything still queued in memory is persisted to the
+spool, and leftover segments (including from a crash) are replayed on the
+next start. Total spool size is capped by `queueMaxDiskMb` (default 50 MB;
+`0` disables spooling and restores the old in-memory-only behavior); at the
+cap the oldest segments are deleted first and the drop is reported. Spool
+state changes (entering/leaving spool mode, drops) are reported as
+rate-limited `agent-queue` / `agent-health` events through the normal
+pipeline. `exsiem-spool.js` must be deployed next to `exsiem-agent.js` (the
+installers do this automatically).
+
+### Configuration Assessment (SCA)
+
+`exsiem-sca.js` ships alongside `exsiem-agent.js` (both files must be deployed
+together) and evaluates small JSON policy files from `sca-policies/` against
+the local host — file checks, command-output checks, and process-running
+checks, combined with `all`/`any`/`none` conditions per check. Disabled by
+default; enable via `enableSca` + `scaPolicies` (a list of filenames in
+`sca-policies/`) in the Configure dialog. Results are reported as
+`compliance-sca` category events on the `scaIntervalSecs` interval (default
+daily). Policy file format:
+
+```json
+{
+  "id": "linux-baseline",
+  "title": "ExSIEM Linux Security Baseline",
+  "checks": [
+    {
+      "id": "ssh_root_login_disabled",
+      "title": "SSH: PermitRootLogin should be disabled",
+      "condition": "all",
+      "rules": ["f:/etc/ssh/sshd_config -> r:^\\s*PermitRootLogin\\s+no\\b"]
+    }
+  ]
+}
+```
+
+Rule prefixes: `f:<path>` (file exists), `f:<path> -> r:<regex>` (file
+content match), `d:<path>` (directory exists), `p:<name>` (a running
+process's command line contains `<name>`), `c:<command> -> r:<regex>`
+(command output match). `linux-baseline.json` ships with nine starter
+checks (SSH hardening, password policy, sensitive file permissions, log
+directory permissions, expected services) — original content, not derived
+from any third-party benchmark
+file; expand it or add more policy files as needed.
+
+### Asset Inventory
+
+`exsiem-inventory.js` ships alongside the other two files and collects
+installed packages (`dpkg`/`rpm`/`Get-Package`), listening ports
+(`ss`/`netstat`), local users and admin/sudo membership, pending OS updates
+(`apt`/`dnf`/`yum`/`Get-HotFix`), and firewall status
+(`firewalld`/`ufw`/`iptables`/Windows Firewall) — all native commands, no
+bundled binaries. Every collector degrades to an empty/neutral result rather
+than failing the scan if the underlying command isn't available. Disabled by
+default; enable via `enableInventory` in the Configure dialog. A summary is
+reported as an `asset-inventory` category event on the
+`inventoryIntervalSecs` interval (default daily), and the full snapshot is
+recorded against the matching network asset (matched by hostname) in ExSIEM.
+
+### Application-dependency scanning (SCA)
+
+`exsiem-deps.js` walks a configurable set of filesystem roots (`depScanPaths`,
+per-platform defaults above) looking for **lockfiles** — the resolved, pinned
+dependency manifests package managers write — and reports each dependency as
+`{name, version, ecosystem}` on the inventory POST (`dependencies` field,
+separate from OS `packages`). The server groups them by ecosystem and matches
+each against OSV.dev, producing findings with source `osv-dep` alongside the
+OS-package (`osv`) findings. Off by default; enable via `enableDepScan`. This
+is endpoint SCA of the *code* deployed on a host — most agents don't do it.
+
+Ecosystems and lockfiles supported (OSV ecosystem in parentheses):
+
+- **npm** (`npm`) — `package-lock.json` / `npm-shrinkwrap.json` (v1
+  `dependencies{}` and v2/v3 `packages{}`), `yarn.lock` (best-effort),
+  `pnpm-lock.yaml` (best-effort)
+- **Python** (`PyPI`) — `requirements.txt` (**pinned `==` only**),
+  `poetry.lock`, `Pipfile.lock`
+- **Go** (`Go`) — `go.mod` require blocks (preferred), `go.sum`
+- **Ruby** (`RubyGems`) — `Gemfile.lock`
+- **PHP** (`Packagist`) — `composer.lock`
+- **Rust** (`crates.io`) — `Cargo.lock`
+- **.NET** (`NuGet`) — `packages.lock.json`
+- **Java/Kotlin** (`Maven`) — `gradle.lockfile`
+
+Honest limits — read before enabling:
+
+- **Lockfiles only. Nothing is executed.** The agent never runs
+  `npm`/`pip`/`mvn`/`go`/`bundler`/etc., never installs anything, and never
+  reaches the network. It reads and parses files — no arbitrary-code
+  execution surface.
+- **Unpinned manifests are skipped, not guessed.** `pom.xml` has no resolved
+  versions, so it is skipped with a note (add a `gradle.lockfile` for Maven
+  coverage). `requirements.txt` lines without an exact `==` pin, `package.json`
+  ranges, and git/url/`file:` versions are ignored — only resolved versions
+  are queryable against OSV.
+- **`node_modules`, `vendor`, `.git`** (and common cache/virtualenv dirs) are
+  pruned so transitive copies aren't double-counted — the lockfile already
+  lists the full resolved tree.
+- **Bounded.** Walk depth, directories visited, lockfiles parsed, total
+  dependencies (cap 5000), and wall-clock time are all capped; a truncated
+  result is flagged. A malformed or oversized lockfile is skipped with a
+  warning — the collector never throws into the ingest path.
+
+### Windows: missing security updates (not CVE matching)
+
+OSV has **no Windows-OS ecosystem**, so ExSIEM does **not** claim CVE coverage
+for the Windows OS itself. Instead the agent's Windows patch collector reports:
+
+- installed hotfix KBs (`Get-HotFix`) and the OS build,
+- and, best-effort, the list of **pending (missing) updates** via the Windows
+  Update Agent COM API (`Microsoft.Update.Session`).
+
+The server surfaces each named pending update as a finding with source
+`windows-update` — clearly labelled **"Missing security updates"** in the UI,
+distinct from OSV CVE findings. Severity comes from the update's `MsrcSeverity`
+when present, else `unknown`; no CVSS is fabricated. This is an inventory of
+missing patches, **not** CVE-to-package matching.
+
+Honest limits: the pending-update query kicks off an online scan that is slow
+and can be unavailable (WSUS policy, no network, hardened/older builds). When
+it can't run, the agent reports `pendingAvailable: false` and the server emits
+**no** missing-update findings and resolves none — a scan that didn't run is
+never treated as a clean bill of health.
+
+### Rootkit & anomaly checks (rootcheck)
+
+`exsiem-rootcheck.js` ships alongside the other modules and runs cross-view
+anomaly checks on the `rootcheckIntervalSecs` interval (default hourly,
+minimum 300s). Disabled by default; enable via `enableRootcheck` in the
+Configure dialog. Each finding is reported as a `rootcheck` category event
+(with a `metadata.check` discriminator), plus one summary event per scan.
+What each check does — and honestly, what it can't do:
+
+- **hidden-process** (Linux) — enumerates `/proc/[pid]` and diffs it against
+  `ps` output. Catches userland rootkits that filter `ps`/`readdir` but
+  leave `/proc` intact. Kernel threads (empty cmdline) are excluded, and
+  every suspect is double-checked against a fresh `ps` and a fresh `/proc`
+  lookup so short-lived processes don't false-positive. Can't catch a
+  kernel rootkit that hides the PID from `/proc` itself — no userland scan
+  can. Level `error`, includes pid, cmdline, and the `/proc/[pid]/exe`
+  target when readable.
+- **hidden-port** (Linux) — parses listening sockets straight out of
+  `/proc/net/tcp`, `tcp6`, `udp`, `udp6` and diffs them against `ss -lntu`
+  (fallback `netstat -lntu`). A socket the kernel reports but the tool
+  doesn't suggests the tool (or its libraries) is hooked. Suspects are
+  re-checked against fresh snapshots, and the owning PID is resolved via
+  `/proc/[pid]/fd` socket inodes when permissions allow. Skipped (with a
+  one-time console warning) when neither tool produces usable output —
+  no comparison, no verdict. Can't catch hiding done inside `/proc/net`
+  itself. Level `error`.
+- **suid-new** (Linux/macOS) — `find`s SUID/SGID files across
+  `rootcheckPaths` (capped runtime, `-xdev`, never descends into
+  `/proc`/`/sys`) and diffs against a baseline persisted in
+  `agent-rootcheck-baseline.json` (next to the agent, like the FIM
+  baseline). The first scan establishes the baseline silently; later scans
+  report only NEW binaries — level `error` when they appear in `/tmp`,
+  `/var/tmp`, `/dev/shm`, or under a user home, `warn` elsewhere. Binaries
+  that disappear are pruned from the baseline. This only sees the
+  configured paths — a SUID file elsewhere on disk is out of scope.
+- **world-writable** (Linux) — flags directories in `rootcheckPaths` that
+  are world-writable without the sticky bit (a `chmod 777` waiting to be
+  abused). Cheap stat spot-check of the configured dirs only, not a
+  recursive sweep. Level `warn`.
+- **unowned** (Linux) — files under `/usr/local` owned by a nonexistent
+  uid/gid (deleted-account leftovers or attacker-dropped files), capped at
+  20 findings per scan. Level `warn`.
+- **Windows** — only the hidden-process cross-view runs (`wmic`/PowerShell
+  process list vs `tasklist`, with the same double-check). Hidden-port,
+  SUID, and ownership checks are deliberately not attempted: there is no
+  `/proc/net` second view to diff against and NTFS ACLs don't map to the
+  SUID/world-writable model, so faking them would only produce noise.
+- **macOS** — only the SUID audit runs (no procfs to diff against).
+
+Every collector is individually wrapped: a missing or broken tool logs one
+console warning and the rest of the scan continues — a rootcheck scan never
+crashes the agent.
+
+---
+
+### Active Response (server-commanded actions)
+
+`exsiem-actions.js` lets an analyst (or a SOAR playbook) in the SIEM tell this
+agent to take a privileged containment action on the endpoint. **It is off by
+default (`enableActiveResponse`), and the agent must run as root/Administrator
+to execute the commands.** When enabled, the agent polls
+`GET /api/agents/actions/pending` every `actionPollSecs` (default 30s, min 10s),
+executes each action, reports the outcome to
+`POST /api/agents/actions/:id/result`, and emits one `active-response` audit
+event per action.
+
+**Supported actions and the exact commands run:**
+
+| Action | Linux | Windows |
+|---|---|---|
+| `block_ip` | `iptables -I INPUT -s <ip> -j DROP` + `-I OUTPUT -d <ip> -j DROP` (+ best-effort `conntrack -D`) | `netsh advfirewall firewall add rule … action=block remoteip=<ip>` (in + out) |
+| `unblock_ip` | `iptables -D INPUT/-D OUTPUT …` | `netsh advfirewall firewall delete rule name="ExSIEM Block <ip>"` |
+| `kill_process` | `kill -9 <pid>` or `pkill -9 -x <name>` | `taskkill /F /PID <pid>` or `taskkill /F /IM <name>` |
+| `disable_user` | `usermod -L <u>` + `usermod --expiredate 1 <u>` | `net user <u> /active:no` |
+| `isolate_host` | snapshot via `iptables-save`, then default-drop policy that permits only the SIEM link, DNS, DHCP, loopback and established connections | `netsh advfirewall export` snapshot, then `blockinbound,blockoutbound` + allow rules for SIEM/DNS/DHCP |
+| `unisolate_host` | `iptables-restore` from the snapshot | `netsh advfirewall import` the snapshot |
+
+`disable_user` and isolation are **reversible-ish**: `disable_user` locks and
+expires the account (re-enable with `usermod -U` / `net user … /active:yes`);
+isolation restores the exact ruleset snapshotted at isolate time. Actions are
+**not** auto-reverted on agent shutdown — they are deliberate containment.
+
+**Trust model (stated honestly).** The agent authenticates every request to the
+SIEM with its Bearer API key over TLS — **that authenticated channel is the real
+trust boundary** for "is this command really from my SIEM". Each action also
+carries an HMAC-SHA256 `signature` the server computed with a secret the agent
+does **not** hold, so **the agent cannot itself verify the HMAC**. The signature
+is defence-in-depth that the *server* re-verifies when the agent reports the
+result (detecting tampering/replay of the action row between enqueue and
+completion). What the agent validates locally is the action **structure** — an
+allowlisted `actionType`, well-formed params, and that the action has not
+expired by its TTL — plus a hard set of **guardrails**:
+
+- **kill_process** — never PID 0/1, never a kernel thread, never the agent's own
+  PID, never the agent's own process by name.
+- **disable_user** — never `root`/`Administrator`/`SYSTEM` (or other built-in
+  service accounts), never the agent's own service account.
+- **block_ip** — never loopback, never the SIEM server IP, never the default
+  gateway, never one of this host's own addresses (any of which would cut the
+  host or the agent off).
+- **isolate_host** — refused outright if the SIEM server IP can't be determined;
+  the restrictive policy explicitly allowlists the SIEM `ip:port`, DNS and DHCP
+  so isolation never severs the SIEM link, and the prior policy is snapshotted so
+  `unisolate_host` can restore it.
+
+Every action is fully wrapped: a failed command reports status `failed` with the
+error (stdout/stderr/exitCode/message), and an executor bug or a thrown `exec`
+still reports `failed` — a failed action **never** crashes the poll loop.
+Server-side, a periodic sweep marks any `pending`/`sent` action past its TTL as
+`expired`, so a long-offline endpoint never wakes up and runs a stale command.
+
+The **Response** button appears on an agent card in the SIEM's Agents page only
+for admins and only once the agent reports the `active-response` capability; each
+action requires a free-text **reason** that is stored for audit, viewable in the
+per-agent **History** dialog.
 
 ---
 
 ## Installation
+
+### Easiest: download a ready-to-run installer from the SIEM
+
+In ExSIEM, open **Agents**, create (or pick) an agent, and click **Install**.
+Choose your OS (Windows / Linux / Debian-Ubuntu / macOS / Docker) and download
+the generated installer — it already has this agent's server URL and API key
+baked in, so you just run it:
+
+- **Windows**: `powershell -ExecutionPolicy Bypass -File exsiem-agent-install-windows.ps1` (elevated) — registers a startup scheduled task.
+- **Linux**: `sudo bash exsiem-agent-install-linux.sh` — installs a systemd service.
+- **Debian/Ubuntu**: `sudo dpkg -i exsiem-agent.deb` (or `sudo apt install ./exsiem-agent.deb`) — installs + starts a systemd service.
+- **macOS**: double-click `exsiem-agent-install-macos.command` — installs a launchd daemon.
+- **Docker**: `docker compose up -d` with the downloaded `docker-compose.yml`.
+
+All installers require **Node.js 18+** on the target (the scripts check for it;
+the `.deb` declares it as a dependency). The companion modules
+(`exsiem-sca.js`, `exsiem-inventory.js`, `exsiem-spool.js`,
+`exsiem-rootcheck.js`, `exsiem-whodata.js`, `exsiem-regfim.js`) are
+fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
+secret.
+
+The manual steps below do the same thing by hand if you prefer.
 
 ### Linux (with pm2)
 
@@ -76,7 +475,7 @@ sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
 
 # Download the agent
-sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/exsiem-agent.js
+sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/agent/exsiem-agent.js
 
 # Configure
 sudo tee agent-config.json > /dev/null <<'EOF'
@@ -109,7 +508,7 @@ sudo pm2 logs exsiem-agent
 # Create the agent directory and download (same as above)
 sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
-sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/exsiem-agent.js
+sudo wget -O exsiem-agent.js https://your-exsiem-server/downloads/agent/exsiem-agent.js
 
 # Create config
 sudo tee /opt/exsiem-agent/agent-config.json > /dev/null <<'EOF'
@@ -157,7 +556,7 @@ New-Item -ItemType Directory -Force -Path "C:\ExSIEM-Agent"
 Set-Location "C:\ExSIEM-Agent"
 
 # Download the agent (replace URL with your ExSIEM server)
-Invoke-WebRequest -Uri "https://siem.company.com/downloads/exsiem-agent.js" -OutFile "exsiem-agent.js"
+Invoke-WebRequest -Uri "https://siem.company.com/downloads/agent/exsiem-agent.js" -OutFile "exsiem-agent.js"
 
 # Create config file
 @"
@@ -210,7 +609,7 @@ brew install node@18
 # Create agent directory
 sudo mkdir -p /opt/exsiem-agent
 cd /opt/exsiem-agent
-sudo curl -o exsiem-agent.js https://siem.company.com/downloads/exsiem-agent.js
+sudo curl -o exsiem-agent.js https://siem.company.com/downloads/agent/exsiem-agent.js
 
 # Configure
 sudo tee agent-config.json > /dev/null <<'EOF'
@@ -240,7 +639,7 @@ docker run -d \
   -e AGENT_HOSTNAME=$(hostname) \
   -v /var/log:/var/log:ro \
   node:18-alpine \
-  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/exsiem-agent.js && node /agent.js"
+  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/agent/exsiem-agent.js && node /agent.js"
 ```
 
 Or with a custom config file:
@@ -264,7 +663,7 @@ docker run -d \
   -v /etc/exsiem-agent:/app:ro \
   -w /app \
   node:18-alpine \
-  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/exsiem-agent.js && node /agent.js"
+  sh -c "wget -q -O /agent.js https://siem.company.com/downloads/agent/exsiem-agent.js && node /agent.js"
 ```
 
 ---
@@ -306,7 +705,7 @@ Remove-Item -Recurse -Force "C:\ExSIEM-Agent"
 **Logs not appearing in ExSIEM**
 - Check agent output for `[HTTP]` errors
 - Ensure the API key is valid and has write permissions
-- Check ExSIEM's log ingest API: `POST /api/logs/ingest/batch`
+- Check ExSIEM's log ingest API: `POST /api/agents/logs`
 
 **High memory usage**
 - Reduce `LOG_SOURCES` to fewer files

@@ -222,6 +222,24 @@ async function startServer(): Promise<void> {
     }
     next();
   });
+  // Same NUL strip for query-string params. A `?search=%00…` value flows into
+  // ILIKE predicates on ~8 list endpoints (cases, iocs, alerts, correlation-
+  // rules, log-sources, siem/logs, community/feed) and 500'd at the DB because
+  // PostgreSQL rejects NUL in text. Sanitise req.query in place too.
+  app.use((req, _res, next) => {
+    const q: any = (req as any).query;
+    if (q && typeof q === "object") {
+      const strip = (v: any, depth: number): any => {
+        if (depth > 64) return v;
+        if (typeof v === "string") return v.includes(" ") ? v.replace(/ /g, "") : v;
+        if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = strip(v[i], depth + 1); return v; }
+        if (v && typeof v === "object") { for (const k of Object.keys(v)) v[k] = strip(v[k], depth + 1); return v; }
+        return v;
+      };
+      try { strip(q, 0); } catch { /* defensive: never block a request on sanitisation */ }
+    }
+    next();
+  });
   // Accept plain text, syslog, and NDJSON as raw text so the ingest endpoint
   // can split NDJSON on newlines without the JSON parser eating only line 1.
   app.use(express.text({
@@ -470,6 +488,15 @@ async function startServer(): Promise<void> {
       // Probe platform health (disk, DB, ClickHouse, ingestion) and alert
       // operators on problems/recoveries via notification channels + email.
       _stagger(() => startMaintenanceMonitor());
+
+      // Expire stale active-response actions (pending/sent past their TTL) so
+      // a long-offline endpoint agent never executes a stale privileged
+      // command. Runs every minute; safety-critical, so it's cheap and steady.
+      _stagger(() => {
+        const sweep = () => storage.expireStaleAgentActions().catch(() => {});
+        sweep();
+        setInterval(sweep, 60_000).unref();
+      });
 
       // Auto-discover assets from ingested log IPs every 5 minutes
       _stagger(() => startAssetDiscovery(5 * 60 * 1000));

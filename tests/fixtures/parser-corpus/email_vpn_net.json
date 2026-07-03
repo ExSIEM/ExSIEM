@@ -1,0 +1,395 @@
+[
+  {
+    "label": "proofpoint-pps-filter",
+    "line": "2026-07-02T14:22:31.481920+00:00 mx1 filter_instance1[24815]: rprt s=abcd1234 mod=session cmd=data connection=e5f6a1b2 hops-ip=203.0.113.45 msg=1of1 fromorg=example.net routes=default,acl-known-open module=access rule=allowed action=continue",
+    "wantSourceIp": "203.0.113.45",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "proofpoint-tap-messagesblocked",
+    "line": "{\"messageID\":\"20260702142230.1a2b3c@example.com\",\"sender\":\"attacker@bad-domain.ru\",\"recipient\":[\"user@example.com\"],\"threatsInfoMap\":[{\"threatType\":\"url\",\"threatStatus\":\"active\",\"classification\":\"malware\",\"threatUrl\":\"https://urldefense.proofpoint.com/v2/url?u=http-3A__evil.example\",\"threatID\":\"3ab6...\"}],\"fromAddress\":\"attacker@bad-domain.ru\",\"senderIP\":\"198.51.100.23\",\"messageTime\":\"2026-07-02T14:22:30.000Z\",\"phishScore\":98,\"spamScore\":100}",
+    "wantSourceIp": "198.51.100.23",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "mimecast-siem-receipt",
+    "line": "{\"datetime\":\"2026-07-02T14:20:05+0000\",\"aCode\":\"aBcD1234EfGh5678\",\"acc\":\"C1A2B3\",\"IP\":\"192.0.2.55\",\"Dir\":\"Inbound\",\"MsgId\":\"<CADn+abc123@mail.example.com>\",\"Subject\":\"Invoice #4471 past due\",\"headerFrom\":\"billing@vendor.example\",\"Sender\":\"billing@vendor.example\",\"Rcpt\":\"ap@example.com\",\"Act\":\"Rej\",\"Spam\":\"true\",\"SpamScore\":\"9.4\",\"Virus\":\"false\",\"TlsVersion\":\"TLSv1.3\"}",
+    "wantSourceIp": "192.0.2.55",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "exchange-message-tracking",
+    "line": "2026-07-02T14:15:22.331Z,203.0.113.77,MAILEDGE01,10.10.5.20,MBX01,;RECEIVE;SMTP;<a1b2c3d4@vendor.example>;250,08DA1234ABCD5678,1,203.0.113.77,10.10.5.20,Invoice attached,sender@vendor.example,{recipient@example.com},RECEIVE,SMTP,,45211,1,,,Invoice attached,sender@vendor.example,MAILEDGE01,,ToEntity:Hosted;FromEntity:Internet,,,S:ExternalId=,,,,,",
+    "wantSourceIp": "203.0.113.77",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "m365-defender-eop",
+    "line": "{\"CreationTime\":\"2026-07-02T14:10:44\",\"Operation\":\"MessageBlocked\",\"OrganizationId\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"Workload\":\"Exchange\",\"RecordType\":28,\"P1Sender\":\"spoof@paypa1.example\",\"P2Sender\":\"security@paypal.com\",\"Recipients\":[\"user@example.com\"],\"MessageId\":\"<20260702@paypa1.example>\",\"Subject\":\"Your account is limited\",\"Directionality\":\"Inbound\",\"SenderIp\":\"185.220.101.44\",\"Verdict\":\"Phish\",\"DeliveryAction\":\"Blocked\",\"LatestDeliveryLocation\":\"Quarantine\"}",
+    "wantSourceIp": "185.220.101.44",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-esa-mail-info",
+    "line": "Thu Jul  2 14:08:11 2026 Info: MID 8842014 ICID 5521003 From: <newsletter@marketing.example> To: <user@example.com> Subject 'July Product Updates'",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "cisco-esa-icid-connect",
+    "line": "Thu Jul  2 14:07:59 2026 Info: New SMTP ICID 5521003 interface Data 1 (10.1.1.10) address 209.85.220.41 reverse dns host mail-sor-f41.google.com verified yes",
+    "wantSourceIp": "209.85.220.41",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "cisco-esa-cres-verdict",
+    "line": "Thu Jul  2 14:08:12 2026 Info: MID 8842014 using engine: CASE spam negative",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "barracuda-ess-inbound",
+    "line": "Jul  2 14:05:30 barracuda inbound/pass[9921]: 198.51.100.90 1720000000-abc123 - - 1/0.85 SCAN - 1 - Score 3.2 - - user@example.com sender@partner.example <msg@partner.example> Weekly report action=allowed",
+    "wantSourceIp": "198.51.100.90",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "sophos-email-gateway",
+    "line": "2026-07-02T14:03:15+00:00 sophos-eg mail[3344]: id=\"1201\" severity=\"info\" sys=\"Email\" sub=\"smtp\" name=\"email passed\" srcip=\"203.0.113.150\" from=\"noreply@service.example\" to=\"user@example.com\" subject=\"Password reset\" queueid=\"3AB12CDEF\" action=\"accept\" spamstatus=\"clean\"",
+    "wantSourceIp": "203.0.113.150",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "postfix-connect",
+    "line": "Jul  2 14:01:02 mail01 postfix/smtpd[18422]: connect from unknown[45.155.205.233]",
+    "wantSourceIp": "45.155.205.233",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "postfix-reject",
+    "line": "Jul  2 14:01:03 mail01 postfix/smtpd[18422]: NOQUEUE: reject: RCPT from unknown[45.155.205.233]: 554 5.7.1 <spam@example.org>: Relay access denied; from=<attacker@evil.example> to=<spam@example.org> proto=ESMTP helo=<evil.example>",
+    "wantSourceIp": "45.155.205.233",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "postfix-relay",
+    "line": "Jul  2 14:02:44 mail01 postfix/smtp[18510]: A1B2C3D4E5: to=<user@partner.example>, relay=mx.partner.example[203.0.113.9]:25, delay=1.8, delays=0.12/0/0.9/0.78, dsn=2.0.0, status=sent (250 2.0.0 OK 1720000164 abc-v6si)",
+    "wantSourceIp": "203.0.113.9",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "postfix-sasl-auth",
+    "line": "Jul  2 14:03:10 mail01 postfix/smtpd[18601]: warning: unknown[92.118.39.12]: SASL LOGIN authentication failed: authentication failure",
+    "wantSourceIp": "92.118.39.12",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "sendmail-relay",
+    "line": "Jul  2 14:04:55 mailhost sendmail[20114]: 062E4tXY020114: from=<owner@example.com>, size=2481, class=0, nrcpts=1, msgid=<202607021404.062E4tXY020114@mailhost.example.com>, relay=root@localhost",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "sendmail-reject",
+    "line": "Jul  2 14:05:12 mailhost sendmail[20130]: 062E5CkL020130: ruleset=check_rcpt, arg1=<victim@example.com>, relay=[62.210.180.5], reject=550 5.7.1 <victim@example.com>... Relaying denied",
+    "wantSourceIp": "62.210.180.5",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "fortimail-log",
+    "line": "date=2026-07-02 time=14:06:20 device_id=FE100F0000000001 log_id=0200001001 type=statistics pri=information session_id=\"3AB12345-abcdef\" client_name=\"mail.spammer.example\" client_ip=\"185.53.178.9\" from=\"promo@spammer.example\" to=\"user@example.com\" subject=\"You won\" disposition=\"Reject\" classifier=\"Spam Outbreak\" msg_status=\"blocked\"",
+    "wantSourceIp": "185.53.178.9",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-anyconnect-login",
+    "line": "Jul  2 14:10:01 asa-fw01 %ASA-6-716002: Group <SSL-VPN-Users> User <jsmith> IP <198.51.100.201> WebVPN session terminated: User Requested.",
+    "wantSourceIp": "198.51.100.201",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "cisco-anyconnect-svc",
+    "line": "Jul  2 14:11:33 asa-fw01 %ASA-6-722022: Group <SSL-VPN-Users> User <mjones> IP <203.0.113.88> TCP SVC connection established without compression",
+    "wantSourceIp": "203.0.113.88",
+    "wantFields": { "category": "*", "user": "*" }
+  },
+  {
+    "label": "cisco-anyconnect-auth-reject",
+    "line": "Jul  2 14:12:05 asa-fw01 %ASA-6-113005: AAA user authentication Rejected : reason = Invalid password : server = 10.20.0.15 : user = bwhite : user IP = 203.0.113.19",
+    "wantSourceIp": "203.0.113.19",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "globalprotect-gateway-login",
+    "line": "Jul  2 14:13:44 pa-fw01 1,2026/07/02 14:13:44,001801000000,GLOBALPROTECT,gateway-auth,2560,2026/07/02 14:13:44,vsys1,gateway-connect,gp-gw-ext,GP-Portal,gateway-authentication,rvasquez,,203.0.113.221,10.50.10.44,,,,,,,,success,,,,,,,",
+    "wantSourceIp": "203.0.113.221",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "globalprotect-portal-fail",
+    "line": "Jul  2 14:14:10 pa-fw01 1,2026/07/02 14:14:10,001801000000,GLOBALPROTECT,portal-auth,2560,2026/07/02 14:14:10,vsys1,portal-prelogin,gp-portal,GP-Portal,portal-authentication,tgreen,,45.83.64.7,0.0.0.0,,,,,,,,failure,Authentication failed: Invalid username or password,,,,,,,",
+    "wantSourceIp": "45.83.64.7",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "openvpn-connect",
+    "line": "Jul  2 14:15:30 vpngw ovpn-server[4412]: 198.51.100.66:51234 [alice] Peer Connection Initiated with [AF_INET]198.51.100.66:51234",
+    "wantSourceIp": "198.51.100.66",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "openvpn-auth-fail",
+    "line": "Jul  2 14:16:01 vpngw ovpn-server[4412]: 45.129.14.122:40012 TLS Auth Error: Auth Username/Password verification failed for peer",
+    "wantSourceIp": "45.129.14.122",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "wireguard-handshake",
+    "line": "Jul  2 14:17:12 vpngw kernel: wireguard: wg0: Receiving handshake initiation from peer 7 (203.0.113.240:51820)",
+    "wantSourceIp": "203.0.113.240",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "wireguard-keepalive",
+    "line": "Jul  2 14:17:15 vpngw kernel: wireguard: wg0: Keypair 12 destroyed for peer 7",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "cisco-ios-link-down",
+    "line": "Jul  2 14:20:01 rtr-core01 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "cisco-ios-lineproto",
+    "line": "Jul  2 14:20:02 rtr-core01 %LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet0/1, changed state to down",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "cisco-ios-sec-login",
+    "line": "Jul  2 14:21:15 sw-access02 %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 10.10.10.55] [localport: 22] [Reason: Login Authentication Failed] at 14:21:15 UTC Thu Jul 2 2026",
+    "wantSourceIp": "10.10.10.55",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "cisco-ios-sec-acl",
+    "line": "Jul  2 14:22:00 rtr-edge01 %SEC-6-IPACCESSLOGP: list 101 denied tcp 203.0.113.44(44212) -> 10.1.1.20(23), 1 packet",
+    "wantSourceIp": "203.0.113.44",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-ios-sys-config",
+    "line": "Jul  2 14:23:41 sw-dist01 %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.0.0.9)",
+    "wantSourceIp": "10.0.0.9",
+    "wantFields": { "category": "*", "user": "*" }
+  },
+  {
+    "label": "cisco-nexus-eth-down",
+    "line": "2026 Jul  2 14:25:10 n9k-agg01 %ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/12 is down (Link failure)",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "cisco-nexus-vpc",
+    "line": "2026 Jul  2 14:26:03 n9k-agg01 %VPC-2-PEER_KEEP_ALIVE_RECV_FAIL: In domain 100, VPC peer keep-alive receive has failed",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "arista-eos-linkchange",
+    "line": "Jul  2 14:28:44 arista-leaf01 Ethernet3/1: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet3/1 (SERVER-DB01), changed state to up",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "arista-eos-bgp",
+    "line": "Jul  2 14:29:12 arista-spine01 Rib: %BGP-5-ADJCHANGE: peer 10.255.0.2 (AS 65001) old state Established event HoldTimerExpired new state Idle",
+    "wantSourceIp": "10.255.0.2",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "juniper-junos-rt-flow",
+    "line": "Jul  2 14:31:20 srx-fw01 RT_FLOW: RT_FLOW_SESSION_DENY: session denied 203.0.113.201/54322->10.1.2.3/3389 0x0 junos-ms-rdp 6(0) DENY-INBOUND trust untrust UNKNOWN UNKNOWN N/A(N/A) ge-0/0/0.0 No policy exists",
+    "wantSourceIp": "203.0.113.201",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "juniper-junos-mib-linkdown",
+    "line": "Jul  2 14:32:05 mx-edge01 mib2d[3122]: SNMP_TRAP_LINK_DOWN: ifIndex 528, ifAdminStatus up(1), ifOperStatus down(2), ifName ge-1/0/5",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "juniper-junos-ui-login",
+    "line": "Jul  2 14:33:41 ex-sw01 mgd[4410]: UI_LOGIN_EVENT: User 'netops' login, class 'super-user' [12345], ssh-connection '10.20.30.40 51234 10.20.30.1 22', client-mode 'cli'",
+    "wantSourceIp": "10.20.30.40",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "f5-bigip-ltm-pool",
+    "line": "Jul  2 14:35:00 bigip-ltm01 notice mcpd[5544]: 01070638:5: Pool /Common/web_pool member /Common/10.30.1.11:443 monitor status down. [ /Common/https_monitor: down ] [ was up for 1hr:22min:5sec ]",
+    "wantSourceIp": "10.30.1.11",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "f5-bigip-asm-block",
+    "line": "Jul  2 14:36:12 bigip-asm01 ASM:unit_hostname=\"bigip-asm01\",management_ip_address=\"10.0.0.5\",http_class_name=\"/Common/web_policy\",web_application_name=\"/Common/web_policy\",policy_name=\"web_policy\",violations=\"SQL-Injection\",support_id=\"1234567890123456\",request_status=\"blocked\",response_code=\"0\",ip_client=\"203.0.113.99\",attack_type=\"SQL Injection\"",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "citrix-netscaler-ssl-login",
+    "line": "Jul  2 14:38:20 ns-gw01 07/02/2026:14:38:20 GMT ns-gw01 0-PPE-0 : default SSLVPN LOGIN 1234567 0 : Context user@example.com - SessionId: 4412 - User user@example.com - Client_ip 198.51.100.180 - Nat_ip 10.50.0.9 - Vserver 10.50.0.100:443 - Browser_type \"Mozilla/5.0\" - SSLVPN_client_type ICA - Group(s) \"VPN-Users\"",
+    "wantSourceIp": "198.51.100.180",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "citrix-netscaler-auth-fail",
+    "line": "Jul  2 14:39:01 ns-gw01 07/02/2026:14:39:01 GMT ns-gw01 0-PPE-0 : default AAA LOGIN_FAILED 1234568 0 : User bcarter - Client_ip 45.9.148.33 - Failure_reason \"External authentication server denied access\"",
+    "wantSourceIp": "45.9.148.33",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "aruba-clearpass-radius",
+    "line": "Jul  2 14:41:15 cppm01 2026-07-02 14:41:15,331 [Th-42 Req-8891] INFO RadiusServer.Radius - user=dwilson@example.com mac=a4:5e:60:11:22:33 nas-ip=10.60.0.5 nas-port=48 Access-Accept service=Corp-802.1X role=Employee ssid=CORP-SECURE",
+    "wantSourceIp": "10.60.0.5",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "aruba-controller-auth",
+    "line": "Jul  2 14:42:30 aruba-mc01 authmgr[2211]: <522008> <ERRS> |authmgr| User authentication failed username=guest01 MAC=b8:27:eb:aa:bb:cc IP=10.70.5.44 method=802.1x server=cppm01 reason=Server timeout",
+    "wantSourceIp": "10.70.5.44",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "cisco-ise-radius-accept",
+    "line": "Jul  2 14:44:00 ise-psn01 CISE_Passed_Authentications 0000012345 1 0 2026-07-02 14:44:00.221 +00:00 8891234567 5200 NOTICE Passed-Authentication: Authentication succeeded, ConfigVersionId=112, UserName=corp\\\\rphillips, NAS-IP-Address=10.80.0.10, Framed-IP-Address=10.80.20.101, Called-Station-ID=00-1B-0D-11-22-33, Calling-Station-ID=aa-bb-cc-dd-ee-ff, AuthenticationMethod=MSCHAPV2, SelectedAccessService=Wired-Dot1X, IdentityGroup=Employees",
+    "wantSourceIp": "10.80.0.10",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "cisco-ise-radius-fail",
+    "line": "Jul  2 14:45:11 ise-psn01 CISE_Failed_Attempts 0000012399 1 0 2026-07-02 14:45:11.884 +00:00 8891234599 5400 NOTICE Failed-Attempt: Authentication failed, ConfigVersionId=112, UserName=hacker, NAS-IP-Address=10.80.0.10, Calling-Station-ID=de-ad-be-ef-00-01, FailureReason=22040 Wrong password or invalid shared secret, AuthenticationMethod=PAP_ASCII",
+    "wantSourceIp": "10.80.0.10",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "freeradius-auth-accept",
+    "line": "Jul  2 14:47:02 radius01 radiusd[3311]: Login OK: [kmartin] (from client wlc01 port 0 cli aa-bb-cc-11-22-33)",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "freeradius-auth-reject",
+    "line": "Jul  2 14:47:44 radius01 radiusd[3311]: Login incorrect (mschap: MS-CHAP2-Response is incorrect): [jturner] (from client wlc01 port 0 cli aa-bb-cc-44-55-66)",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "cisco-meraki-flow",
+    "line": "Jul  2 14:49:30 meraki-mx01 1720000170.221 events flows src=10.90.1.55 dst=203.0.113.200 mac=00:18:0A:11:22:33 protocol=tcp sport=51234 dport=443 pattern: allow all",
+    "wantSourceIp": "10.90.1.55",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-meraki-ids",
+    "line": "Jul  2 14:50:12 meraki-mx01 1720000212.882 security_event ids_alerted signature=1:2019401:5 priority=1 message=\"ET POLICY Possible External IP Lookup\" src=10.90.1.60:52001 dst=8.8.8.8:53 protocol=udp/ip",
+    "wantSourceIp": "10.90.1.60",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "infoblox-dhcp-ack",
+    "line": "Jul  2 14:52:00 infoblox01 dhcpd[4488]: DHCPACK on 10.100.5.33 to a4:5e:60:aa:bb:cc (LAPTOP-DW01) via eth2 relay 10.100.5.1 lease-duration 43200",
+    "wantSourceIp": "10.100.5.33",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "infoblox-dns-query",
+    "line": "Jul  2 14:53:15 infoblox01 named[4490]: client @0x7f1234 10.100.5.33#54221 (malware-c2.example): query: malware-c2.example IN A + (10.100.0.10)",
+    "wantSourceIp": "10.100.5.33",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "bind-named-query",
+    "line": "Jul  2 14:55:00 dns01 named[2210]: client 10.110.2.44#38221 (www.example.org): query: www.example.org IN AAAA +E(0)K (10.110.0.5)",
+    "wantSourceIp": "10.110.2.44",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "bind-named-denied",
+    "line": "Jul  2 14:55:40 dns01 named[2210]: client 203.0.113.222#41002: query (cache) 'isc.org/A/IN' denied",
+    "wantSourceIp": "203.0.113.222",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "isc-dhcp-discover",
+    "line": "Jul  2 14:57:10 dhcp01 dhcpd[1820]: DHCPDISCOVER from 3c:5a:b4:11:22:33 via eth0",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "isc-dhcp-offer",
+    "line": "Jul  2 14:57:11 dhcp01 dhcpd[1820]: DHCPOFFER on 10.120.4.55 to 3c:5a:b4:11:22:33 via eth0",
+    "wantSourceIp": "10.120.4.55",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "symantec-dlp-incident",
+    "line": "Jul  2 14:59:30 dlp-enforce01 SymantecDLP: IncidentID=889201 PolicyName=\"PCI - Credit Card Numbers\" Severity=High Status=New MessageType=SMTP Sender=insider@example.com Recipients=external@gmail.com Subject=\"card list\" MatchCount=42 BlockedStatus=Blocked SourceIP=10.130.1.77",
+    "wantSourceIp": "10.130.1.77",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "forcepoint-dlp-event",
+    "line": "Jul  2 15:01:00 fp-dlp01 CEF:0|Forcepoint|DLP|8.9.0|1001|Data Loss Prevention|7|act=Blocked suser=hthomas@example.com duser=partner@vendor.example spt=443 src=10.130.2.20 cs1Label=Policy cs1=\"PII - SSN\" cs2Label=Channel cs2=HTTP cnt=15 msg=Sensitive data detected in web upload",
+    "wantSourceIp": "10.130.2.20",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "purview-dlp-audit",
+    "line": "{\"CreationTime\":\"2026-07-02T15:03:22\",\"Id\":\"aabbccdd-0000-1111-2222-333344445555\",\"Operation\":\"DlpRuleMatch\",\"Workload\":\"Exchange\",\"RecordType\":11,\"UserId\":\"kbrooks@example.com\",\"PolicyName\":\"U.S. Financial Data\",\"RuleName\":\"Bank Account Numbers\",\"SensitiveInfoType\":\"ABA Routing Number\",\"Severity\":\"High\",\"Actions\":[\"BlockAccess\"],\"ExchangeMetaData\":{\"From\":\"kbrooks@example.com\",\"To\":[\"external@gmail.com\"],\"Subject\":\"account details\"}}",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "digital-guardian-alert",
+    "line": "Jul  2 15:05:44 dg-server01 CEF:0|Digital Guardian|DG Management Console|7.9|EGRESS-USB|File Copy to Removable Media|8|act=block suser=EXAMPLE\\\\rlewis shost=WKS-RL01 src=10.140.3.15 fname=customer_export.xlsx fileType=xlsx cs1Label=Policy cs1=\"Confidential Data Egress\" cs2Label=Device cs2=\"Kingston USB\" msg=Blocked copy of classified file to USB",
+    "wantSourceIp": "10.140.3.15",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  },
+  {
+    "label": "proofpoint-pps-reject",
+    "line": "2026-07-02T15:07:11.220110+00:00 mx2 pfilter[24990]: rprt s=xyz9988 mod=session cmd=rcpt connection=aabbccdd hops-ip=193.29.13.44 module=access rule=reject action=reject reason=\"Recipient rejected: user unknown\"",
+    "wantSourceIp": "193.29.13.44",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "mimecast-impersonation",
+    "line": "{\"datetime\":\"2026-07-02T15:08:50+0000\",\"aCode\":\"ZzYy0099XxWw8877\",\"acc\":\"C1A2B3\",\"Sender\":\"ceo@example.co\",\"Rcpt\":\"finance@example.com\",\"SenderDomain\":\"example.co\",\"Action\":\"Hold\",\"Definition\":\"Impersonation Protect\",\"TaggedExternal\":\"true\",\"NewDomain\":\"true\",\"SimilarInternalDomain\":\"true\",\"IP\":\"91.219.236.10\"}",
+    "wantSourceIp": "91.219.236.10",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-esa-mail-deliver",
+    "line": "Thu Jul  2 15:10:05 2026 Info: MID 8842020 to RID [0] was generated based on MID 8842014 by DKIM/DMARC",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "cisco-asa-teardown",
+    "line": "Jul  2 15:11:22 asa-fw01 %ASA-6-302014: Teardown TCP connection 5521998 for outside:203.0.113.30/443 to inside:10.1.5.66/51882 duration 0:05:12 bytes 88213 TCP FINs",
+    "wantSourceIp": "203.0.113.30",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "cisco-ios-ospf",
+    "line": "Jul  2 15:12:40 rtr-core02 %OSPF-5-ADJCHG: Process 100, Nbr 10.255.1.2 on GigabitEthernet0/2 from FULL to DOWN, Neighbor Down: Dead timer expired",
+    "wantSourceIp": "10.255.1.2",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "juniper-junos-rt-permit",
+    "line": "Jul  2 15:14:00 srx-fw02 RT_FLOW: RT_FLOW_SESSION_CREATE: session created 10.1.9.5/52233->203.0.113.150/443 0x0 junos-https 6(0) ALLOW-OUTBOUND trust untrust 5521003 N/A(N/A) ge-0/0/1.0 UNKNOWN UNKNOWN UNKNOWN",
+    "wantSourceIp": "10.1.9.5",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "postfix-tls-connection",
+    "line": "Jul  2 15:15:33 mail01 postfix/smtpd[19001]: Anonymous TLS connection established from mail.partner.example[203.0.113.71]: TLSv1.3 with cipher TLS_AES_256_GCM_SHA384 (256/256 bits)",
+    "wantSourceIp": "203.0.113.71",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "aruba-clearpass-reject",
+    "line": "Jul  2 15:17:10 cppm01 2026-07-02 15:17:10,559 [Th-51 Req-9102] INFO RadiusServer.Radius - user=unknown@example.com mac=de:ad:be:ef:00:99 nas-ip=10.60.0.6 nas-port=12 Access-Reject reason=\"User not found in identity store\" ssid=CORP-SECURE",
+    "wantSourceIp": "10.60.0.6",
+    "wantFields": { "category": "*", "action": "*", "user": "*" }
+  }
+]

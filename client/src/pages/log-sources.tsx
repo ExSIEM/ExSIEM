@@ -1250,13 +1250,15 @@ export default function LogSources() {
                               >
                                 {pollCollectorMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                               </Button>
-                              <Button size="sm" variant="ghost" onClick={() => openPlatformEdit(c)}>
+                              <Button size="sm" variant="ghost" onClick={() => openPlatformEdit(c)} aria-label="Edit collector" title="Edit collector">
                                 <Edit className="h-4 w-4" />
                               </Button>
                               <Button
                                 size="sm" variant="ghost"
                                 className="text-red-500 hover:text-red-700"
                                 onClick={() => { if (confirm(`Remove ${c.name}?`)) deleteCollectorMut.mutate(c.id); }}
+                                aria-label="Remove collector"
+                                title="Remove collector"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>

@@ -461,6 +461,8 @@ export function DashboardCreationModal({
                         size="sm"
                         variant="outline"
                         data-testid="button-add-tag"
+                        aria-label="Add tag"
+                        title="Add tag"
                       >
                         <Plus className="h-4 w-4" />
                       </Button>

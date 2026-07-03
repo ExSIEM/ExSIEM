@@ -2,6 +2,302 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.8.0] - 2026-07-03
+
+### Application-dependency CVE scanning + Windows missing-update inventory (agent 1.5.0)
+
+Extends OSV CVE correlation beyond OS packages to the *code* dependencies
+deployed on a host, and adds an honest Windows patch-gap inventory.
+
+- **Application-dependency SCA (agent)**: new `agent/exsiem-deps.js` walks
+  configurable roots (`depScanPaths`) for dependency **lockfiles** and reports
+  pinned `{name, version, ecosystem}` on the inventory POST (`dependencies`).
+  Lockfiles only — no code execution, no installs, no network; bounded walk
+  (depth/dirs/files/time + 5000-dep cap) that prunes `node_modules`/`vendor`/
+  `.git` and skips malformed files with a warning. Ecosystems: npm
+  (`package-lock`/`yarn.lock`/`pnpm-lock`), PyPI (`requirements.txt` pinned-only/
+  `poetry.lock`/`Pipfile.lock`), Go (`go.mod`/`go.sum`), RubyGems
+  (`Gemfile.lock`), Packagist (`composer.lock`), crates.io (`Cargo.lock`),
+  NuGet (`packages.lock.json`), Maven (`gradle.lockfile`; unpinned `pom.xml`
+  skipped). Off by default (`enableDepScan`), remote-config pushable,
+  capability `dep-scan`.
+- **Server**: `runDependencyScan` groups dependencies by ecosystem and reuses
+  the existing OSV matcher per ecosystem, writing findings with source
+  `osv-dep`. New nullable `package_ecosystem` column distinguishes OS-package,
+  app-dependency, and missing-update findings; reconcile is **namespaced by
+  `source`** so an OS-package scan never resolves an app-dependency finding
+  (and vice-versa).
+- **Windows missing updates (honest, not CVE matching)**: the Windows patch
+  collector also gathers installed hotfix KBs, the OS build, and — best-effort
+  via the Windows Update Agent — pending updates. `runWindowsUpdateScan`
+  surfaces each named pending update as a source `windows-update` finding
+  labelled "Missing security updates", severity from `MsrcSeverity` else
+  `unknown`. When the update scan can't run, nothing is emitted or resolved.
+- **UI**: vulnerabilities page gains a source/ecosystem facet (OS packages /
+  app dependencies / missing Windows updates) and an ecosystem badge per
+  finding.
+
+### Hardening — hostile query params 500'd many list/export endpoints
+
+A query-param fuzz (bad/huge/negative `limit`/`offset`, malformed `startDate`/
+`endDate`, junk `search`) across every GET route surfaced a cluster of 500s that
+all reduced to a few root causes:
+
+- **Invalid dates.** `new Date("not-a-date")` yields an Invalid Date that is
+  *truthy* but binds as NaN, 500-ing at the DB. Guarded the date filters inside
+  `getSecurityLogsPaginated` (fixes `logs/export`, `logs/management`,
+  `security-logs`) and `getSecurityAuditEvents` (fixes `security/audit-events`)
+  so a malformed date is ignored rather than fatal.
+- **Negative paging.** `?limit=-1&offset=-999` reached Postgres as
+  `LIMIT/OFFSET -1` and errored. Clamped both bounds on `soar/actions` and the
+  audit-events query (matching the pattern already used by the offenses list).
+- **Missing asset.** `GET /api/assets/:id/risk-score` for an unknown id threw
+  and 500'd; it now returns **404**.
+
+Verified: each previously-crashing endpoint returns 200 (or 404 for the missing
+asset) under the same hostile params.
+
+### Security — active-response & bulk endpoints were open to read-only viewers
+
+An authorization sweep with a purpose-built `viewer` account found that the SOC
+automation router (`/api/soc/*`, also mounted at `/api` and `/api/v1`) gated its
+mutating endpoints on `isAuthenticated` alone — no role floor. A **read-only
+viewer** could:
+
+- **block/unblock IPs and isolate hosts** (`/response/block-ip`, `/unblock-ip`,
+  `/isolate-host`, `/watch-user`, `/unwatch-user`) — active containment actions
+  that write IOCs and high/critical alerts;
+- **bulk-update offenses** (`/offenses/bulk/update`) — mass status/severity/owner
+  changes;
+- **bulk-import IOCs** (`/iocs/bulk/import`, `/iocs/quick-import`).
+
+Added role floors matching the equivalent primary routes: `requireAnalyst` for
+response actions and offense bulk-update, `requireContentDev` for IOC import.
+`requireRole` reads `req.user.role`, so this also caps API-key callers to their
+owner's role. Verified across viewer/analyst/admin: viewer now `403` on all;
+analyst/admin retain access (analyst correctly `403` on IOC import, which needs
+content-developer). Backups were already protected.
+
+Also made **`block-ip` idempotent**: `ioc_entries` has a UNIQUE
+`(tenant_id, type, value)` constraint, so re-blocking an already-blocked IP (a
+playbook re-firing, a double click) threw a duplicate-key error and 500'd. It
+now upserts — reactivating and refreshing the existing indicator.
+
+### Users with a NULL tenant resolved to a phantom self-tenant
+
+A user whose `tenant_id` was NULL (SSO/SAML partial provisioning, or a row
+created before the tenant-default fix) had their request tenant derived as
+`dbUser.tenantId || dbUser.id` in `auth.ts` — i.e. **their own user id**, a
+tenant that doesn't exist in the `tenants` table. Every tenant-FK write (the SOC
+response routes' IOC/alert inserts) then 500'd on the FK, and every
+tenant-scoped read matched zero rows. The session and API-key auth paths now
+fall back to `DEFAULT_TENANT_ID` (matching `enforceTenantIsolation`), and the
+WebSocket auth derivation was aligned to match. OIDC/MSSP users — whose per-user
+tenant is really created by `upsertUser` — are unaffected (their `tenant_id` is
+non-null).
+
+### NUL bytes in query strings 500'd list endpoints
+
+The NUL-strip middleware sanitised request *bodies* but not query strings, so a
+`?search=%00…` param flowed straight into ILIKE predicates and 500'd ~8 list
+endpoints (cases, iocs, ioc-entries, alerts, correlation-rules, log-sources,
+siem/logs, community/feed) because PostgreSQL rejects NUL in text. The same
+recursive strip now runs over `req.query` too. Verified: those endpoints return
+200 instead of 500.
+
+### ExQL — invalid time ranges 500'd instead of returning a query error
+
+A search like `last 0h | count` or `last 999999999999999999d | count` crashed the
+ExQL engine with a 500. `parseTimeRange` correctly rejects a `last N` value
+outside 1–10000 by throwing, but the engine's **pre-cache** `parseExQL` call sat
+*outside* the main `try/catch`, so that throw escaped as an unhandled server
+error. Every other parse/validation problem (empty query, too-long query, and
+the engine's own re-parse inside the try) already returns a graceful
+`{ success:false, error }` result at HTTP 200, which the ExQL explorer renders
+as an inline query error.
+
+The pre-cache parse is now wrapped so a parse error falls through to that same
+guarded path. Verified with a fuzz battery (empty, unbalanced quotes/parens,
+huge/zero/negative ranges, SQLi attempts, unicode, deep pipelines, NoSQL-ish
+payloads): **0 of 27** now 500 — the two offenders return the friendly
+"Invalid time range value: 0. Must be between 1 and 10000." message instead.
+
+### Accessibility — cleared the icon-only-control long tail
+
+A source-level sweep for icon-only `<Button>`/`<button>` elements with no
+accessible name (no `aria-label`, `title`, or text child — a screen reader
+announces them only as "button") found the remaining offenders that the earlier
+DOM-based passes hadn't reached, and labeled every genuine one. Controls fixed
+(each got `aria-label` + `title`):
+
+- **Dashboards:** widget edit/delete/refresh (`DashboardWidget`), the add-tag
+  button (`DashboardCreationModal`), the inline save-name check, and the
+  per-dashboard share/delete actions (`custom-dashboards`).
+- **Tables & panels:** the investigation-panel close button, correlation-rule
+  builder's remove-condition, retention-policy edit/delete, storage-bucket
+  edit/delete, dark-web domain refresh/remove, network-hierarchy asset/segment
+  edit (inline + list modal), IOC reference-set edit, suppression-rule delete,
+  platform-collector edit/remove (`log-sources`), the threat-hunt add-MITRE
+  button, the billing invoice download, and the report download link.
+
+Verified: the strict "single icon child, no label" scan now reports **0**
+across all client pages, and every edited module still compiles under the Vite
+dev server. Remaining scanner hits are false positives — buttons that render an
+icon *and* text inside a `{…}` expression, so they already have an accessible
+name.
+
+### Superadmin-created users were orphaned to a null tenant
+
+Creating a user from the admin UI as a superadmin (without explicitly naming a
+tenant) persisted `tenant_id = NULL`. The runtime read path masks a null tenant
+by falling back to the default tenant, so the account could still log in — but
+the row was effectively orphaned:
+
+- It never matched a tenant-scoped user list (`WHERE tenant_id = $1`), so the
+  freshly created account vanished from the Users page.
+- Editing or deleting it **403'd**. `PATCH`/`DELETE /api/users/:id` compare
+  `targetUser.tenantId !== req.tenantId`, and for a superadmin with no tenant
+  selection `req.tenantId` resolves to `"default"` — so `null !== "default"`
+  denied access to the very user they had just created.
+
+`POST /api/users` now resolves the created user to a **concrete** tenant when
+none is supplied: the superadmin's resolved tenant, else the shared default.
+An explicit `tenantId` in the body is still honored, so cross-tenant provisioning
+from the "all tenants" view is unchanged. Verified live: create → the row lands
+in `default`, and the subsequent edit returns 200.
+
+## [2.7.0] - 2026-07-03
+
+### Active response — server-commanded agent actions (agent 1.4.0)
+
+Analysts (and SOAR playbooks) can now direct an endpoint agent to contain a
+threat. Off by default (`enableActiveResponse`), admin-gated, guardrailed.
+
+- **Actions** (`agent/exsiem-actions.js`, new): `block_ip`/`unblock_ip`
+  (iptables in+out / netsh firewall rule), `kill_process` (by pid or name),
+  `disable_user` (usermod -L / net user /active:no), `isolate_host`/
+  `unisolate_host` (default-drop policy permitting only the SIEM link, DNS,
+  DHCP, loopback, established — prior policy snapshotted for restore).
+- **Trust model** (honest): the agent's Bearer key over TLS is the trust
+  boundary; an HMAC-SHA256 signature over the action payload is defense-in-
+  depth the **server** re-verifies on the result callback (tamper/replay
+  detection). The agent validates structure + hard guardrails only.
+- **Guardrails** (refused before any command runs): never kill pid 0/1,
+  kernel threads, or the agent's own process; never disable root/
+  Administrator/SYSTEM or the agent's own account; never block loopback, the
+  SIEM server IP, the default gateway, or this host's own IPs; never isolate
+  if the SIEM IP can't be determined, and isolation always preserves the SIEM/
+  DNS/DHCP path. A failed command reports `failed` — it never crashes the poll
+  loop. The server expires stale actions past their TTL every 60s.
+- **Server**: `agent_actions` table (signed, full audit trail — who requested,
+  why, and the agent's outcome), admin-only enqueue + audit-list routes, two
+  Bearer machine endpoints (pending-pull marks sent; result callback verifies
+  agent ownership + signature). **Requires `npm run db:push` on upgrade.**
+- **UI**: per-agent Response dialog (params + a required reason field + TTL)
+  and an action-history audit view, shown only to admins and only when the
+  agent reports the `active-response` capability.
+- Installers and `/downloads/agent/` ship the new module. Tests:
+  `agent-actions` (50) + `active-response-api` (32) in CI; verified live with
+  a real iptables block/unblock on-box (SIEM-IP guardrail correctly refused).
+
+## [2.6.0] - 2026-07-02
+
+### Agent hardening wave — beyond-Wazuh endpoint reliability (agent 1.3.0)
+
+- **Durable on-disk log queue** (new `agent/exsiem-spool.js`): the agent's
+  queue was memory-only — a crash or extended server outage dropped events.
+  Failed batches now spool to bounded NDJSON segment files (`queueMaxDiskMb`,
+  default 50 MB, `0` disables; remote-config pushable) and replay oldest-first
+  on reconnect, capped per flush cycle so backlog never starves live traffic.
+  Segments delete only after full acknowledgment (at-least-once delivery);
+  corrupt lines are skipped, never looped on. SIGTERM/SIGINT persists the
+  in-memory queue; leftovers replay at startup. Rate-limited agent-health
+  meta events on spool-enter, drops, and delivery-restored. 43-check unit
+  suite in CI plus a live two-phase crash/replay simulation.
+- Installers and `/downloads/agent/` ship the new runtime module;
+  Configure dialog exposes the spool cap.
+- **Rootkit & anomaly checks** (new `agent/exsiem-rootcheck.js`, Wazuh
+  rootcheck equivalent, off by default via `enableRootcheck`): hidden
+  processes (`/proc` vs `ps`, TOCTOU double-checked), kernel-hidden
+  listening ports (`/proc/net/tcp*` hex-decoded vs `ss`/`netstat`, owning
+  PID resolved through socket inodes), new-SUID/SGID baseline audit
+  (high-risk paths like /tmp escalate to error; baseline never wiped on a
+  failed scan), sticky-bit and unowned-file spot checks. Windows gets
+  hidden-process detection; macOS the SUID audit — limits documented
+  honestly in agent/README.md. Findings ride the durable spool; 83-check
+  unit suite in CI plus a live positive test (planted SUID binary in /tmp
+  reported as error).
+- **FIM who-data** (new `agent/exsiem-whodata.js`, Linux, off by default via
+  `enableWhodata`): with auditd present, the agent installs one watch rule
+  per FIM path (key `exsiem_fim`), tails audit.log rotation-aware,
+  correlates SYSCALL/CWD/PATH record groups by event id (hex-encoded names
+  decoded, auid→username via /etc/passwd, unset-auid fallback to uid), and
+  joins the freshest actor (~5 min window) into FIM change events as
+  `metadata.who` {user, auid, uid, pid, exe, comm, syscall, timestamp}. No
+  auditd → one honest log line and FIM runs unchanged. Shutdown removes
+  ONLY the rules we added (`auditctl -W` per path; `-D` is never issued);
+  leftover keyed rules from a crashed run are adopted and cleaned up.
+- **Windows registry FIM** (new `agent/exsiem-regfim.js`): polls
+  `registryPaths` (default: HKLM/HKCU Run + RunOnce, Services, Image File
+  Execution Options, Winlogon) with `reg query /s` on the FIM interval,
+  diffs parsed values against a persisted baseline (first run silent), and
+  reports added/removed/changed values as `file-integrity` events with
+  `metadata.kind: "registry"` and old/new data truncated to 200 chars
+  (hash-compared beyond that). Run/RunOnce/IFEO/Winlogon changes are
+  `error`, Services `warn`. Poll-based only — no SACL-based who-data for
+  registry; a failed reg query never wipes the baseline. Env
+  `REGISTRY_PATHS` is semicolon-separated (registry paths are full of
+  backslashes); JSON array in file/remote config; empty list disables.
+  Non-win32: silent no-op. Both modules ship via installers and
+  `/downloads/agent/`; 146-check unit suite (`tests/agent-whodata.test.ts`)
+  in CI plus live degradation and fixture-driven attribution runs.
+
+## [2.5.0] - 2026-07-02
+
+### CVE vulnerability detection (new)
+
+Agent package inventory is now correlated against the OSV.dev vulnerability
+feed — the missing half of Wazuh-style vulnerability detection:
+
+- **server/vulnScanner.ts**: OS→ecosystem mapping (Ubuntu, Debian, Alpine,
+  Rocky, Alma, openSUSE; Windows/macOS honestly skipped pending an MSRC-style
+  feed), CVSS v3.0/3.1 base-score computation, batched OSV querybatch + detail
+  fetch with 24 h caches, and reconcile logic with active→resolved lifecycle
+  (no false resolves when the OS is unmappable).
+- **Automatic**: every agent inventory push triggers a fire-and-forget scan;
+  per-asset on-demand rescan via `POST /api/assets/:id/vuln-scan`.
+- **Vulnerabilities page** (`/vulnerabilities`): summary cards, severity/
+  status/hostname filters, OSV + NVD links, fixed-in versions; "Scan for
+  CVEs" action on endpoint assets deep-links into filtered findings.
+- New `vulnerability_findings` table (requires `npm run db:push`);
+  `GET /api/vulnerabilities` with summary counts; 71-check unit suite in CI.
+
+### Log parsers validated against real data
+
+Audited the parser pipeline with 397 authentic vendor log lines across ~180
+products (firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, email/VPN/network).
+Baseline: 88% routed correctly, 48 generic fallbacks, 215 field gaps.
+Final: **100% routed, 0 fallbacks, 0 field gaps.** Highlights:
+
+- Added 15 parsers, extended 34 (Zscaler NSS, Cylance, Cortex XDR, Cybereason,
+  Auth0, Cloudflare Access/Gateway, Docker, Snort3 JSON, IIS W3C, Exchange
+  message tracking, Cisco Umbrella, Oracle/MSSQL/MariaDB/Elasticsearch logs…).
+- Fixed 24 misroutes (Malwarebytes→ESET, FireEye→Proofpoint, Check Point/
+  WatchGuard/Barracuda→authlog, Sophos XG matching the Versa parser via the
+  substring "tra**versa**l"…).
+- Fixed ~150 extraction bugs (Cisco ASA action regex never matched "Built",
+  pfSense IPv6 returned the port as the source IP, SonicWall ip:port:iface,
+  Windows event-ID→action mapping, CEF dvchost→hostname, sshd port, auditd
+  op= swallowed by the generic KV pass…).
+- The corpus is now a permanent CI gate: `tests/parser-corpus.test.ts` +
+  `tests/fixtures/parser-corpus/` assert routing and field extraction for
+  every line.
+
+### Docs
+
+- README: native endpoint agent + agent API reference, Vulnerabilities and
+  Agents feature rows, CVE detection section, parser-corpus quality gate.
+
 ### Accessibility — icon-only controls labeled across the data tables
 
 Continued the a11y pass to the high-traffic data pages, adding `aria-label`

@@ -901,7 +901,7 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
             onKeyDown={(e) => e.key === "Enter" && addMitre()}
             disabled={isAlreadyConcluded}
           />
-          <Button size="sm" variant="outline" onClick={addMitre} disabled={isAlreadyConcluded}>
+          <Button size="sm" variant="outline" onClick={addMitre} disabled={isAlreadyConcluded} aria-label="Add MITRE technique" title="Add MITRE technique">
             <Tag className="h-3.5 w-3.5" />
           </Button>
         </div>

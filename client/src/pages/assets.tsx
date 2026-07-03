@@ -38,7 +38,9 @@ import {
   FileText,
   HelpCircle,
   Download,
-  Info
+  Info,
+  Bug,
+  ShieldAlert
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -313,6 +315,33 @@ export default function AssetsPage() {
       toast({ title: "Discovery Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
+
+  const vulnScanMutation = useMutation({
+    mutationFn: (assetId: string) =>
+      apiJson<{ message: string; findings: number }>(`/api/assets/${assetId}/vuln-scan`, "POST"),
+    onSuccess: (data) => {
+      toast({
+        title: "Vulnerability Scan Complete",
+        description: data?.message || `Scan finished with ${data?.findings ?? 0} findings.`,
+      });
+      // Query keys for vulnerabilities embed the filter query string, so
+      // invalidate by prefix rather than exact key.
+      queryClient.invalidateQueries({
+        predicate: (q) => String(q.queryKey[0]).startsWith("/api/vulnerabilities"),
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Vulnerability Scan Failed",
+        description: error?.message || 'Operation failed',
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Asset types that can run the ExSIEM agent and report software inventory.
+  const isEndpointAsset = (asset: NetworkAsset) =>
+    asset.assetType === "server" || asset.assetType === "workstation";
 
   const filteredAssets = selectedSegment === "all"
     ? assets 
@@ -1009,6 +1038,34 @@ export default function AssetsPage() {
                         <Badge variant={STATUS_COLORS[asset.status as keyof typeof STATUS_COLORS]}>
                           {asset.status}
                         </Badge>
+                        {isEndpointAsset(asset) && (
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => vulnScanMutation.mutate(asset.id)}
+                              disabled={vulnScanMutation.isPending && vulnScanMutation.variables === asset.id}
+                              aria-label={`Scan ${asset.hostname || asset.name} for CVEs`}
+                              title="Scan for CVEs (re-scan stored software inventory)"
+                            >
+                              <Bug className="h-4 w-4" />
+                            </Button>
+                            {asset.hostname && (
+                              <Link href={`/vulnerabilities?hostname=${encodeURIComponent(asset.hostname)}`}>
+                                <a>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    aria-label={`View vulnerabilities for ${asset.hostname}`}
+                                    title="View vulnerabilities for this host"
+                                  >
+                                    <ShieldAlert className="h-4 w-4" />
+                                  </Button>
+                                </a>
+                              </Link>
+                            )}
+                          </>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"

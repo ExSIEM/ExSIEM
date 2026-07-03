@@ -11,6 +11,7 @@ import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
+import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 // Fail fast at module load when SESSION_SECRET is missing or too short.
 // Previously a missing/empty secret survived module load and only blew up
@@ -468,7 +469,12 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           firstName: dbUser.firstName,
           lastName: dbUser.lastName,
           profileImageUrl: dbUser.profileImageUrl,
-          tenantId: (dbUser as any).tenantId || dbUser.id,
+          // A user whose tenant_id is NULL (SSO/SAML partial provisioning, or
+          // legacy rows) must fall back to the shared DEFAULT tenant — NOT the
+          // user's own id. A self-id "tenant" doesn't exist in the tenants table,
+          // so every tenant-FK write (alerts, IOCs on the SOC response routes)
+          // 500'd and every tenant-scoped read matched zero rows.
+          tenantId: (dbUser as any).tenantId || DEFAULT_TENANT_ID,
           role: (dbUser as any).role || 'analyst',
           claims: {
             sub: dbUser.id,
@@ -540,7 +546,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           (req as any).user = {
             id: dbUser.id,
             email: dbUser.email,
-            tenantId: apiKey.tenantId || dbUser.id,
+            tenantId: apiKey.tenantId || (dbUser as any).tenantId || DEFAULT_TENANT_ID,
             role: (dbUser as any).role || 'analyst',
             claims: { sub: dbUser.id, email: dbUser.email, tenant_id: apiKey.tenantId },
             expires_at: Math.floor(Date.now() / 1000) + 3600,

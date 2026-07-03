@@ -9,9 +9,45 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 1.3.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.8.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.2.0) — Production GA:** the runtime now matches the license. The
+> **Latest (2.8.0) — Application-dependency CVE scanning (agent 1.5.0):** the
+> agent now walks dependency **lockfiles** (npm, PyPI, Go, RubyGems, Packagist,
+> crates.io, NuGet, Maven) — no code execution — and the server matches them
+> against OSV per ecosystem, so you see CVEs in the *code* deployed on a host,
+> not just its OS packages. **Wazuh does not do endpoint SCA of code
+> dependencies.** Windows hosts get an honest missing-security-updates
+> inventory (installed KBs + pending updates), labeled distinctly from OSV CVE
+> findings. Verified live: 1,117 deps parsed from 3 lockfiles in 14 ms. See
+> [CHANGELOG.md](CHANGELOG.md#280---2026-07-03).
+
+> **2.7.0 — Active Response (agent 1.4.0):** analysts and SOAR
+> playbooks can now direct an endpoint agent to contain a threat — **block an
+> IP, kill a process, disable a user, or isolate a host** — over the
+> authenticated config channel, with a signed audit trail (who, why, outcome).
+> Off by default, admin-gated, and heavily guardrailed: isolation always
+> preserves the SIEM/DNS/DHCP link, and the agent refuses to kill pid 1, block
+> the SIEM server, or disable root. Verified live with a real iptables
+> block/unblock. See [CHANGELOG.md](CHANGELOG.md#270---2026-07-03).
+
+> **2.6.0 — Agent hardening (agent 1.3.0):** the endpoint agent gained a
+> **durable on-disk log queue** (events survive crashes and outages in a
+> bounded NDJSON spool with at-least-once replay), **rootkit/anomaly checks**
+> (hidden processes, kernel-hidden ports, SUID baseline), and **FIM who-data**
+> (change events carry who made them via auditd) plus **Windows registry FIM**.
+> See [CHANGELOG.md](CHANGELOG.md#260---2026-07-02).
+
+> **2.5.0 — CVE Vulnerability Detection + real-data parser validation:**
+> Agent package inventory is now automatically correlated against the OSV.dev
+> vulnerability feed — CVE IDs, CVSS v3 scores, fixed-in versions, and
+> active→resolved lifecycle on every inventory push, with a new
+> **Vulnerabilities** page (filters, OSV/NVD links, per-asset rescan). The
+> parser pipeline was audited with 397 authentic vendor log lines across ~180
+> products: 87 detection/misroute bugs and ~150 field-extraction bugs fixed,
+> and the corpus is now a permanent CI gate (100% route to their vendor parser
+> with correct fields). See [CHANGELOG.md](CHANGELOG.md#250---2026-07-02).
+
+> **2.2.0 — Production GA:** the runtime now matches the license. The
 > 402 license gate and the SPA license wall are gone — core features are never
 > gated, and a booted-server CI test boots `dist/index.js` with **no key and no
 > bypass flags** and proves register → login → RBAC → tenants all work (a
@@ -576,6 +612,11 @@ Navigate to **AI Analyst** and type a natural language query:
 - **MSSP White-Label** — Per-tenant logo, primary/accent colors, and custom CSS injected at runtime; `/branding` settings page with live preview
 - **Asset Risk Scoring** — Criticality × alert-weight × exposure formula (0–100); public IPs 2× multiplier; scores updated every 15 min; top-risk API endpoint
 - **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
+- **Native Endpoint Agent** — Zero-dependency Node.js agent with log collection, file integrity monitoring (with auditd who-data attribution), process monitoring, configuration assessment (SCA), asset inventory, rootkit/anomaly checks, and a durable crash-proof disk queue; one-click per-OS installer generation from the UI; remote config push from the server
+- **Active Response** — Direct an agent to contain a threat: block IP (iptables/netsh), kill process, disable user, or isolate host — over the authenticated channel with a signed audit trail, admin-gated, guardrailed so isolation never severs the SIEM link
+- **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
+- **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
+- **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 - **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
 
@@ -676,6 +717,8 @@ Navigate to **AI Analyst** and type a natural language query:
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
 | **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test |
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
+| **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory, dep-scan |
+| **Vulnerabilities** | Agent-inventory CVE findings via OSV.dev correlation across OS packages and application dependencies (npm/PyPI/Maven/Go/RubyGems/Packagist/crates.io/NuGet), plus missing Windows security updates: severity/status/hostname + source-ecosystem filters, CVSS scores, fixed-in versions, OSV + NVD links, per-asset on-demand rescan, active→resolved lifecycle |
 | **Support** | Installation ID, registration status, support tier |
 
 ---
@@ -700,6 +743,8 @@ Navigate to **AI Analyst** and type a natural language query:
 ## Log Parser Coverage
 
 ExSIEM ships with **3,869 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+
+Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 
 ### Supported Input Formats
 
@@ -2228,6 +2273,25 @@ curl -X POST /api/api-keys \
 | `POST` | `/api/fluentbit/logs/:agentId` | FluentBit log stream endpoint |
 | `POST` | `/api/bindplane/logs/:agentId` | BindPlane log upload endpoint |
 
+**Native ExSIEM agent** (`agent/exsiem-agent.js` — zero-dependency Node.js; see [agent/README.md](agent/README.md) for full config reference):
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/agents/register` | Agent self-registration (Bearer token) |
+| `POST` | `/api/agents/heartbeat` | Agent heartbeat with system metrics |
+| `POST` | `/api/agents/inventory` | Push asset inventory (packages, ports, users, patches, firewall) — triggers automatic CVE correlation |
+| `GET` | `/api/agents/config` | Agent pulls its remote config (FIM paths, SCA policies, intervals) |
+| `GET` | `/api/agents/:id/installer?os=` | Generate a ready-to-run installer (deb, rpm, Windows PowerShell, macOS) |
+
+### Vulnerability Detection (`/api/vulnerabilities`)
+
+Agent package inventory is correlated against the [OSV.dev](https://osv.dev) feed (Ubuntu, Debian, Alpine, Rocky Linux, AlmaLinux, openSUSE). Findings carry CVE IDs, CVSS v3 scores, severity, and fixed-in versions, with automatic active→resolved transitions when a patched inventory arrives.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/vulnerabilities?severity=&hostname=&status=` | List findings + summary counts (status defaults to `active`) |
+| `POST` | `/api/assets/:id/vuln-scan` | Re-scan an asset's stored inventory on demand |
+
 **FluentBit output configuration:**
 ```ini
 [OUTPUT]
@@ -2592,6 +2656,47 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 
 ## Changelog
 
+### v2.8.0 (2026-07-03)
+
+**Application-dependency CVE scanning + Windows missing-update inventory (agent 1.5.0)**
+- Agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — lockfiles only, no code execution, bounded walk + 5000-dep cap, prunes node_modules/vendor/.git) and reports `{name, version, ecosystem}` on inventory
+- Server `runDependencyScan` groups by ecosystem and reuses the OSV matcher; findings tagged `source=osv-dep` + `package_ecosystem`, reconcile namespaced by source so OS and app-dep scans never resolve each other
+- Windows: installed-KB + pending-update inventory surfaced as `source=windows-update` findings labeled "Missing security updates" (honest — OSV has no Windows-OS ecosystem)
+- Vulnerabilities page gains a source/ecosystem facet; `enableDepScan` off by default; 76-check CI suite + live 1,117-dep parse in 14ms
+
+### v2.7.0 (2026-07-03)
+
+**Active response (agent 1.4.0)**
+- Server-commanded agent actions: block_ip/unblock_ip, kill_process, disable_user, isolate_host/unisolate_host — per-OS (iptables/netsh, usermod/net user)
+- Signed action queue over the authenticated config channel with full audit trail (requester, reason, outcome); admin-gated; `enableActiveResponse` off by default
+- Guardrails: never kill pid 1 or the agent's own process, never block/isolate away the SIEM link, never disable root; failed commands report `failed` without crashing the poll loop
+- New `agent_actions` table (`npm run db:push` on upgrade); per-agent Response + History dialogs shown only when the agent reports the capability; 82-check CI coverage + live iptables verification
+
+### v2.6.0 (2026-07-02)
+
+**Agent hardening (agent 1.3.0)**
+- Durable on-disk log queue: bounded NDJSON spool with oldest-first eviction, at-least-once replay after reconnect, crash-safe shutdown persistence; `queueMaxDiskMb` local/remote config; 43-check CI suite + live crash/replay simulation
+- Rootkit & anomaly checks (`enableRootcheck`): hidden processes (/proc vs ps), kernel-hidden listening ports (/proc/net vs ss), new-SUID/SGID baseline audit with high-risk path escalation, sticky-bit + unowned-file spot checks; 83-check CI suite + live positive detection test
+- FIM who-data (`enableWhodata`, Linux/auditd): FIM change events carry who made the change (user via auid, pid, exe, comm, syscall) joined from auditd watch rules the agent adds and removes surgically (never flushes the ruleset); degrades honestly when auditd is absent
+- Windows registry FIM (`registryPaths`): poll-based value diffing of Run/RunOnce, Services, IFEO, and Winlogon persistence keys with per-key baselines; Run/IFEO/Winlogon changes are errors, Services warns; 146-check CI suite covering both features
+
+### v2.5.0 (2026-07-02)
+
+**CVE vulnerability detection (new)**
+- Agent package inventory correlated against OSV.dev (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS v3 scores, severity, fixed-in versions
+- Automatic scan on every agent inventory push + per-asset on-demand rescan; active→resolved lifecycle when patched inventory arrives
+- New **Vulnerabilities** page: summary cards, severity/status/hostname filters, OSV + NVD links; "Scan for CVEs" on endpoint assets
+- New `vulnerability_findings` table (run `npm run db:push` on upgrade)
+
+**Parsers validated against real data**
+- 397 authentic vendor log lines across ~180 products: baseline 88% correct routing / 215 field gaps → **100% routing, 0 gaps**
+- 15 parsers added, 34 extended, 24 misroutes fixed, ~150 field-extraction bugs fixed
+- Corpus is a permanent CI gate (`tests/parser-corpus.test.ts`)
+
+**Docs** — native endpoint agent API reference, Vulnerabilities/Agents feature rows, versioning made consistent
+
+_(v2.4.0 — full security scan with authorization fixes, accessibility pass: see [CHANGELOG.md](CHANGELOG.md#240---2026-06-27).)_
+
 ### v2.3.0 (2026-06-25)
 
 **System Health & maintenance alerting (new)**
@@ -2835,9 +2940,9 @@ _Consolidated from commit history between v1.3.0 and v2.3.0 (intermediate versio
 ## License
 
 ExSIEM is **free and open source** under the **GNU General Public License v2.0**
-([LICENSE](LICENSE)) — the same model as [Wazuh](https://wazuh.com). You may
-run, study, modify, and redistribute the whole product under the GPLv2, with no
-"enterprise-only" code and no feature gating (see [LICENSING.md](LICENSING.md)).
+([LICENSE](LICENSE)). You may run, study, modify, and redistribute the whole
+product under the GPLv2, with no "enterprise-only" code and no feature gating
+(see [LICENSING.md](LICENSING.md)).
 
 Development is funded through **optional** paid services — managed hosting
 (**ExSIEM Cloud**) and **support** subscriptions — which are services offered

@@ -1171,6 +1171,37 @@ export const onboardingProgress = pgTable("onboarding_progress", {
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
+// CVE / OSV vulnerability findings correlated from agent inventory snapshots.
+// One row per (vuln, package) per host. Findings flip to "resolved" when a
+// later inventory scan of the same host no longer matches them (package
+// upgraded/removed), Wazuh-style.
+export const vulnerabilityFindings = pgTable("vulnerability_findings", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  assetId: varchar("asset_id").references(() => networkAssets.id, { onDelete: "set null" }),
+  hostname: text("hostname").notNull(),
+  agentId: varchar("agent_id"),
+  source: text("source").notNull().default("osv"), // vulnerability data provider: osv (OS pkg), osv-dep (app dependency), windows-update (missing KB)
+  vulnId: text("vuln_id").notNull(), // OSV/CVE identifier (e.g. CVE-2024-1234, USN-6432-1)
+  cveIds: jsonb("cve_ids").notNull().default(sql`'[]'::jsonb`), // string[] of CVE aliases
+  packageName: text("package_name").notNull(),
+  // OSV ecosystem this finding came from (e.g. "Ubuntu:22.04", "npm", "PyPI",
+  // "windows-update"). Nullable for legacy rows. Reconcile is namespaced by
+  // `source` so an OS-package scan never resolves an app-dependency finding.
+  packageEcosystem: text("package_ecosystem"),
+  packageVersion: text("package_version"),
+  severity: text("severity", { enum: ["critical", "high", "medium", "low", "unknown"] }).notNull().default("unknown"),
+  cvssScore: real("cvss_score"),
+  summary: text("summary"),
+  fixedIn: text("fixed_in"), // first fixed version, when the advisory publishes one
+  status: text("status", { enum: ["active", "resolved"] }).notNull().default("active"),
+  firstSeen: timestamp("first_seen").defaultNow(),
+  lastSeen: timestamp("last_seen").defaultNow(),
+}, (table) => [
+  index("idx_vuln_findings_tenant_hostname").on(table.tenantId, table.hostname),
+  index("idx_vuln_findings_tenant_status").on(table.tenantId, table.status),
+]);
+
 // Asset to network segment mapping
 export const assetSegmentMapping = pgTable("asset_segment_mapping", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -1225,6 +1256,12 @@ export const insertNetworkSegmentSchema = createInsertSchema(networkSegments).om
 export const insertMobileDeviceSchema = createInsertSchema(mobileDevices).omit({
   id: true,
   createdAt: true,
+});
+
+export const insertVulnerabilityFindingSchema = createInsertSchema(vulnerabilityFindings).omit({
+  id: true,
+  firstSeen: true,
+  lastSeen: true,
 });
 
 // MISP configuration and integration
@@ -1339,6 +1376,8 @@ export type NetworkSegment = typeof networkSegments.$inferSelect;
 export type InsertNetworkSegment = z.infer<typeof insertNetworkSegmentSchema>;
 export type MobileDevice = typeof mobileDevices.$inferSelect;
 export type InsertMobileDevice = z.infer<typeof insertMobileDeviceSchema>;
+export type VulnerabilityFinding = typeof vulnerabilityFindings.$inferSelect;
+export type InsertVulnerabilityFinding = z.infer<typeof insertVulnerabilityFindingSchema>;
 
 // Offenses and incident tracking
 export const offenses = pgTable("offenses", {
@@ -1615,7 +1654,13 @@ export const agents = pgTable("agents", {
   // Configuration
   logSources: jsonb("log_sources").default([]), // Array of log source paths/configs
   tags: jsonb("tags").default([]), // Array of tags for categorization
-  
+
+  // Remote management — centrally-set config the agent pulls and applies
+  // (fimPaths, intervals, SCA/inventory toggles, etc.), plus what the agent
+  // last self-reported at register time (capabilities, nodeVersion).
+  config: jsonb("config").default({}),
+  configUpdatedAt: timestamp("config_updated_at").defaultNow(),
+
   // Security & Status
   status: text("status").notNull().default("active"), // active, inactive, revoked, suspended
   lastSeen: timestamp("last_seen"),
@@ -1657,6 +1702,54 @@ export const agentActivity = pgTable("agent_activity", {
   index("idx_agent_activity_agent_ts").on(table.agentId, table.timestamp),
 ]);
 
+// ── Active Response (server-commanded agent actions) ──────────────────────────
+// An analyst or SOAR playbook enqueues a privileged action here; the endpoint
+// agent polls, verifies, executes with strict guardrails, and reports back.
+// SAFETY-CRITICAL: every row is a privileged command aimed at an endpoint.
+export const AGENT_ACTION_TYPES = [
+  "block_ip", "unblock_ip", "kill_process", "disable_user",
+  "isolate_host", "unisolate_host",
+] as const;
+export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
+
+export const AGENT_ACTION_STATUSES = [
+  "pending", "sent", "acknowledged", "completed", "failed", "expired",
+] as const;
+export type AgentActionStatus = (typeof AGENT_ACTION_STATUSES)[number];
+
+export const agentActions = pgTable("agent_actions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  agentId: varchar("agent_id").references(() => agents.id, { onDelete: "cascade" }).notNull(),
+  actionType: text("action_type").notNull(), // one of AGENT_ACTION_TYPES
+  params: jsonb("params").default({}).notNull(), // {ip} | {pid}|{processName} | {username}
+  status: text("status").notNull().default("pending"), // one of AGENT_ACTION_STATUSES
+  reason: text("reason").notNull(), // why — required for audit
+  requestedBy: varchar("requested_by").references(() => users.id),
+  result: jsonb("result"), // agent outcome: {stdout, stderr, exitCode, message}
+  ttlSecs: integer("ttl_secs").notNull().default(900),
+  // HMAC-SHA256 over the canonical action payload so the agent can verify
+  // (and the server can re-verify on the result callback) that the command
+  // was not tampered with in flight. See computeActionSignature in routes.ts.
+  signature: text("signature"),
+  createdAt: timestamp("created_at").defaultNow(),
+  sentAt: timestamp("sent_at"),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_agent_actions_agent_status").on(table.agentId, table.status),
+  index("idx_agent_actions_tenant_created").on(table.tenantId, table.createdAt),
+]);
+
+export const insertAgentActionSchema = createInsertSchema(agentActions).omit({
+  id: true,
+  createdAt: true,
+  sentAt: true,
+  completedAt: true,
+});
+
+export type AgentAction = typeof agentActions.$inferSelect;
+export type InsertAgentAction = z.infer<typeof insertAgentActionSchema>;
+
 // Agent schema for validation
 export const insertAgentSchema = createInsertSchema(agents).omit({
   id: true,
@@ -1669,6 +1762,37 @@ export const insertAgentActivitySchema = createInsertSchema(agentActivity).omit(
   id: true,
   timestamp: true,
 });
+
+// Whitelisted, partial — only the fields the agent actually understands can
+// be pushed centrally. Keeps an admin (or a compromised session) from writing
+// arbitrary jsonb into the agents.config column.
+export const updateAgentConfigSchema = z.object({
+  fimPaths: z.array(z.string()).max(200).optional(),
+  fimIntervalSecs: z.number().int().min(30).max(86400).optional(),
+  enableFim: z.boolean().optional(),
+  intervalSecs: z.number().int().min(5).max(3600).optional(),
+  logSources: z.array(z.string()).max(100).optional(),
+  enableSyslog: z.boolean().optional(),
+  syslogPort: z.number().int().min(1).max(65535).optional(),
+  enableProcessMonitor: z.boolean().optional(),
+  enableSca: z.boolean().optional(),
+  scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
+  scaPolicies: z.array(z.string()).max(50).optional(),
+  enableInventory: z.boolean().optional(),
+  inventoryIntervalSecs: z.number().int().min(300).max(604800).optional(),
+  enableDepScan: z.boolean().optional(),
+  depScanPaths: z.array(z.string().max(512)).max(64).optional(),
+  queueMaxDiskMb: z.number().int().min(0).max(10240).optional(),
+  enableRootcheck: z.boolean().optional(),
+  rootcheckIntervalSecs: z.number().int().min(300).max(604800).optional(),
+  rootcheckPaths: z.array(z.string()).max(64).optional(),
+  enableWhodata: z.boolean().optional(),
+  registryPaths: z.array(z.string().max(512)).max(64).optional(),
+  // Active Response — server-commanded privileged actions. Off by default;
+  // must be explicitly enabled per agent. actionPollSecs floors at 10s.
+  enableActiveResponse: z.boolean().optional(),
+  actionPollSecs: z.number().int().min(10).max(3600).optional(),
+}).strict();
 
 export type Agent = typeof agents.$inferSelect;
 export type InsertAgent = z.infer<typeof insertAgentSchema>;

@@ -1,0 +1,392 @@
+[
+  {
+    "label": "palo-alto-traffic-allow",
+    "line": "Jul  2 10:15:42 PA-3220 1,2026/07/02 10:15:42,013201001234,TRAFFIC,end,2561,2026/07/02 10:15:42,192.168.10.55,203.0.113.20,10.0.0.1,203.0.113.20,Allow-Web,,,ssl,vsys1,Trust,Untrust,ae1.10,ae2,Log-Forwarding,2026/07/02 10:15:42,105432,1,52344,443,45231,443,0x400000,tcp,allow,8452,4123,4329,42,2026/07/02 10:14:20,15,computer-and-internet-info,0,7233992456,0x0,192.168.0.0-192.168.255.255,United States,0,21,21,tcp-fin,0,0,0,0,,PA-3220,from-policy",
+    "wantSourceIp": "192.168.10.55",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "palo-alto-threat-deny",
+    "line": "Jul  2 10:16:03 PA-3220 1,2026/07/02 10:16:03,013201001234,THREAT,vulnerability,2561,2026/07/02 10:16:03,198.51.100.77,192.168.10.20,0.0.0.0,0.0.0.0,Block-Exploit,,,web-browsing,vsys1,Untrust,Trust,ae2,ae1.10,Log-Forwarding,2026/07/02 10:16:03,105511,1,443,52890,0,0,0x2000,tcp,reset-both,\"malicious.php\",Apache Log4j Remote Code Execution Vulnerability(91991),any,critical,client-to-server,7233992501,0x0,United States,192.168.0.0-192.168.255.255,0,,0,,,4,,,,,,,,0,0,0,0,0,,PA-3220,,,,,0,,0,,N/A,code-execution,AppThreat-8790-8324,0x0",
+    "wantSourceIp": "198.51.100.77",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*" }
+  },
+  {
+    "label": "palo-alto-system",
+    "line": "Jul  2 10:20:11 PA-3220 1,2026/07/02 10:20:11,013201001234,SYSTEM,general,2561,2026/07/02 10:20:11,,,,,,,,,general,vsys1,,,,,2026/07/02 10:20:11,0,0,0,0,0,0,0x0,0,0,0,0,,PA-3220,informational,general,7233992560,0x0,0,0,0,0,,PA-3220,User admin logged in via Web from 192.168.10.99 using https,,,,,,,,0,0,0,0,0,,PA-3220",
+    "wantSourceIp": "192.168.10.99",
+    "wantFields": { "category": "*" }
+  },
+  {
+    "label": "fortigate-traffic-accept",
+    "line": "date=2026-07-02 time=10:15:42 devname=\"FGT-100F\" devid=\"FGT100FTK20001234\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"notice\" vd=\"root\" eventtime=1751450142000000000 srcip=10.1.10.15 srcport=54233 srcintf=\"port2\" srcintfrole=\"lan\" dstip=142.250.72.14 dstport=443 dstintf=\"wan1\" dstintfrole=\"wan\" sessionid=8823421 proto=6 action=\"accept\" policyid=12 policytype=\"policy\" service=\"HTTPS\" dstcountry=\"United States\" srccountry=\"Reserved\" trandisp=\"snat\" transip=203.0.113.5 transport=54233 duration=134 sentbyte=8452 rcvdbyte=42311 sentpkt=42 rcvdpkt=51 appcat=\"unscanned\"",
+    "wantSourceIp": "10.1.10.15",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "fortigate-utm-webfilter-block",
+    "line": "date=2026-07-02 time=10:18:03 devname=\"FGT-100F\" devid=\"FGT100FTK20001234\" logid=\"0316013056\" type=\"utm\" subtype=\"webfilter\" eventtype=\"ftgd_blk\" level=\"warning\" vd=\"root\" eventtime=1751450283000000000 policyid=12 srcip=10.1.10.22 srcport=51002 srcintf=\"port2\" dstip=185.220.101.44 dstport=80 dstintf=\"wan1\" proto=6 service=\"HTTP\" hostname=\"malware-drop.example\" profile=\"default\" action=\"blocked\" reqtype=\"direct\" url=\"/payload.exe\" sentbyte=421 rcvdbyte=0 direction=\"outgoing\" msg=\"URL belongs to a denied category in policy\" method=\"domain\" cat=26 catdesc=\"Malicious Websites\"",
+    "wantSourceIp": "10.1.10.22",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*" }
+  },
+  {
+    "label": "cisco-asa-302013-built",
+    "line": "Jul 02 2026 10:15:42 asa-fw : %ASA-6-302013: Built inbound TCP connection 148293 for outside:198.51.100.30/49233 (198.51.100.30/49233) to inside:10.10.1.50/443 (203.0.113.10/443)",
+    "wantSourceIp": "198.51.100.30",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-asa-106023-deny",
+    "line": "Jul 02 2026 10:16:20 asa-fw : %ASA-4-106023: Deny tcp src outside:203.0.113.88/40122 dst inside:10.10.1.20/3389 by access-group \"outside_access_in\" [0x0, 0x0]",
+    "wantSourceIp": "203.0.113.88",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-asa-302014-teardown",
+    "line": "Jul 02 2026 10:17:05 asa-fw : %ASA-6-302014: Teardown TCP connection 148293 for outside:198.51.100.30/49233 to inside:10.10.1.50/443 duration 0:00:23 bytes 84523 TCP FINs",
+    "wantSourceIp": "198.51.100.30",
+    "wantFields": { "category": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-ftd-firepower-allow",
+    "line": "Jul  2 10:15:42 ftd-sensor SFIMS: %FTD-6-430002: DeviceUUID: a1b2c3d4-1111-2222-3333-abcdef012345, InstanceID: 3, FirstPacketSecond: 2026-07-02T10:15:42Z, ConnectionID: 88231, AccessControlRuleAction: Allow, SrcIP: 10.20.30.40, DstIP: 52.94.236.248, SrcPort: 55112, DstPort: 443, Protocol: tcp, IngressInterface: inside, EgressInterface: outside, IngressZone: Internal, EgressZone: External, ACPolicy: Default, AccessControlRuleName: Allow-Outbound, Prefilter Policy: Default, Client: SSL client, ApplicationProtocol: HTTPS, InitiatorBytes: 1842, ResponderBytes: 12043",
+    "wantSourceIp": "10.20.30.40",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "checkpoint-leef-accept",
+    "line": "LEEF:2.0|Check Point|VPN-1 & FireWall-1|R81.20|Accept|cat=Firewall\tdevTime=Jul 02 2026 10:15:42\tsrc=172.16.5.10\tdst=8.8.8.8\tproto=17\tsrcPort=51234\tdstPort=53\tproto=UDP\taction=Accept\trule=14\trule_name=Allow-DNS\tservice=domain-udp\tifname=eth1\tifdir=inbound\torig=192.168.1.1\tproduct=VPN-1 & FireWall-1",
+    "wantSourceIp": "172.16.5.10",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "checkpoint-syslog-drop",
+    "line": "Jul  2 10:16:44 cp-gw-01 CheckPoint: 2Jul2026 10:16:44 accept 192.168.1.1 >eth0 rule: 22; rule_uid: {A1B2C3D4-1111-2222-3333-445566778899}; rule_name: Drop-Bad; service_id: https; src: 203.0.113.200; dst: 172.16.5.99; proto: tcp; s_port: 44231; service: 443; action: drop; product: VPN-1 & FireWall-1;",
+    "wantSourceIp": "203.0.113.200",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "juniper-srx-rt-flow-session-create",
+    "line": "Jul  2 10:15:42 srx340 RT_FLOW: RT_FLOW_SESSION_CREATE: session created 10.30.1.5/52344->104.18.32.7/443 junos-https 10.30.1.5/52344->203.0.113.4/443 None None 6 permit-web trust untrust 88231 N/A(N/A) ge-0/0/0.0 UNKNOWN UNKNOWN UNKNOWN N/A -1",
+    "wantSourceIp": "10.30.1.5",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "juniper-srx-rt-flow-session-deny",
+    "line": "Jul  2 10:16:11 srx340 RT_FLOW: RT_FLOW_SESSION_DENY: session denied 198.51.100.61/40011->10.30.1.20/23 junos-telnet 6(0) block-telnet untrust trust UNKNOWN UNKNOWN N/A(N/A) ge-0/0/1.0 No",
+    "wantSourceIp": "198.51.100.61",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "pfsense-filterlog-block",
+    "line": "Jul  2 10:15:42 pfSense filterlog[512]: 88,,,1000000103,em0,match,block,in,4,0x0,,64,54321,0,DF,6,tcp,60,203.0.113.130,192.168.1.10,44122,22,0,S,3925142344,,64240,,mss;sackOK;TS;nop;wscale",
+    "wantSourceIp": "203.0.113.130",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "opnsense-filterlog-pass",
+    "line": "Jul  2 10:16:33 OPNsense filterlog[41234]: 55,,,0,igb0,match,pass,out,4,0x0,,63,12345,0,none,17,udp,76,192.168.1.20,8.8.4.4,51111,53,56,datalen=48",
+    "wantSourceIp": "192.168.1.20",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "sophos-xg-firewall-allow",
+    "line": "device=\"SFW\" date=2026-07-02 time=10:15:42 timezone=\"UTC\" device_name=\"XG135\" device_id=C0100ABCDEF0123 log_id=010101600001 log_type=\"Firewall\" log_component=\"Firewall Rule\" log_subtype=\"Allowed\" status=\"Allow\" priority=Information duration=0 fw_rule_id=9 policy_type=1 sourceip=10.40.1.15 destinationip=140.82.121.4 protocol=\"TCP\" srcport=52001 dstport=443 sent_pkts=6 recv_pkts=8 sent_bytes=842 recv_bytes=4211 in_interface=\"Port1\" out_interface=\"Port2\" src_zone_type=\"LAN\" dst_zone_type=\"WAN\" appresolvedby=\"Signature\" application=\"HTTPS\"",
+    "wantSourceIp": "10.40.1.15",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "sophos-utm-packetfilter-drop",
+    "line": "Jul  2 10:17:22 sophos-utm ulogd[3542]: id=\"2001\" severity=\"info\" sys=\"SecureNet\" sub=\"packetfilter\" name=\"Packet dropped\" action=\"drop\" fwrule=\"60003\" initf=\"eth1\" srcmac=\"00:1a:2b:3c:4d:5e\" dstmac=\"00:0c:29:aa:bb:cc\" srcip=\"185.100.87.202\" dstip=\"192.168.2.5\" proto=\"6\" length=\"52\" tos=\"0x00\" prec=\"0x00\" ttl=\"52\" srcport=\"39221\" dstport=\"445\" tcpflags=\"SYN\"",
+    "wantSourceIp": "185.100.87.202",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "sonicwall-syslog-drop",
+    "line": "id=firewall sn=C0EAE4123456 time=\"2026-07-02 10:15:42 UTC\" fw=203.0.113.1 pri=1 c=1024 m=82 msg=\"Ping of death blocked\" n=442 src=45.155.205.233:0:X1 dst=203.0.113.1:0:X0 proto=icmp/8 fw_action=\"drop\"",
+    "wantSourceIp": "45.155.205.233",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*" }
+  },
+  {
+    "label": "sonicwall-connection-allowed",
+    "line": "id=firewall sn=C0EAE4123456 time=\"2026-07-02 10:16:10 UTC\" fw=203.0.113.1 pri=6 c=1024 m=537 msg=\"Connection Opened\" n=1201 src=10.50.1.30:52344:X0 dst=17.253.144.10:443:X1 srcMac=00:11:22:33:44:55 dstMac=aa:bb:cc:dd:ee:ff proto=tcp/https sent=512 fw_action=\"NA\"",
+    "wantSourceIp": "10.50.1.30",
+    "wantFields": { "category": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "watchguard-firebox-allow",
+    "line": "Jul  2 10:15:42 firebox-m370 firewall: msg_id=\"3000-0148\" Allow 1-Trusted 0-External 60 tcp 20 127 10.60.1.10 151.101.1.69 52344 443 offset 10 A 3925142 win 64240 (HTTPS-Outgoing-00) proc_id=\"firewall\" rc=\"100\" tcp_info=\"offset 10 A\"",
+    "wantSourceIp": "10.60.1.10",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "watchguard-firebox-deny",
+    "line": "Jul  2 10:16:05 firebox-m370 firewall: msg_id=\"3000-0149\" Deny 0-External 1-Trusted 40 tcp 20 44 89.248.165.12 10.60.1.20 41221 3389 offset 10 S 0 win 1024 (Unhandled Internal Packet-00) proc_id=\"firewall\" rc=\"101\"",
+    "wantSourceIp": "89.248.165.12",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "barracuda-cloudgen-allow",
+    "line": "Jul  2 10:15:42 barracuda-fw box_Firewall_Activity: Info FW ALLO: type=FWD proto=TCP srcIF=eth1 srcIP=10.70.1.5 srcPort=51234 srcMAC=00:1a:2b:3c:4d:5f dstIP=104.16.132.229 dstPort=443 dstService=HTTPS dstIF=eth0 rule=LAN-2-Internet info=Allowed srcNAT=203.0.113.9 dstNAT=104.16.132.229 duration=0 count=1 receivedBytes=512 sentBytes=842 protocol=HTTPS",
+    "wantSourceIp": "10.70.1.5",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "barracuda-cloudgen-block",
+    "line": "Jul  2 10:17:01 barracuda-fw box_Firewall_Activity: Warn FW BLOC: type=FWD proto=TCP srcIF=eth0 srcIP=193.169.255.34 srcPort=40012 dstIP=10.70.1.15 dstPort=1433 dstIF=eth1 rule=BLOCKALL info=Blocked reason=GlobalRule srcNAT=193.169.255.34 count=1",
+    "wantSourceIp": "193.169.255.34",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "meraki-mx-flow-allow",
+    "line": "Jul  2 10:15:42 meraki-mx 1751450142.123456789 MX84_appliance flows allow src=10.80.1.20 dst=142.250.80.46 mac=00:18:0A:AA:BB:CC protocol=tcp sport=52344 dport=443 pattern: 1 allow all",
+    "wantSourceIp": "10.80.1.20",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "meraki-mx-ids-alert",
+    "line": "Jul  2 10:16:30 meraki-mx 1751450190.987654321 MX84_appliance security_event ids_alerted signature=1:2019401:5 priority=1 timestamp=1751450190.123456 dhost=00:18:0A:AA:BB:CC direction=ingress protocol=tcp/ip src=45.83.193.150:6667 dst=10.80.1.35:52344 message: ET TROJAN Possible Malware Command and Control Activity",
+    "wantSourceIp": "45.83.193.150",
+    "wantFields": { "category": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "iptables-netfilter-drop",
+    "line": "Jul  2 10:15:42 gw-linux kernel: [1234567.890123] IPTABLES-DROP: IN=eth0 OUT= MAC=00:0c:29:aa:bb:cc:00:1a:2b:3c:4d:5e:08:00 SRC=185.156.73.54 DST=192.168.1.100 LEN=40 TOS=0x00 PREC=0x00 TTL=245 ID=54321 PROTO=TCP SPT=45123 DPT=23 WINDOW=1024 RES=0x00 SYN URGP=0",
+    "wantSourceIp": "185.156.73.54",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "iptables-netfilter-accept",
+    "line": "Jul  2 10:16:12 gw-linux kernel: [1234580.112233] IPT-ACCEPT: IN=eth1 OUT=eth0 MAC=00:0c:29:aa:bb:cc:00:1a:2b:3c:4d:5f:08:00 SRC=192.168.1.50 DST=93.184.216.34 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=12345 DF PROTO=TCP SPT=51222 DPT=443 WINDOW=64240 RES=0x00 SYN URGP=0",
+    "wantSourceIp": "192.168.1.50",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "zscaler-firewall-json",
+    "line": "{\"sourcetype\":\"zscalernss-fw\",\"event\":{\"datetime\":\"2026-07-02 10:15:42\",\"user\":\"jdoe@corp.com\",\"department\":\"Sales\",\"locationname\":\"HQ-Branch\",\"cdport\":\"443\",\"csport\":\"52344\",\"sdport\":\"443\",\"ssport\":\"52344\",\"csip\":\"10.90.1.10\",\"cdip\":\"104.18.5.100\",\"ssip\":\"165.225.10.20\",\"sdip\":\"104.18.5.100\",\"tsip\":\"165.225.10.20\",\"tunsport\":\"38211\",\"tuntype\":\"ZscalerClientConnector\",\"action\":\"Allow\",\"dnat\":\"No\",\"stateful\":\"Yes\",\"aggregate\":\"No\",\"nwsvc\":\"HTTPS\",\"nwapp\":\"web_browsing\",\"proto\":\"TCP\",\"ipcat\":\"Business and Economy\",\"destcountry\":\"United States\",\"rulelabel\":\"Default_Allow\",\"inbytes\":\"842\",\"outbytes\":\"4211\"}}",
+    "wantSourceIp": "10.90.1.10",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "vyos-firewall-drop",
+    "line": "Jul  2 10:15:42 vyos kernel: [98765.432109] [WAN-IN-default-D]IN=eth0 OUT=eth1 MAC=00:0c:29:11:22:33:00:50:56:aa:bb:cc:08:00 SRC=91.240.118.172 DST=10.100.1.5 LEN=44 TOS=0x00 PREC=0x00 TTL=51 ID=39281 PROTO=TCP SPT=6000 DPT=8080 WINDOW=29200 RES=0x00 SYN URGP=0",
+    "wantSourceIp": "91.240.118.172",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "mikrotik-routeros-firewall",
+    "line": "Jul  2 10:15:42 mikrotik firewall,info forward: in:ether1 out:ether2, connection-state:new src-mac 00:0c:29:aa:bb:cc, proto TCP (SYN), 10.110.1.20:52344->172.217.16.142:443, len 60",
+    "wantSourceIp": "10.110.1.20",
+    "wantFields": { "category": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "mikrotik-routeros-drop-ddos",
+    "line": "Jul  2 10:16:20 mikrotik firewall,info drop-ddos: in:ether1 out:(unknown 0), src-mac 00:0c:29:dd:ee:ff, proto UDP, 185.107.56.71:44123->203.0.113.50:53, len 512",
+    "wantSourceIp": "185.107.56.71",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "ubiquiti-unifi-firewall-drop",
+    "line": "Jul  2 10:15:42 UDM-Pro kernel: [WAN_LOCAL-default-D]IN=eth8 OUT= MAC=24:5a:4c:11:22:33:00:1d:aa:bb:cc:dd:08:00 SRC=209.141.55.220 DST=203.0.113.7 LEN=40 TOS=0x00 PREC=0x00 TTL=240 ID=0 DF PROTO=TCP SPT=53122 DPT=22 WINDOW=0 RES=0x00 RST URGP=0",
+    "wantSourceIp": "209.141.55.220",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "huawei-usg-session-permit",
+    "line": "Jul  2 10:15:42 USG6600 %%01SEC/6/SESSION_TEARDOWN(l): IPVer=4, Protocol=tcp, SourceIP=10.120.1.10, DestinationIP=124.126.1.20, SourcePort=52344, DestinationPort=443, BeginTime=1751450142, EndTime=1751450162, SendPkts=42, SendBytes=8452, RcvPkts=51, RcvBytes=42311, SourceZone=trust, DestinationZone=untrust, PolicyName=permit-web, Action=permit.",
+    "wantSourceIp": "10.120.1.10",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "hillstone-sga-traffic-deny",
+    "line": "Jul  2 10:15:42 hillstone-sg6000 SGA: 2026-07-02 10:15:42, SESSION: id=1024 type=traffic pri=6 ver=1 vsys=root policy=15 rule=block-scan proto=TCP app=unknown user=\"unknown\" src-zone=untrust dst-zone=trust src-ip=193.201.9.14 dst-ip=10.130.1.15 src-port=44112 dst-port=1433 nat-src-ip=193.201.9.14 nat-src-port=44112 action=deny sent-byte=0 rcv-byte=0 sent-pkt=1 rcv-pkt=0 msg=\"traffic denied by policy\"",
+    "wantSourceIp": "193.201.9.14",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "forcepoint-ngfw-cef-allow",
+    "line": "Jul  2 10:15:42 fp-ngfw CEF:0|Forcepoint|Stonesoft Management Center|6.11.0|70018|Connection_Allowed|3|rt=1751450142000 src=10.140.1.20 dst=52.222.158.100 spt=52344 dpt=443 proto=6 act=Allow deviceExternalId=SMC-Engine-1 cs1Label=RuleTag cs1=1.5 app=HTTPS deviceInboundInterface=1 deviceOutboundInterface=0 in=842 out=4211 cat=Firewall",
+    "wantSourceIp": "10.140.1.20",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "palo-alto-url-filtering",
+    "line": "Jul  2 10:22:10 PA-3220 1,2026/07/02 10:22:10,013201001234,THREAT,url,2561,2026/07/02 10:22:10,192.168.10.44,151.101.65.69,10.0.0.1,151.101.65.69,Allow-Web,jsmith,,web-browsing,vsys1,Trust,Untrust,ae1.10,ae2,Log-Forwarding,2026/07/02 10:22:10,105999,1,52901,443,45201,443,0x400000,tcp,alert,\"news.example.com/politics\",(9999),news,informational,client-to-server,7233992999,0x0,192.168.0.0-192.168.255.255,United States,0,text/html,0,,,,,,,,0,0,0,0,0,,PA-3220,,,,,0,,0,,N/A,unknown,AppThreat-0-0,0x0",
+    "wantSourceIp": "192.168.10.44",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-asa-305011-nat",
+    "line": "Jul 02 2026 10:18:30 asa-fw : %ASA-6-305011: Built dynamic TCP translation from inside:10.10.1.60/52001 to outside:203.0.113.10/52001",
+    "wantSourceIp": "10.10.1.60",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-asa-710003-denied",
+    "line": "Jul 02 2026 10:19:15 asa-fw : %ASA-3-710003: TCP access denied by ACL from 92.63.197.48/40122 to outside:203.0.113.1/22",
+    "wantSourceIp": "92.63.197.48",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "fortigate-event-vpn",
+    "line": "date=2026-07-02 time=10:20:01 devname=\"FGT-100F\" devid=\"FGT100FTK20001234\" logid=\"0101037127\" type=\"event\" subtype=\"vpn\" level=\"notice\" vd=\"root\" eventtime=1751451601000000000 logdesc=\"IPsec phase 2 status change\" msg=\"IPsec phase 2 tunnel established\" action=\"install_sa\" remip=198.51.100.150 locip=203.0.113.5 remport=500 locport=500 outintf=\"wan1\" cookies=\"abc123/def456\" user=\"N/A\" group=\"N/A\" xauthuser=\"N/A\" xauthgroup=\"N/A\" assignip=\"N/A\" vpntunnel=\"Site-to-Site\" role=\"responder\" status=\"success\"",
+    "wantSourceIp": "198.51.100.150",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "juniper-srx-rt-flow-session-close",
+    "line": "Jul  2 10:21:44 srx340 RT_FLOW: RT_FLOW_SESSION_CLOSE: session closed TCP FIN: 10.30.1.8/51002->140.82.113.25/443 junos-https 10.30.1.8/51002->203.0.113.4/443 None None 6 permit-web trust untrust 88240 45(3211) 51(28442) 22 UNKNOWN UNKNOWN N/A(N/A) ge-0/0/0.0 UNKNOWN UNKNOWN UNKNOWN N/A N/A No",
+    "wantSourceIp": "10.30.1.8",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "checkpoint-leef-drop-ips",
+    "line": "LEEF:2.0|Check Point|SmartDefense|R81.20|Drop|cat=IPS\tdevTime=Jul 02 2026 10:22:03\tsrc=185.220.100.240\tdst=10.5.5.5\tproto=6\tsrcPort=39001\tdstPort=445\taction=Drop\tattack=SMB Remote Code Execution\tattack_info=MS17-010\tseverity=Critical\tconfidence=High\tproduct=SmartDefense\trule_name=IPS-Protect",
+    "wantSourceIp": "185.220.100.240",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "sophos-xg-ips-drop",
+    "line": "device=\"SFW\" date=2026-07-02 time=10:23:10 timezone=\"UTC\" device_name=\"XG135\" device_id=C0100ABCDEF0123 log_id=071101704002 log_type=\"IDP\" log_component=\"IPS\" log_subtype=\"Drop\" priority=Warning signature_id=57628 signature_msg=\"SERVER-WEBAPP Attempted directory traversal\" classification=\"Web Application Attack\" src_ip=45.61.184.10 dst_ip=10.40.1.50 protocol=\"TCP\" src_port=41201 dst_port=80 platform=\"Linux\" category=\"WEB SERVER\"",
+    "wantSourceIp": "45.61.184.10",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-ftd-firepower-block",
+    "line": "Jul  2 10:24:15 ftd-sensor SFIMS: %FTD-4-430003: DeviceUUID: a1b2c3d4-1111-2222-3333-abcdef012345, InstanceID: 2, FirstPacketSecond: 2026-07-02T10:24:15Z, ConnectionID: 88250, AccessControlRuleAction: Block, SrcIP: 178.128.83.165, DstIP: 10.20.30.55, SrcPort: 40012, DstPort: 22, Protocol: tcp, IngressInterface: outside, EgressInterface: inside, IngressZone: External, EgressZone: Internal, ACPolicy: Default, AccessControlRuleName: Block-SSH-Inbound, Prefilter Policy: Default",
+    "wantSourceIp": "178.128.83.165",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "meraki-mx-flow-deny",
+    "line": "Jul  2 10:25:00 meraki-mx 1751451900.556677889 MX84_appliance flows deny src=194.147.140.5 dst=10.80.1.10 mac=00:18:0A:AA:BB:CC protocol=tcp sport=39112 dport=3389 pattern: 3 deny all",
+    "wantSourceIp": "194.147.140.5",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "sonicwall-web-filter-block",
+    "line": "id=firewall sn=C0EAE4123456 time=\"2026-07-02 10:26:11 UTC\" fw=203.0.113.1 pri=4 c=1024 m=97 msg=\"Web site blocked\" n=3021 src=10.50.1.44:52901:X0 dst=104.18.9.20:443:X1 srcMac=00:11:22:33:44:66 proto=tcp/https dstname=gambling.example.com arg=/ code=8 Category=\"Gambling\" fw_action=\"block\"",
+    "wantSourceIp": "10.50.1.44",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "pfsense-filterlog-ipv6-block",
+    "line": "Jul  2 10:27:33 pfSense filterlog[512]: 90,,,1000000105,em0,match,block,in,6,0x00,0x00000,64,TCP,6,40,2001:db8:aaaa::10,2001:db8:bbbb::5,44122,443,0,S,3925142344,,64240,,mss;sackOK",
+    "wantSourceIp": "2001:db8:aaaa::10",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "palo-alto-traffic-deny",
+    "line": "Jul  2 10:28:42 PA-850 1,2026/07/02 10:28:42,001801012345,TRAFFIC,deny,2561,2026/07/02 10:28:42,203.0.113.240,10.0.5.10,203.0.113.240,10.0.5.10,Deny-All,,,not-applicable,vsys1,Untrust,Trust,ethernet1/1,ethernet1/2,Log-Forwarding,2026/07/02 10:28:42,0,1,40122,445,0,0,0x0,tcp,deny,60,60,0,1,2026/07/02 10:28:42,0,any,0,7233993100,0x0,United States,10.0.0.0-10.255.255.255,0,1,0,policy-deny,0,0,0,0,,PA-850,from-policy",
+    "wantSourceIp": "203.0.113.240",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "fortigate-traffic-deny",
+    "line": "date=2026-07-02 time=10:29:03 devname=\"FGT-60F\" devid=\"FGT60FTK21005678\" logid=\"0000000013\" type=\"traffic\" subtype=\"forward\" level=\"warning\" vd=\"root\" eventtime=1751452143000000000 srcip=176.65.148.30 srcport=41221 srcintf=\"wan1\" srcintfrole=\"wan\" dstip=10.1.20.5 dstport=23 dstintf=\"lan\" dstintfrole=\"lan\" sessionid=8901234 proto=6 action=\"deny\" policyid=0 policytype=\"policy\" service=\"telnet\" trandisp=\"noop\" duration=0 sentbyte=0 rcvdbyte=0 sentpkt=0 rcvdpkt=0 appcat=\"unscanned\" crscore=30 craction=131072 crlevel=\"high\"",
+    "wantSourceIp": "176.65.148.30",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-asa-419002-duplicate",
+    "line": "Jul 02 2026 10:30:00 asa-fw : %ASA-4-419002: Duplicate TCP SYN from outside:203.0.113.99/40001 to inside:10.10.1.10/80 with different initial sequence number",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": { "category": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "juniper-srx-idp-attack",
+    "line": "Jul  2 10:31:12 srx340 RT_IDP: IDP_ATTACK_LOG_EVENT: IDP: at 1751452272, SIG Attack log <45.146.164.110/40011->10.30.1.100/80> for TCP protocol and service HTTP application HTTP by rule 5 of rulebase IPS in policy Recommended. attack: repeat=0, action=DROP, threat-severity=HIGH, name=HTTP:SQL:INJECTION, NAT <0.0.0.0:0->0.0.0.0:0> time-elapsed=0 inbytes=512 outbytes=0",
+    "wantSourceIp": "45.146.164.110",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "checkpoint-syslog-accept-nat",
+    "line": "Jul  2 10:32:20 cp-gw-02 CheckPoint: 2Jul2026 10:32:20 accept 192.168.1.1 >eth0 rule: 5; rule_name: Allow-Outbound; service_id: https; src: 172.16.20.30; dst: 93.184.216.34; proto: tcp; xlatesrc: 203.0.113.20; xlatedport: 0; s_port: 52344; service: 443; action: accept; product: VPN-1 & FireWall-1; nat_addtnl_rulenum: 0;",
+    "wantSourceIp": "172.16.20.30",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "huawei-usg-attack-defense",
+    "line": "Jul  2 10:33:05 USG6600 %%01SECLOG/4/ATCKDF(l): An attack occurred. (SyslogId=1234, VsysName=public, Protocol=TCP, SourceIP=185.234.219.75, DestinationIP=10.120.1.200, SourcePort=44112, DestinationPort=80, BeginTime=2026-07-02 10:33:05, EndTime=2026-07-02 10:33:05, TotalPktNum=1024, MaxSpeed=5000, AttackType=SYN-Flood, Action=drop)",
+    "wantSourceIp": "185.234.219.75",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "sophos-utm-http-block",
+    "line": "Jul  2 10:34:10 sophos-utm httpproxy[6721]: id=\"0063\" severity=\"info\" sys=\"SecureWeb\" sub=\"http\" name=\"http access\" action=\"block\" method=\"GET\" srcip=\"10.40.1.77\" dstip=\"192.0.2.55\" user=\"\" statuscode=\"403\" cached=\"0\" profile=\"REF_DefaultHTTPProfile\" filteraction=\"REF_BlockAdult\" size=\"512\" request=\"0x1a2b3c\" url=\"http://adult.example.com/\" exceptions=\"\" category=\"140\" reputation=\"suspicious\" categoryname=\"Pornography\"",
+    "wantSourceIp": "10.40.1.77",
+    "wantFields": { "category": "*", "action": "*" }
+  },
+  {
+    "label": "watchguard-firebox-ips-drop",
+    "line": "Jul  2 10:35:00 firebox-m370 IPS: msg_id=\"3000-0163\" Deny 0-External 1-Trusted 40 tcp signature_name=\"WEB Remote Code Execution\" signature_cat=\"Web-Attacks\" 79.124.62.130 10.60.1.50 40122 443 signature_id=\"1055887\" severity=\"5\" proc_id=\"ips\" rc=\"599\"",
+    "wantSourceIp": "79.124.62.130",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "barracuda-webfilter-json",
+    "line": "{\"timestamp\":\"2026-07-02T10:36:44Z\",\"product\":\"Barracuda Web Security Gateway\",\"log_type\":\"web\",\"action\":\"block\",\"src_ip\":\"10.70.1.90\",\"dst_ip\":\"198.51.100.222\",\"url\":\"http://phishing.example.com/login\",\"user\":\"mrogers\",\"category\":\"Malware\",\"reason\":\"URL Category Block\",\"method\":\"GET\",\"protocol\":\"HTTP\",\"dst_port\":80,\"src_port\":52903,\"bytes\":842}",
+    "wantSourceIp": "10.70.1.90",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "cisco-ftd-cef-intrusion",
+    "line": "Jul  2 10:37:20 ftd-sensor CEF:0|Cisco|Firepower|7.4.1|1:41978:5|OS-WINDOWS SMB remote code execution attempt|8|src=91.92.240.113 dst=10.20.30.80 spt=39221 dpt=445 proto=TCP act=blocked cat=attempted-admin msg=OS-WINDOWS SMB remote code execution attempt cs1Label=FirewallPolicy cs1=Default cs2Label=IngressZone cs2=External",
+    "wantSourceIp": "91.92.240.113",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "forcepoint-ngfw-discard",
+    "line": "Jul  2 10:38:15 fp-ngfw CEF:0|Forcepoint|Stonesoft Management Center|6.11.0|70019|Connection_Discarded|7|rt=1751452695000 src=45.135.232.90 dst=10.140.1.99 spt=44011 dpt=3389 proto=6 act=Discard deviceExternalId=SMC-Engine-2 cs1Label=RuleTag cs1=2.10 deviceInboundInterface=0 msg=Connection discarded by Access rule cat=Firewall",
+    "wantSourceIp": "45.135.232.90",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "zscaler-firewall-block-json",
+    "line": "{\"sourcetype\":\"zscalernss-fw\",\"event\":{\"datetime\":\"2026-07-02 10:39:22\",\"user\":\"asmith@corp.com\",\"locationname\":\"Remote-User\",\"csip\":\"10.90.2.55\",\"cdip\":\"185.220.101.1\",\"csport\":\"52990\",\"cdport\":\"9001\",\"proto\":\"TCP\",\"action\":\"Block\",\"nwsvc\":\"tor\",\"nwapp\":\"tor\",\"ipcat\":\"Anonymizer\",\"destcountry\":\"Netherlands\",\"rulelabel\":\"Block_Anonymizers\",\"dnat\":\"No\",\"stateful\":\"Yes\",\"inbytes\":\"0\",\"outbytes\":\"60\"}}",
+    "wantSourceIp": "10.90.2.55",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "vyos-firewall-accept",
+    "line": "Jul  2 10:40:11 vyos kernel: [98899.223344] [LAN-OUT-default-A]IN=eth1 OUT=eth0 MAC=00:0c:29:11:22:44:00:50:56:aa:bb:dd:08:00 SRC=10.100.2.30 DST=140.82.112.3 LEN=60 TOS=0x00 PREC=0x00 TTL=63 ID=54322 DF PROTO=TCP SPT=51900 DPT=443 WINDOW=64240 RES=0x00 SYN URGP=0",
+    "wantSourceIp": "10.100.2.30",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "ubiquiti-unifi-udm-allow",
+    "line": "Jul  2 10:41:05 UDM-Pro kernel: [LAN_IN-2000-A]IN=br0 OUT=eth8 MAC=24:5a:4c:11:22:44:00:1d:aa:bb:cc:ee:08:00 SRC=192.168.1.155 DST=17.253.144.10 LEN=64 TOS=0x00 PREC=0x00 TTL=64 ID=12399 DF PROTO=UDP SPT=53211 DPT=443 LEN=44",
+    "wantSourceIp": "192.168.1.155",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "mikrotik-routeros-nat",
+    "line": "Jul  2 10:42:30 mikrotik firewall,info NAT-masq: srcnat: in:(none) out:ether1, src-mac 00:0c:29:aa:bb:cc, proto TCP (SYN), 10.110.2.40:52344->151.101.1.140:443, NAT (10.110.2.40:52344->203.0.113.60:52344)->151.101.1.140:443, len 60",
+    "wantSourceIp": "10.110.2.40",
+    "wantFields": { "category": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "hillstone-threat-ips",
+    "line": "Jul  2 10:43:15 hillstone-sg6000 SGA: 2026-07-02 10:43:15, IPS: id=2048 type=ips pri=3 ver=1 vsys=root proto=TCP src-ip=193.27.228.45 dst-ip=10.130.2.20 src-port=41011 dst-port=80 attack-name=\"HTTP.URI.SQL.Injection\" attack-id=605120 severity=high action=reset user=\"unknown\" msg=\"SQL injection attempt blocked\"",
+    "wantSourceIp": "193.27.228.45",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  },
+  {
+    "label": "opnsense-filterlog-icmp-block",
+    "line": "Jul  2 10:44:20 OPNsense filterlog[41234]: 62,,,0,igb1,match,block,in,4,0x0,,63,44321,0,none,1,icmp,84,45.129.14.20,203.0.113.30,request,12345,1",
+    "wantSourceIp": "45.129.14.20",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*" }
+  },
+  {
+    "label": "juniper-srx-screen-attack",
+    "line": "Jul  2 10:45:10 srx340 RT_SCREEN: RT_SCREEN_TCP: Screen: TCP SYN flood! source: 185.246.221.80, destination: 10.30.2.50, zone name: untrust, interface name: ge-0/0/1.0, action: drop",
+    "wantSourceIp": "185.246.221.80",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*" }
+  },
+  {
+    "label": "palo-alto-wildfire-verdict",
+    "line": "Jul  2 10:46:33 PA-3220 1,2026/07/02 10:46:33,013201001234,THREAT,wildfire,2561,2026/07/02 10:46:33,10.0.0.90,203.0.113.150,10.0.0.1,203.0.113.150,Allow-Web,bwilson,,web-browsing,vsys1,Trust,Untrust,ae1.10,ae2,Log-Forwarding,2026/07/02 10:46:33,106400,1,52999,80,45300,80,0x400000,tcp,allow,\"invoice.exe\",Windows Executable(52020),any,informational,client-to-server,7233993400,0x0,United States,192.168.0.0-192.168.255.255,0,,0,malicious,,,,,,,,0,0,0,0,0,,PA-3220,,,,,0,,0,,N/A,malware,AppThreat-8790-8324,0x0",
+    "wantSourceIp": "10.0.0.90",
+    "wantFields": { "category": "*", "action": "*", "protocol": "*", "port": "*" }
+  }
+]

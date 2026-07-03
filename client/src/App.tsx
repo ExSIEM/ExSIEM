@@ -29,6 +29,7 @@ const SavedSearchesPage   = lazy(() => import("@/pages/saved-searches"));
 const LogManagement       = lazy(() => import("@/pages/log-management"));
 const Users               = lazy(() => import("@/pages/users"));
 const Assets              = lazy(() => import("@/pages/assets"));
+const Vulnerabilities     = lazy(() => import("@/pages/vulnerabilities"));
 const Agents              = lazy(() => import("@/pages/agents"));
 const Roles               = lazy(() => import("@/pages/roles"));
 const Notifications       = lazy(() => import("@/pages/notifications"));
@@ -193,6 +194,7 @@ function Router() {
       <Route path="/log-management" component={LogManagement} />
       <Route path="/users" component={Users} />
       <Route path="/assets" component={Assets} />
+      <Route path="/vulnerabilities" component={Vulnerabilities} />
       <Route path="/agents" component={Agents} />
       <Route path="/roles" component={Roles} />
       <Route path="/notifications" component={Notifications} />
