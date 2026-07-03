@@ -1131,6 +1131,100 @@ async function scanRegistry() {
   }
 }
 
+// Bound directory expansion so a mistakenly-broad watch (e.g. "/") can't make a
+// FIM cycle walk the whole filesystem. Matches the spirit of the rootcheck caps.
+const FIM_MAX_DEPTH = 12;
+const FIM_MAX_FILES = 10000;
+
+// Expand a configured FIM path into the concrete files to hash. A file yields
+// itself; a directory is walked recursively (bounded) so watching a directory
+// tracks every file under it — the primary FIM use case. Symlinks are not
+// followed (lstat), so a watched dir can't be redirected into an unbounded tree.
+function collectFimTargets(rootPath, out) {
+  let st;
+  try {
+    st = fs.lstatSync(rootPath);
+  } catch {
+    return; // missing/unreadable — caller handles deletion via the baseline
+  }
+  if (st.isSymbolicLink()) return;
+  if (st.isFile()) { out.push(rootPath); return; }
+  if (!st.isDirectory()) return;
+
+  const stack = [{ dir: rootPath, depth: 0 }];
+  while (stack.length && out.length < FIM_MAX_FILES) {
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue; // unreadable subdir — skip, don't abort the whole walk
+    }
+    for (const ent of entries) {
+      if (out.length >= FIM_MAX_FILES) break;
+      const full = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory()) {
+        if (depth < FIM_MAX_DEPTH) stack.push({ dir: full, depth: depth + 1 });
+      } else if (ent.isFile()) {
+        out.push(full);
+      }
+    }
+  }
+}
+
+function processFimFile(filePath, stat, isInitial) {
+  let hash;
+  try {
+    hash = hashFile(filePath);
+  } catch {
+    return; // Unreadable (permissions) — skip rather than spam errors
+  }
+
+  const prior = fimBaseline[filePath];
+  const severity = FIM_HIGH_SEVERITY.test(filePath) ? "error" : "warn";
+
+  if (!prior) {
+    if (!isInitial) {
+      const who = whodata.attributionFor(filePath);
+      enqueue({
+        message: `File integrity: new file now being tracked — ${filePath}`,
+        source: "file-integrity",
+        level: severity,
+        category: "file-integrity",
+        metadata: {
+          path: filePath, action: "added", hash, size: stat.size,
+          ...(who ? { who } : {}),
+        },
+      });
+      // Threat-scan the newly-appeared file (attacker drop is the primary
+      // case). Distinct higher-severity threat events; the FIM event stays.
+      if (config.enableThreatScan) {
+        for (const ev of threatScan.scan({ filePath, sha256: hash, size: stat.size, who })) enqueue(ev);
+      }
+    }
+  } else if (prior.hash !== hash) {
+    const who = whodata.attributionFor(filePath);
+    enqueue({
+      message: `File integrity: watched file modified — ${filePath}`,
+      source: "file-integrity",
+      level: severity,
+      category: "file-integrity",
+      metadata: {
+        path: filePath, action: "modified",
+        previousHash: prior.hash, hash, size: stat.size,
+        ...(who ? { who } : {}),
+      },
+    });
+    // Trojanized / hot-swapped file — scan the new contents.
+    if (config.enableThreatScan) {
+      for (const ev of threatScan.scan({ filePath, sha256: hash, size: stat.size, who })) enqueue(ev);
+    }
+  }
+
+  fimBaseline[filePath] = { hash, size: stat.size, mtimeMs: stat.mtimeMs };
+}
+
 async function scanFim(isInitial) {
   if (!config.enableFim || config.fimPaths.length === 0) return;
 
@@ -1140,88 +1234,43 @@ async function scanFim(isInitial) {
 
   const seen = new Set();
 
+  // Expand configured paths (files kept as-is, directories walked) into the
+  // concrete file set for this cycle.
+  const targets = [];
   for (const rawPath of config.fimPaths) {
-    const filePath = path.isAbsolute(rawPath) ? rawPath : path.join(process.cwd(), rawPath);
-    seen.add(filePath);
+    const root = path.isAbsolute(rawPath) ? rawPath : path.join(process.cwd(), rawPath);
+    collectFimTargets(root, targets);
+  }
 
+  for (const filePath of targets) {
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
     let stat;
     try {
       stat = fs.statSync(filePath);
     } catch {
-      // File doesn't exist (or isn't readable). If it used to, that's a deletion.
-      if (fimBaseline[filePath]) {
-        const who = whodata.attributionFor(filePath);
-        enqueue({
-          message: `File integrity: watched file removed — ${filePath}`,
-          source: "file-integrity",
-          level: "error",
-          category: "file-integrity",
-          metadata: {
-            path: filePath, action: "deleted", previousHash: fimBaseline[filePath].hash,
-            ...(who ? { who } : {}),
-          },
-        });
-        delete fimBaseline[filePath];
-      }
-      continue;
+      continue; // vanished between listing and stat — handled by the sweep below
     }
-
     if (!stat.isFile()) continue;
-
-    let hash;
-    try {
-      hash = hashFile(filePath);
-    } catch {
-      continue; // Unreadable (permissions) — skip rather than spam errors
-    }
-
-    const prior = fimBaseline[filePath];
-    const severity = FIM_HIGH_SEVERITY.test(filePath) ? "error" : "warn";
-
-    if (!prior) {
-      if (!isInitial) {
-        const who = whodata.attributionFor(filePath);
-        enqueue({
-          message: `File integrity: new file now being tracked — ${filePath}`,
-          source: "file-integrity",
-          level: severity,
-          category: "file-integrity",
-          metadata: {
-            path: filePath, action: "added", hash, size: stat.size,
-            ...(who ? { who } : {}),
-          },
-        });
-        // Threat-scan the newly-appeared file (attacker drop is the primary
-        // case). Distinct higher-severity threat events; the FIM event stays.
-        if (config.enableThreatScan) {
-          for (const ev of threatScan.scan({ filePath, sha256: hash, size: stat.size, who })) enqueue(ev);
-        }
-      }
-    } else if (prior.hash !== hash) {
-      const who = whodata.attributionFor(filePath);
-      enqueue({
-        message: `File integrity: watched file modified — ${filePath}`,
-        source: "file-integrity",
-        level: severity,
-        category: "file-integrity",
-        metadata: {
-          path: filePath, action: "modified",
-          previousHash: prior.hash, hash, size: stat.size,
-          ...(who ? { who } : {}),
-        },
-      });
-      // Trojanized / hot-swapped file — scan the new contents.
-      if (config.enableThreatScan) {
-        for (const ev of threatScan.scan({ filePath, sha256: hash, size: stat.size, who })) enqueue(ev);
-      }
-    }
-
-    fimBaseline[filePath] = { hash, size: stat.size, mtimeMs: stat.mtimeMs };
+    processFimFile(filePath, stat, isInitial);
   }
 
-  // Drop baseline entries for paths no longer configured (e.g. config reload)
+  // Anything in the baseline we didn't see this cycle was removed (a deleted
+  // file, or a path dropped from config). Report deletions for tracked files.
   for (const knownPath of Object.keys(fimBaseline)) {
-    if (!seen.has(knownPath)) delete fimBaseline[knownPath];
+    if (seen.has(knownPath)) continue;
+    const who = whodata.attributionFor(knownPath);
+    enqueue({
+      message: `File integrity: watched file removed — ${knownPath}`,
+      source: "file-integrity",
+      level: "error",
+      category: "file-integrity",
+      metadata: {
+        path: knownPath, action: "deleted", previousHash: fimBaseline[knownPath].hash,
+        ...(who ? { who } : {}),
+      },
+    });
+    delete fimBaseline[knownPath];
   }
 
   saveFimBaseline();
