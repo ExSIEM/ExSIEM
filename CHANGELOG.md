@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.14.0] - 2026-07-03
+
+### Live query — on-demand fleet interrogation (agent 1.11.0)
+
+Ask a live endpoint a one-shot question and get rows back — an osquery-style
+incident-response capability Wazuh lacks natively. Off by default
+(`enableLiveQuery`), admin-gated, read-only by design.
+
+- **Query types** (`agent/exsiem-livequery.js`, new; all READ-ONLY and
+  allowlisted — no arbitrary shell): `processes`, `connections` (via netmon),
+  `listening_ports`, `users`, `installed_package` {name}, `file` {path} →
+  exists/size/mtime/mode/sha256, `find_file` {dir, namePattern} (bounded
+  depth/count/time), `service_status` {name}, `kernel_modules`. Each returns
+  rows of flat objects; results reuse the collectors the agent already has.
+- **Trust/allowlist model** (mirrors active response): TLS+Bearer is the trust
+  boundary; the HMAC signature (reusing `agentSecretHmac`) is server-verified
+  defense-in-depth on the result callback. The agent maps each queryType to
+  exactly one fixed collector — no shell — and caps rows, wall-clock, hashed
+  bytes, and walk depth; the server bounds result size (5000 rows / 2 MiB).
+- **Server**: `agent_queries` table (signed, TTL-bounded, full audit trail);
+  admin enqueue + history routes; two Bearer machine endpoints (pending-pull
+  marks sent; result callback verifies ownership + signature); stale queries
+  expired by the same 60s sweep as actions. New `server/liveQuery.ts` mirrors
+  `activeResponse.ts`. **Requires `npm run db:push` on upgrade.**
+- **UI**: a Live Query dialog on the agents page (pick agent + query type +
+  params, result table + polled history), shown to admins when the agent
+  reports the `live-query` capability.
+- Tests: `agent-livequery` (36) + `live-query-api` (41) in CI; verified live
+  (real collectors answered — 92 processes, file hashes, 78 find_file matches,
+  package versions, connections; unknown type + expired TTL + relative dir
+  refused).
+- Honest limits: async/poll-based (answers within one `queryPollSecs`, default
+  30s); read-only by design (use Active Response to change state).
+
 ## [2.13.0] - 2026-07-03
 
 ### Agent self-protection / anti-tamper (agent 1.10.0)

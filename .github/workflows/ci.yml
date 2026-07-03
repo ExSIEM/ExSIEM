@@ -54,6 +54,10 @@ jobs:
         run: npx tsx tests/agent-actions.test.ts
       - name: Active response server (signature roundtrip, RBAC, lifecycle)
         run: npx tsx tests/active-response-api.test.ts
+      - name: Agent live query (allowlisted read-only collectors, TTL/allowlist refusal, row cap, file hash, find_file bounds, fault isolation)
+        run: npx tsx tests/agent-livequery.test.ts
+      - name: Live query server (signature roundtrip, allowlist validation, result bounding, RBAC, lifecycle, TTL sweep)
+        run: npx tsx tests/live-query-api.test.ts
       - name: Agent threat scanning (known-bad hash + YARA-subset engine, FIM piggyback)
         run: npx tsx tests/agent-threatscan.test.ts
       - name: Threat-rules server (YARA-JSON validator, config-pull assembly, RBAC)

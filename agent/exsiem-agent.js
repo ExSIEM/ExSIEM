@@ -32,6 +32,7 @@ const { createActions } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
+const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const dns = require("dns");
@@ -39,7 +40,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.10.0";
+const AGENT_VERSION = "1.11.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -157,6 +158,14 @@ function loadConfig() {
     // poll interval floors at 10s so a compromised config can't hot-spin it.
     enableActiveResponse: getBool("ENABLE_ACTIVE_RESPONSE", "enableActiveResponse", false),
     actionPollSecs: Math.max(10, parseInt(get("ACTION_POLL_SECS", "actionPollSecs", "30"), 10) || 30),
+    // Live Query — osquery-style on-demand READ-ONLY interrogation (see
+    // exsiem-livequery.js). An analyst asks a live endpoint a one-shot question
+    // (processes, connections, a file + its hash, an installed package, …) and
+    // gets rows back within one poll interval. OFF BY DEFAULT: must be
+    // explicitly enabled. READ-ONLY allowlist only — no arbitrary command exec.
+    // The poll interval floors at 10s so a compromised config can't hot-spin it.
+    enableLiveQuery: getBool("ENABLE_LIVE_QUERY", "enableLiveQuery", false),
+    queryPollSecs: Math.max(10, parseInt(get("QUERY_POLL_SECS", "queryPollSecs", "30"), 10) || 30),
     // On-endpoint threat scanning of FIM-flagged files against known-bad hash
     // lists + a built-in YARA-subset engine (see exsiem-threatscan.js). Off by
     // default; piggybacks the FIM scan (only added/modified watched files).
@@ -240,6 +249,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
   "enableActiveResponse", "actionPollSecs",
+  "enableLiveQuery", "queryPollSecs",
   "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
   "enableLocalDetection", "localDetectionRules",
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
@@ -1055,6 +1065,85 @@ function netMonIntervalMs() {
   return Math.max(15, parseInt(config.netMonitorIntervalSecs, 10) || 60) * 1000;
 }
 
+// ── Live Query (osquery-style on-demand READ-ONLY interrogation) ──────────────
+// exsiem-livequery.js answers one-shot analyst questions using the agent's
+// EXISTING collectors — listProcesses(), the netmon connection enumeration,
+// inventory (ports/users/packages), and the FIM sha256 hashFile — so nothing is
+// duplicated. Every query type is READ-ONLY and allowlisted; there is NO
+// arbitrary command execution. OFF BY DEFAULT.
+const liveQuery = createLiveQuery({
+  platform: PLATFORM,
+  log: (m) => console.warn("[live-query] " + m),
+  listProcesses,
+  enumerateConnections: () => {
+    const res = netMon.scan({});
+    return Array.isArray(res.rows) ? res.rows : [];
+  },
+  collectListeningPorts: inventory.collectListeningPorts,
+  collectUsers: inventory.collectUsers,
+  collectPackages: inventory.collectPackages,
+  hashFile, // REUSE FIM's sha256 helper
+});
+
+function queryPollIntervalMs() {
+  return Math.max(10, parseInt(config.queryPollSecs, 10) || 30) * 1000;
+}
+
+// One live-query poll cycle. Polls for pending queries, executes each with the
+// READ-ONLY allowlist, emits an audit event, and POSTs the answer rows. Never
+// throws into the interval — a failing query reports 'failed', never crashes.
+async function liveQueryTick() {
+  if (shuttingDown || !config.enableLiveQuery) return;
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/queries/pending`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    const queries = Array.isArray(parsed.queries) ? parsed.queries : [];
+    if (queries.length === 0) return;
+
+    for (const query of queries) {
+      let outcome;
+      try {
+        outcome = liveQuery.execute(query);
+      } catch (e) {
+        outcome = { status: "failed", rows: [], rowCount: 0, error: `execute threw: ${e.message}` };
+      }
+
+      enqueue({
+        message: `Live query ${query.queryType} -> ${outcome.status}` +
+          (outcome.status === "completed" ? ` (${outcome.rowCount} rows)` : (outcome.error ? `: ${outcome.error}` : "")),
+        source: "live-query",
+        level: "info",
+        category: "agent-audit",
+        metadata: {
+          queryId: query.id,
+          queryType: query.queryType,
+          params: query.params,
+          status: outcome.status,
+          rowCount: outcome.rowCount,
+        },
+      });
+
+      // Report the outcome; a failed report must never crash the loop.
+      try {
+        const body = outcome.status === "completed"
+          ? { status: "completed", result: outcome.rows, rowCount: outcome.rowCount }
+          : { status: "failed", result: { error: outcome.error } };
+        await sendWithRetry(
+          `${config.url}/api/agents/queries/${encodeURIComponent(query.id)}/result`,
+          "POST",
+          body,
+        );
+      } catch (e) {
+        stats.lastError = `query-result report failed: ${e.message}`;
+      }
+    }
+    await flushQueue();
+  } catch (err) {
+    // Non-fatal — polling resumes on the next tick.
+    stats.lastError = err.message;
+  }
+}
+
 // One monitoring cycle. Never throws — the module isolates enumeration and each
 // analysis stage; a failure warns once and yields no events.
 async function scanNetwork() {
@@ -1184,6 +1273,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
+  "exsiem-livequery.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -1658,6 +1748,7 @@ async function register() {
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
     if (config.enableNetworkMonitor) capabilities.push("network-monitor");
+    if (config.enableLiveQuery) capabilities.push("live-query");
     if (config.enableAutoUpgrade) capabilities.push("auto-upgrade");
     if (config.enableSelfProtection) capabilities.push("self-protection");
 
@@ -1810,6 +1901,15 @@ async function pullRemoteConfig() {
       } else if (managedIntervals.has("netmon")) {
         clearInterval(managedIntervals.get("netmon"));
         managedIntervals.delete("netmon");
+      }
+    }
+    // Live query: (dis)arm the READ-ONLY on-demand poll loop live.
+    if (changedKeys.some((k) => ["enableLiveQuery", "queryPollSecs"].includes(k))) {
+      if (config.enableLiveQuery) {
+        setManagedInterval("livequery", liveQueryTick, queryPollIntervalMs());
+      } else if (managedIntervals.has("livequery")) {
+        clearInterval(managedIntervals.get("livequery"));
+        managedIntervals.delete("livequery");
       }
     }
     // Self-protection: a change to the toggle or interval (dis)arms the anti-
@@ -2038,6 +2138,7 @@ async function main() {
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
   console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection)` : "disabled"}`);
   console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
+  console.log(`  LiveQry  : ${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
@@ -2163,6 +2264,12 @@ async function main() {
   if (config.enableActiveResponse) {
     await resolveActiveResponseContext();
     setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+  }
+
+  // Live query poll loop — only armed when explicitly enabled. READ-ONLY
+  // allowlisted collectors only; no privileged context to resolve.
+  if (config.enableLiveQuery) {
+    setManagedInterval("livequery", liveQueryTick, queryPollIntervalMs());
   }
 
   // Signed self-upgrade check loop — only armed when explicitly enabled. Runs an

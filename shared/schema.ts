@@ -1794,6 +1794,64 @@ export const insertAgentActionSchema = createInsertSchema(agentActions).omit({
 export type AgentAction = typeof agentActions.$inferSelect;
 export type InsertAgentAction = z.infer<typeof insertAgentActionSchema>;
 
+// ── Live Query (osquery-style on-demand fleet interrogation) ──────────────────
+// An analyst asks a live endpoint a one-shot READ-ONLY question and gets rows
+// back within one poll interval — no waiting for the next scheduled scan. The
+// server enqueues a signed, TTL-bounded query; the agent polls a Bearer machine
+// endpoint, executes a FIXED allowlisted collector (never arbitrary shell), and
+// POSTs the result rows. The allowlist below IS the safety boundary: no query
+// type can run a command, write a file, or read outside its bounded collector.
+export const AGENT_QUERY_TYPES = [
+  "processes",         // running processes
+  "connections",       // established/listening network connections (via netmon)
+  "listening_ports",   // bound listening ports
+  "users",             // local user accounts
+  "installed_package", // params {name} -> present? + version
+  "file",              // params {path} -> exists, size, sha256, mtime, mode
+  "find_file",         // params {dir, namePattern} -> matching paths (bounded)
+  "service_status",    // params {name} -> running?
+  "kernel_modules",    // loaded kernel modules (Linux)
+] as const;
+export type AgentQueryType = (typeof AGENT_QUERY_TYPES)[number];
+
+export const AGENT_QUERY_STATUSES = [
+  "pending", "sent", "completed", "failed", "expired",
+] as const;
+export type AgentQueryStatus = (typeof AGENT_QUERY_STATUSES)[number];
+
+export const agentQueries = pgTable("agent_queries", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  agentId: varchar("agent_id").references(() => agents.id, { onDelete: "cascade" }).notNull(),
+  queryType: text("query_type").notNull(), // one of AGENT_QUERY_TYPES
+  params: jsonb("params").default({}).notNull(), // {} | {name} | {path} | {dir,namePattern}
+  status: text("status").notNull().default("pending"), // one of AGENT_QUERY_STATUSES
+  // HMAC-SHA256 over the canonical query payload so the server can re-verify
+  // (on the result callback) that the query was not tampered with in flight.
+  // Same trust anchor as active-response signatures. See server/liveQuery.ts.
+  signature: text("signature"),
+  requestedBy: varchar("requested_by").references(() => users.id),
+  result: jsonb("result"), // the answer: array of flat row objects
+  rowCount: integer("row_count"),
+  ttlSecs: integer("ttl_secs").notNull().default(300),
+  createdAt: timestamp("created_at").defaultNow(),
+  sentAt: timestamp("sent_at"),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_agent_queries_agent_status").on(table.agentId, table.status),
+  index("idx_agent_queries_tenant_created").on(table.tenantId, table.createdAt),
+]);
+
+export const insertAgentQuerySchema = createInsertSchema(agentQueries).omit({
+  id: true,
+  createdAt: true,
+  sentAt: true,
+  completedAt: true,
+});
+
+export type AgentQuery = typeof agentQueries.$inferSelect;
+export type InsertAgentQuery = z.infer<typeof insertAgentQuerySchema>;
+
 // Agent schema for validation
 export const insertAgentSchema = createInsertSchema(agents).omit({
   id: true,
@@ -1836,6 +1894,10 @@ export const updateAgentConfigSchema = z.object({
   // must be explicitly enabled per agent. actionPollSecs floors at 10s.
   enableActiveResponse: z.boolean().optional(),
   actionPollSecs: z.number().int().min(10).max(3600).optional(),
+  // Live Query — osquery-style on-demand READ-ONLY interrogation. Off by
+  // default; must be explicitly enabled per agent. queryPollSecs floors at 10s.
+  enableLiveQuery: z.boolean().optional(),
+  queryPollSecs: z.number().int().min(10).max(3600).optional(),
   // On-endpoint threat scanning of FIM-flagged files (hash + YARA-subset).
   // Rules are primarily managed centrally in the threat_rules table and pulled
   // via GET /api/agents/threat-rules; these optional inline lists let a config

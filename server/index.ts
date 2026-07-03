@@ -493,7 +493,12 @@ async function startServer(): Promise<void> {
       // a long-offline endpoint agent never executes a stale privileged
       // command. Runs every minute; safety-critical, so it's cheap and steady.
       _stagger(() => {
-        const sweep = () => storage.expireStaleAgentActions().catch(() => {});
+        const sweep = () => {
+          storage.expireStaleAgentActions().catch(() => {});
+          // Same cadence for stale live queries (pending/sent past TTL) so a
+          // long-offline endpoint never answers a stale question.
+          storage.expireStaleAgentQueries().catch(() => {});
+        };
         sweep();
         setInterval(sweep, 60_000).unref();
       });

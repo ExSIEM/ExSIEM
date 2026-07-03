@@ -1,0 +1,203 @@
+/**
+ * Agent Live Query Tests
+ *
+ * Exercises agent/exsiem-livequery.js — the on-demand READ-ONLY endpoint
+ * interrogation executor — with fully injected collectors + fs + exec so no
+ * live host is touched:
+ *  - each query type executes and shapes rows correctly
+ *  - the allowlist rejects an unknown queryType
+ *  - a TTL-expired query is refused (structural validation)
+ *  - the row cap is enforced
+ *  - file hashing + missing-file handling + oversized-file skip
+ *  - find_file honours depth / match / (glob) bounds
+ *  - an executor that throws reports status 'failed' (never crashes)
+ *  - structural validation of param shapes (path/name/dir)
+ *
+ * Same standalone style as tests/agent-actions.test.ts.
+ */
+
+import { createRequire } from "module";
+
+const requireCjs = createRequire(import.meta.url);
+const {
+  createLiveQuery,
+  QUERY_TYPES,
+  isSafeName,
+  isSafePath,
+  isAbsPath,
+  isSafeNamePattern,
+  globToRegExp,
+  validateStructure,
+} = requireCjs("../agent/exsiem-livequery.js");
+
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+function assert(cond: boolean, name: string) {
+  if (cond) { passed++; process.stdout.write(`  ✅ ${name}\n`); }
+  else { failed++; failures.push(name); process.stdout.write(`  ❌ ${name}\n`); }
+}
+function section(n: string) { console.log(`\n── ${n} ──`); }
+
+const nowIso = () => new Date().toISOString();
+const mk = (queryType: string, params: any = {}) =>
+  ({ id: "q1", queryType, params, createdAt: nowIso(), ttlSecs: 300 });
+
+// ── Injected collector fakes ───────────────────────────────────────────────────
+function fakeDeps(overrides: any = {}) {
+  const files: Record<string, { size: number; mode: number; mtime: Date; content: string; dir?: boolean }> = {
+    "/etc/hostname": { size: 5, mode: 0o644, mtime: new Date("2026-01-01T00:00:00Z"), content: "host\n" },
+    "/etc/big.bin": { size: 999999999, mode: 0o600, mtime: new Date("2026-01-01T00:00:00Z"), content: "x" },
+  };
+  const dirs: Record<string, string[]> = {
+    "/etc": ["hostname", "app.conf", "sub"],
+    "/etc/sub": ["nested.conf", "readme.txt"],
+  };
+  const fakeFs = {
+    statSync: (p: string) => {
+      if (dirs[p]) return { isFile: () => false, isDirectory: () => true, size: 0, mode: 0o755, mtime: new Date() };
+      const f = files[p];
+      if (!f) { const e: any = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
+      return { isFile: () => !f.dir, isDirectory: () => !!f.dir, size: f.size, mode: f.mode, mtime: f.mtime };
+    },
+    readdirSync: (p: string, _opts?: any) => {
+      const names = dirs[p];
+      if (!names) { const e: any = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
+      return names.map((n) => ({
+        name: n,
+        isFile: () => !dirs[`${p}/${n}`],
+        isDirectory: () => !!dirs[`${p}/${n}`],
+      }));
+    },
+    readFileSync: (p: string) => {
+      const f = files[p];
+      if (!f) { const e: any = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
+      return Buffer.from(f.content);
+    },
+    existsSync: (p: string) => !!files[p] || !!dirs[p],
+  };
+  return {
+    platform: "linux",
+    log: () => {},
+    fs: fakeFs,
+    listProcesses: () => [{ pid: 1, cmd: "/sbin/init" }, { pid: 42, cmd: "node server.js" }],
+    enumerateConnections: () => [
+      { proto: "tcp", localIp: "10.0.0.2", localPort: 55000, remoteIp: "203.0.113.5", remotePort: 443, state: "ESTABLISHED", direction: "outbound", pid: 42, process: "node" },
+    ],
+    collectListeningPorts: () => [{ port: 22, protocol: "tcp" }, { port: 53, protocol: "udp" }],
+    collectUsers: () => [{ name: "root", uid: 0, isAdmin: true }, { name: "alice", uid: 1000, isAdmin: false }],
+    collectPackages: () => [{ name: "openssl", version: "3.0.2" }, { name: "openssl-libs", version: "3.0.2" }, { name: "bash", version: "5.2" }],
+    hashFile: (p: string) => "sha256:" + p,
+    exec: (cmd: string) => {
+      if (/systemctl is-active -- cron/.test(cmd)) return { code: 0, stdout: "active\n", stderr: "" };
+      if (/systemctl is-active -- ghost/.test(cmd)) return { code: 3, stdout: "inactive\n", stderr: "" };
+      return { code: 1, stdout: "", stderr: "unknown" };
+    },
+    ...overrides,
+  };
+}
+
+async function main() {
+  // ── Pure helpers ───────────────────────────────────────────────────────────
+  section("Pure helpers + allowlist");
+  assert(Array.isArray(QUERY_TYPES) && QUERY_TYPES.length === 9, "QUERY_TYPES has 9 allowlisted types");
+  assert(isSafeName("openssl") && !isSafeName("bad name; rm"), "isSafeName rejects shell metacharacters");
+  assert(isSafePath("/etc/passwd") && !isSafePath("/etc/pa\nss"), "isSafePath rejects newlines");
+  assert(isAbsPath("/etc") && !isAbsPath("etc"), "isAbsPath requires an absolute path");
+  assert(isSafeNamePattern("*.conf") && !isSafeNamePattern("../x"), "isSafeNamePattern rejects path separators");
+  assert(globToRegExp("*.conf").test("app.conf") && !globToRegExp("*.conf").test("app.txt"), "globToRegExp matches * wildcard");
+  assert(globToRegExp("a?.log").test("ab.log") && !globToRegExp("a?.log").test("abc.log"), "globToRegExp matches ? wildcard");
+
+  // ── Structural validation ────────────────────────────────────────────────────
+  section("Structural validation");
+  assert(validateStructure(mk("processes"), Date.now()).ok, "processes structure ok");
+  assert(!validateStructure(mk("nope"), Date.now()).ok, "unknown queryType rejected (allowlist)");
+  assert(!validateStructure(mk("file", {}), Date.now()).ok, "file without path rejected");
+  assert(!validateStructure(mk("installed_package", { name: "bad;rm" }), Date.now()).ok, "installed_package rejects unsafe name");
+  assert(!validateStructure(mk("find_file", { dir: "relative", namePattern: "*.c" }), Date.now()).ok, "find_file rejects relative dir");
+  assert(!validateStructure(mk("find_file", { dir: "/etc", namePattern: "a/b" }), Date.now()).ok, "find_file rejects namePattern with separator");
+  const expired = { id: "q", queryType: "processes", params: {}, createdAt: new Date(Date.now() - 999_000).toISOString(), ttlSecs: 60 };
+  assert(!validateStructure(expired, Date.now()).ok, "TTL-expired query rejected");
+
+  // ── Execute each query type ──────────────────────────────────────────────────
+  section("Query execution (injected collectors)");
+  const lq = createLiveQuery(fakeDeps());
+
+  const proc = lq.execute(mk("processes"));
+  assert(proc.status === "completed" && proc.rowCount === 2 && proc.rows[0].pid === 1 && typeof proc.rows[0].cmd === "string", "processes returns {pid,cmd} rows");
+
+  const conn = lq.execute(mk("connections"));
+  assert(conn.status === "completed" && conn.rows[0].remoteIp === "203.0.113.5" && conn.rows[0].state === "ESTABLISHED", "connections returns netmon-shaped rows");
+
+  const ports = lq.execute(mk("listening_ports"));
+  assert(ports.status === "completed" && ports.rowCount === 2 && ports.rows[0].protocol === "tcp", "listening_ports returns {port,protocol}");
+
+  const users = lq.execute(mk("users"));
+  assert(users.status === "completed" && users.rows[0].name === "root" && users.rows[0].isAdmin === true, "users returns account rows");
+
+  const pkgHit = lq.execute(mk("installed_package", { name: "bash" }));
+  assert(pkgHit.status === "completed" && pkgHit.rows[0].present === true && pkgHit.rows[0].version === "5.2", "installed_package present -> version");
+
+  const pkgMiss = lq.execute(mk("installed_package", { name: "nosuchpkg" }));
+  assert(pkgMiss.status === "completed" && pkgMiss.rows[0].present === false, "installed_package absent -> present:false");
+
+  const pkgExact = lq.execute(mk("installed_package", { name: "openssl" }));
+  assert(pkgExact.rowCount === 1 && pkgExact.rows[0].name === "openssl", "installed_package prefers exact name match");
+  const pkgFuzzy = lq.execute(mk("installed_package", { name: "openss" }));
+  assert(pkgFuzzy.rowCount >= 2 && pkgFuzzy.rows.some((r: any) => r.name === "openssl-libs"), "installed_package fuzzy-matches related names when no exact hit");
+
+  const svcUp = lq.execute(mk("service_status", { name: "cron" }));
+  assert(svcUp.status === "completed" && svcUp.rows[0].running === true && svcUp.rows[0].state === "active", "service_status active -> running:true");
+  const svcDown = lq.execute(mk("service_status", { name: "ghost" }));
+  assert(svcDown.rows[0].running === false, "service_status inactive -> running:false");
+
+  const km = lq.execute(mk("kernel_modules"));
+  assert(km.status === "completed", "kernel_modules executes (empty/note ok when /proc/modules absent)");
+
+  // ── file hashing + missing + oversized ───────────────────────────────────────
+  section("file query");
+  const fileHit = lq.execute(mk("file", { path: "/etc/hostname" }));
+  assert(fileHit.status === "completed" && fileHit.rows[0].exists === true && fileHit.rows[0].sha256 === "sha256:/etc/hostname" && fileHit.rows[0].mode === "644", "file present -> size+sha256+mode");
+  const fileMiss = lq.execute(mk("file", { path: "/no/such/file" }));
+  assert(fileMiss.status === "completed" && fileMiss.rows[0].exists === false, "file missing -> exists:false");
+  const bigFile = lq.execute(mk("file", { path: "/etc/big.bin" }));
+  assert(bigFile.rows[0].exists === true && bigFile.rows[0].sha256 === null && typeof bigFile.rows[0].note === "string", "oversized file -> sha256 skipped with note");
+
+  // ── find_file bounds ─────────────────────────────────────────────────────────
+  section("find_file");
+  const found = lq.execute(mk("find_file", { dir: "/etc", namePattern: "*.conf" }));
+  assert(found.status === "completed" && found.rows.some((r: any) => r.path === "/etc/app.conf") && found.rows.some((r: any) => r.path === "/etc/sub/nested.conf"), "find_file recurses and matches glob");
+  assert(found.rows.every((r: any) => r.path.endsWith(".conf")), "find_file only returns matching names");
+  const depthBounded = createLiveQuery(fakeDeps({ findMaxDepth: 0 }));
+  const shallow = depthBounded.execute(mk("find_file", { dir: "/etc", namePattern: "*.conf" }));
+  assert(shallow.rows.every((r: any) => r.path.indexOf("/etc/sub/") === -1), "find_file respects findMaxDepth (no recursion into subdir)");
+  const matchBounded = createLiveQuery(fakeDeps({ findMaxMatches: 1 }));
+  const capped = matchBounded.execute(mk("find_file", { dir: "/etc", namePattern: "*.conf" }));
+  assert(capped.rowCount === 1 && capped.truncated === true, "find_file respects findMaxMatches (bounded + flagged)");
+
+  // ── Row cap ──────────────────────────────────────────────────────────────────
+  section("Row cap");
+  const many = Array.from({ length: 20 }, (_, i) => ({ pid: i, cmd: `p${i}` }));
+  const capLq = createLiveQuery(fakeDeps({ maxRows: 5, listProcesses: () => many }));
+  const capped2 = capLq.execute(mk("processes"));
+  assert(capped2.rowCount === 5 && capped2.truncated === true, "row cap truncates + flags truncated");
+
+  // ── Executor throws -> failed, never crash ───────────────────────────────────
+  section("Fault isolation");
+  const boomLq = createLiveQuery(fakeDeps({ listProcesses: () => { throw new Error("boom"); } }));
+  const boom = boomLq.execute(mk("processes"));
+  assert(boom.status === "failed" && /boom/.test(boom.error) && boom.rowCount === 0, "collector throw -> status failed (no crash)");
+  const unknown = lq.execute(mk("shell_exec", { cmd: "rm -rf /" }));
+  assert(unknown.status === "failed" && /unknown queryType/.test(unknown.error), "unknown queryType at execute -> failed (allowlist enforced)");
+  const ttlFail = lq.execute(expired);
+  assert(ttlFail.status === "failed" && /expired/.test(ttlFail.error), "TTL-expired at execute -> failed");
+
+  console.log(`\n═══════════════════════════════════════════════════`);
+  console.log(`  Live Query agent tests: ${passed} passed, ${failed} failed`);
+  console.log(`═══════════════════════════════════════════════════`);
+  if (failed > 0) { failures.forEach((f) => console.log(`  ❌ ${f}`)); process.exit(1); }
+  console.log("\n✅ All live-query agent tests passed!");
+  process.exit(0);
+}
+
+main().catch((e) => { console.error(e); process.exit(2); });

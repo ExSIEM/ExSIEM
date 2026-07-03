@@ -90,6 +90,7 @@ import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
+import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
 import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
@@ -1877,6 +1878,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-netmon.js',
         'exsiem-selfupdate.js',
         'exsiem-selfprotect.js',
+        'exsiem-livequery.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -3246,6 +3248,99 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ── Live Query (osquery-style on-demand READ-ONLY interrogation) ──────────
+  // Machine endpoint: the agent polls this (Bearer auth) to pick up pending
+  // one-shot queries. Registered BEFORE /api/agents/:id — like /actions — so
+  // the multi-segment literal path is never captured as an :id. Marks each
+  // returned query 'sent' (sets sentAt) and includes the HMAC signature so the
+  // pipeline is tamper-evident end to end. Every query is READ-ONLY; the agent
+  // enforces the allowlist and never executes arbitrary shell.
+  app.get("/api/agents/queries/pending", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const pending = await storage.getPendingAgentQueries(agent.id);
+      const out: any[] = [];
+      for (const query of pending) {
+        if (query.status === "pending") {
+          try { await storage.updateAgentQueryStatus(query.id, "sent"); } catch {}
+        }
+        out.push({
+          id: query.id,
+          queryType: query.queryType,
+          params: query.params ?? {},
+          ttlSecs: query.ttlSecs,
+          createdAt: query.createdAt,
+          signature: query.signature,
+        });
+      }
+
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ queries: out });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/queries/pending failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch pending queries" });
+    }
+  });
+
+  // Machine endpoint: the agent reports the answer rows for a query it ran.
+  // Verifies the reporting agent OWNS the query, re-verifies the HMAC signature
+  // (tamper/replay detection), then bounds the result size before recording.
+  app.post("/api/agents/queries/:queryId/result", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const { queryId } = req.params;
+      const query = await storage.getAgentQueryById(queryId);
+      if (!query) return res.status(404).json({ message: "Query not found" });
+      if (query.agentId !== agent.id) {
+        routeLog.warn(`Agent ${agent.id} attempted to report result for query ${queryId} owned by ${query.agentId}`);
+        return res.status(403).json({ message: "Query does not belong to this agent" });
+      }
+
+      const status = String(req.body?.status || "");
+      if (status !== "completed" && status !== "failed") {
+        return res.status(400).json({ message: "status must be 'completed' or 'failed'" });
+      }
+
+      // Re-verify the signature the server minted at enqueue time. A mismatch
+      // means the params/ttl were altered in flight — reject the result.
+      const okSig = verifyQuerySignature({
+        agentId: query.agentId,
+        queryType: query.queryType,
+        params: (query.params as any) ?? {},
+        createdAt: query.createdAt as any,
+        ttlSecs: query.ttlSecs,
+      }, query.signature);
+      if (!okSig) {
+        routeLog.warn(`Signature verification FAILED for query ${queryId} on result callback — refusing.`);
+        return res.status(409).json({ message: "Query signature verification failed" });
+      }
+
+      if (status === "failed") {
+        const errPayload = (req.body?.result && typeof req.body.result === "object") ? req.body.result : { error: String(req.body?.error || "query failed") };
+        const updated = await storage.updateAgentQueryStatus(queryId, "failed", errPayload, 0);
+        await storage.updateAgentLastSeen(agent.id, req.ip);
+        return res.json({ message: "recorded", status: updated.status });
+      }
+
+      // Bound the result rows (cap count + serialized bytes; truncate oversized
+      // with a note) — defence in depth on top of the agent's own caps.
+      const rawRows = Array.isArray(req.body?.result) ? req.body.result : [];
+      const bounded = boundResult(rawRows);
+      const resultPayload: any = { rows: bounded.rows, truncated: bounded.truncated };
+      if (bounded.note) resultPayload.note = bounded.note;
+      const updated = await storage.updateAgentQueryStatus(queryId, "completed", resultPayload, bounded.rowCount);
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ message: "recorded", status: updated.status, rowCount: bounded.rowCount });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/queries/:queryId/result failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to record query result" });
+    }
+  });
+
   // Admin-facing: enqueue a privileged action against an agent. Elevated role
   // only (admin/superadmin) — active response executes privileged commands on
   // the endpoint. Tenant-scoped like the other /api/agents management routes.
@@ -3329,11 +3424,90 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Admin-facing: enqueue a one-shot READ-ONLY live query against an agent.
+  // Elevated role only (admin/superadmin), tenant-scoped. The query type must
+  // be allowlisted and its params validated; no arbitrary command can be run.
+  app.post("/api/agents/:id/queries", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const { queryType, params, ttlSecs } = req.body ?? {};
+      const validated = validateQuery(queryType, params);
+      if (!validated.ok) {
+        return res.status(400).json({ message: `Validation failed: ${validated.error}` });
+      }
+      const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 30), 3600) : 300;
+
+      const userId = (req as any).user?.id;
+      const createdAt = new Date();
+      const signature = computeQuerySignature({
+        agentId: agent.id,
+        queryType: validated.queryType!,
+        params: validated.params!,
+        createdAt,
+        ttlSecs: ttl,
+      });
+
+      const query = await storage.createAgentQuery({
+        tenantId: (agent as any).tenantId,
+        agentId: agent.id,
+        queryType: validated.queryType!,
+        params: validated.params!,
+        status: "pending",
+        requestedBy: userId,
+        ttlSecs: ttl,
+        signature,
+        createdAt,
+      } as any);
+
+      // Bump configUpdatedAt so the agent polls promptly on its next heartbeat.
+      try { await storage.updateAgent(agent.id, { configUpdatedAt: new Date() } as any); } catch {}
+
+      await storage.recordAgentActivity({
+        agentId: agent.id,
+        activityType: "live_query_enqueued",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: { queryType: validated.queryType, queryId: query.id, requestedBy: userId },
+      } as any);
+
+      res.status(201).json(query);
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/:id/queries failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to enqueue query" });
+    }
+  });
+
+  // Admin-facing audit/history view: list queries issued to an agent + answers.
+  app.get("/api/agents/:id/queries", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      const queries = await storage.getAgentQueries((agent as any).tenantId, {
+        agentId: id,
+        status,
+        limit: 200,
+      });
+      res.json(queries);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/:id/queries failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch queries" });
+    }
+  });
+
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
       const { id } = req.params;
       // Don't let the :id param swallow sibling literal routes — fall through.
-      if (id === "recent-logs" || id === "config" || id === "actions") return next();
+      if (id === "recent-logs" || id === "config" || id === "actions" || id === "queries") return next();
       const agent = await storage.getAgentById(id);
       if (!agent) {
         return res.status(404).json({ message: "Agent not found" });

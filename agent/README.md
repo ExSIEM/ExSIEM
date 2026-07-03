@@ -22,6 +22,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Network Connection Monitoring + C2 Detection** — enumerates the host's live connections each cycle and turns three signals into events: **new external connections** (first-seen established connection to a public remote), **possible C2 beaconing** (a destination that re-connects at a roughly regular cadence), and **rule-matched connections** (each connection is evaluated by the pre-detection engine's `connection`-target rules — e.g. `remotePort == 4444`, a bad-CIDR `remoteIp` regex, or `powershell` outbound). **Off by default.** See the dedicated section below for what it catches and its honest limits
 - **Agent Self-Protection / Anti-Tamper** — hashes the agent's own runtime files and config into a baseline and **reports tampering**: a swapped runtime `.js` module (HIGH severity), monitoring **disabled locally** in `agent-config.json` (an `enable*` flag flipped `true → false`), a **deliberate stop** (recorded before flush so a kill is captured), and an **unclean prior termination** (a missing clean-exit marker catches `kill -9`). A legitimate signed self-upgrade re-baselines silently (handshake), so a real upgrade never trips the alarm. **Tamper-evident, not tamper-proof** — off by default; recommended **on** behind a protected systemd service. See the dedicated section below
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
+- **Live Query** — optional, osquery-style on-demand READ-ONLY interrogation: an analyst asks a live endpoint a one-shot question (running processes, live connections, a file + its sha256, an installed package, loaded kernel modules, …) and gets rows back within one poll interval. An allowlist of collectors only — **no arbitrary command execution. Off by default.** See the dedicated section below
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
@@ -76,6 +77,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
 | `ENABLE_ACTIVE_RESPONSE` | No | `false` | Set `true` to let the SIEM command privileged actions on this endpoint (**requires root/Administrator**) |
 | `ACTION_POLL_SECS` | No | `30` | Seconds between polls for pending actions (minimum 10) |
+| `ENABLE_LIVE_QUERY` | No | `false` | Set `true` to answer on-demand READ-ONLY analyst queries (processes, connections, a file + its sha256, an installed package, …) via an allowlist of collectors — no arbitrary command execution |
+| `QUERY_POLL_SECS` | No | `30` | Seconds between polls for pending live queries (minimum 10) |
 | `ENABLE_THREAT_SCAN` | No | `false` | Set `true` to scan FIM-flagged files against known-bad hashes + YARA-subset rules |
 | `THREAT_SCAN_MAX_BYTES` | No | `10485760` | Max file size (bytes) content-scanned for MD5/SHA-1/YARA (minimum 4096; SHA-256 hash lookups run regardless of size) |
 | `ENABLE_LOCAL_DETECTION` | No | `true` | Set `false` to disable the on-endpoint pre-detection engine (built-in + server + inline rules over new processes and log lines) |
@@ -194,7 +197,8 @@ The agent is managed from the SIEM, not just by hand-editing
 **Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
 `enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
-`enableActiveResponse`, `actionPollSecs`, `enableThreatScan`,
+`enableActiveResponse`, `actionPollSecs`,
+`enableLiveQuery`, `queryPollSecs`, `enableThreatScan`,
 `threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,
 `enableLocalDetection`, `localDetectionRules`,
 `enableNetworkMonitor`, `netMonitorIntervalSecs`, `netMonitorIncludeInternal`,
@@ -842,6 +846,66 @@ The **Response** button appears on an agent card in the SIEM's Agents page only
 for admins and only once the agent reports the `active-response` capability; each
 action requires a free-text **reason** that is stored for audit, viewable in the
 per-agent **History** dialog.
+
+---
+
+### Live Query (osquery-style on-demand interrogation)
+
+`exsiem-livequery.js` lets an analyst ask a live endpoint a **one-shot READ-ONLY
+question** and get an answer back within one poll interval — without waiting for
+the next scheduled scan (processes, live connections, listening ports, a file +
+its sha256, an installed package, …). It is a top IR capability, and it is
+**off by default (`enableLiveQuery`).** When enabled, the agent advertises the
+`live-query` capability, polls `GET /api/agents/queries/pending` every
+`queryPollSecs` (default 30s, min 10s), executes each query, reports the answer
+rows to `POST /api/agents/queries/:id/result`, and emits one `live-query`
+audit event (`category: agent-audit`) per query. It **reuses the agent's
+existing collectors** (`listProcesses`, the netmon connection enumeration, the
+inventory ports/users/packages collectors, and the FIM `sha256` hasher) — no
+collection logic is duplicated.
+
+**Allowlisted query types (READ-ONLY — this is the safety boundary):**
+
+| Query type | Params | Returns (rows of flat objects) |
+|---|---|---|
+| `processes` | — | `{pid, cmd}` for each running process |
+| `connections` | — | live connections via netmon: `{proto, localIp, localPort, remoteIp, remotePort, state, direction, pid, process}` |
+| `listening_ports` | — | `{port, protocol}` for each bound listener |
+| `users` | — | local accounts: `{name, uid?, isAdmin}` |
+| `installed_package` | `{name}` | `{name, version, present}` (exact match, else fuzzy; `{name, present:false}` if absent) |
+| `file` | `{path}` | `{path, exists, isFile, size, mtime, mode, sha256}` (sha256 skipped with a note for files over the byte cap) |
+| `find_file` | `{dir, namePattern}` | matching `{path, size, mtime}` — bounded depth, match count and time budget |
+| `service_status` | `{name}` | `{name, state, running}` (Linux `systemctl is-active`, Windows `sc query`, macOS `launchctl`) |
+| `kernel_modules` | — | loaded modules: `{name, size, instances, usedBy}` (Linux `/proc/modules`) |
+
+**Trust model + read-only boundary (stated honestly).** Same anchor as Active
+Response: the agent authenticates every request to the SIEM with its Bearer API
+key over TLS — **that authenticated channel is the real trust boundary.** Each
+query carries an HMAC-SHA256 `signature` the server computed with a secret the
+agent does **not** hold, so the agent cannot itself verify it; the *server*
+re-verifies on the result callback (tamper/replay detection). What the agent
+enforces locally is the query **structure** (an allowlisted `queryType`,
+well-formed params, not past TTL) and — critically — a **read-only allowlist**:
+each `queryType` maps to exactly ONE fixed collector. There is **no arbitrary
+command execution**, no shell interpolation of a caller-supplied command, and no
+writes. A `queryType` outside the allowlist is refused.
+
+**Bounds & honest limits.** Rows are capped (default 5000) with a per-query
+wall-clock budget; `file` only hashes files up to a byte cap (larger files
+report their size with a `null` sha256 and a note); `find_file` is bounded by
+depth, match count and time. The server also bounds the reported result (row
+count + serialized bytes) as defence in depth, truncating oversized answers with
+a note. It is **async / poll-based** — the answer arrives within one
+`queryPollSecs` interval, not instantly — and **read-only by design** (use
+Active Response for anything that changes state). Every query is fully wrapped: a
+failing query reports status `failed` with the error and **never** crashes the
+poll loop, and a periodic server sweep marks any `pending`/`sent` query past its
+TTL as `expired`.
+
+The **Live Query** button appears on an agent card in the SIEM's Agents page
+only for admins and only once the agent reports the `live-query` capability; the
+result rows render in a table and the per-agent query history (status, row count,
+timestamp) is shown alongside.
 
 ---
 

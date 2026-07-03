@@ -98,6 +98,8 @@ import {
   type AgentGroup, type InsertAgentGroup,
   agentActivity,
   agentActions,
+  agentQueries,
+  type AgentQuery, type InsertAgentQuery,
   threatRules,
   type ThreatRule, type InsertThreatRule,
   agentDetectionRules,
@@ -378,6 +380,14 @@ export interface IStorage {
   getAgentActions(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentAction[]>;
   updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction>;
   expireStaleAgentActions(): Promise<number>;
+
+  // Live Query (osquery-style on-demand READ-ONLY endpoint interrogation)
+  createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery>;
+  getAgentQueryById(id: string): Promise<AgentQuery | undefined>;
+  getPendingAgentQueries(agentId: string): Promise<AgentQuery[]>;
+  getAgentQueries(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentQuery[]>;
+  updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery>;
+  expireStaleAgentQueries(): Promise<number>;
 
   // Endpoint threat-scan rules (hash + YARA-subset, distributed to agents)
   getThreatRules(tenantId?: string, enabledOnly?: boolean): Promise<ThreatRule[]>;
@@ -2660,6 +2670,70 @@ export class DatabaseStorage implements IStorage {
     return updated.length;
   }
 
+  // ── Live Query (on-demand READ-ONLY endpoint interrogation) ─────────────
+  async createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery> {
+    const [result] = await db.insert(agentQueries).values(query as any).returning();
+    return result;
+  }
+
+  async getAgentQueryById(id: string): Promise<AgentQuery | undefined> {
+    const [result] = await db.select().from(agentQueries).where(eq(agentQueries.id, id));
+    return result;
+  }
+
+  // Queries the agent still needs to answer: pending or already-sent (so a
+  // dropped poll response re-delivers), and not past their TTL.
+  async getPendingAgentQueries(agentId: string): Promise<AgentQuery[]> {
+    const nowSec = sql`EXTRACT(EPOCH FROM (now() - ${agentQueries.createdAt}))`;
+    return await db.select()
+      .from(agentQueries)
+      .where(and(
+        eq(agentQueries.agentId, agentId),
+        inArray(agentQueries.status, ["pending", "sent"]),
+        sql`${nowSec} < ${agentQueries.ttlSecs}`,
+      ))
+      .orderBy(agentQueries.createdAt)
+      .limit(100);
+  }
+
+  async getAgentQueries(tenantId: string, filters: { agentId?: string; status?: string; limit?: number } = {}): Promise<AgentQuery[]> {
+    const conds = [eq(agentQueries.tenantId, tenantId)];
+    if (filters.agentId) conds.push(eq(agentQueries.agentId, filters.agentId));
+    if (filters.status) conds.push(eq(agentQueries.status, filters.status));
+    return await db.select()
+      .from(agentQueries)
+      .where(and(...conds))
+      .orderBy(desc(agentQueries.createdAt))
+      .limit(Math.min(filters.limit ?? 200, 1000));
+  }
+
+  async updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery> {
+    const patch: any = { status };
+    if (result !== undefined) patch.result = result;
+    if (rowCount !== undefined) patch.rowCount = rowCount;
+    if (status === "sent") patch.sentAt = new Date();
+    if (status === "completed" || status === "failed") patch.completedAt = new Date();
+    const [updated] = await db.update(agentQueries)
+      .set(patch)
+      .where(eq(agentQueries.id, id))
+      .returning();
+    return updated;
+  }
+
+  // Sweep: mark pending/sent queries whose TTL elapsed as expired so a
+  // long-offline agent never answers a stale question. Returns count expired.
+  async expireStaleAgentQueries(): Promise<number> {
+    const nowSec = sql`EXTRACT(EPOCH FROM (now() - ${agentQueries.createdAt}))`;
+    const updated = await db.update(agentQueries)
+      .set({ status: "expired" })
+      .where(and(
+        inArray(agentQueries.status, ["pending", "sent"]),
+        sql`${nowSec} >= ${agentQueries.ttlSecs}`,
+      ))
+      .returning({ id: agentQueries.id });
+    return updated.length;
+  }
+
   async getAiModels(tenantId?: string): Promise<AiModel[]> {
     if (tenantId) {
       // Return tenant-owned models PLUS platform-wide models (tenantId IS NULL).
@@ -4762,6 +4836,83 @@ export class MemStorage implements IStorage {
     for (const a of this.agentActionsMap.values()) {
       if ((a.status === "pending" || a.status === "sent") && this.actionExpired(a)) {
         this.agentActionsMap.set(a.id, { ...a, status: "expired" } as any);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  // ── Live Query (on-demand READ-ONLY endpoint interrogation) ─────────────
+  private agentQueriesMap?: Map<string, AgentQuery>;
+  private queryExpired(q: AgentQuery): boolean {
+    const created = q.createdAt ? new Date(q.createdAt).getTime() : Date.now();
+    return (Date.now() - created) / 1000 >= (q.ttlSecs ?? 300);
+  }
+
+  async createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    const record: AgentQuery = {
+      ...(query as any),
+      id: randomUUID(),
+      status: (query as any).status ?? "pending",
+      result: (query as any).result ?? null,
+      rowCount: (query as any).rowCount ?? null,
+      ttlSecs: (query as any).ttlSecs ?? 300,
+      signature: (query as any).signature ?? null,
+      createdAt: (query as any).createdAt ?? new Date(),
+      sentAt: null,
+      completedAt: null,
+    } as any;
+    this.agentQueriesMap.set(record.id, record);
+    return record;
+  }
+
+  async getAgentQueryById(id: string): Promise<AgentQuery | undefined> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    return this.agentQueriesMap.get(id);
+  }
+
+  async getPendingAgentQueries(agentId: string): Promise<AgentQuery[]> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    return Array.from(this.agentQueriesMap.values())
+      .filter(q => q.agentId === agentId
+        && (q.status === "pending" || q.status === "sent")
+        && !this.queryExpired(q))
+      .sort((a, b) => new Date(a.createdAt as any).getTime() - new Date(b.createdAt as any).getTime());
+  }
+
+  async getAgentQueries(tenantId: string, filters: { agentId?: string; status?: string; limit?: number } = {}): Promise<AgentQuery[]> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    return Array.from(this.agentQueriesMap.values())
+      .filter(q => q.tenantId === tenantId
+        && (!filters.agentId || q.agentId === filters.agentId)
+        && (!filters.status || q.status === filters.status))
+      .sort((a, b) => new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime())
+      .slice(0, Math.min(filters.limit ?? 200, 1000));
+  }
+
+  async updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    const existing = this.agentQueriesMap.get(id);
+    if (!existing) throw new Error(`Agent query ${id} not found`);
+    const updated: AgentQuery = {
+      ...existing,
+      status: status as any,
+      ...(result !== undefined ? { result } : {}),
+      ...(rowCount !== undefined ? { rowCount } : {}),
+      ...(status === "sent" ? { sentAt: new Date() } : {}),
+      ...(status === "completed" || status === "failed" ? { completedAt: new Date() } : {}),
+    } as any;
+    this.agentQueriesMap.set(id, updated);
+    return updated;
+  }
+
+  async expireStaleAgentQueries(): Promise<number> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    let n = 0;
+    for (const q of this.agentQueriesMap.values()) {
+      if ((q.status === "pending" || q.status === "sent") && this.queryExpired(q)) {
+        this.agentQueriesMap.set(q.id, { ...q, status: "expired" } as any);
         n++;
       }
     }

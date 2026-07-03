@@ -16,7 +16,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
-import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert } from "lucide-react";
+import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 
 // Per-OS installer metadata for the Install dialog. `os` maps to the
@@ -50,6 +50,8 @@ interface AgentConfig {
   registryPaths?: string[];
   enableActiveResponse?: boolean;
   actionPollSecs?: number;
+  enableLiveQuery?: boolean;
+  queryPollSecs?: number;
   enableAutoUpgrade?: boolean;
   upgradeCheckSecs?: number;
   queueMaxDiskMb?: number;
@@ -124,9 +126,14 @@ export default function AgentsPage() {
     enableRootcheck: boolean; rootcheckIntervalSecs: string; rootcheckPaths: string;
     enableWhodata: boolean; registryPaths: string;
     enableActiveResponse: boolean; actionPollSecs: string;
+    enableLiveQuery: boolean; queryPollSecs: string;
     enableAutoUpgrade: boolean; upgradeCheckSecs: string;
     queueMaxDiskMb: string;
   } | null>(null);
+  const [liveQueryAgent, setLiveQueryAgent] = useState<Agent | null>(null);
+  const [liveQueryForm, setLiveQueryForm] = useState<{
+    queryType: string; name: string; path: string; dir: string; namePattern: string; ttlSecs: string;
+  }>({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", ttlSecs: "300" });
 
   const downloadInstaller = async (agent: Agent, os: string, filename: string) => {
     setDownloadingOs(os);
@@ -174,6 +181,8 @@ export default function AgentsPage() {
       registryPaths: arrayToLines(cfg.registryPaths ?? DEFAULT_REGISTRY_PATHS),
       enableActiveResponse: cfg.enableActiveResponse ?? false,
       actionPollSecs: String(cfg.actionPollSecs ?? 30),
+      enableLiveQuery: cfg.enableLiveQuery ?? false,
+      queryPollSecs: String(cfg.queryPollSecs ?? 30),
       enableAutoUpgrade: cfg.enableAutoUpgrade ?? false,
       upgradeCheckSecs: String(cfg.upgradeCheckSecs ?? 3600),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
@@ -306,6 +315,53 @@ export default function AgentsPage() {
     enabled: !!historyAgent,
   });
 
+  // Live query: enqueue a one-shot READ-ONLY query against an agent.
+  const createQueryMutation = useMutation({
+    mutationFn: async ({ agentId, body }: { agentId: string; body: Record<string, unknown> }) => {
+      return await apiJson(`/api/agents/${agentId}/queries`, "POST", body);
+    },
+    onSuccess: () => {
+      if (liveQueryAgent) queryClient.invalidateQueries({ queryKey: [`/api/agents/${liveQueryAgent.id}/queries`] });
+      toast({ title: "Query sent", description: "The agent will answer on its next poll — results appear below." });
+    },
+    onError: (error: any) => {
+      toast({ title: "Query rejected", description: error.message || "Failed to send query", variant: "destructive" });
+    },
+  });
+
+  // Live query history/results — polled while the dialog is open so answers
+  // appear as soon as the agent reports them (async / poll-based feature).
+  const { data: queryHistory = [] as any[] } = useQuery<any[]>({
+    queryKey: [`/api/agents/${liveQueryAgent?.id}/queries`],
+    enabled: !!liveQueryAgent,
+    refetchInterval: liveQueryAgent ? 3000 : false,
+  });
+
+  const openLiveQueryDialog = (agent: Agent) => {
+    setLiveQueryForm({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", ttlSecs: "300" });
+    setLiveQueryAgent(agent);
+  };
+
+  const submitLiveQuery = () => {
+    if (!liveQueryAgent) return;
+    const { queryType, name, path, dir, namePattern, ttlSecs } = liveQueryForm;
+    let params: Record<string, unknown> = {};
+    if (queryType === "installed_package" || queryType === "service_status") {
+      if (!name.trim()) { toast({ title: "Name required", description: "Enter a package/service name.", variant: "destructive" }); return; }
+      params = { name: name.trim() };
+    } else if (queryType === "file") {
+      if (!path.trim()) { toast({ title: "Path required", description: "Enter an absolute file path.", variant: "destructive" }); return; }
+      params = { path: path.trim() };
+    } else if (queryType === "find_file") {
+      if (!dir.trim() || !namePattern.trim()) { toast({ title: "Dir + pattern required", description: "Enter an absolute directory and a filename pattern (e.g. *.conf).", variant: "destructive" }); return; }
+      params = { dir: dir.trim(), namePattern: namePattern.trim() };
+    }
+    createQueryMutation.mutate({
+      agentId: liveQueryAgent.id,
+      body: { queryType, params, ttlSecs: parseInt(ttlSecs, 10) || 300 },
+    });
+  };
+
   const openResponseDialog = (agent: Agent) => {
     setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
     setResponseAgent(agent);
@@ -367,6 +423,8 @@ export default function AgentsPage() {
         registryPaths: linesToArray(configForm.registryPaths),
         enableActiveResponse: configForm.enableActiveResponse,
         actionPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.actionPollSecs, 10) || 30)),
+        enableLiveQuery: configForm.enableLiveQuery,
+        queryPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.queryPollSecs, 10) || 30)),
         enableAutoUpgrade: configForm.enableAutoUpgrade,
         upgradeCheckSecs: Math.min(604800, Math.max(300, parseInt(configForm.upgradeCheckSecs, 10) || 3600)),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
@@ -780,6 +838,32 @@ export default function AgentsPage() {
                 </div>
 
                 <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold text-blue-600 dark:text-blue-400">Live Query (on-demand, read-only)</h4>
+                  <p className="text-xs text-muted-foreground">
+                    Lets analysts ask this endpoint a one-shot READ-ONLY question (running processes, live
+                    connections, a file + its sha256, an installed package, …) and get rows back within one poll
+                    interval — no waiting for the next scheduled scan. Off by default. Read-only by design: an
+                    allowlist of collectors only, no arbitrary command execution.
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableLiveQuery}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableLiveQuery: v })}
+                    />
+                    <Label>Enable live query on this agent</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Query poll interval (seconds, min 10)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.queryPollSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, queryPollSecs: e.target.value })}
+                      disabled={!configForm.enableLiveQuery}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
                   <h4 className="text-sm font-semibold text-amber-600 dark:text-amber-400">Signed self-upgrade (powerful)</h4>
                   <p className="text-xs text-muted-foreground">
                     When enabled, the agent checks the server for a newer signed runtime, verifies each file's
@@ -977,6 +1061,133 @@ export default function AgentsPage() {
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setHistoryAgent(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Live Query dialog — osquery-style on-demand READ-ONLY interrogation */}
+        <Dialog open={!!liveQueryAgent} onOpenChange={(open) => { if (!open) setLiveQueryAgent(null); }}>
+          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Search className="w-5 h-5 text-blue-500" />
+                Live Query: {liveQueryAgent?.name}
+              </DialogTitle>
+              <DialogDescription>
+                Ask this endpoint a one-shot READ-ONLY question and get rows back within one poll interval.
+                Read-only by design — an allowlist of collectors only, no arbitrary command execution. The
+                answer appears below once the agent reports it.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4">
+              <div>
+                <Label className="text-xs text-muted-foreground">Query</Label>
+                <Select value={liveQueryForm.queryType} onValueChange={(v) => setLiveQueryForm({ ...liveQueryForm, queryType: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="processes">Running processes</SelectItem>
+                    <SelectItem value="connections">Network connections</SelectItem>
+                    <SelectItem value="listening_ports">Listening ports</SelectItem>
+                    <SelectItem value="users">Local users</SelectItem>
+                    <SelectItem value="installed_package">Installed package (by name)</SelectItem>
+                    <SelectItem value="file">File present + sha256 (by path)</SelectItem>
+                    <SelectItem value="find_file">Find files (dir + name pattern)</SelectItem>
+                    <SelectItem value="service_status">Service status (by name)</SelectItem>
+                    <SelectItem value="kernel_modules">Loaded kernel modules</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {(liveQueryForm.queryType === "installed_package" || liveQueryForm.queryType === "service_status") && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">Name</Label>
+                  <Input value={liveQueryForm.name} onChange={(e) => setLiveQueryForm({ ...liveQueryForm, name: e.target.value })} placeholder={liveQueryForm.queryType === "installed_package" ? "openssl" : "sshd"} />
+                </div>
+              )}
+              {liveQueryForm.queryType === "file" && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">Absolute file path</Label>
+                  <Input value={liveQueryForm.path} onChange={(e) => setLiveQueryForm({ ...liveQueryForm, path: e.target.value })} placeholder="/etc/passwd" />
+                </div>
+              )}
+              {liveQueryForm.queryType === "find_file" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Directory (absolute)</Label>
+                    <Input value={liveQueryForm.dir} onChange={(e) => setLiveQueryForm({ ...liveQueryForm, dir: e.target.value })} placeholder="/etc" />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Name pattern (* ? wildcards)</Label>
+                    <Input value={liveQueryForm.namePattern} onChange={(e) => setLiveQueryForm({ ...liveQueryForm, namePattern: e.target.value })} placeholder="*.conf" />
+                  </div>
+                </div>
+              )}
+              <div>
+                <Label className="text-xs text-muted-foreground">Time-to-live (seconds — expires if the agent is offline)</Label>
+                <Input type="number" value={liveQueryForm.ttlSecs} onChange={(e) => setLiveQueryForm({ ...liveQueryForm, ttlSecs: e.target.value })} />
+              </div>
+              <Button className="w-full" onClick={submitLiveQuery} disabled={createQueryMutation.isPending}>
+                {createQueryMutation.isPending ? "Sending…" : "Run query"}
+              </Button>
+
+              {/* Results / history — newest first, polled every 3s while open */}
+              <div className="space-y-3 pt-2 border-t">
+                <h4 className="text-sm font-semibold">Results & history</h4>
+                {queryHistory.length === 0 ? (
+                  <p className="text-sm text-muted-foreground py-4 text-center">No queries run yet.</p>
+                ) : (
+                  queryHistory.map((q: any) => (
+                    <div key={q.id} className="rounded border p-3 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-sm">{q.queryType}</span>
+                        <Badge className={actionStatusColor(q.status)}>
+                          {(q.status || "").toUpperCase()}{typeof q.rowCount === "number" ? ` · ${q.rowCount} rows` : ""}
+                        </Badge>
+                      </div>
+                      {q.params && Object.keys(q.params).length > 0 && (
+                        <p className="text-xs text-muted-foreground break-all">params: {JSON.stringify(q.params)}</p>
+                      )}
+                      {q.status === "completed" && Array.isArray(q.result?.rows) && q.result.rows.length > 0 && (
+                        <div className="overflow-x-auto mt-1">
+                          <table className="w-full text-xs border-collapse">
+                            <thead>
+                              <tr>
+                                {Object.keys(q.result.rows[0]).map((col) => (
+                                  <th key={col} className="text-left font-medium text-muted-foreground border-b px-2 py-1 whitespace-nowrap">{col}</th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {q.result.rows.slice(0, 100).map((row: any, i: number) => (
+                                <tr key={i} className="border-b border-muted">
+                                  {Object.keys(q.result.rows[0]).map((col) => (
+                                    <td key={col} className="px-2 py-1 align-top break-all">{typeof row[col] === "object" ? JSON.stringify(row[col]) : String(row[col] ?? "")}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {q.result.rows.length > 100 && (
+                            <p className="text-xs text-muted-foreground mt-1">Showing first 100 of {q.result.rows.length} rows.</p>
+                          )}
+                        </div>
+                      )}
+                      {q.status === "completed" && (!q.result?.rows || q.result.rows.length === 0) && (
+                        <p className="text-xs text-muted-foreground">No matching rows.</p>
+                      )}
+                      {q.result?.note && <p className="text-xs text-amber-600 dark:text-amber-400">{q.result.note}</p>}
+                      {q.status === "failed" && <p className="text-xs text-red-600 dark:text-red-400">Error: {q.result?.error || "query failed"}</p>}
+                      {(q.status === "pending" || q.status === "sent") && <p className="text-xs text-muted-foreground">Waiting for the agent to answer…</p>}
+                      <p className="text-xs text-muted-foreground">{q.createdAt ? new Date(q.createdAt).toLocaleString() : ""}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setLiveQueryAgent(null)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -1234,6 +1445,18 @@ service:
                             History
                           </Button>
                         </>
+                      )}
+                      {getAgentConfig(agent).reported?.capabilities?.includes("live-query") && agent.status === 'active' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="border-blue-300 text-blue-600 hover:text-blue-700 dark:border-blue-800 dark:text-blue-400"
+                          onClick={() => openLiveQueryDialog(agent)}
+                          data-testid={`button-livequery-${agent.id}`}
+                        >
+                          <Search className="w-4 h-4 mr-2" />
+                          Live Query
+                        </Button>
                       )}
                     </div>
 

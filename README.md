@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.13.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.14.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.13.0) — Agent self-protection (agent 1.10.0):** the agent now
+> **Latest (2.14.0) — Live query (agent 1.11.0):** ask a live endpoint a
+> one-shot question — running processes, active connections, "is this file
+> present and what's its hash," find-files-by-pattern, package/service status,
+> loaded kernel modules — and get rows back within a poll interval. Signed and
+> TTL-bounded like active response, admin-gated, and **read-only by design**
+> (a fixed allowlist of collectors, no arbitrary shell). An osquery-style IR
+> capability Wazuh lacks natively. See [CHANGELOG.md](CHANGELOG.md#2140---2026-07-03).
+
+> **2.13.0 — Agent self-protection (agent 1.10.0):** the agent now
 > detects tampering with itself — hashing its own runtime modules and reporting
 > if any is modified/replaced, flagging when a monitoring `enable*` flag is
 > disabled locally, and recording stop signals and `kill -9` (via the durable
@@ -663,6 +671,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Fleet Management** — Agent groups with config templates (deep-merged with per-agent overrides) to configure a fleet at once, and signed self-upgrade: agents verify a hashed, HMAC-signed runtime manifest, swap atomically with a `.bak` rollback, and restart — with a fail-to-start rollback guard so an upgrade can't brick an agent
 - **Network Connection Monitoring** — The agent enumerates live connections (with the owning process resolved via `/proc` socket inodes on Linux), reports new external outbound connections, flags C2 beaconing by cadence, and matches connections against detection rules (`connection` target) — the endpoint's first real network visibility
 - **Agent Self-Protection** — Tamper-evident endpoint agent: it hashes its own runtime modules and reports modification/replacement, flags when a monitoring flag is disabled locally, and records stop signals and `kill -9` via the durable spool — so an attacker blinding the agent leaves evidence; a signed self-upgrade re-baselines silently
+- **Live Query** — Ask a live endpoint a one-shot question (processes, connections, file-present-and-hash, find-files, package/service status, kernel modules) and get rows back within a poll interval; signed and TTL-bounded like active response, admin-gated, and read-only by design (a fixed collector allowlist, no arbitrary shell)
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2704,6 +2713,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.14.0 (2026-07-03)
+
+**Live query — on-demand fleet interrogation (agent 1.11.0)**
+- New `exsiem-livequery.js`: 9 read-only allowlisted query types (processes, connections, listening_ports, users, installed_package, file, find_file, service_status, kernel_modules) answered by the collectors the agent already has
+- Signed + TTL-bounded like active response (`server/liveQuery.ts` mirrors `activeResponse.ts`); admin enqueue + history routes + two Bearer machine endpoints; new `agent_queries` table (`npm run db:push` on upgrade)
+- Read-only by design (fixed collector allowlist, no shell); server bounds results (5000 rows / 2 MiB), agent caps rows/time/hash-bytes/walk; Live Query dialog on the agents page
+- 77-check CI coverage (`agent-livequery` 36 + `live-query-api` 41) + live verification with real collectors
 
 ### v2.13.0 (2026-07-03)
 
