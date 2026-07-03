@@ -955,6 +955,8 @@ export default function IOCManagement() {
                             setEditingRefSet(refSet);
                             setShowAddRefSet(true);
                           }}
+                          aria-label="Edit reference set"
+                          title="Edit reference set"
                         >
                           <Edit className="h-3 w-3" />
                         </Button>

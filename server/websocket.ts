@@ -7,6 +7,7 @@ import type { Duplex } from "stream";
 import expressSession, { Store as SessionStore } from "express-session";
 import cookie from "cookie";
 import { storage } from "./storage";
+import { DEFAULT_TENANT_ID } from "@shared/schema";
 
 interface WebSocketClient extends WebSocket {
   userId?: string;
@@ -156,7 +157,7 @@ class WebSocketManager {
               const dbUser = await storage.getUser(sessionData.nativeUserId);
               if (!dbUser) { resolve(); return; }
               userId = dbUser.id;
-              tenantId = (dbUser as any).tenantId || dbUser.id; // match auth.ts derivation exactly
+              tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID; // match auth.ts derivation exactly (NULL → default tenant, not phantom self-id)
             }
 
             if (userId) {

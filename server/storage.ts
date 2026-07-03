@@ -1548,10 +1548,14 @@ export class DatabaseStorage implements IStorage {
           OR ${securityLogs.sourceIp}   = ${raw})`
       );
     }
-    if (options.startDate) {
+    // Guard against Invalid Date: a caller that did `new Date("not-a-date")`
+    // hands us an Invalid Date object, which is truthy but binds as NaN and
+    // 500s at the DB. Skip the filter (fall back to the default range) rather
+    // than crash the whole list/export request on one bad query param.
+    if (options.startDate && !isNaN(options.startDate.getTime())) {
       conditions.push(sql`${securityLogs.timestamp} >= ${options.startDate}`);
     }
-    if (options.endDate) {
+    if (options.endDate && !isNaN(options.endDate.getTime())) {
       conditions.push(sql`${securityLogs.timestamp} <= ${options.endDate}`);
     }
     if (options.component) {
@@ -2664,12 +2668,17 @@ export class DatabaseStorage implements IStorage {
     if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
     if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
     if (filters?.userId) conditions.push(eq(securityAuditEvents.userId, filters.userId));
-    if (filters?.startDate) conditions.push(gte(securityAuditEvents.createdAt, filters.startDate));
-    if (filters?.endDate) conditions.push(lte(securityAuditEvents.createdAt, filters.endDate));
+    // Ignore Invalid Date (e.g. ?startDate=not-a-date) — truthy but binds as
+    // NaN and 500s the query; skip the filter instead of crashing.
+    if (filters?.startDate && !isNaN(filters.startDate.getTime())) conditions.push(gte(securityAuditEvents.createdAt, filters.startDate));
+    if (filters?.endDate && !isNaN(filters.endDate.getTime())) conditions.push(lte(securityAuditEvents.createdAt, filters.endDate));
 
     const query = db.select().from(securityAuditEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
-    return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+    // Clamp paging so a negative limit/offset can't reach Postgres.
+    const auditLimit = Math.max(1, Math.min(filters?.limit || 100, 1000));
+    const auditOffset = Math.max(0, filters?.offset || 0);
+    return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(auditLimit).offset(auditOffset);
   }
 
   async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number> {
@@ -5595,12 +5604,17 @@ export class MemStorage implements IStorage {
     if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
     if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
     if (filters?.userId) conditions.push(eq(securityAuditEvents.userId, filters.userId));
-    if (filters?.startDate) conditions.push(gte(securityAuditEvents.createdAt, filters.startDate));
-    if (filters?.endDate) conditions.push(lte(securityAuditEvents.createdAt, filters.endDate));
+    // Ignore Invalid Date (e.g. ?startDate=not-a-date) — truthy but binds as
+    // NaN and 500s the query; skip the filter instead of crashing.
+    if (filters?.startDate && !isNaN(filters.startDate.getTime())) conditions.push(gte(securityAuditEvents.createdAt, filters.startDate));
+    if (filters?.endDate && !isNaN(filters.endDate.getTime())) conditions.push(lte(securityAuditEvents.createdAt, filters.endDate));
 
     const query = db.select().from(securityAuditEvents);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
-    return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+    // Clamp paging so a negative limit/offset can't reach Postgres.
+    const auditLimit = Math.max(1, Math.min(filters?.limit || 100, 1000));
+    const auditOffset = Math.max(0, filters?.offset || 0);
+    return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(auditLimit).offset(auditOffset);
   }
 
   async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number> {

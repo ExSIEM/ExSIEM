@@ -817,6 +817,8 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
           </div>
           <button
             onClick={onClose}
+            aria-label="Close investigation panel"
+            title="Close"
             style={{
               background: "transparent",
               border: "none",

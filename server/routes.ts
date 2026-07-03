@@ -79,6 +79,7 @@ import { seedDemoData } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
+import { DEFAULT_TENANT_ID } from '@shared/schema';
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
@@ -2350,9 +2351,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      // Superadmin may specify tenantId in body; regular users are scoped to their own tenant
+      // Superadmin may specify tenantId in body; regular users are scoped to their own tenant.
+      // When a superadmin creates a user without naming a tenant (e.g. from the admin
+      // UI, or while viewing "all tenants" where req.tenantId is null), fall back to a
+      // CONCRETE tenant — the superadmin's resolved tenant, else the shared default.
+      // Persisting null here orphaned the account: it never matched a tenant-scoped
+      // user list, and the create-then-edit/delete flow 403'd because the PATCH/DELETE
+      // handlers compare targetUser.tenantId !== req.tenantId (null !== "default").
       const effectiveTenantId = (req as any).isSuperAdmin
-        ? (req.body?.tenantId || null)
+        ? (req.body?.tenantId || (req as any).tenantId || DEFAULT_TENANT_ID)
         : (req as any).tenantId;
 
       const bodyForSchema = { ...req.body, tenantId: effectiveTenantId };
@@ -7091,6 +7098,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const result = await calcAssetRiskScore(assetId, tenantId);
       res.json(result);
     } catch (error: any) {
+      // A missing asset is a client error (bad/unknown id), not a server fault —
+      // calcAssetRiskScore throws "Asset … not found" in that case.
+      if (/not found/i.test(error?.message ?? "")) {
+        return res.status(404).json({ message: "Asset not found" });
+      }
       routeLog.error(`Error calculating asset risk score: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to calculate asset risk score" });
     }
@@ -12980,8 +12992,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = req.tenantId as string;
       const alertId = req.query.alertId as string | undefined;
       const offenseId = req.query.offenseId as string | undefined;
-      const limit = Math.min(parseInt(req.query.limit as string || "50", 10), 200);
-      const offset = parseInt(req.query.offset as string || "0", 10);
+      // Clamp both bounds: a negative limit/offset (?limit=-1&offset=-999)
+      // reaches Postgres as LIMIT/OFFSET -1 and errors out with a 500.
+      const limit = Math.max(1, Math.min(parseInt(req.query.limit as string || "50", 10) || 50, 200));
+      const offset = Math.max(0, parseInt(req.query.offset as string || "0", 10) || 0);
 
       const conditions: any[] = [eq(soarActions.tenantId, tenantId)];
       if (alertId) conditions.push(eq(soarActions.alertId, alertId));

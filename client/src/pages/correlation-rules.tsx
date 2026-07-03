@@ -844,6 +844,8 @@ export default function CorrelationRules() {
                             setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
                           }}
                           data-testid={`btn-remove-condition-${idx}`}
+                          aria-label="Remove condition"
+                          title="Remove condition"
                         >
                           <XCircle className="h-4 w-4" />
                         </Button>

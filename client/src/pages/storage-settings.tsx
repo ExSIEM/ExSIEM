@@ -903,6 +903,8 @@ export default function StorageSettingsPage() {
                                     onClick={() => handleOpenEditDialog(bucket)}
                                     className="text-gray-400 hover:text-white"
                                     data-testid={`button-edit-${bucket.id}`}
+                                    aria-label="Edit storage bucket"
+                                    title="Edit bucket"
                                   >
                                     <Pencil className="h-4 w-4" />
                                   </Button>
@@ -913,6 +915,8 @@ export default function StorageSettingsPage() {
                                         size="sm"
                                         className="text-gray-400 hover:text-red-400"
                                         data-testid={`button-delete-${bucket.id}`}
+                                        aria-label="Delete storage bucket"
+                                        title="Delete bucket"
                                       >
                                         <Trash2 className="h-4 w-4" />
                                       </Button>

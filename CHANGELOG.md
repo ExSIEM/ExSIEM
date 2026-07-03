@@ -37,6 +37,135 @@ deployed on a host, and adds an honest Windows patch-gap inventory.
   app dependencies / missing Windows updates) and an ecosystem badge per
   finding.
 
+### Hardening — hostile query params 500'd many list/export endpoints
+
+A query-param fuzz (bad/huge/negative `limit`/`offset`, malformed `startDate`/
+`endDate`, junk `search`) across every GET route surfaced a cluster of 500s that
+all reduced to a few root causes:
+
+- **Invalid dates.** `new Date("not-a-date")` yields an Invalid Date that is
+  *truthy* but binds as NaN, 500-ing at the DB. Guarded the date filters inside
+  `getSecurityLogsPaginated` (fixes `logs/export`, `logs/management`,
+  `security-logs`) and `getSecurityAuditEvents` (fixes `security/audit-events`)
+  so a malformed date is ignored rather than fatal.
+- **Negative paging.** `?limit=-1&offset=-999` reached Postgres as
+  `LIMIT/OFFSET -1` and errored. Clamped both bounds on `soar/actions` and the
+  audit-events query (matching the pattern already used by the offenses list).
+- **Missing asset.** `GET /api/assets/:id/risk-score` for an unknown id threw
+  and 500'd; it now returns **404**.
+
+Verified: each previously-crashing endpoint returns 200 (or 404 for the missing
+asset) under the same hostile params.
+
+### Security — active-response & bulk endpoints were open to read-only viewers
+
+An authorization sweep with a purpose-built `viewer` account found that the SOC
+automation router (`/api/soc/*`, also mounted at `/api` and `/api/v1`) gated its
+mutating endpoints on `isAuthenticated` alone — no role floor. A **read-only
+viewer** could:
+
+- **block/unblock IPs and isolate hosts** (`/response/block-ip`, `/unblock-ip`,
+  `/isolate-host`, `/watch-user`, `/unwatch-user`) — active containment actions
+  that write IOCs and high/critical alerts;
+- **bulk-update offenses** (`/offenses/bulk/update`) — mass status/severity/owner
+  changes;
+- **bulk-import IOCs** (`/iocs/bulk/import`, `/iocs/quick-import`).
+
+Added role floors matching the equivalent primary routes: `requireAnalyst` for
+response actions and offense bulk-update, `requireContentDev` for IOC import.
+`requireRole` reads `req.user.role`, so this also caps API-key callers to their
+owner's role. Verified across viewer/analyst/admin: viewer now `403` on all;
+analyst/admin retain access (analyst correctly `403` on IOC import, which needs
+content-developer). Backups were already protected.
+
+Also made **`block-ip` idempotent**: `ioc_entries` has a UNIQUE
+`(tenant_id, type, value)` constraint, so re-blocking an already-blocked IP (a
+playbook re-firing, a double click) threw a duplicate-key error and 500'd. It
+now upserts — reactivating and refreshing the existing indicator.
+
+### Users with a NULL tenant resolved to a phantom self-tenant
+
+A user whose `tenant_id` was NULL (SSO/SAML partial provisioning, or a row
+created before the tenant-default fix) had their request tenant derived as
+`dbUser.tenantId || dbUser.id` in `auth.ts` — i.e. **their own user id**, a
+tenant that doesn't exist in the `tenants` table. Every tenant-FK write (the SOC
+response routes' IOC/alert inserts) then 500'd on the FK, and every
+tenant-scoped read matched zero rows. The session and API-key auth paths now
+fall back to `DEFAULT_TENANT_ID` (matching `enforceTenantIsolation`), and the
+WebSocket auth derivation was aligned to match. OIDC/MSSP users — whose per-user
+tenant is really created by `upsertUser` — are unaffected (their `tenant_id` is
+non-null).
+
+### NUL bytes in query strings 500'd list endpoints
+
+The NUL-strip middleware sanitised request *bodies* but not query strings, so a
+`?search=%00…` param flowed straight into ILIKE predicates and 500'd ~8 list
+endpoints (cases, iocs, ioc-entries, alerts, correlation-rules, log-sources,
+siem/logs, community/feed) because PostgreSQL rejects NUL in text. The same
+recursive strip now runs over `req.query` too. Verified: those endpoints return
+200 instead of 500.
+
+### ExQL — invalid time ranges 500'd instead of returning a query error
+
+A search like `last 0h | count` or `last 999999999999999999d | count` crashed the
+ExQL engine with a 500. `parseTimeRange` correctly rejects a `last N` value
+outside 1–10000 by throwing, but the engine's **pre-cache** `parseExQL` call sat
+*outside* the main `try/catch`, so that throw escaped as an unhandled server
+error. Every other parse/validation problem (empty query, too-long query, and
+the engine's own re-parse inside the try) already returns a graceful
+`{ success:false, error }` result at HTTP 200, which the ExQL explorer renders
+as an inline query error.
+
+The pre-cache parse is now wrapped so a parse error falls through to that same
+guarded path. Verified with a fuzz battery (empty, unbalanced quotes/parens,
+huge/zero/negative ranges, SQLi attempts, unicode, deep pipelines, NoSQL-ish
+payloads): **0 of 27** now 500 — the two offenders return the friendly
+"Invalid time range value: 0. Must be between 1 and 10000." message instead.
+
+### Accessibility — cleared the icon-only-control long tail
+
+A source-level sweep for icon-only `<Button>`/`<button>` elements with no
+accessible name (no `aria-label`, `title`, or text child — a screen reader
+announces them only as "button") found the remaining offenders that the earlier
+DOM-based passes hadn't reached, and labeled every genuine one. Controls fixed
+(each got `aria-label` + `title`):
+
+- **Dashboards:** widget edit/delete/refresh (`DashboardWidget`), the add-tag
+  button (`DashboardCreationModal`), the inline save-name check, and the
+  per-dashboard share/delete actions (`custom-dashboards`).
+- **Tables & panels:** the investigation-panel close button, correlation-rule
+  builder's remove-condition, retention-policy edit/delete, storage-bucket
+  edit/delete, dark-web domain refresh/remove, network-hierarchy asset/segment
+  edit (inline + list modal), IOC reference-set edit, suppression-rule delete,
+  platform-collector edit/remove (`log-sources`), the threat-hunt add-MITRE
+  button, the billing invoice download, and the report download link.
+
+Verified: the strict "single icon child, no label" scan now reports **0**
+across all client pages, and every edited module still compiles under the Vite
+dev server. Remaining scanner hits are false positives — buttons that render an
+icon *and* text inside a `{…}` expression, so they already have an accessible
+name.
+
+### Superadmin-created users were orphaned to a null tenant
+
+Creating a user from the admin UI as a superadmin (without explicitly naming a
+tenant) persisted `tenant_id = NULL`. The runtime read path masks a null tenant
+by falling back to the default tenant, so the account could still log in — but
+the row was effectively orphaned:
+
+- It never matched a tenant-scoped user list (`WHERE tenant_id = $1`), so the
+  freshly created account vanished from the Users page.
+- Editing or deleting it **403'd**. `PATCH`/`DELETE /api/users/:id` compare
+  `targetUser.tenantId !== req.tenantId`, and for a superadmin with no tenant
+  selection `req.tenantId` resolves to `"default"` — so `null !== "default"`
+  denied access to the very user they had just created.
+
+`POST /api/users` now resolves the created user to a **concrete** tenant when
+none is supplied: the superadmin's resolved tenant, else the shared default.
+An explicit `tenantId` in the body is still honored, so cross-tenant provisioning
+from the "all tenants" view is unchanged. Verified live: create → the row lands
+in `default`, and the subsequent edit returns 200.
+
 ## [2.7.0] - 2026-07-03
 
 ### Active response — server-commanded agent actions (agent 1.4.0)

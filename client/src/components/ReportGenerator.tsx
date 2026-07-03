@@ -147,7 +147,7 @@ export default function ReportGenerator() {
                     <p className="text-xs text-gray-500 dark:text-gray-400">{formatDate(report.generatedAt!)}</p>
                   </div>
                   <Button variant="ghost" size="sm" asChild>
-                    <a href={report.downloadUrl || '#'} target="_blank" rel="noopener noreferrer">
+                    <a href={report.downloadUrl || '#'} target="_blank" rel="noopener noreferrer" aria-label="Download report" title="Download report">
                       <Download className="w-4 h-4" />
                     </a>
                   </Button>
