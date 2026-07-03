@@ -15,6 +15,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Configuration Assessment (SCA)** — runs small JSON policy checks (file/process/command-based) against the host and reports pass/fail per check
 - **Asset Inventory** — installed packages, listening ports, local users, pending OS updates, and firewall status, on a slow interval; feeds the SIEM's network asset inventory
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
+- **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
 - **Self-Registration** — POSTs agent metadata to `/api/agents/register` on startup
 - **Retry & Backoff** — Exponential backoff up to 3 retries
@@ -65,6 +66,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_ROOTCHECK` | No | `false` | Set `true` to enable rootkit & anomaly checks |
 | `ROOTCHECK_INTERVAL_SECS` | No | `3600` | Seconds between rootcheck scans (minimum 300) |
 | `ROOTCHECK_PATHS` | No | built-in list** | JSON array of directories for the SUID/world-writable audit |
+| `ENABLE_ACTIVE_RESPONSE` | No | `false` | Set `true` to let the SIEM command privileged actions on this endpoint (**requires root/Administrator**) |
+| `ACTION_POLL_SECS` | No | `30` | Seconds between polls for pending actions (minimum 10) |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 \* Default watch list: Linux — `/etc/passwd`, `/etc/shadow`, `/etc/sudoers`, `/etc/group`, `/etc/hosts`, `/etc/crontab`, `/etc/ssh/sshd_config`. macOS — `/etc/passwd`, `/etc/sudoers`, `/etc/hosts`, `/etc/ssh/sshd_config`. Windows — the hosts file. Only paths that actually exist on the host are baselined; missing ones are silently skipped.
@@ -167,7 +170,10 @@ The agent is managed from the SIEM, not just by hand-editing
 **Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
 `enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
-plus the SCA/inventory/rootcheck toggles described below.
+`enableActiveResponse`, `actionPollSecs`, plus the SCA/inventory/rootcheck
+toggles described below. Enabling/disabling active response and changing its
+poll interval take effect live (the poll loop is (dis)armed on the next
+heartbeat).
 Interval changes (`intervalSecs`, `fimIntervalSecs`) take effect immediately,
 without a restart; log source and syslog changes are picked up the next time
 the agent restarts. Whatever was last pushed is cached in
@@ -296,6 +302,69 @@ What each check does — and honestly, what it can't do:
 Every collector is individually wrapped: a missing or broken tool logs one
 console warning and the rest of the scan continues — a rootcheck scan never
 crashes the agent.
+
+---
+
+### Active Response (server-commanded actions)
+
+`exsiem-actions.js` lets an analyst (or a SOAR playbook) in the SIEM tell this
+agent to take a privileged containment action on the endpoint. **It is off by
+default (`enableActiveResponse`), and the agent must run as root/Administrator
+to execute the commands.** When enabled, the agent polls
+`GET /api/agents/actions/pending` every `actionPollSecs` (default 30s, min 10s),
+executes each action, reports the outcome to
+`POST /api/agents/actions/:id/result`, and emits one `active-response` audit
+event per action.
+
+**Supported actions and the exact commands run:**
+
+| Action | Linux | Windows |
+|---|---|---|
+| `block_ip` | `iptables -I INPUT -s <ip> -j DROP` + `-I OUTPUT -d <ip> -j DROP` (+ best-effort `conntrack -D`) | `netsh advfirewall firewall add rule … action=block remoteip=<ip>` (in + out) |
+| `unblock_ip` | `iptables -D INPUT/-D OUTPUT …` | `netsh advfirewall firewall delete rule name="ExSIEM Block <ip>"` |
+| `kill_process` | `kill -9 <pid>` or `pkill -9 -x <name>` | `taskkill /F /PID <pid>` or `taskkill /F /IM <name>` |
+| `disable_user` | `usermod -L <u>` + `usermod --expiredate 1 <u>` | `net user <u> /active:no` |
+| `isolate_host` | snapshot via `iptables-save`, then default-drop policy that permits only the SIEM link, DNS, DHCP, loopback and established connections | `netsh advfirewall export` snapshot, then `blockinbound,blockoutbound` + allow rules for SIEM/DNS/DHCP |
+| `unisolate_host` | `iptables-restore` from the snapshot | `netsh advfirewall import` the snapshot |
+
+`disable_user` and isolation are **reversible-ish**: `disable_user` locks and
+expires the account (re-enable with `usermod -U` / `net user … /active:yes`);
+isolation restores the exact ruleset snapshotted at isolate time. Actions are
+**not** auto-reverted on agent shutdown — they are deliberate containment.
+
+**Trust model (stated honestly).** The agent authenticates every request to the
+SIEM with its Bearer API key over TLS — **that authenticated channel is the real
+trust boundary** for "is this command really from my SIEM". Each action also
+carries an HMAC-SHA256 `signature` the server computed with a secret the agent
+does **not** hold, so **the agent cannot itself verify the HMAC**. The signature
+is defence-in-depth that the *server* re-verifies when the agent reports the
+result (detecting tampering/replay of the action row between enqueue and
+completion). What the agent validates locally is the action **structure** — an
+allowlisted `actionType`, well-formed params, and that the action has not
+expired by its TTL — plus a hard set of **guardrails**:
+
+- **kill_process** — never PID 0/1, never a kernel thread, never the agent's own
+  PID, never the agent's own process by name.
+- **disable_user** — never `root`/`Administrator`/`SYSTEM` (or other built-in
+  service accounts), never the agent's own service account.
+- **block_ip** — never loopback, never the SIEM server IP, never the default
+  gateway, never one of this host's own addresses (any of which would cut the
+  host or the agent off).
+- **isolate_host** — refused outright if the SIEM server IP can't be determined;
+  the restrictive policy explicitly allowlists the SIEM `ip:port`, DNS and DHCP
+  so isolation never severs the SIEM link, and the prior policy is snapshotted so
+  `unisolate_host` can restore it.
+
+Every action is fully wrapped: a failed command reports status `failed` with the
+error (stdout/stderr/exitCode/message), and an executor bug or a thrown `exec`
+still reports `failed` — a failed action **never** crashes the poll loop.
+Server-side, a periodic sweep marks any `pending`/`sent` action past its TTL as
+`expired`, so a long-offline endpoint never wakes up and runs a stale command.
+
+The **Response** button appears on an agent card in the SIEM's Agents page only
+for admins and only once the agent reports the `active-response` capability; each
+action requires a free-text **reason** that is stored for audit, viewable in the
+per-agent **History** dialog.
 
 ---
 

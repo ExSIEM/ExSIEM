@@ -48,6 +48,10 @@ jobs:
         run: npx tsx tests/agent-rootcheck.test.ts
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
         run: npx tsx tests/agent-whodata.test.ts
+      - name: Agent active response (guardrails, per-OS commands, structure)
+        run: npx tsx tests/agent-actions.test.ts
+      - name: Active response server (signature roundtrip, RBAC, lifecycle)
+        run: npx tsx tests/active-response-api.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit

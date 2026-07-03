@@ -88,6 +88,7 @@ import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } f
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema } from '@shared/schema';
+import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
@@ -1863,6 +1864,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-rootcheck.js',
         'exsiem-whodata.js',
         'exsiem-regfim.js',
+        'exsiem-actions.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -3030,11 +3032,178 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ── Active Response (server-commanded agent actions) ──────────────────────
+  // Machine endpoint: the agent polls this (Bearer auth) to pick up pending
+  // privileged actions. Registered BEFORE /api/agents/:id — like /config — so
+  // the multi-segment literal path is never captured as an :id.
+  // Marks each returned action 'sent' (sets sentAt) and includes the HMAC
+  // signature so the pipeline is tamper-evident end to end.
+  app.get("/api/agents/actions/pending", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const pending = await storage.getPendingAgentActions(agent.id);
+      const out: any[] = [];
+      for (const action of pending) {
+        // Flip pending -> sent on first delivery (idempotent for re-polls of
+        // already-sent actions, which we still redeliver until acked/expired).
+        if (action.status === "pending") {
+          try { await storage.updateAgentActionStatus(action.id, "sent"); } catch {}
+        }
+        out.push({
+          id: action.id,
+          actionType: action.actionType,
+          params: action.params ?? {},
+          reason: action.reason,
+          ttlSecs: action.ttlSecs,
+          createdAt: action.createdAt,
+          signature: action.signature,
+        });
+      }
+
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ actions: out });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/actions/pending failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch pending actions" });
+    }
+  });
+
+  // Machine endpoint: the agent reports the outcome of an action it executed.
+  // Verifies the reporting agent OWNS the action, then re-verifies the HMAC
+  // signature (tamper/replay detection) before recording the result.
+  app.post("/api/agents/actions/:actionId/result", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+
+      const { actionId } = req.params;
+      const action = await storage.getAgentActionById(actionId);
+      if (!action) return res.status(404).json({ message: "Action not found" });
+      if (action.agentId !== agent.id) {
+        // Cross-agent result report — refuse and log.
+        routeLog.warn(`Agent ${agent.id} attempted to report result for action ${actionId} owned by ${action.agentId}`);
+        return res.status(403).json({ message: "Action does not belong to this agent" });
+      }
+
+      const status = String(req.body?.status || "");
+      if (status !== "completed" && status !== "failed") {
+        return res.status(400).json({ message: "status must be 'completed' or 'failed'" });
+      }
+
+      // Re-verify the signature the server minted at enqueue time. A mismatch
+      // means the params/ttl were altered in flight — reject the result.
+      const okSig = verifyActionSignature({
+        agentId: action.agentId,
+        actionType: action.actionType,
+        params: (action.params as any) ?? {},
+        createdAt: action.createdAt as any,
+        ttlSecs: action.ttlSecs,
+      }, action.signature);
+      if (!okSig) {
+        routeLog.warn(`Signature verification FAILED for action ${actionId} on result callback — refusing.`);
+        return res.status(409).json({ message: "Action signature verification failed" });
+      }
+
+      const result = (req.body?.result && typeof req.body.result === "object") ? req.body.result : {};
+      const updated = await storage.updateAgentActionStatus(actionId, status, result);
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ message: "recorded", status: updated.status });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/actions/:actionId/result failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to record action result" });
+    }
+  });
+
+  // Admin-facing: enqueue a privileged action against an agent. Elevated role
+  // only (admin/superadmin) — active response executes privileged commands on
+  // the endpoint. Tenant-scoped like the other /api/agents management routes.
+  app.post("/api/agents/:id/actions", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const { actionType, params, reason, ttlSecs } = req.body ?? {};
+      const validated = validateAction(actionType, params);
+      if (!validated.ok) {
+        return res.status(400).json({ message: `Validation failed: ${validated.error}` });
+      }
+      if (typeof reason !== "string" || reason.trim().length < 3) {
+        return res.status(400).json({ message: "A reason (min 3 chars) is required for audit." });
+      }
+      const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 60), 86400) : 900;
+
+      const userId = (req as any).user?.id;
+      const createdAt = new Date();
+      const signature = computeActionSignature({
+        agentId: agent.id,
+        actionType: validated.actionType!,
+        params: validated.params!,
+        createdAt,
+        ttlSecs: ttl,
+      });
+
+      const action = await storage.createAgentAction({
+        tenantId: (agent as any).tenantId,
+        agentId: agent.id,
+        actionType: validated.actionType!,
+        params: validated.params!,
+        status: "pending",
+        reason: reason.trim().slice(0, 2000),
+        requestedBy: userId,
+        ttlSecs: ttl,
+        signature,
+        createdAt,
+      } as any);
+
+      // Bump configUpdatedAt so the agent polls promptly on its next heartbeat.
+      try { await storage.updateAgent(agent.id, { configUpdatedAt: new Date() } as any); } catch {}
+
+      await storage.recordAgentActivity({
+        agentId: agent.id,
+        activityType: "active_response_enqueued",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: { actionType: validated.actionType, actionId: action.id, requestedBy: userId },
+      } as any);
+
+      res.status(201).json(action);
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/:id/actions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to enqueue action" });
+    }
+  });
+
+  // Admin-facing audit view: list actions issued to an agent.
+  app.get("/api/agents/:id/actions", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      const actions = await storage.getAgentActions((agent as any).tenantId, {
+        agentId: id,
+        status,
+        limit: 200,
+      });
+      res.json(actions);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/:id/actions failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch actions" });
+    }
+  });
+
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {
       const { id } = req.params;
       // Don't let the :id param swallow sibling literal routes — fall through.
-      if (id === "recent-logs" || id === "config") return next();
+      if (id === "recent-logs" || id === "config" || id === "actions") return next();
       const agent = await storage.getAgentById(id);
       if (!agent) {
         return res.status(404).json({ message: "Agent not found" });
@@ -3328,7 +3497,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "sca-policies/linux-baseline.json"];
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });

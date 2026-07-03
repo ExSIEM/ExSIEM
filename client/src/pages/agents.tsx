@@ -16,7 +16,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
-import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2 } from "lucide-react";
+import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 
 // Per-OS installer metadata for the Install dialog. `os` maps to the
@@ -48,6 +48,8 @@ interface AgentConfig {
   rootcheckPaths?: string[];
   enableWhodata?: boolean;
   registryPaths?: string[];
+  enableActiveResponse?: boolean;
+  actionPollSecs?: number;
   queueMaxDiskMb?: number;
   reported?: {
     capabilities?: string[];
@@ -85,6 +87,12 @@ export default function AgentsPage() {
   const [configAgent, setConfigAgent] = useState<Agent | null>(null);
   const [installAgent, setInstallAgent] = useState<Agent | null>(null);
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
+  const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
+  const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
+  const [responseForm, setResponseForm] = useState<{
+    actionType: string; ip: string; pid: string; processName: string;
+    username: string; reason: string; ttlSecs: string;
+  }>({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
   const [configForm, setConfigForm] = useState<{
     fimPaths: string; fimIntervalSecs: string; enableFim: boolean;
     intervalSecs: string; logSources: string; enableSyslog: boolean; syslogPort: string;
@@ -93,6 +101,7 @@ export default function AgentsPage() {
     enableInventory: boolean; inventoryIntervalSecs: string;
     enableRootcheck: boolean; rootcheckIntervalSecs: string; rootcheckPaths: string;
     enableWhodata: boolean; registryPaths: string;
+    enableActiveResponse: boolean; actionPollSecs: string;
     queueMaxDiskMb: string;
   } | null>(null);
 
@@ -140,6 +149,8 @@ export default function AgentsPage() {
       // undefined = agent built-in defaults; show them so clearing the box
       // is an explicit "disable registry FIM" (empty list).
       registryPaths: arrayToLines(cfg.registryPaths ?? DEFAULT_REGISTRY_PATHS),
+      enableActiveResponse: cfg.enableActiveResponse ?? false,
+      actionPollSecs: String(cfg.actionPollSecs ?? 30),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
     });
   };
@@ -228,6 +239,65 @@ export default function AgentsPage() {
     },
   });
 
+  // Active response: enqueue a privileged action against an agent.
+  const createActionMutation = useMutation({
+    mutationFn: async ({ agentId, body }: { agentId: string; body: Record<string, unknown> }) => {
+      return await apiJson(`/api/agents/${agentId}/actions`, "POST", body);
+    },
+    onSuccess: () => {
+      if (responseAgent) queryClient.invalidateQueries({ queryKey: [`/api/agents/${responseAgent.id}/actions`] });
+      setResponseAgent(null);
+      toast({
+        title: "Action queued",
+        description: "The agent will pick it up on its next poll and report the outcome.",
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Action rejected", description: error.message || "Failed to queue action", variant: "destructive" });
+    },
+  });
+
+  // Action history for the audit view (only fetched while the dialog is open).
+  const { data: actionHistory = [] as any[] } = useQuery<any[]>({
+    queryKey: [`/api/agents/${historyAgent?.id}/actions`],
+    enabled: !!historyAgent,
+  });
+
+  const openResponseDialog = (agent: Agent) => {
+    setResponseForm({ actionType: "block_ip", ip: "", pid: "", processName: "", username: "", reason: "", ttlSecs: "900" });
+    setResponseAgent(agent);
+  };
+
+  const submitAction = () => {
+    if (!responseAgent) return;
+    const { actionType, ip, pid, processName, username, reason, ttlSecs } = responseForm;
+    if (!reason.trim() || reason.trim().length < 3) {
+      toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" });
+      return;
+    }
+    let params: Record<string, unknown> = {};
+    if (actionType === "block_ip" || actionType === "unblock_ip") params = { ip: ip.trim() };
+    else if (actionType === "kill_process") {
+      params = {};
+      if (pid.trim()) (params as any).pid = parseInt(pid.trim(), 10);
+      if (processName.trim()) (params as any).processName = processName.trim();
+    } else if (actionType === "disable_user") params = { username: username.trim() };
+    createActionMutation.mutate({
+      agentId: responseAgent.id,
+      body: { actionType, params, reason: reason.trim(), ttlSecs: parseInt(ttlSecs, 10) || 900 },
+    });
+  };
+
+  const actionStatusColor = (status: string) => {
+    switch (status) {
+      case 'completed': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
+      case 'failed': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
+      case 'expired': return 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200';
+      case 'pending': case 'sent': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
+      default: return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200';
+    }
+  };
+
   const submitConfig = () => {
     if (!configAgent || !configForm) return;
     updateConfigMutation.mutate({
@@ -252,6 +322,8 @@ export default function AgentsPage() {
         enableWhodata: configForm.enableWhodata,
         // Empty list is meaningful: it disables registry FIM on the agent
         registryPaths: linesToArray(configForm.registryPaths),
+        enableActiveResponse: configForm.enableActiveResponse,
+        actionPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.actionPollSecs, 10) || 30)),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
       },
@@ -635,6 +707,32 @@ export default function AgentsPage() {
                     />
                   </div>
                 </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold text-red-600 dark:text-red-400">Active Response (privileged)</h4>
+                  <p className="text-xs text-muted-foreground">
+                    Lets analysts command this agent to block IPs, kill processes, disable users, or isolate the
+                    host. The agent must run as root/Administrator. Off by default — enable only for endpoints you
+                    intend to respond on. Guardrails on the agent refuse self-harm (blocking the SIEM/gateway,
+                    killing PID 1 or the agent, disabling root, isolating without a reachable SIEM link).
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableActiveResponse}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableActiveResponse: v })}
+                    />
+                    <Label>Enable active response on this agent</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Action poll interval (seconds, min 10)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.actionPollSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, actionPollSecs: e.target.value })}
+                      disabled={!configForm.enableActiveResponse}
+                    />
+                  </div>
+                </div>
               </div>
             )}
 
@@ -692,6 +790,121 @@ export default function AgentsPage() {
 
             <DialogFooter>
               <Button variant="outline" onClick={() => setInstallAgent(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Active Response dialog — enqueue a privileged action with a required reason */}
+        <Dialog open={!!responseAgent} onOpenChange={(open) => { if (!open) setResponseAgent(null); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-red-500" />
+                Active Response: {responseAgent?.name}
+              </DialogTitle>
+              <DialogDescription>
+                Command this endpoint to take a privileged action. The agent verifies structure and enforces
+                safety guardrails before executing, then reports the outcome. This is audited.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4">
+              <div>
+                <Label className="text-xs text-muted-foreground">Action</Label>
+                <Select value={responseForm.actionType} onValueChange={(v) => setResponseForm({ ...responseForm, actionType: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="block_ip">Block IP</SelectItem>
+                    <SelectItem value="unblock_ip">Unblock IP</SelectItem>
+                    <SelectItem value="kill_process">Kill Process</SelectItem>
+                    <SelectItem value="disable_user">Disable User</SelectItem>
+                    <SelectItem value="isolate_host">Isolate Host</SelectItem>
+                    <SelectItem value="unisolate_host">Un-isolate Host</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {(responseForm.actionType === "block_ip" || responseForm.actionType === "unblock_ip") && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">IP address (IPv4 or IPv6)</Label>
+                  <Input value={responseForm.ip} onChange={(e) => setResponseForm({ ...responseForm, ip: e.target.value })} placeholder="203.0.113.10" />
+                </div>
+              )}
+
+              {responseForm.actionType === "kill_process" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-muted-foreground">PID</Label>
+                    <Input type="number" value={responseForm.pid} onChange={(e) => setResponseForm({ ...responseForm, pid: e.target.value })} placeholder="12345" />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">or Process name</Label>
+                    <Input value={responseForm.processName} onChange={(e) => setResponseForm({ ...responseForm, processName: e.target.value })} placeholder="malware.exe" />
+                  </div>
+                </div>
+              )}
+
+              {responseForm.actionType === "disable_user" && (
+                <div>
+                  <Label className="text-xs text-muted-foreground">Username</Label>
+                  <Input value={responseForm.username} onChange={(e) => setResponseForm({ ...responseForm, username: e.target.value })} placeholder="compromised.user" />
+                </div>
+              )}
+
+              {(responseForm.actionType === "isolate_host" || responseForm.actionType === "unisolate_host") && (
+                <p className="text-xs text-muted-foreground rounded border p-3 bg-muted/50">
+                  {responseForm.actionType === "isolate_host"
+                    ? "Installs a default-drop firewall policy that permits only the SIEM link, DNS and DHCP. The prior ruleset is snapshotted so it can be restored."
+                    : "Restores the firewall ruleset snapshotted when the host was isolated."}
+                </p>
+              )}
+
+              <div>
+                <Label className="text-xs text-muted-foreground">Reason (required — for audit)</Label>
+                <Textarea rows={2} value={responseForm.reason} onChange={(e) => setResponseForm({ ...responseForm, reason: e.target.value })} placeholder="Confirmed C2 beacon to this IP in offense #1234" />
+              </div>
+              <div>
+                <Label className="text-xs text-muted-foreground">Time-to-live (seconds — expires if the agent is offline)</Label>
+                <Input type="number" value={responseForm.ttlSecs} onChange={(e) => setResponseForm({ ...responseForm, ttlSecs: e.target.value })} />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setResponseAgent(null)}>Cancel</Button>
+              <Button variant="destructive" onClick={submitAction} disabled={createActionMutation.isPending}>
+                {createActionMutation.isPending ? "Queuing…" : "Queue action"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Action history — audit view of issued actions and their outcomes */}
+        <Dialog open={!!historyAgent} onOpenChange={(open) => { if (!open) setHistoryAgent(null); }}>
+          <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Response history: {historyAgent?.name}</DialogTitle>
+              <DialogDescription>Privileged actions issued to this agent and their reported outcomes.</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3">
+              {actionHistory.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No actions issued yet.</p>
+              ) : (
+                actionHistory.map((a: any) => (
+                  <div key={a.id} className="rounded border p-3 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-sm">{a.actionType}</span>
+                      <Badge className={actionStatusColor(a.status)}>{(a.status || "").toUpperCase()}</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground break-all">params: {JSON.stringify(a.params)}</p>
+                    <p className="text-xs">Reason: {a.reason}</p>
+                    {a.result?.message && <p className="text-xs text-muted-foreground">Result: {a.result.message}</p>}
+                    <p className="text-xs text-muted-foreground">{a.createdAt ? new Date(a.createdAt).toLocaleString() : ""}</p>
+                  </div>
+                ))
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setHistoryAgent(null)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -872,6 +1085,23 @@ service:
                         <Activity className="w-4 h-4 mr-2" />
                         View Activity
                       </Button>
+                      {getAgentConfig(agent).reported?.capabilities?.includes("active-response") && agent.status === 'active' && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="border-red-300 text-red-600 hover:text-red-700 dark:border-red-800 dark:text-red-400"
+                            onClick={() => openResponseDialog(agent)}
+                            data-testid={`button-response-${agent.id}`}
+                          >
+                            <Zap className="w-4 h-4 mr-2" />
+                            Response
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => setHistoryAgent(agent)}>
+                            History
+                          </Button>
+                        </>
+                      )}
                     </div>
 
                     {agent.status === 'active' && (

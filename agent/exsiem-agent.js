@@ -28,9 +28,11 @@ const { createSpool } = require("./exsiem-spool");
 const { createRootcheck } = require("./exsiem-rootcheck");
 const { createWhodata } = require("./exsiem-whodata");
 const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim");
+const { createActions } = require("./exsiem-actions");
+const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.3.0";
+const AGENT_VERSION = "1.4.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -136,6 +138,12 @@ function loadConfig() {
     // Windows registry FIM (win32 only; silently inert elsewhere). Polled
     // on the FIM interval and gated by enableFim like the file scan.
     registryPaths: getRegistryPaths(),
+    // Active Response — server-commanded privileged actions (block IP, kill
+    // process, disable user, isolate host). OFF BY DEFAULT: must be explicitly
+    // enabled, and the agent must run as root/Administrator to execute. The
+    // poll interval floors at 10s so a compromised config can't hot-spin it.
+    enableActiveResponse: getBool("ENABLE_ACTIVE_RESPONSE", "enableActiveResponse", false),
+    actionPollSecs: Math.max(10, parseInt(get("ACTION_POLL_SECS", "actionPollSecs", "30"), 10) || 30),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -171,6 +179,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableRootcheck", "rootcheckIntervalSecs", "rootcheckPaths",
   "enableWhodata", "registryPaths",
+  "enableActiveResponse", "actionPollSecs",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -1114,6 +1123,108 @@ async function scanRootcheck() {
   }
 }
 
+// ── Active Response (server-commanded actions) ───────────────────────────────
+// Polls GET /api/agents/actions/pending (gated by enableActiveResponse, OFF by
+// default), executes each action through exsiem-actions.js with strict
+// guardrails, reports the outcome, and emits an audit event per action. See
+// that module's header for the honest trust model. Everything here is wrapped
+// so a failed action reports status 'failed' and never crashes the poll loop.
+let siemServerIp = null;
+let siemServerPort = 443;
+let defaultGatewayIp = null;
+
+function siemHostPort() {
+  try {
+    const u = new URL(config.url);
+    return { host: u.hostname, port: parseInt(u.port, 10) || (u.protocol === "https:" ? 443 : 80) };
+  } catch { return { host: null, port: 443 }; }
+}
+
+// Resolve the facts the guardrails need: the SIEM server IP (isolation must
+// keep this reachable), its port, and the default gateway (never block it).
+async function resolveActiveResponseContext() {
+  const { host, port } = siemHostPort();
+  siemServerPort = port;
+  if (host) {
+    if (/^[0-9.]+$/.test(host) || host.includes(":")) {
+      siemServerIp = host; // already a literal IP
+    } else {
+      siemServerIp = await new Promise((resolve) => {
+        try { dns.lookup(host, (err, addr) => resolve(err ? null : addr)); }
+        catch { resolve(null); }
+      });
+    }
+  }
+  if (PLATFORM === "linux") {
+    try {
+      const out = execSync("ip route show default 2>/dev/null || route -n 2>/dev/null", { encoding: "utf8", timeout: 5000 });
+      const m = out.match(/default via ([0-9.]+)/) || out.match(/^0\.0\.0\.0\s+([0-9.]+)/m);
+      if (m) defaultGatewayIp = m[1];
+    } catch {}
+  }
+}
+
+function makeActionRunner() {
+  return createActions({
+    platform: PLATFORM,
+    siemServerIp,
+    siemServerPort,
+    gatewayIp: defaultGatewayIp,
+    snapshotPath: path.join(process.cwd(), PLATFORM === "win32" ? "agent-isolation-snapshot.wfw" : "agent-isolation-snapshot.rules"),
+  });
+}
+
+async function actionsTick() {
+  if (shuttingDown || !config.enableActiveResponse) return;
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/actions/pending`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
+    if (actions.length === 0) return;
+
+    const runner = makeActionRunner();
+    for (const action of actions) {
+      let outcome;
+      try {
+        outcome = runner.execute(action);
+      } catch (e) {
+        outcome = { status: "failed", result: { message: `execute threw: ${e.message}`, stdout: "", stderr: "", exitCode: null, commands: [] } };
+      }
+
+      enqueue({
+        message: `Active response ${action.actionType} -> ${outcome.status}` +
+          (outcome.result && outcome.result.message ? `: ${outcome.result.message}` : ""),
+        source: "active-response",
+        level: "warn",
+        category: "active-response",
+        metadata: {
+          actionId: action.id,
+          actionType: action.actionType,
+          params: action.params,
+          status: outcome.status,
+          exitCode: outcome.result ? outcome.result.exitCode : null,
+          reason: action.reason,
+        },
+      });
+
+      // Report the outcome; a failed report must never crash the loop.
+      try {
+        await sendWithRetry(
+          `${config.url}/api/agents/actions/${encodeURIComponent(action.id)}/result`,
+          "POST",
+          { status: outcome.status, result: outcome.result },
+        );
+      } catch (e) {
+        stats.lastError = `action-result report failed: ${e.message}`;
+      }
+    }
+    await flushQueue();
+  } catch (err) {
+    // Non-fatal — polling resumes on the next tick.
+    stats.lastError = err.message;
+  }
+}
+
 // ── Self-registration ─────────────────────────────────────────────────────────
 async function register() {
   try {
@@ -1126,6 +1237,7 @@ async function register() {
     if (config.enableRootcheck) capabilities.push("rootcheck");
     if (PLATFORM === "linux" && config.enableFim && config.enableWhodata) capabilities.push("fim-whodata");
     if (PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0) capabilities.push("registry-fim");
+    if (config.enableActiveResponse) capabilities.push("active-response");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1233,6 +1345,17 @@ async function pullRemoteConfig() {
     if (changedKeys.includes("queueMaxDiskMb")) {
       const dropped = logSpool.setMaxDiskMb(config.queueMaxDiskMb);
       if (dropped > 0) stats.totalDropped += dropped;
+    }
+    // Active response: (dis)arm the poll loop live. Enabling re-resolves the
+    // SIEM IP/gateway context the guardrails depend on.
+    if (changedKeys.some((k) => ["enableActiveResponse", "actionPollSecs"].includes(k))) {
+      if (config.enableActiveResponse) {
+        await resolveActiveResponseContext();
+        setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+      } else if (managedIntervals.has("actions")) {
+        clearInterval(managedIntervals.get("actions"));
+        managedIntervals.delete("actions");
+      }
     }
     if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
       console.log("[config] Log source / syslog changes require an agent restart to take effect.");
@@ -1378,6 +1501,7 @@ async function main() {
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
+  console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -1453,6 +1577,13 @@ async function main() {
   // rather than at startup so it doesn't delay registration.
   if (config.enableRootcheck) {
     setManagedInterval("rootcheck", rootcheckTick, rootcheckIntervalMs());
+  }
+
+  // Active response poll loop — only armed when explicitly enabled. Resolves
+  // the SIEM IP + gateway the guardrails need before the first poll.
+  if (config.enableActiveResponse) {
+    await resolveActiveResponseContext();
+    setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
   }
 
   // Keep process alive

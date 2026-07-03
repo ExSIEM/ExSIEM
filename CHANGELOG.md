@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.7.0] - 2026-07-03
+
+### Active response — server-commanded agent actions (agent 1.4.0)
+
+Analysts (and SOAR playbooks) can now direct an endpoint agent to contain a
+threat. Off by default (`enableActiveResponse`), admin-gated, guardrailed.
+
+- **Actions** (`agent/exsiem-actions.js`, new): `block_ip`/`unblock_ip`
+  (iptables in+out / netsh firewall rule), `kill_process` (by pid or name),
+  `disable_user` (usermod -L / net user /active:no), `isolate_host`/
+  `unisolate_host` (default-drop policy permitting only the SIEM link, DNS,
+  DHCP, loopback, established — prior policy snapshotted for restore).
+- **Trust model** (honest): the agent's Bearer key over TLS is the trust
+  boundary; an HMAC-SHA256 signature over the action payload is defense-in-
+  depth the **server** re-verifies on the result callback (tamper/replay
+  detection). The agent validates structure + hard guardrails only.
+- **Guardrails** (refused before any command runs): never kill pid 0/1,
+  kernel threads, or the agent's own process; never disable root/
+  Administrator/SYSTEM or the agent's own account; never block loopback, the
+  SIEM server IP, the default gateway, or this host's own IPs; never isolate
+  if the SIEM IP can't be determined, and isolation always preserves the SIEM/
+  DNS/DHCP path. A failed command reports `failed` — it never crashes the poll
+  loop. The server expires stale actions past their TTL every 60s.
+- **Server**: `agent_actions` table (signed, full audit trail — who requested,
+  why, and the agent's outcome), admin-only enqueue + audit-list routes, two
+  Bearer machine endpoints (pending-pull marks sent; result callback verifies
+  agent ownership + signature). **Requires `npm run db:push` on upgrade.**
+- **UI**: per-agent Response dialog (params + a required reason field + TTL)
+  and an action-history audit view, shown only to admins and only when the
+  agent reports the `active-response` capability.
+- Installers and `/downloads/agent/` ship the new module. Tests:
+  `agent-actions` (50) + `active-response-api` (32) in CI; verified live with
+  a real iptables block/unblock on-box (SIEM-IP guardrail correctly refused).
+
 ## [2.6.0] - 2026-07-02
 
 ### Agent hardening wave — beyond-Wazuh endpoint reliability (agent 1.3.0)

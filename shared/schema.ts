@@ -1698,6 +1698,54 @@ export const agentActivity = pgTable("agent_activity", {
   index("idx_agent_activity_agent_ts").on(table.agentId, table.timestamp),
 ]);
 
+// ── Active Response (server-commanded agent actions) ──────────────────────────
+// An analyst or SOAR playbook enqueues a privileged action here; the endpoint
+// agent polls, verifies, executes with strict guardrails, and reports back.
+// SAFETY-CRITICAL: every row is a privileged command aimed at an endpoint.
+export const AGENT_ACTION_TYPES = [
+  "block_ip", "unblock_ip", "kill_process", "disable_user",
+  "isolate_host", "unisolate_host",
+] as const;
+export type AgentActionType = (typeof AGENT_ACTION_TYPES)[number];
+
+export const AGENT_ACTION_STATUSES = [
+  "pending", "sent", "acknowledged", "completed", "failed", "expired",
+] as const;
+export type AgentActionStatus = (typeof AGENT_ACTION_STATUSES)[number];
+
+export const agentActions = pgTable("agent_actions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  agentId: varchar("agent_id").references(() => agents.id, { onDelete: "cascade" }).notNull(),
+  actionType: text("action_type").notNull(), // one of AGENT_ACTION_TYPES
+  params: jsonb("params").default({}).notNull(), // {ip} | {pid}|{processName} | {username}
+  status: text("status").notNull().default("pending"), // one of AGENT_ACTION_STATUSES
+  reason: text("reason").notNull(), // why — required for audit
+  requestedBy: varchar("requested_by").references(() => users.id),
+  result: jsonb("result"), // agent outcome: {stdout, stderr, exitCode, message}
+  ttlSecs: integer("ttl_secs").notNull().default(900),
+  // HMAC-SHA256 over the canonical action payload so the agent can verify
+  // (and the server can re-verify on the result callback) that the command
+  // was not tampered with in flight. See computeActionSignature in routes.ts.
+  signature: text("signature"),
+  createdAt: timestamp("created_at").defaultNow(),
+  sentAt: timestamp("sent_at"),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_agent_actions_agent_status").on(table.agentId, table.status),
+  index("idx_agent_actions_tenant_created").on(table.tenantId, table.createdAt),
+]);
+
+export const insertAgentActionSchema = createInsertSchema(agentActions).omit({
+  id: true,
+  createdAt: true,
+  sentAt: true,
+  completedAt: true,
+});
+
+export type AgentAction = typeof agentActions.$inferSelect;
+export type InsertAgentAction = z.infer<typeof insertAgentActionSchema>;
+
 // Agent schema for validation
 export const insertAgentSchema = createInsertSchema(agents).omit({
   id: true,
@@ -1734,6 +1782,10 @@ export const updateAgentConfigSchema = z.object({
   rootcheckPaths: z.array(z.string()).max(64).optional(),
   enableWhodata: z.boolean().optional(),
   registryPaths: z.array(z.string().max(512)).max(64).optional(),
+  // Active Response — server-commanded privileged actions. Off by default;
+  // must be explicitly enabled per agent. actionPollSecs floors at 10s.
+  enableActiveResponse: z.boolean().optional(),
+  actionPollSecs: z.number().int().min(10).max(3600).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;

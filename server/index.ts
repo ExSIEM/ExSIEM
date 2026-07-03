@@ -464,6 +464,15 @@ async function startServer(): Promise<void> {
       // operators on problems/recoveries via notification channels + email.
       _stagger(() => startMaintenanceMonitor());
 
+      // Expire stale active-response actions (pending/sent past their TTL) so
+      // a long-offline endpoint agent never executes a stale privileged
+      // command. Runs every minute; safety-critical, so it's cheap and steady.
+      _stagger(() => {
+        const sweep = () => storage.expireStaleAgentActions().catch(() => {});
+        sweep();
+        setInterval(sweep, 60_000).unref();
+      });
+
       // Auto-discover assets from ingested log IPs every 5 minutes
       _stagger(() => startAssetDiscovery(5 * 60 * 1000));
 

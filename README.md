@@ -9,14 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.6.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.7.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.6.0) — Agent hardening (agent 1.2.0):** the endpoint agent now
-> has a **durable on-disk log queue** — events survive agent crashes and
-> extended server outages in a bounded NDJSON spool (`queueMaxDiskMb`,
-> remote-config pushable) and replay with at-least-once delivery on
-> reconnect. Verified with a live kill-server → spool → restart → exact-replay
-> simulation. See [CHANGELOG.md](CHANGELOG.md#260---2026-07-02).
+> **Latest (2.7.0) — Active Response (agent 1.4.0):** analysts and SOAR
+> playbooks can now direct an endpoint agent to contain a threat — **block an
+> IP, kill a process, disable a user, or isolate a host** — over the
+> authenticated config channel, with a signed audit trail (who, why, outcome).
+> Off by default, admin-gated, and heavily guardrailed: isolation always
+> preserves the SIEM/DNS/DHCP link, and the agent refuses to kill pid 1, block
+> the SIEM server, or disable root. Verified live with a real iptables
+> block/unblock. See [CHANGELOG.md](CHANGELOG.md#270---2026-07-03).
+
+> **2.6.0 — Agent hardening (agent 1.3.0):** the endpoint agent gained a
+> **durable on-disk log queue** (events survive crashes and outages in a
+> bounded NDJSON spool with at-least-once replay), **rootkit/anomaly checks**
+> (hidden processes, kernel-hidden ports, SUID baseline), and **FIM who-data**
+> (change events carry who made them via auditd) plus **Windows registry FIM**.
+> See [CHANGELOG.md](CHANGELOG.md#260---2026-07-02).
 
 > **2.5.0 — CVE Vulnerability Detection + real-data parser validation:**
 > Agent package inventory is now automatically correlated against the OSV.dev
@@ -593,7 +602,8 @@ Navigate to **AI Analyst** and type a natural language query:
 - **MSSP White-Label** — Per-tenant logo, primary/accent colors, and custom CSS injected at runtime; `/branding` settings page with live preview
 - **Asset Risk Scoring** — Criticality × alert-weight × exposure formula (0–100); public IPs 2× multiplier; scores updated every 15 min; top-risk API endpoint
 - **EDR Pull Integrations** — Native pollers for CrowdStrike, SentinelOne, Microsoft Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare
-- **Native Endpoint Agent** — Zero-dependency Node.js agent with log collection, file integrity monitoring, process monitoring, configuration assessment (SCA), and asset inventory; one-click per-OS installer generation from the UI; remote config push from the server
+- **Native Endpoint Agent** — Zero-dependency Node.js agent with log collection, file integrity monitoring (with auditd who-data attribution), process monitoring, configuration assessment (SCA), asset inventory, rootkit/anomaly checks, and a durable crash-proof disk queue; one-click per-OS installer generation from the UI; remote config push from the server
+- **Active Response** — Direct an agent to contain a threat: block IP (iptables/netsh), kill process, disable user, or isolate host — over the authenticated channel with a signed audit trail, admin-gated, guardrailed so isolation never severs the SIEM link
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 - **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
@@ -2633,6 +2643,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.7.0 (2026-07-03)
+
+**Active response (agent 1.4.0)**
+- Server-commanded agent actions: block_ip/unblock_ip, kill_process, disable_user, isolate_host/unisolate_host — per-OS (iptables/netsh, usermod/net user)
+- Signed action queue over the authenticated config channel with full audit trail (requester, reason, outcome); admin-gated; `enableActiveResponse` off by default
+- Guardrails: never kill pid 1 or the agent's own process, never block/isolate away the SIEM link, never disable root; failed commands report `failed` without crashing the poll loop
+- New `agent_actions` table (`npm run db:push` on upgrade); per-agent Response + History dialogs shown only when the agent reports the capability; 82-check CI coverage + live iptables verification
 
 ### v2.6.0 (2026-07-02)
 
