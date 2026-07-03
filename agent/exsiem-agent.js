@@ -31,10 +31,13 @@ const { createRegistryFim, DEFAULT_REGISTRY_PATHS } = require("./exsiem-regfim")
 const { createActions } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
+const { createSelfUpdate } = require("./exsiem-selfupdate");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
-const AGENT_VERSION = "1.7.0";
+// MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
+// version endpoint advertises the server's and this value is semver-compared.
+const AGENT_VERSION = "1.8.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -171,6 +174,15 @@ function loadConfig() {
     // the server (GET /api/agents/detection-rules) PLUS any inline list here.
     enableLocalDetection: getBool("ENABLE_LOCAL_DETECTION", "enableLocalDetection", true),
     localDetectionRules: getList("LOCAL_DETECTION_RULES", "localDetectionRules"),
+    // Signed agent self-upgrade (see exsiem-selfupdate.js). OFF BY DEFAULT — it
+    // replaces the running agent binaries, so it must be explicitly opted in
+    // (per-agent, or fleet-wide via a group template). The check interval floors
+    // at 300s. updateVerifyToken is an OPTIONAL pre-shared secret (== the
+    // server's HMAC signing key) that enables end-to-end manifest signature
+    // verification; the default path is sha256-per-file + TLS.
+    enableAutoUpgrade: getBool("ENABLE_AUTO_UPGRADE", "enableAutoUpgrade", false),
+    upgradeCheckSecs: Math.max(300, parseInt(get("UPGRADE_CHECK_SECS", "upgradeCheckSecs", "3600"), 10) || 3600),
+    updateVerifyToken: get("UPDATE_VERIFY_TOKEN", "updateVerifyToken", null),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -210,6 +222,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableActiveResponse", "actionPollSecs",
   "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
   "enableLocalDetection", "localDetectionRules",
+  "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -1002,6 +1015,104 @@ async function pullDetectionRules() {
   }
 }
 
+// ── Signed agent self-upgrade ─────────────────────────────────────────────────
+// exsiem-selfupdate.js pulls GET /api/agents/version, and when the server
+// advertises a newer semver, downloads the manifest files to a staging dir,
+// verifies sha256 per file (and, if an updateVerifyToken is configured, the
+// HMAC signature), then swaps them into the install dir (this __dirname) with a
+// .bak rollback and restarts. OFF BY DEFAULT (config.enableAutoUpgrade). See the
+// module header + agent/README.md for the honest trust model.
+const INSTALL_DIR = __dirname;
+const UPGRADE_STAGING_DIR = path.join(process.cwd(), "agent-upgrade-staging");
+const UPGRADE_BACKUP_DIR = path.join(process.cwd(), "agent-upgrade-backup");
+const UPGRADE_MARKER_PATH = path.join(process.cwd(), "agent-upgrade.marker");
+
+// Binary-safe download of a whitelisted runtime file to a destination path.
+function downloadToFile(url, destPath, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const options = {
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${config.apiKey}`,
+        "X-Agent-Version": AGENT_VERSION,
+        "X-Agent-Hostname": config.hostname,
+      },
+      timeout: timeoutMs,
+      rejectUnauthorized: false,
+    };
+    const mod = pickModule(url);
+    const req = mod.request(options, (res) => {
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode} downloading ${url}`));
+        return;
+      }
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        try {
+          const dir = path.dirname(destPath);
+          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(destPath, Buffer.concat(chunks));
+          resolve();
+        } catch (e) { reject(e); }
+      });
+    });
+    req.on("timeout", () => { req.destroy(); reject(new Error("Download timeout")); });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+// Detect whether we're supervised by a service manager that will restart us on
+// a clean exit (systemd sets INVOCATION_ID; launchd/SCM run the install script's
+// service). When supervised, exit(0) and let it restart; bare runs just exit and
+// log "restart me".
+function restartAgent() {
+  const supervised = !!process.env.INVOCATION_ID || process.env.EXSIEM_SERVICE_MANAGED === "1";
+  if (supervised) {
+    console.log("[upgrade] New version installed — exiting cleanly for the service manager to restart.");
+  } else {
+    console.log("[upgrade] New version installed — please restart the agent (no service manager detected).");
+  }
+  // flushQueue best-effort, then exit. shutdown() would also work but we want a
+  // non-zero-delay hard restart here.
+  setTimeout(() => process.exit(0), 250);
+}
+
+const selfUpdate = createSelfUpdate({
+  currentVersion: AGENT_VERSION,
+  installDir: INSTALL_DIR,
+  stagingDir: UPGRADE_STAGING_DIR,
+  backupDir: UPGRADE_BACKUP_DIR,
+  markerPath: UPGRADE_MARKER_PATH,
+  enabled: () => !!config.enableAutoUpgrade,
+  verifyToken: () => config.updateVerifyToken,
+  fetchManifest: async () => {
+    const res = await sendWithRetry(`${config.url}/api/agents/version`, "GET", {});
+    return JSON.parse(res.body || "{}");
+  },
+  downloadFile: (name, destPath) => downloadToFile(`${config.url}/downloads/agent/${name}`, destPath),
+  emit: (ev) => enqueue(ev),
+  log: (m) => console.log("[upgrade] " + m),
+  restart: restartAgent,
+});
+
+// Run one self-upgrade check. Never throws (the module swallows errors).
+async function upgradeCheckTick() {
+  if (shuttingDown || !config.enableAutoUpgrade) return;
+  try {
+    await selfUpdate.check();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = `upgrade check failed: ${err.message}`;
+  }
+}
+
 // ── Windows registry FIM ──────────────────────────────────────────────────────
 // Poll-based value diffing of the configured registry keys (persistence
 // classics by default) on the FIM interval; baseline lives in a sibling
@@ -1379,6 +1490,7 @@ async function register() {
     if (config.enableActiveResponse) capabilities.push("active-response");
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
+    if (config.enableAutoUpgrade) capabilities.push("auto-upgrade");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1520,6 +1632,18 @@ async function pullRemoteConfig() {
         reloadPreDetect();
       }
     }
+    // Self-upgrade: (dis)arm the periodic version check live. Enabling also runs
+    // an immediate check so a fleet-wide "turn on auto-upgrade" via a group
+    // template takes effect without waiting a full interval.
+    if (changedKeys.some((k) => ["enableAutoUpgrade", "upgradeCheckSecs"].includes(k))) {
+      if (config.enableAutoUpgrade) {
+        setManagedInterval("upgrade", upgradeCheckTick, Math.max(300, config.upgradeCheckSecs) * 1000);
+        upgradeCheckTick();
+      } else if (managedIntervals.has("upgrade")) {
+        clearInterval(managedIntervals.get("upgrade"));
+        managedIntervals.delete("upgrade");
+      }
+    }
     if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
       console.log("[config] Log source / syslog changes require an agent restart to take effect.");
     }
@@ -1649,6 +1773,11 @@ async function main() {
   // Apply any previously centrally-pushed config before the first banner/run
   // so a restart doesn't briefly regress to operator-authored defaults.
   loadRuntimeConfigOverlay();
+  // Early self-upgrade guard: if a prior upgrade left an in-progress marker,
+  // count this boot and roll back from .bak if the new version keeps failing to
+  // start (or the running version isn't the upgrade target). Runs regardless of
+  // the current enableAutoUpgrade setting so a pending rollback always resolves.
+  try { selfUpdate.onStartup(); } catch {}
   logSpool.setMaxDiskMb(config.queueMaxDiskMb);
   // Compile the local detection rule set (built-in defaults + inline) up front
   // so the startup banner reflects it and processes/logs are covered from tick 0.
@@ -1671,6 +1800,7 @@ async function main() {
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
   console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log)` : "disabled"}`);
+  console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -1684,6 +1814,10 @@ async function main() {
   // (don't wait for the first heartbeat cycle to apply it)
   await register();
   await pullRemoteConfig();
+
+  // We registered + pulled config successfully — the agent is healthy. Commit a
+  // pending self-upgrade (clears the in-progress marker + .bak backup).
+  try { selfUpdate.confirmUpgrade(); } catch {}
 
   // Compile any locally-configured threat rules, then pull + merge the
   // tenant's server-managed hash/YARA rules (no-op when threat scanning is off).
@@ -1764,6 +1898,13 @@ async function main() {
   if (config.enableActiveResponse) {
     await resolveActiveResponseContext();
     setManagedInterval("actions", actionsTick, Math.max(10, config.actionPollSecs) * 1000);
+  }
+
+  // Signed self-upgrade check loop — only armed when explicitly enabled. Runs an
+  // immediate check at startup so an outdated agent upgrades promptly.
+  if (config.enableAutoUpgrade) {
+    setManagedInterval("upgrade", upgradeCheckTick, Math.max(300, config.upgradeCheckSecs) * 1000);
+    upgradeCheckTick();
   }
 
   // Keep process alive

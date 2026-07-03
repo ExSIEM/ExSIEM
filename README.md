@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.10.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.11.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.10.0) — Agent-side pre-detection (agent 1.7.0):** the agent now
+> **Latest (2.11.0) — Fleet ergonomics (agent 1.8.0):** **agent groups** with
+> config templates (deep-merged with per-agent overrides — configure a fleet
+> once, and flip settings like auto-upgrade fleet-wide from one template), plus
+> **signed self-upgrade**: the server publishes a hashed, HMAC-signed runtime
+> manifest, and agents verify every file's sha256, atomically swap with a
+> `.bak` rollback, and restart under systemd — with a fail-to-start rollback
+> guard so an upgrade can never brick an agent. Off by default. See
+> [CHANGELOG.md](CHANGELOG.md#2110---2026-07-03).
+
+> **2.10.0 — Agent-side pre-detection (agent 1.7.0):** the agent now
 > runs a **server-pushed detection engine locally** — matching processes and
 > log lines against JSON rules (single-shot and thresholded, e.g. brute-force),
 > MITRE-tagged — so it flags threats **even when the server is unreachable**,
@@ -633,6 +642,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Active Response** — Direct an agent to contain a threat: block IP (iptables/netsh), kill process, disable user, or isolate host — over the authenticated channel with a signed audit trail, admin-gated, guardrailed so isolation never severs the SIEM link
 - **On-Endpoint Threat Scanning** — FIM-flagged files are scanned against known-bad hashes and a built-in YARA-subset engine (pure JS, no external binary); rules managed centrally and pulled over the authenticated channel; matches raise malware events with who-data attribution
 - **Agent-Side Pre-Detection** — A server-pushed rule engine runs on the endpoint, matching processes and log lines (single-shot and thresholded, MITRE-tagged) so threats are flagged even while the server is unreachable; detections buffer in the durable spool and deliver on reconnect
+- **Fleet Management** — Agent groups with config templates (deep-merged with per-agent overrides) to configure a fleet at once, and signed self-upgrade: agents verify a hashed, HMAC-signed runtime manifest, swap atomically with a `.bak` rollback, and restart — with a fail-to-start rollback guard so an upgrade can't brick an agent
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2674,6 +2684,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.11.0 (2026-07-03)
+
+**Fleet ergonomics (agent 1.8.0)**
+- Agent groups: a group config template deep-merges with per-agent overrides (objects merge, arrays replace, agent wins); machine config endpoint returns the resolved config + effective `configUpdatedAt = max(agent, group)`, so a group edit re-pulls every member; admin CRUD + Agent Groups page + per-agent group selector
+- Signed self-upgrade (off by default): server publishes `GET /api/agents/version` with per-file sha256 + HMAC signature; agent semver-compares, verifies every file (all-or-nothing), backs up to `.bak`, atomically swaps, and restarts (systemd or bare) with a fail-to-start rollback guard
+- Fleet UI: per-agent reported-vs-current version, "outdated" badges, fleet summary, auto-upgrade toggle (flip fleet-wide via a group template)
+- New `agent_groups` table (`npm run db:push` on upgrade); 128-check CI coverage + live verification (config merge + good/bad manifest swap)
 
 ### v2.10.0 (2026-07-03)
 

@@ -1661,6 +1661,13 @@ export const agents = pgTable("agents", {
   config: jsonb("config").default({}),
   configUpdatedAt: timestamp("config_updated_at").defaultNow(),
 
+  // Optional membership in an agent group. The group carries a shared config
+  // TEMPLATE; the agent's effective config is the group template deep-merged
+  // with this row's own `config` overrides (agent-specific wins). Nullable —
+  // an agent with no group just uses its own config. ON DELETE SET NULL: a
+  // deleted group unassigns its members, it never deletes agents.
+  groupId: varchar("group_id").references((): any => agentGroups.id, { onDelete: "set null" }),
+
   // Security & Status
   status: text("status").notNull().default("active"), // active, inactive, revoked, suspended
   lastSeen: timestamp("last_seen"),
@@ -1675,6 +1682,7 @@ export const agents = pgTable("agents", {
   revokedBy: varchar("revoked_by").references(() => users.id),
 }, (table) => [
   index("idx_agents_tenant").on(table.tenantId),
+  index("idx_agents_group").on(table.groupId),
   // Prevent duplicate agent names within a tenant. Without this, concurrent
   // POST /api/agents with the same name produced N rows (a misconfigured
   // installer script re-running, an admin double-clicking the form, an
@@ -1682,6 +1690,42 @@ export const agents = pgTable("agents", {
   // so operators can refer to agents by name in routing rules.
   uniqueIndex("agents_tenant_name_unique").on(table.tenantId, table.name),
 ]);
+
+// ── Agent groups (fleet ergonomics) ───────────────────────────────────────────
+// A named group carries a PARTIAL agent-config TEMPLATE. Every member agent's
+// effective config = this template deep-merged with the agent's own `config`
+// overrides (agent-specific wins; see server/agentConfig.ts resolveAgentConfig).
+// `configUpdatedAt` bumps whenever the template changes so every member re-pulls
+// on its next heartbeat (the agent re-pulls when EITHER its own or its group's
+// configUpdatedAt is newer than what it last saw). Tenant-scoped.
+export const agentGroups = pgTable("agent_groups", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  // Partial agent-config template — same whitelisted shape as
+  // updateAgentConfigSchema, applied under (i.e. overridden by) each member's
+  // own config. Lets an admin flip a setting (e.g. enableAutoUpgrade) across a
+  // whole fleet at once.
+  config: jsonb("config").default({}).notNull(),
+  configUpdatedAt: timestamp("config_updated_at").defaultNow(),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_agent_groups_tenant").on(table.tenantId),
+  uniqueIndex("agent_groups_tenant_name_unique").on(table.tenantId, table.name),
+]);
+
+export const insertAgentGroupSchema = createInsertSchema(agentGroups).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  configUpdatedAt: true,
+});
+
+export type AgentGroup = typeof agentGroups.$inferSelect;
+export type InsertAgentGroup = z.infer<typeof insertAgentGroupSchema>;
 
 // Agent activity and health monitoring
 export const agentActivity = pgTable("agent_activity", {
@@ -1812,6 +1856,15 @@ export const updateAgentConfigSchema = z.object({
   // push carry a small extra rule set the agent merges with the pull + defaults.
   enableLocalDetection: z.boolean().optional(),
   localDetectionRules: z.array(z.any()).max(2000).optional(),
+  // Signed agent self-upgrade. OFF BY DEFAULT — this is powerful (it replaces
+  // the running agent binaries), so it must be explicitly opted in, per-agent
+  // or fleet-wide via a group template. upgradeCheckSecs floors at 300s.
+  // updateVerifyToken is an OPTIONAL pre-shared secret that, when set to the
+  // SAME value as the server's HMAC signing key, lets the agent verify the
+  // manifest signature end to end (default path is sha256-per-file + TLS).
+  enableAutoUpgrade: z.boolean().optional(),
+  upgradeCheckSecs: z.number().int().min(300).max(604800).optional(),
+  updateVerifyToken: z.string().min(8).max(256).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;

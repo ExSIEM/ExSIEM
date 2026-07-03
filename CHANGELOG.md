@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.11.0] - 2026-07-03
+
+### Fleet ergonomics — agent groups + signed self-upgrade (agent 1.8.0)
+
+Day-2 operations for large agent fleets — configure once, upgrade safely.
+
+- **Agent groups** (`agent_groups` table + `groupId` on agents): a group holds
+  a config template; an agent's effective config = the template **deep-merged**
+  with its own overrides (`server/agentConfig.ts`, pure + tested — objects merge
+  recursively, arrays replace wholesale, the agent-specific value wins). The
+  machine config endpoint returns the resolved config with an effective
+  `configUpdatedAt = max(agent, group)`, so editing a group template makes every
+  member re-pull. Admin CRUD `/api/agent-groups` + assign/unassign; deleting a
+  group unassigns members, never deletes agents. New **Agent Groups** page with
+  a per-agent group selector.
+- **Signed self-upgrade** (`agent/exsiem-selfupdate.js`, off by default via
+  `enableAutoUpgrade`): the server publishes `GET /api/agents/version` →
+  `{version, files:[{name, sha256, size}], signature}` (HMAC-signed with the
+  active-response secret). The agent semver-compares, downloads newer runtime
+  files to staging, verifies **sha256 per file (all-or-nothing)**, backs up
+  current to `.bak`, atomically swaps, and restarts (systemd exits for the
+  service manager; bare runs log "restart me"). A startup marker triggers
+  **rollback** if the new version fails to come up healthy. Trust model
+  documented honestly: TLS+Bearer is the boundary, sha256 gives integrity, the
+  signature is server-owned unless an operator pre-shares `updateVerifyToken`.
+- **UI**: per-agent reported version vs current with an "outdated" badge, a
+  fleet summary (agents / outdated / groups), and an auto-upgrade toggle — flip
+  auto-upgrade fleet-wide from a single group template. **Requires
+  `npm run db:push` on upgrade.**
+- Tests: `agent-config-resolve` (27) + `agent-selfupdate` (71) +
+  `agent-groups-api` (30) in CI; verified live (config merge produced the exact
+  expected object; a good manifest applied 1.8.0→1.9.0 in a dry-run swap, a
+  wrong sha256 aborted with no swap).
+
 ## [2.10.0] - 2026-07-03
 
 ### Agent-side pre-detection — offline local threat detection (agent 1.7.0)

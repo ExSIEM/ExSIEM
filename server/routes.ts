@@ -91,6 +91,8 @@ import { detectionRules, correlationRules } from '@shared/schema';
 import { updateAgentConfigSchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
 import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
+import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
+import { buildAgentVersionManifest } from './agentVersion';
 import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
@@ -116,7 +118,7 @@ import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import { applySecurityMiddleware } from './securityHardening';
@@ -1872,6 +1874,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-actions.js',
         'exsiem-threatscan.js',
         'exsiem-predetect.js',
+        'exsiem-selfupdate.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -2983,6 +2986,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     };
   }
 
+  // The current agent runtime version the server ships (for the Agents page's
+  // "outdated" badge + fleet summary). Session-authed; the machine-facing signed
+  // manifest is GET /api/agents/version.
+  app.get("/api/agent-version", isAuthenticated, apiLimiter, async (_req, res) => {
+    res.json({ version: AGENT_VERSION });
+  });
+
   app.get("/api/agents", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -3053,13 +3063,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
+      // Effective config = the agent's group template (if assigned) deep-merged
+      // with the agent's own config overrides (agent-specific wins). The
+      // effective configUpdatedAt is the MAX of the agent's and the group's, so
+      // the agent re-pulls when EITHER changes.
+      let groupConfig: any = null;
+      let groupUpdatedAt: any = null;
+      if ((agent as any).groupId) {
+        try {
+          const group = await storage.getAgentGroupById((agent as any).groupId);
+          if (group) {
+            groupConfig = group.config ?? null;
+            groupUpdatedAt = group.configUpdatedAt ?? null;
+          }
+        } catch {}
+      }
+      const resolved = resolveAgentConfig(groupConfig, agent.config as any);
       res.json({
-        config: agent.config ?? {},
-        configUpdatedAt: agent.configUpdatedAt,
+        config: resolved,
+        configUpdatedAt: effectiveConfigUpdatedAt(agent.configUpdatedAt, groupUpdatedAt),
       });
     } catch (error: any) {
       routeLog.error(`GET /api/agents/config failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agent config" });
+    }
+  });
+
+  // Machine endpoint: the agent polls this (Bearer auth) to discover the
+  // current signed agent runtime version + manifest for self-upgrade. MUST be
+  // registered BEFORE GET /api/agents/:id — like /config — so the literal path
+  // is never captured as an :id. Returns { version, files:[{name,sha256,size}],
+  // signature }. See server/agentVersion.ts for the trust model.
+  app.get("/api/agents/version", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+      const agentDir = [
+        pathResolve(process.cwd(), "agent"),
+        pathResolve(_serverDir, "..", "agent"),
+        pathResolve(_serverDir, "..", "..", "agent"),
+      ].find((p) => existsSync(p));
+      if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
+      const manifest = buildAgentVersionManifest(agentDir);
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json(manifest);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/version failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to build agent version manifest" });
     }
   });
 
@@ -3574,7 +3625,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "sca-policies/linux-baseline.json"];
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-selfupdate.js", "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -9414,6 +9465,129 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error deleting IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete IOC" });
+    }
+  });
+
+  // ── Agent groups (fleet ergonomics — shared config templates) ─────────────
+  // CRUD for named agent groups. Each group carries a PARTIAL agent-config
+  // template; a member agent's effective config = template deep-merged with its
+  // own overrides (see server/agentConfig.ts). Tenant-scoped; mutations require
+  // the content-developer role (same bar as the per-agent config push). Updating
+  // a group's config bumps its configUpdatedAt so every member re-pulls.
+  app.get("/api/agent-groups", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const groups = await storage.getAgentGroups(tenantId);
+      const counts = await storage.getAgentGroupMemberCounts(tenantId);
+      res.json(groups.map((g) => ({ ...g, memberCount: counts[g.id] ?? 0 })));
+    } catch (error: any) {
+      routeLog.error(`Error listing agent groups: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list agent groups" });
+    }
+  });
+
+  app.post("/api/agent-groups", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      if (!name || name.length > 200) return res.status(400).json({ message: "name (1-200 chars) is required" });
+      const description = typeof req.body?.description === "string" ? req.body.description.slice(0, 2000) : null;
+      // Validate the config template against the SAME whitelist agents accept.
+      const rawConfig = req.body?.config ?? {};
+      const parsed = updateAgentConfigSchema.safeParse(rawConfig);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid group config template", details: parsed.error.errors });
+      }
+      const group = await storage.createAgentGroup({
+        tenantId: (req as any).tenantId,
+        name,
+        description,
+        config: parsed.data as any,
+        createdBy: (req as any).user?.id ?? null,
+      } as any);
+      res.status(201).json(group);
+    } catch (createErr: any) {
+      const pgCode = createErr?.code ?? createErr?.cause?.code ?? createErr?.cause?.cause?.code;
+      const errStr = String(createErr?.message ?? "") + " " + String(createErr?.cause?.message ?? "");
+      if (pgCode === '23505' || /duplicate key|agent_groups_tenant_name_unique/i.test(errStr)) {
+        return res.status(409).json({ message: `An agent group named "${req.body?.name}" already exists in this tenant.` });
+      }
+      routeLog.error(`Error creating agent group: ${createErr?.message ?? String(createErr)}`, { stack: createErr?.stack });
+      res.status(500).json({ message: "Failed to create agent group" });
+    }
+  });
+
+  app.patch("/api/agent-groups/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getAgentGroupById(id);
+      if (!existing) return res.status(404).json({ message: "Agent group not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Agent group")) return;
+
+      const updates: any = {};
+      if (typeof req.body?.name === "string" && req.body.name.trim()) updates.name = req.body.name.trim().slice(0, 200);
+      if (req.body?.description !== undefined) {
+        updates.description = typeof req.body.description === "string" ? req.body.description.slice(0, 2000) : null;
+      }
+      if (req.body?.config !== undefined) {
+        const parsed = updateAgentConfigSchema.safeParse(req.body.config ?? {});
+        if (!parsed.success) {
+          return res.status(400).json({ message: "Invalid group config template", details: parsed.error.errors });
+        }
+        updates.config = parsed.data;
+        // Bump so every member agent re-pulls its effective config.
+        updates.configUpdatedAt = new Date();
+      }
+      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No updatable fields provided" });
+
+      const updated = await storage.updateAgentGroup(id, updates);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error(`Error updating agent group: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update agent group" });
+    }
+  });
+
+  app.delete("/api/agent-groups/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getAgentGroupById(id);
+      if (!existing) return res.status(404).json({ message: "Agent group not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Agent group")) return;
+      // Unassigns members (sets groupId null), never deletes agents.
+      await storage.deleteAgentGroup(id, (req as any).tenantId);
+      res.json({ message: "Agent group deleted; members unassigned" });
+    } catch (error: any) {
+      routeLog.error(`Error deleting agent group: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete agent group" });
+    }
+  });
+
+  // Assign/unassign an agent to a group. Body: { groupId: string | null }.
+  // Bumps the agent's configUpdatedAt so it re-pulls its (now group-resolved)
+  // effective config promptly.
+  app.post("/api/agents/:id/group", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) return res.status(404).json({ message: "Agent not found" });
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const groupId = req.body?.groupId ?? null;
+      if (groupId !== null) {
+        if (typeof groupId !== "string") return res.status(400).json({ message: "groupId must be a string or null" });
+        const group = await storage.getAgentGroupById(groupId);
+        if (!group) return res.status(404).json({ message: "Agent group not found" });
+        if ((group as any).tenantId !== (agent as any).tenantId) {
+          return res.status(403).json({ message: "Group belongs to a different tenant" });
+        }
+      }
+      await storage.assignAgentToGroup(id, groupId);
+      // Bump so the effective-config re-pull happens on the next heartbeat.
+      const updated = await storage.updateAgent(id, { configUpdatedAt: new Date() } as any);
+      res.json(maskAgent(updated));
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/:id/group failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to assign agent to group" });
     }
   });
 

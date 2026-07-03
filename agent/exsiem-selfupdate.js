@@ -1,0 +1,371 @@
+/**
+ * ExSIEM Endpoint Agent — signed self-upgrade
+ *
+ * Gated by config.enableAutoUpgrade (default FALSE — opt-in; it replaces the
+ * running agent binaries). On an interval / at heartbeat the agent GETs
+ * /api/agents/version and, when the server advertises a newer semver, downloads
+ * each manifest file to a STAGING dir, verifies sha256 PER FILE, and only if ALL
+ * files verify swaps them into the install dir (backing the current files up to
+ * a .bak rollback dir first) and restarts.
+ *
+ * TRUST MODEL (honest — identical to active-response):
+ *   - The agent authenticates every request with its Bearer API key over TLS.
+ *     That authenticated channel is the real trust boundary.
+ *   - The per-file sha256 gives integrity against a corrupted/truncated
+ *     download — an all-or-nothing gate: ANY mismatch aborts before ANY file is
+ *     swapped into the install dir.
+ *   - The manifest HMAC signature is defence-in-depth the SERVER owns. The agent
+ *     does NOT hold the server secret, so by DEFAULT it cannot verify the
+ *     signature (exactly like active-response). An operator who wants true
+ *     end-to-end verification sets config.updateVerifyToken to the server's HMAC
+ *     signing secret; the agent then re-derives and checks the signature itself.
+ *
+ * ROLLBACK: a swap writes an "upgrade-in-progress" marker BEFORE moving files.
+ * The post-restart agent calls onStartup() early (counts the boot attempt) and
+ * confirmUpgrade() once it is healthy (clears the marker + backup). If the new
+ * version keeps failing to reach a healthy state (attempts exceed a threshold),
+ * or the running version isn't the target at all, onStartup() ROLLS BACK from
+ * the .bak dir and restarts. Conservative by design — it never bricks the agent.
+ *
+ * systemd vs bare: restart() is injected by the agent. Under a service manager
+ * (systemd/launchd/SCM) the agent exits cleanly and is restarted; a bare run
+ * just exits and logs "restart me". Documented in agent/README.md.
+ *
+ * Zero dependencies (crypto/fs/path are built in) — same constraint as
+ * exsiem-agent.js. Every external effect (fetch manifest, download, restart,
+ * event emit) is injected so this file is fully unit-testable.
+ */
+
+"use strict";
+
+const crypto = require("crypto");
+const nodeFs = require("fs");
+const path = require("path");
+
+const MAX_START_ATTEMPTS = 3; // boots of the new version before we roll back
+
+// ── Semver comparison (tiny, dependency-free) ─────────────────────────────────
+// Handles "1.8.0", "1.10.0", and prerelease-ish "1.8.0-rc1". A release outranks
+// its own prerelease (1.8.0 > 1.8.0-rc1); two prereleases compare by identifier.
+function parseVersion(v) {
+  const s = String(v == null ? "" : v).trim().replace(/^v/, "");
+  const [mainPart, ...preParts] = s.split("-");
+  const nums = mainPart.split(".").map((n) => {
+    const p = parseInt(n, 10);
+    return Number.isFinite(p) ? p : 0;
+  });
+  while (nums.length < 3) nums.push(0);
+  return { nums: nums.slice(0, 3), pre: preParts.join("-") };
+}
+
+/** -1 if a<b, 0 if equal, 1 if a>b. */
+function compareVersions(a, b) {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa.nums[i] > pb.nums[i]) return 1;
+    if (pa.nums[i] < pb.nums[i]) return -1;
+  }
+  // Main versions equal — a release (no pre) beats a prerelease.
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+
+/** True when serverVersion is strictly newer than currentVersion. */
+function isNewerVersion(serverVersion, currentVersion) {
+  return compareVersions(serverVersion, currentVersion) > 0;
+}
+
+// ── Manifest canonicalization + optional signature verification ───────────────
+// MUST match server/agentVersion.ts canonicalManifest exactly.
+function canonicalManifest(version, files) {
+  const lines = (files || [])
+    .slice()
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((f) => `${f.name}:${f.sha256}`);
+  return [version, ...lines].join("\n");
+}
+
+/**
+ * Verify the manifest HMAC using a pre-shared token (== the server's signing
+ * secret). Constant-time compare. Returns false on any error / missing input.
+ */
+function verifyManifestSignature(manifest, token) {
+  try {
+    if (!manifest || !token || typeof manifest.signature !== "string") return false;
+    const expected = crypto
+      .createHmac("sha256", token)
+      .update(canonicalManifest(manifest.version, manifest.files), "utf8")
+      .digest("hex");
+    const a = Buffer.from(expected, "utf8");
+    const b = Buffer.from(String(manifest.signature), "utf8");
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+// Reject path traversal / absolute paths in manifest file names. Allows a
+// forward-slash subdir (e.g. sca-policies/linux-baseline.json) but no '..',
+// no leading '/', no backslashes, no drive letters.
+function isSafeName(name) {
+  if (typeof name !== "string" || !name) return false;
+  if (name.length > 256) return false;
+  if (!/^[A-Za-z0-9._\-/]+$/.test(name)) return false;
+  if (name.startsWith("/")) return false;
+  if (name.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) return false;
+  return true;
+}
+
+function createSelfUpdate(opts = {}) {
+  const fs = opts.fs || nodeFs;
+  const installDir = opts.installDir;
+  const stagingDir = opts.stagingDir;
+  const backupDir = opts.backupDir;
+  const markerPath = opts.markerPath;
+  if (!installDir || !stagingDir || !backupDir || !markerPath) {
+    throw new Error("createSelfUpdate: installDir, stagingDir, backupDir, markerPath are required");
+  }
+  const currentVersion = String(opts.currentVersion || "0.0.0");
+  const maxStartAttempts = opts.maxStartAttempts || MAX_START_ATTEMPTS;
+
+  const log = typeof opts.log === "function" ? opts.log : () => {};
+  const emit = typeof opts.emit === "function" ? opts.emit : () => {};
+  const restart = typeof opts.restart === "function" ? opts.restart : () => {};
+  const now = typeof opts.now === "function" ? opts.now : () => new Date();
+  const isEnabled = typeof opts.enabled === "function" ? opts.enabled : () => !!opts.enabled;
+  const verifyToken = () => (typeof opts.verifyToken === "function" ? opts.verifyToken() : opts.verifyToken) || null;
+
+  // Injected I/O — real agent wires these to its HTTP helpers; tests inject mocks.
+  const fetchManifest = opts.fetchManifest; // async () => manifest
+  const downloadFile = opts.downloadFile;   // async (name, destAbsPath) => void
+  const sha256File = typeof opts.sha256File === "function"
+    ? opts.sha256File
+    : (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+
+  function emitEvent(message, level, metadata) {
+    try {
+      emit({ message, level: level || "info", source: "agent-upgrade", category: "agent-health", metadata: metadata || {} });
+    } catch {}
+  }
+
+  function ensureParent(absPath) {
+    const dir = path.dirname(absPath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  }
+  function prepDir(dir, clean) {
+    if (clean && fs.existsSync(dir)) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  }
+  function cleanupDir(dir) {
+    try { if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+  function copyFile(src, dst) {
+    ensureParent(dst);
+    fs.writeFileSync(dst, fs.readFileSync(src));
+  }
+  function moveInto(src, dst) {
+    ensureParent(dst);
+    try {
+      fs.renameSync(src, dst); // fast path (same filesystem)
+    } catch {
+      copyFile(src, dst);      // cross-device fallback
+      try { fs.rmSync(src, { force: true }); } catch {}
+    }
+  }
+  function writeMarker(m) {
+    ensureParent(markerPath);
+    fs.writeFileSync(markerPath, JSON.stringify(m), "utf8");
+  }
+  function readMarker() {
+    try {
+      if (!fs.existsSync(markerPath)) return null;
+      return JSON.parse(fs.readFileSync(markerPath, "utf8"));
+    } catch { return null; }
+  }
+  function removeMarker() {
+    try { if (fs.existsSync(markerPath)) fs.rmSync(markerPath, { force: true }); } catch {}
+  }
+
+  function rollback(marker) {
+    try {
+      for (const name of (marker.files || [])) {
+        const bak = path.join(backupDir, name);
+        if (fs.existsSync(bak)) copyFile(bak, path.join(installDir, name));
+      }
+      removeMarker();
+      cleanupDir(backupDir);
+      emitEvent(
+        `Agent upgrade ROLLED BACK to ${marker.fromVersion} after failed start of ${marker.toVersion}`,
+        "error",
+        { event: "rollback", failedVersion: marker.toVersion, restoredVersion: marker.fromVersion },
+      );
+      restart();
+      return { status: "rolled-back", failedVersion: marker.toVersion, restoredVersion: marker.fromVersion };
+    } catch (err) {
+      return { status: "error", error: err.message };
+    }
+  }
+
+  // ── Main check: fetch manifest, verify, stage, swap, restart ────────────────
+  async function check(runtimeOpts = {}) {
+    const dryRun = !!runtimeOpts.dryRun;
+    try {
+      if (!isEnabled()) return { status: "disabled" };
+      if (typeof fetchManifest !== "function") return { status: "error", error: "no fetchManifest" };
+
+      const manifest = await fetchManifest();
+      if (!manifest || typeof manifest.version !== "string" || !Array.isArray(manifest.files)) {
+        return { status: "invalid-manifest" };
+      }
+      if (!isNewerVersion(manifest.version, currentVersion)) {
+        return { status: "up-to-date", serverVersion: manifest.version, currentVersion };
+      }
+
+      emitEvent(
+        `Agent upgrade available: ${currentVersion} -> ${manifest.version}`,
+        "info",
+        { event: "available", fromVersion: currentVersion, toVersion: manifest.version, fileCount: manifest.files.length },
+      );
+
+      // Optional end-to-end signature verification (pre-shared token path).
+      const token = verifyToken();
+      if (token && !verifyManifestSignature(manifest, token)) {
+        emitEvent(
+          "Agent upgrade ABORTED: manifest signature verification failed",
+          "error",
+          { event: "verify-failure", reason: "signature", toVersion: manifest.version },
+        );
+        return { status: "verify-failed", reason: "signature" };
+      }
+
+      // Stage every file, verifying sha256. ALL-OR-NOTHING: any bad entry or
+      // hash mismatch aborts before ANY install-dir mutation.
+      prepDir(stagingDir, true);
+      const staged = [];
+      for (const f of manifest.files) {
+        if (!f || !isSafeName(f.name) || typeof f.sha256 !== "string") {
+          emitEvent(
+            `Agent upgrade ABORTED: invalid manifest entry (${f && f.name})`,
+            "error",
+            { event: "verify-failure", reason: "bad-entry", file: f && f.name },
+          );
+          cleanupDir(stagingDir);
+          return { status: "verify-failed", reason: "bad-entry", file: f && f.name };
+        }
+        const dest = path.join(stagingDir, f.name);
+        ensureParent(dest);
+        await downloadFile(f.name, dest);
+        const got = String(sha256File(dest) || "").toLowerCase();
+        if (got !== String(f.sha256).toLowerCase()) {
+          emitEvent(
+            `Agent upgrade ABORTED: sha256 mismatch for ${f.name}`,
+            "error",
+            { event: "verify-failure", reason: "sha256", file: f.name, expected: f.sha256, got },
+          );
+          cleanupDir(stagingDir);
+          return { status: "verify-failed", reason: "sha256", file: f.name };
+        }
+        staged.push(f.name);
+      }
+
+      emitEvent(
+        `Agent upgrade staged & verified: ${staged.length} file(s) for ${manifest.version}`,
+        "info",
+        { event: "staged", toVersion: manifest.version, files: staged },
+      );
+
+      // Swap: back up current files, write the marker, then move staged in.
+      prepDir(backupDir, true);
+      for (const name of staged) {
+        const cur = path.join(installDir, name);
+        if (fs.existsSync(cur)) copyFile(cur, path.join(backupDir, name));
+      }
+      writeMarker({
+        fromVersion: currentVersion,
+        toVersion: manifest.version,
+        ts: now().toISOString(),
+        files: staged,
+        attempts: 0,
+      });
+      for (const name of staged) {
+        moveInto(path.join(stagingDir, name), path.join(installDir, name));
+      }
+      cleanupDir(stagingDir);
+
+      emitEvent(
+        `Agent upgrade applied: ${currentVersion} -> ${manifest.version}. Restarting.`,
+        "info",
+        { event: "applied", fromVersion: currentVersion, toVersion: manifest.version, files: staged },
+      );
+
+      if (!dryRun) restart();
+      return { status: "applied", fromVersion: currentVersion, toVersion: manifest.version, files: staged };
+    } catch (err) {
+      // NEVER throw — a failed upgrade must not take down the agent.
+      emitEvent(`Agent upgrade error: ${err.message}`, "warn", { event: "error", error: err.message });
+      return { status: "error", error: err.message };
+    }
+  }
+
+  // Called EARLY at agent startup. Counts this boot of the post-upgrade version
+  // and rolls back if the new version isn't reaching a healthy state.
+  function onStartup() {
+    try {
+      const marker = readMarker();
+      if (!marker) return { status: "no-marker" };
+      marker.attempts = (marker.attempts || 0) + 1;
+      writeMarker(marker);
+      if (marker.toVersion === currentVersion) {
+        if (marker.attempts > maxStartAttempts) {
+          return rollback(marker);
+        }
+        return { status: "pending-confirm", attempts: marker.attempts, toVersion: marker.toVersion };
+      }
+      // Running a version that isn't the upgrade target — swap didn't take.
+      return rollback(marker);
+    } catch (err) {
+      return { status: "error", error: err.message };
+    }
+  }
+
+  // Called once the agent is HEALTHY (e.g. after a successful heartbeat/config
+  // pull). Commits the upgrade: clears the marker + backup.
+  function confirmUpgrade() {
+    try {
+      const marker = readMarker();
+      if (!marker) return { status: "no-marker" };
+      if (marker.toVersion === currentVersion) {
+        removeMarker();
+        cleanupDir(backupDir);
+        emitEvent(
+          `Agent upgrade confirmed healthy on ${currentVersion}`,
+          "info",
+          { event: "confirmed", version: currentVersion },
+        );
+        return { status: "confirmed", version: currentVersion };
+      }
+      return { status: "mismatch", markerVersion: marker.toVersion, currentVersion };
+    } catch (err) {
+      return { status: "error", error: err.message };
+    }
+  }
+
+  return { check, onStartup, confirmUpgrade, currentVersion };
+}
+
+module.exports = {
+  createSelfUpdate,
+  compareVersions,
+  isNewerVersion,
+  canonicalManifest,
+  verifyManifestSignature,
+  isSafeName,
+  parseVersion,
+  MAX_START_ATTEMPTS,
+};

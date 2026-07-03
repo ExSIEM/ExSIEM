@@ -78,6 +78,9 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `THREAT_SCAN_MAX_BYTES` | No | `10485760` | Max file size (bytes) content-scanned for MD5/SHA-1/YARA (minimum 4096; SHA-256 hash lookups run regardless of size) |
 | `ENABLE_LOCAL_DETECTION` | No | `true` | Set `false` to disable the on-endpoint pre-detection engine (built-in + server + inline rules over new processes and log lines) |
 | `LOCAL_DETECTION_RULES` | No | — | Inline JSON array of extra detection rules merged with the built-in defaults and the server-pulled set (normally managed centrally) |
+| `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
+| `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
+| `UPDATE_VERIFY_TOKEN` | No | — | Optional pre-shared secret (== the server's HMAC signing key) enabling end-to-end manifest **signature** verification; without it the trust is sha256-per-file + TLS |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normally managed centrally (see the **On-endpoint threat scanning** section) and pulled from the server, but can also be supplied inline via `THREAT_HASHES` / `THREAT_YARA_RULES` (JSON arrays) or `agent-config.json`; the agent merges the pulled and local sets.
@@ -186,7 +189,8 @@ The agent is managed from the SIEM, not just by hand-editing
 `enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
 `enableActiveResponse`, `actionPollSecs`, `enableThreatScan`,
 `threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,
-`enableLocalDetection`, `localDetectionRules`, plus the
+`enableLocalDetection`, `localDetectionRules`,
+`enableAutoUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`, plus the
 SCA/inventory/rootcheck toggles described below. Enabling/disabling active
 response and changing its poll interval take effect live (the poll loop is
 (dis)armed on the next heartbeat). Toggling threat scanning or changing its
@@ -199,6 +203,85 @@ the agent restarts. Whatever was last pushed is cached in
 operator-authored `agent-config.json`) so a restart — even offline — starts
 from the last known-good centrally-managed settings instead of reverting to
 local defaults.
+
+### Agent groups (shared config templates)
+
+Rather than configuring every endpoint one at a time, an admin can create an
+**agent group** (SIEM → **Agent Groups**) that carries a *partial* config
+**template**, then assign agents to it (from the **Agents** page's per-agent
+group selector). The agent never sees the group directly — the server resolves
+it. When the agent calls `GET /api/agents/config`, the server returns the agent's
+**effective** config:
+
+```
+effective = deepMerge(group template, agent's own config overrides)
+```
+
+Merge semantics (deliberate):
+
+- **Plain objects** merge key-by-key, recursively.
+- **The agent's own value always wins** on a conflicting key (the group is the
+  fleet default; the agent override is the exception).
+- **Arrays are replaced wholesale**, never element-merged or concatenated — an
+  agent that sets `fimPaths` overrides the group's `fimPaths` list entirely.
+- A group-only key (e.g. `enableAutoUpgrade`) that the agent doesn't set is
+  inherited — so an admin can flip one setting across a whole fleet at once.
+
+**Re-pull trigger.** The effective `configUpdatedAt` the server returns is the
+**maximum** of the agent's own `configUpdatedAt` and its group's. The agent
+re-pulls whenever that value is newer than what it last applied — so editing a
+group's template (which bumps the group's `configUpdatedAt`) makes **every
+member** re-pull and re-apply on its next heartbeat. Deleting a group unassigns
+its members (sets their group to none); it never deletes agents.
+
+### Signed self-upgrade
+
+Off by default (`enableAutoUpgrade`; opt-in — it replaces the running agent
+binaries). Flip it on per-agent from the Configure dialog, or fleet-wide via a
+group template. When enabled, on an interval (`upgradeCheckSecs`, default 3600s,
+min 300s) the agent:
+
+1. `GET /api/agents/version` → a signed manifest
+   `{ version, files:[{name, sha256, size}], signature }`. If the server's
+   `version` is a newer semver than the agent's `AGENT_VERSION` (a tiny built-in
+   comparator — no dependency), it proceeds; otherwise it's a cheap no-op.
+2. Downloads every manifest file to a **staging dir** and verifies each file's
+   **sha256**. This is **all-or-nothing**: any bad entry or mismatch aborts
+   *before any file is swapped* into the install dir.
+3. Only if all files verify: backs up the current files to a `.bak` **rollback
+   dir**, writes an "upgrade-in-progress" marker, atomically swaps the staged
+   files into the install dir, and **restarts**.
+
+**Trust model (honest).** Identical to Active Response: the agent authenticates
+every request with its Bearer API key over **TLS**, and *that* is the real trust
+boundary. The per-file **sha256** gives integrity against a corrupted/truncated
+download. The manifest **HMAC signature** is defence-in-depth the *server* owns —
+the agent does **not** hold the server secret, so by default it **cannot** verify
+the signature itself. An operator who wants true end-to-end verification sets
+`updateVerifyToken` to the server's HMAC signing secret
+(`FIELD_ENCRYPTION_KEY`/`SESSION_SECRET`); the agent then re-derives and checks
+the signature against the manifest before staging. Default path is
+**sha256-per-file + TLS**.
+
+**Rollback.** The in-progress marker is written *before* the swap. At startup the
+new process calls a startup hook that counts the boot attempt; once it's healthy
+(registered + pulled config) it **confirms** the upgrade, clearing the marker and
+the `.bak` backup. If the new version keeps failing to reach a healthy state
+(attempts exceed a small threshold), or the running version isn't the upgrade
+target at all, the startup hook **rolls back** from `.bak` and restarts. It never
+throws — a failed upgrade can't take down the agent. (Honest limit: a crash that
+happens *before* the startup hook runs on every boot isn't self-healed by the
+agent alone; it relies on the service manager + the marker check.)
+
+**systemd vs bare.** Under a service manager (systemd sets `INVOCATION_ID`;
+launchd/Windows SCM via the installer, or `EXSIEM_SERVICE_MANAGED=1`) the agent
+**exits cleanly** and is restarted. A bare `node exsiem-agent.js` run just exits
+and logs "restart me" — no service manager means nothing restarts it
+automatically.
+
+Every step emits an agent event (`source: "agent-upgrade"`, category
+`agent-health`): upgrade available, staged/verified, applied (old→new), verify
+failure, and rollback — so the whole lifecycle is visible in the SIEM.
 
 ### Durable disk spool
 

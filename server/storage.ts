@@ -94,6 +94,8 @@ import {
   offenseNotes,
   onboardingProgress,
   agents,
+  agentGroups,
+  type AgentGroup, type InsertAgentGroup,
   agentActivity,
   agentActions,
   threatRules,
@@ -353,6 +355,15 @@ export interface IStorage {
   updateAgent(id: string, agent: Partial<Agent>): Promise<Agent>;
   revokeAgent(id: string, revokedBy: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
+
+  // Agent groups (fleet ergonomics — shared config templates)
+  getAgentGroups(tenantId: string): Promise<AgentGroup[]>;
+  getAgentGroupById(id: string): Promise<AgentGroup | undefined>;
+  createAgentGroup(group: InsertAgentGroup): Promise<AgentGroup>;
+  updateAgentGroup(id: string, updates: Partial<AgentGroup>): Promise<AgentGroup>;
+  deleteAgentGroup(id: string, tenantId?: string): Promise<void>;
+  getAgentGroupMemberCounts(tenantId: string): Promise<Record<string, number>>;
+  assignAgentToGroup(agentId: string, groupId: string | null): Promise<Agent>;
 
   // Agent Activity operations
   recordAgentActivity(activity: InsertAgentActivity): Promise<AgentActivity>;
@@ -2388,6 +2399,68 @@ export class DatabaseStorage implements IStorage {
     await db.delete(agents).where(eq(agents.id, id));
   }
 
+  // ── Agent groups ────────────────────────────────────────────────────────────
+  async getAgentGroups(tenantId: string): Promise<AgentGroup[]> {
+    return await db.select().from(agentGroups)
+      .where(eq(agentGroups.tenantId, tenantId))
+      .orderBy(desc(agentGroups.createdAt), desc(agentGroups.id))
+      .limit(1000);
+  }
+
+  async getAgentGroupById(id: string): Promise<AgentGroup | undefined> {
+    const [result] = await db.select().from(agentGroups).where(eq(agentGroups.id, id));
+    return result;
+  }
+
+  async createAgentGroup(group: InsertAgentGroup): Promise<AgentGroup> {
+    const [result] = await db.insert(agentGroups).values({
+      ...group,
+      configUpdatedAt: new Date(),
+    } as any).returning();
+    return result;
+  }
+
+  async updateAgentGroup(id: string, updates: Partial<AgentGroup>): Promise<AgentGroup> {
+    const [result] = await db.update(agentGroups)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(agentGroups.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteAgentGroup(id: string, tenantId?: string): Promise<void> {
+    // Unassign members first (the FK is ON DELETE SET NULL, but do it
+    // explicitly so behavior is identical across storage backends and never
+    // deletes agents). Then remove the group.
+    const memberWhere = tenantId
+      ? and(eq(agents.groupId, id), eq(agents.tenantId, tenantId))
+      : eq(agents.groupId, id);
+    await db.update(agents).set({ groupId: null, updatedAt: new Date() }).where(memberWhere);
+    const whereClause = tenantId
+      ? and(eq(agentGroups.id, id), eq(agentGroups.tenantId, tenantId))
+      : eq(agentGroups.id, id);
+    await db.delete(agentGroups).where(whereClause);
+  }
+
+  async getAgentGroupMemberCounts(tenantId: string): Promise<Record<string, number>> {
+    const rows = await db.select({ groupId: agents.groupId })
+      .from(agents)
+      .where(eq(agents.tenantId, tenantId));
+    const counts: Record<string, number> = {};
+    for (const r of rows) {
+      if (r.groupId) counts[r.groupId] = (counts[r.groupId] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  async assignAgentToGroup(agentId: string, groupId: string | null): Promise<Agent> {
+    const [result] = await db.update(agents)
+      .set({ groupId, updatedAt: new Date() })
+      .where(eq(agents.id, agentId))
+      .returning();
+    return result;
+  }
+
   // ── Endpoint threat-scan rules ──────────────────────────────────────────────
   async getThreatRules(tenantId?: string, enabledOnly = false): Promise<ThreatRule[]> {
     const conds = [] as any[];
@@ -4406,6 +4479,77 @@ export class MemStorage implements IStorage {
   async deleteAgent(id: string): Promise<void> {
     this.agents = this.agents || new Map();
     this.agents.delete(id);
+  }
+
+  // ── Agent groups ────────────────────────────────────────────────────────────
+  agentGroups: Map<string, any> = new Map();
+
+  async getAgentGroups(tenantId: string): Promise<AgentGroup[]> {
+    return Array.from(this.agentGroups.values())
+      .filter((g) => g.tenantId === tenantId)
+      .sort((a: any, b: any) => (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0));
+  }
+
+  async getAgentGroupById(id: string): Promise<AgentGroup | undefined> {
+    return this.agentGroups.get(id);
+  }
+
+  async createAgentGroup(group: InsertAgentGroup): Promise<AgentGroup> {
+    const now = new Date();
+    const row = {
+      id: randomUUID(),
+      description: null,
+      config: {},
+      createdBy: null,
+      ...group,
+      configUpdatedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    } as any;
+    this.agentGroups.set(row.id, row);
+    return row;
+  }
+
+  async updateAgentGroup(id: string, updates: Partial<AgentGroup>): Promise<AgentGroup> {
+    const existing = this.agentGroups.get(id);
+    if (!existing) throw new Error(`Agent group ${id} not found`);
+    const updated = { ...existing, ...updates, updatedAt: new Date() } as any;
+    this.agentGroups.set(id, updated);
+    return updated;
+  }
+
+  async deleteAgentGroup(id: string, tenantId?: string): Promise<void> {
+    const existing = this.agentGroups.get(id);
+    if (!existing || (tenantId && existing.tenantId !== tenantId)) return;
+    // Unassign members (never delete agents).
+    this.agents = this.agents || new Map();
+    for (const [aid, agent] of this.agents) {
+      if ((agent as any).groupId === id) {
+        this.agents.set(aid, { ...agent, groupId: null, updatedAt: new Date() });
+      }
+    }
+    this.agentGroups.delete(id);
+  }
+
+  async getAgentGroupMemberCounts(tenantId: string): Promise<Record<string, number>> {
+    this.agents = this.agents || new Map();
+    const counts: Record<string, number> = {};
+    for (const agent of this.agents.values()) {
+      if ((agent as any).tenantId === tenantId && (agent as any).groupId) {
+        const gid = (agent as any).groupId;
+        counts[gid] = (counts[gid] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
+  async assignAgentToGroup(agentId: string, groupId: string | null): Promise<Agent> {
+    this.agents = this.agents || new Map();
+    const existing = this.agents.get(agentId);
+    if (!existing) throw new Error(`Agent ${agentId} not found`);
+    const updated = { ...existing, groupId, updatedAt: new Date() };
+    this.agents.set(agentId, updated);
+    return updated as any;
   }
 
   // Endpoint threat-scan rules

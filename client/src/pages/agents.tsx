@@ -50,6 +50,8 @@ interface AgentConfig {
   registryPaths?: string[];
   enableActiveResponse?: boolean;
   actionPollSecs?: number;
+  enableAutoUpgrade?: boolean;
+  upgradeCheckSecs?: number;
   queueMaxDiskMb?: number;
   reported?: {
     capabilities?: string[];
@@ -58,8 +60,28 @@ interface AgentConfig {
   };
 }
 
+interface AgentGroup {
+  id: string;
+  name: string;
+  description?: string | null;
+  memberCount?: number;
+}
+
 function getAgentConfig(agent: Agent): AgentConfig {
   return (agent.config as AgentConfig | null) ?? {};
+}
+
+// Tiny semver-ish compare so the UI can flag an outdated agent (matches the
+// agent's own comparator). Returns true when `reported` is older than `server`.
+function isAgentOutdated(reported?: string | null, server?: string | null): boolean {
+  if (!reported || !server) return false;
+  const parse = (v: string) => v.replace(/^v/, "").split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
+  const a = parse(reported), b = parse(server);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) < (b[i] ?? 0)) return true;
+    if ((a[i] ?? 0) > (b[i] ?? 0)) return false;
+  }
+  return false;
 }
 
 const linesToArray = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -102,6 +124,7 @@ export default function AgentsPage() {
     enableRootcheck: boolean; rootcheckIntervalSecs: string; rootcheckPaths: string;
     enableWhodata: boolean; registryPaths: string;
     enableActiveResponse: boolean; actionPollSecs: string;
+    enableAutoUpgrade: boolean; upgradeCheckSecs: string;
     queueMaxDiskMb: string;
   } | null>(null);
 
@@ -151,12 +174,32 @@ export default function AgentsPage() {
       registryPaths: arrayToLines(cfg.registryPaths ?? DEFAULT_REGISTRY_PATHS),
       enableActiveResponse: cfg.enableActiveResponse ?? false,
       actionPollSecs: String(cfg.actionPollSecs ?? 30),
+      enableAutoUpgrade: cfg.enableAutoUpgrade ?? false,
+      upgradeCheckSecs: String(cfg.upgradeCheckSecs ?? 3600),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
     });
   };
 
   const { data: agents = [] as Agent[], isLoading, isError: agentsError } = useQuery<Agent[]>({
     queryKey: ["/api/agents"],
+  });
+
+  // Agent groups (for the per-agent group selector + badge) and the server's
+  // current agent runtime version (for the "outdated" badge + fleet summary).
+  const { data: groups = [] as AgentGroup[] } = useQuery<AgentGroup[]>({ queryKey: ["/api/agent-groups"] });
+  const { data: agentVersionInfo } = useQuery<{ version: string }>({ queryKey: ["/api/agent-version"] });
+  const serverAgentVersion = agentVersionInfo?.version ?? null;
+
+  const assignGroupMutation = useMutation({
+    mutationFn: async ({ agentId, groupId }: { agentId: string; groupId: string | null }) => {
+      return await apiJson(`/api/agents/${agentId}/group`, "POST", { groupId });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/agent-groups"] });
+      toast({ title: "Group updated", description: "The agent will pull its group-resolved config on the next heartbeat." });
+    },
+    onError: (e: any) => toast({ title: "Assignment failed", description: e?.message || "Could not update group", variant: "destructive" }),
   });
 
   const form = useForm<InsertAgent>({
@@ -324,6 +367,8 @@ export default function AgentsPage() {
         registryPaths: linesToArray(configForm.registryPaths),
         enableActiveResponse: configForm.enableActiveResponse,
         actionPollSecs: Math.min(3600, Math.max(10, parseInt(configForm.actionPollSecs, 10) || 30)),
+        enableAutoUpgrade: configForm.enableAutoUpgrade,
+        upgradeCheckSecs: Math.min(604800, Math.max(300, parseInt(configForm.upgradeCheckSecs, 10) || 3600)),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
       },
@@ -733,6 +778,33 @@ export default function AgentsPage() {
                     />
                   </div>
                 </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold text-amber-600 dark:text-amber-400">Signed self-upgrade (powerful)</h4>
+                  <p className="text-xs text-muted-foreground">
+                    When enabled, the agent checks the server for a newer signed runtime, verifies each file's
+                    sha256, and swaps + restarts (with a .bak rollback). Off by default — opt in per agent, or
+                    fleet-wide via a group template. Trust model: TLS + Bearer is the trust boundary; sha256 gives
+                    per-file integrity. Set an <code>updateVerifyToken</code> (env/config) to also verify the
+                    manifest signature end to end.
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableAutoUpgrade}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableAutoUpgrade: v })}
+                    />
+                    <Label>Enable auto-upgrade on this agent</Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Upgrade check interval (seconds, min 300)</Label>
+                    <Input
+                      type="number"
+                      value={configForm.upgradeCheckSecs}
+                      onChange={(e) => setConfigForm({ ...configForm, upgradeCheckSecs: e.target.value })}
+                      disabled={!configForm.enableAutoUpgrade}
+                    />
+                  </div>
+                </div>
               </div>
             )}
 
@@ -909,6 +981,32 @@ export default function AgentsPage() {
           </DialogContent>
         </Dialog>
 
+        {agents.length > 0 && (
+          <Card>
+            <CardContent className="flex flex-wrap items-center gap-6 py-4">
+              <div>
+                <div className="text-2xl font-bold">{agents.length}</div>
+                <div className="text-xs text-muted-foreground">Agents</div>
+              </div>
+              <div>
+                <div className="text-2xl font-bold text-amber-600 dark:text-amber-400">
+                  {agents.filter((a) => isAgentOutdated(a.agentVersion, serverAgentVersion)).length}
+                </div>
+                <div className="text-xs text-muted-foreground">Outdated</div>
+              </div>
+              <div>
+                <div className="text-2xl font-bold">{groups.length}</div>
+                <div className="text-xs text-muted-foreground">Groups</div>
+              </div>
+              {serverAgentVersion && (
+                <div className="ml-auto text-xs text-muted-foreground">
+                  Current agent version: <span className="font-mono font-medium">v{serverAgentVersion}</span>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         <div className="grid gap-6">
           {agents.length === 0 ? (
             <Card>
@@ -946,6 +1044,15 @@ export default function AgentsPage() {
                       <Badge className={getStatusColor(agent.status)}>
                         {(agent.status || 'unknown').toUpperCase()}
                       </Badge>
+                      {agent.agentVersion && (
+                        isAgentOutdated(agent.agentVersion, serverAgentVersion) ? (
+                          <Badge variant="outline" className="border-amber-400 text-amber-600 dark:text-amber-400" title={`Server ships v${serverAgentVersion}`}>
+                            v{agent.agentVersion} · outdated
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="font-mono">v{agent.agentVersion}</Badge>
+                        )
+                      )}
                       {agent.lastSeen && !isNaN(new Date(agent.lastSeen).getTime()) && (
                         <Badge variant="outline" className="flex items-center">
                           <Activity className="w-3 h-3 mr-1" />
@@ -969,6 +1076,32 @@ export default function AgentsPage() {
                       ))}
                     </div>
                   )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Label className="text-muted-foreground text-xs">Group:</Label>
+                    {(agent as any).groupId && (
+                      <Badge variant="secondary" className="text-xs">
+                        {groups.find((g) => g.id === (agent as any).groupId)?.name ?? "assigned"}
+                      </Badge>
+                    )}
+                    <Select
+                      value={(agent as any).groupId ?? "__none__"}
+                      onValueChange={(v) => assignGroupMutation.mutate({ agentId: agent.id, groupId: v === "__none__" ? null : v })}
+                    >
+                      <SelectTrigger className="h-7 w-56 text-xs" data-testid={`select-group-${agent.id}`}>
+                        <SelectValue placeholder="No group" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">No group (own config only)</SelectItem>
+                        {groups.map((g) => (
+                          <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {(agent as any).groupId && (
+                      <span className="text-xs text-muted-foreground">effective config = group template ⊕ this agent's overrides</span>
+                    )}
+                  </div>
 
                   <div className="grid grid-cols-2 gap-4 text-sm">
                     {agent.hostname && (

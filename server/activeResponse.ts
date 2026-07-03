@@ -27,6 +27,16 @@ function signKey(): string {
   return k;
 }
 
+/**
+ * HMAC-SHA256 a payload with the SAME server secret used to sign agent actions
+ * (FIELD_ENCRYPTION_KEY, else SESSION_SECRET). Shared so the signed agent
+ * self-upgrade manifest (server/agentVersion.ts) uses the identical trust
+ * anchor as active-response signatures — one server secret, one signing path.
+ */
+export function agentSecretHmac(payload: string): string {
+  return createHmac("sha256", signKey()).update(payload, "utf8").digest("hex");
+}
+
 /** Deterministically stringify params with sorted keys (stable across hosts). */
 export function canonicalizeParams(params: Record<string, any>): string {
   const sorted: Record<string, any> = {};
