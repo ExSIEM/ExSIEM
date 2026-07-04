@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — MITRE ATT&CK technique-hunt pack (library now 328)
+
+Added a new **MITRE ATT&CK** category: 24 technique-mapped hunts spanning the kill
+chain — Initial Access (T1190 exploit patterns, T1566 malicious attachments),
+Execution (T1059 interpreters, T1053 scheduled tasks), Persistence (T1547
+autostart, T1136 account creation), Priv-Esc (T1078 valid accounts), Defense
+Evasion (T1070 log clearing, T1562 impair defenses, T1218 LOLBINs), Credential
+Access (T1003 LSASS, T1110 brute force, T1558 Kerberoast), Discovery (T1046 port
+scan, T1087 account enum), Lateral Movement (T1021 SMB fan-out, T1550 PtH),
+Collection (T1560 archiving), C2 (T1071/T1572 DNS tunneling & beacon cadence),
+Exfiltration (T1041/T1048), and Impact (T1486/T1490 ransomware, T1498 DoS). Each
+names its technique id so analysts can pivot by ATT&CK and the AI translator gets
+technique-driven few-shot. All validated end-to-end; all **328** examples pass.
+
 ### ExQL — 27 endpoint-agent hunt examples (library now 304)
 
 Added hunt queries for the newest endpoint-agent detections and telemetry, which
