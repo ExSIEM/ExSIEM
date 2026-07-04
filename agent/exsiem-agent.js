@@ -44,12 +44,13 @@ const { createCredGuard } = require("./exsiem-credguard");
 const { createPersist } = require("./exsiem-persist");
 const { createIdentity } = require("./exsiem-identity");
 const { createUsbMon } = require("./exsiem-usbmon");
+const { createFwMon } = require("./exsiem-fwmon");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.21.0";
+const AGENT_VERSION = "1.22.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -199,6 +200,19 @@ function loadConfig() {
     // 15s so a config can't hot-spin it.
     enableUsbMonitor: getBool("ENABLE_USB_MONITOR", "enableUsbMonitor", false),
     usbMonPollSecs: Math.max(15, parseInt(get("USB_MON_POLL_SECS", "usbMonPollSecs", "60"), 10) || 60),
+    // Host-firewall change monitoring (MITRE T1562.004 Impair Defenses: Disable or
+    // Modify System Firewall; see exsiem-fwmon.js). Snapshots the firewall posture
+    // every poll and reports against a FIM-style baseline: the firewall DISABLED
+    // (error) or RE-ENABLED (info) per profile/backend, and inbound ALLOW rules
+    // ADDED / REMOVED (warning/info). Backends: Linux ufw / iptables / firewalld;
+    // Windows netsh advfirewall (per-profile state + inbound rules); macOS
+    // socketfilterfw + pfctl (best-effort). Disabling the host firewall or opening
+    // an inbound hole is a classic defense-evasion / backdoor-exposure move no
+    // other module covers. Read-only enumeration, poll-driven, does NOT feed
+    // pre-detection. OFF BY DEFAULT — opt-in. fwMonPollSecs floors at 30s so a
+    // config can't hot-spin it.
+    enableFirewallMonitor: getBool("ENABLE_FIREWALL_MONITOR", "enableFirewallMonitor", false),
+    fwMonPollSecs: Math.max(30, parseInt(get("FIREWALL_MON_POLL_SECS", "fwMonPollSecs", "120"), 10) || 120),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -369,6 +383,7 @@ const REMOTE_CONFIG_KEYS = [
   "enablePersistence", "persistPollSecs",
   "enableIdentity", "identityPollSecs",
   "enableUsbMonitor", "usbMonPollSecs",
+  "enableFirewallMonitor", "fwMonPollSecs",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1370,6 +1385,62 @@ async function usbMonTick() {
   try { usbMon.poll(); } catch (err) { stats.lastError = `usbmon: ${err.message}`; }
 }
 
+// ── Host-firewall change monitoring (MITRE T1562.004) ─────────────────────────
+// exsiem-fwmon.js snapshots the host firewall posture (Linux ufw / iptables /
+// firewalld; Windows netsh advfirewall per-profile state + inbound rules; macOS
+// socketfilterfw + pfctl), baselines it on the first poll, and thereafter emits a
+// source:'firewall' event when the firewall is DISABLED (error) or RE-ENABLED
+// (info) per profile/backend, and when an inbound ALLOW rule is ADDED (warning)
+// or REMOVED (warning on a flush, else info) — all mapped to T1562.004. Firewall
+// state is not a process/connection, so — like the USB monitor — it does NOT feed
+// pre-detection. Read-only enumeration; ALWAYS poll-driven, so the agent drives it
+// on a managed interval. OFF BY DEFAULT.
+const fwMon = createFwMon({
+  platform: PLATFORM,
+  pollSecs: config.fwMonPollSecs,
+  log: (m) => console.warn("[firewall-monitor] " + m),
+  emit: (ev) => enqueue(ev),
+});
+let fwMonStarted = false;
+
+function fwMonPollMs() {
+  return Math.max(30, parseInt(config.fwMonPollSecs, 10) || 120) * 1000;
+}
+
+// Bring the firewall monitor in line with the current config — called at startup
+// and whenever a remote push touches enableFirewallMonitor/fwMonPollSecs. Firewall
+// monitoring is always poll-driven, so when enabled we always arm the managed
+// interval; idempotent start/stop otherwise.
+function syncFwMon() {
+  try {
+    if (config.enableFirewallMonitor) {
+      if (!fwMonStarted) {
+        const src = fwMon.start();
+        fwMonStarted = true;
+        console.log(`[firewall-monitor] Started (source: ${src})`);
+      }
+      setManagedInterval("fwmon", fwMonTick, fwMonPollMs());
+    } else {
+      if (managedIntervals.has("fwmon")) {
+        clearInterval(managedIntervals.get("fwmon"));
+        managedIntervals.delete("fwmon");
+      }
+      if (fwMonStarted) {
+        try { fwMon.stop(); } catch {}
+        fwMonStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[firewall-monitor] sync failed (continuing):", e.message);
+  }
+}
+
+// One snapshot + diff cycle. Never throws into the interval.
+async function fwMonTick() {
+  if (shuttingDown || !config.enableFirewallMonitor) return;
+  try { fwMon.poll(); } catch (err) { stats.lastError = `fwmon: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -1883,6 +1954,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
   "exsiem-identity.js",
   "exsiem-usbmon.js",
+  "exsiem-fwmon.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2398,6 +2470,7 @@ async function register() {
     if (config.enablePersistence) capabilities.push("persistence");
     if (config.enableIdentity) capabilities.push("identity");
     if (config.enableUsbMonitor) capabilities.push("usb-monitor");
+    if (config.enableFirewallMonitor) capabilities.push("firewall-monitor");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2562,6 +2635,9 @@ async function pullRemoteConfig() {
     // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
       syncUsbMon();
+    }
+    if (changedKeys.some((k) => ["enableFirewallMonitor", "fwMonPollSecs"].includes(k))) {
+      syncFwMon();
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -2907,6 +2983,7 @@ async function main() {
   syncPersist();
   syncIdentity();
   syncUsbMon();
+  syncFwMon();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);

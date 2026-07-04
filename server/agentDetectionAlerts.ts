@@ -44,6 +44,7 @@ export const AGENT_DETECTION_CATEGORIES = new Set([
   "network",
   "process",
   "malware",
+  "firewall",
   // "detection" is emitted by the agent's pre-detection engine (exsiem-predetect)
   // when a server-pushed / built-in content-pack rule matches a process,
   // connection, log, or container — a high-fidelity, MITRE-tagged rule hit. Its
@@ -109,6 +110,7 @@ function mapAgentCategoryToAlertCategory(agentCategory: string): AlertCategory {
     case "identity":
     case "process":
     case "detection":
+    case "firewall":
       return "intrusion";
     case "device":
       return "policy_violation";
@@ -151,6 +153,8 @@ function humanizeCategory(agentCategory: string): string {
       return "Identity / account anomaly";
     case "device":
       return "Removable media / USB device";
+    case "firewall":
+      return "Host firewall change";
     case "container":
       return "Container runtime anomaly";
     case "network":

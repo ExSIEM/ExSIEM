@@ -144,6 +144,21 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Baseline+diff over the removable-storage surfaces: a newly-attached USB thumb drive / external disk is Replication Through Removable Media (T1091) and a Hardware Addition (T1200); once mounted it enables Data from Removable Media (T1025) and Exfiltration Over Physical Medium / USB (T1052; the USB sub T1052.001 is absent from the platform catalog and rolls up to its covered T1052 base). Reports ATTACHED (warning) / REMOVED (info) devices per platform against a FIM-style baseline — an insider-threat / DLP / malware-via-USB dimension no other capability covers.",
   },
   {
+    capability: "firewall-monitor",
+    kind: "detection",
+    description: "Host-firewall change monitoring (exsiem-fwmon.js)",
+    // Snapshots the host firewall posture (Linux ufw / iptables / firewalld;
+    // Windows netsh advfirewall per-profile state + inbound rules; macOS
+    // socketfilterfw + pfctl) and reports against a FIM-style baseline: the
+    // firewall DISABLED / RE-ENABLED per profile/backend, and inbound ALLOW rules
+    // ADDED / REMOVED. Disabling the host firewall or modifying its ruleset is
+    // Impair Defenses: Disable or Modify System Firewall (T1562.004, a sub of the
+    // T1562 base) — both ids exist in the platform catalog so both are claimed.
+    techniques: ["T1562", "T1562.004"],
+    rationale:
+      "Baseline+diff over the host firewall posture: turning the firewall OFF (error) or opening an inbound ALLOW rule (warning) is a classic defense-evasion / backdoor-exposure move — Impair Defenses: Disable or Modify System Firewall (T1562.004, folded up into the T1562 base). Backends: Linux ufw (Status: active/inactive + ALLOW rules) / iptables (INPUT policy + ACCEPT --dport rules) / firewalld; Windows netsh advfirewall (per-profile State ON/OFF + inbound allow rules); macOS socketfilterfw + pfctl (best-effort). Reports DISABLED/RE-ENABLED and rule ADDED/REMOVED against a baseline — the firewall-posture dimension no other capability covers.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

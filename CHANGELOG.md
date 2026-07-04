@@ -2,6 +2,56 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.30.0] - 2026-07-04
+
+### Host firewall change monitoring (agent 1.22.0)
+
+Adds visibility into a high-signal defense-evasion move: an attacker turning the
+host firewall off or opening an inbound port for a backdoor / C2 listener. A
+dedicated poll-driven capability that baselines and change-detects host firewall
+state + inbound allow-rules, mapped to MITRE T1562.004, off by default.
+
+- **New agent module** (`agent/exsiem-fwmon.js`, zero dependencies): a
+  `createFwMon({...})` collector modeled on the usbmon pattern — poll-driven
+  (`start()` → `"firewall-poll"`), silent baseline, then a `firewall` event only
+  on change; rate-limited; read-only; does **not** feed pre-detection (firewall
+  state is not a process). Each poll captures a normalized state: per-profile /
+  backend enabled-disabled plus the set of inbound ALLOW rules (proto/port),
+  diffed by a stable key.
+- **Events + MITRE.** Firewall **disabled** → `error`; a new inbound **allow
+  rule** → `warning` (notes the listener-exposure risk); an allow rule
+  **removed** / ruleset flushed → `warning` (whole-ruleset flush) or `info`;
+  firewall **re-enabled** → `info`. All map to **T1562.004** (Impair Defenses:
+  Disable or Modify System Firewall) and carry `backend` + `changeType`.
+- **Backends.** Linux: `ufw status` (active/inactive + allow table) → else
+  `iptables-save`/`-S` (INPUT policy + `-j ACCEPT --dport` rules) → else
+  `firewall-cmd` (posture). Windows: `netsh advfirewall show allprofiles state`
+  (per-profile ON/OFF) + `show rule name=all dir=in` (Enabled+Allow+In rules).
+  macOS: `socketfilterfw --getglobalstate` + best-effort `pfctl -sr`.
+- **Config.** `enableFirewallMonitor` (default `false`) and `fwMonPollSecs`
+  (default 120, floor 30) added to the agent config, `updateAgentConfigSchema`
+  (server-validated), and `REMOTE_CONFIG_KEYS`. A `firewall-monitor` capability
+  is reported at registration, added to the self-protection runtime-hash set, and
+  shipped by the installer (`RUNTIME_JS`).
+- **ATT&CK coverage + auto-alerting.** A `firewall-monitor` (`detection`) entry
+  added to `server/agentAttackCoverage.ts` (T1562 / T1562.004, both catalog-
+  present). The Wave-12 bridge treats the `firewall` category as promotable — a
+  firewall event auto-promotes to an `intrusion` alert (and thence SOAR).
+- **Tests.** `tests/agent-fwmon.test.ts` (163 assertions): pure parsers
+  (`ufw`, `iptables-save`, `netsh` profiles + rules, `socketfilterfw`, `pfctl`),
+  the disabled/enabled/rule-added/rule-removed diff, the baseline→diff lifecycle,
+  per-platform enumeration with injected fixtures, rate limiting, and resilience.
+  Verified live end-to-end (baseline silent → opening ufw port 4444 surfaced a
+  T1562.004 warning; disabling ufw surfaced a T1562.004 error).
+
+### Honest limitations
+
+- The Linux "disabled" heuristic for raw iptables is deliberately simple (INPUT
+  policy ACCEPT with no restrictive rule); ufw/firewalld explicit state is
+  preferred when available, and firewalld rules are posture-only. Windows/macOS
+  collectors are unit-tested against captured command-output fixtures, not a live
+  OS. A change made **and** reverted within one poll interval is missed.
+
 ### ExQL — `count`/`top`/`rare` were ignored on metadata sources
 
 Testing ExQL across every source revealed that the shorthand aggregations
