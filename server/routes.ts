@@ -4099,12 +4099,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const detectionEntries: Array<{ category: string; level: string; source: string; message: string; timestamp: Date; metadata: any }> = [];
 
       for (const entry of entries) {
-        const message = entry?.message || entry?.raw || "";
+        // Agent-supplied fields are untrusted. Coerce message to a string (a
+        // non-string message crashed processIngestedLogs → 500) and treat a
+        // malformed timestamp as "now" (an Invalid Date reaches the DB writer
+        // and throws RangeError at insert, 500-ing this request and poisoning
+        // the batch flush for other agents' logs).
+        const rawMessage = entry?.message ?? entry?.raw ?? "";
+        const message = typeof rawMessage === "string"
+          ? rawMessage
+          : (() => { try { return typeof rawMessage === "object" ? JSON.stringify(rawMessage) : String(rawMessage); } catch { return String(rawMessage); } })();
         if (!message) { dropped++; continue; }
         const category = entry?.category || "general";
         const level = normalizeAgentLogLevel(entry?.level);
         const source = entry?.source || agent.name || "agent";
-        const timestamp = entry?.timestamp ? new Date(entry.timestamp) : new Date();
+        let timestamp = entry?.timestamp ? new Date(entry.timestamp) : new Date();
+        if (isNaN(timestamp.getTime())) timestamp = new Date();
 
         if (AGENT_TELEMETRY_CATEGORIES.has(category)) {
           batchLogWriter.enqueue({

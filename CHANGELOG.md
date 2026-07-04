@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### A malformed agent timestamp could drop a whole batch of logs (+ 500s)
+
+Fuzzing the agent log-ingestion endpoint (`POST /api/agents/logs`) with a real
+agent token surfaced two related defects, both from trusting agent-supplied
+fields verbatim:
+
+- **One bad timestamp poisoned the entire batch flush.** A log whose `timestamp`
+  didn't parse became an `Invalid Date`, which is truthy — so it sailed through
+  to `batchLogWriter`, then threw `RangeError: Invalid time value` at
+  `Date.toISOString()` during the bulk `INSERT`. That failed the **whole batch
+  flush**, silently dropping every *other* agent's good telemetry in that window
+  (the request itself had already returned `201`). Same catastrophic failure
+  mode as the existing port-overflow guard.
+- **`/api/agents/logs` 500'd** on a detection-category entry with a bad timestamp
+  and on a non-string `message` — both reach `processIngestedLogs` synchronously.
+
+Fixes: `batchLogWriter.enqueue` now coerces any missing/`Invalid Date`/
+non-`Date` timestamp to `now` (defense-in-depth protecting *every* enqueue
+caller, next to the port guard), and the ingestion handler coerces `message` to
+a string and a malformed `timestamp` to `now` before use. Verified: the previously
+crashing inputs all return `201`, the batch flush no longer errors, and the good
+telemetry persists (with clamped timestamps) instead of being dropped.
+
 ## [2.28.0] - 2026-07-04
 
 ### Windows installer hardened for every popular edition

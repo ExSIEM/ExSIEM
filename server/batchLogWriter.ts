@@ -155,7 +155,20 @@ class BatchLogWriter {
 
     // Ensure required fields have defaults
     if (!entry.id) (entry as any).id = randomUUID();
-    if (!entry.timestamp) entry.timestamp = new Date();
+    // Timestamp guard. A missing timestamp defaults to now; an Invalid Date
+    // (e.g. new Date("garbage") built from a malformed agent/log timestamp) is
+    // truthy but throws RangeError at Date.toISOString() during the bulk INSERT,
+    // which fails the ENTIRE batch flush and drops every other log in it — the
+    // same catastrophic failure mode as the port-overflow guard below. Coerce
+    // any unparseable timestamp to now so one poisoned row can't sink the batch.
+    if (!entry.timestamp) {
+      entry.timestamp = new Date();
+    } else if (entry.timestamp instanceof Date) {
+      if (isNaN(entry.timestamp.getTime())) entry.timestamp = new Date();
+    } else {
+      const d = new Date(entry.timestamp as any);
+      entry.timestamp = isNaN(d.getTime()) ? new Date() : d;
+    }
     // v13 QA bug #8: belt-and-suspenders for port int overflow.
     // Real Palo Alto logs sometimes carry port=2147483648 (an internal
     // sentinel beyond the PG `integer` max). Without clamping, the entire
