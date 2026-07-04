@@ -110,7 +110,6 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         if (context.tenantId) {
           await db.insert(alerts).values({
             tenantId: context.tenantId,
-            alertNumber: Date.now() % 100000,
             title: `SOAR: IP ${ip} blocked`,
             description: `Playbook "${context.playbookName}" automatically blocked IP ${ip}`,
             severity: "high",
@@ -348,7 +347,6 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           if (context.tenantId) {
             await db.insert(alerts).values({
               tenantId: context.tenantId,
-              alertNumber: Date.now() % 100000,
               title: `SOAR: User account disabled — ${username}`,
               description: `Playbook "${context.playbookName}" requested account disable for user ${username}. Manual action may be required.`,
               severity: "high",
@@ -429,7 +427,6 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         if (context.tenantId) {
           await db.insert(alerts).values({
             tenantId: context.tenantId,
-            alertNumber: Date.now() % 100000,
             title: `SOAR: Rate-limit requested for ${ip}`,
             description: `Playbook "${context.playbookName}" requested rate limiting: ${ip} to ${limitRps} req/s for ${durationMin} minutes.`,
             severity: "medium",
