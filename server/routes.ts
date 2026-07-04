@@ -1885,6 +1885,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-mtls.js',
         'exsiem-logpipe.js',
         'exsiem-cloudmeta.js',
+        'exsiem-proctree.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {

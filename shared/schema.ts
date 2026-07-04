@@ -1936,6 +1936,11 @@ export const updateAgentConfigSchema = z.object({
   enableSyslog: z.boolean().optional(),
   syslogPort: z.number().int().min(1).max(65535).optional(),
   enableProcessMonitor: z.boolean().optional(),
+  // Process-execution telemetry + process-tree lineage (auditd / /proc poll /
+  // Windows 4688+Sysmon / macOS ps). OFF BY DEFAULT — opt-in per agent.
+  // procExecPollSecs drives the /proc + ps fallbacks and floors at 2s.
+  enableProcessExec: z.boolean().optional(),
+  procExecPollSecs: z.number().int().min(2).max(3600).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),

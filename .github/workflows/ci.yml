@@ -50,6 +50,8 @@ jobs:
         run: npx tsx tests/agent-rootcheck.test.ts
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
         run: npx tsx tests/agent-whodata.test.ts
+      - name: Agent process-exec telemetry & lineage (auditd/proc-poll/4688/sysmon/ps)
+        run: npx tsx tests/agent-proctree.test.ts
       - name: Agent active response (guardrails, per-OS commands, structure)
         run: npx tsx tests/agent-actions.test.ts
       - name: Active response server (signature roundtrip, RBAC, lifecycle)

@@ -31,7 +31,11 @@ const MAX_THRESHOLD_COUNT = 100000;
 
 export const VALID_TARGETS = new Set(["process", "log", "connection", "container"]);
 const FIELDS_BY_TARGET: Record<string, Set<string>> = {
-  process: new Set(["cmd", "user"]),
+  // cmd/user come from the periodic process monitor; the process-EXEC telemetry
+  // stream (exsiem-proctree.js) additionally supplies lineage fields
+  // ppid/parentName plus exe/cwd, so an admin can author lineage rules like
+  // parentName=='winword.exe' AND cmd contains 'powershell'. All optional.
+  process: new Set(["cmd", "user", "ppid", "parentName", "exe", "cwd"]),
   log: new Set(["line", "source"]),
   // Network connections enumerated by exsiem-netmon.js. remotePort/localPort/pid
   // arrive as numbers; the agent matchers stringify them.

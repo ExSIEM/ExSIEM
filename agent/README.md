@@ -9,6 +9,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Syslog Forwarding** — Optional UDP :514 listener, forwards to ExSIEM
 - **Custom Log Files** — Tail any files you specify; rotation-aware
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)
+- **Process-Exec Telemetry + Lineage** — a process *execution* event stream (not just a periodic list sample): every new process exec with its **parent chain** (who spawned what), command line, and user. Source per OS, best-first: **Linux + auditd** (an `execve` audit rule — the only source that reliably catches *short-lived* processes) → else a **`/proc` poller** (honest limit: misses sub-interval processes); **Windows** Security **4688** (parent = Creator Process; command line only when the "Include command line in process creation events" audit policy is on) plus **Sysmon EventID 1** (richer: full cmdline, parent image, hashes, user) when the Sysmon channel exists; **macOS** a best-effort **`ps` diff**. Each exec also flows through the pre-detection engine, so **lineage rules** like `parentName == 'winword.exe' AND cmd contains 'powershell'` fire. Rate-limited (a fork-bomb / build server can't flood the SIEM). **Off by default.** See the dedicated section below
 - **File Integrity Monitoring (FIM)** — SHA-256 baseline + periodic re-hash of high-value config/auth files; reports added/modified/deleted changes
 - **FIM who-data (Linux)** — optional auditd-based attribution: FIM change events carry *who* made the change (user, auid, pid, exe, comm, syscall) when auditd is available
 - **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
@@ -63,6 +64,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_SYSLOG` | No | `false` | Set `true` to enable UDP syslog listener |
 | `SYSLOG_PORT` | No | `514` | UDP syslog port |
 | `ENABLE_PROCESS_MONITOR` | No | `true` | Set `false` to disable process monitoring |
+| `ENABLE_PROCESS_EXEC` | No | `false` | Set `true` to stream process-execution telemetry + lineage (auditd/`/proc`/4688/Sysmon/`ps`) |
+| `PROC_EXEC_POLL_SECS` | No | `5` | Poll interval for the `/proc` + `ps` exec fallbacks (minimum 2; auditd/eventlog self-drive) |
 | `ENABLE_FIM` | No | `true` | Set `false` to disable file integrity monitoring |
 | `FIM_PATHS` | No | platform default* | JSON array of absolute file paths to baseline and watch |
 | `FIM_INTERVAL_SECS` | No | `300` | Seconds between file integrity re-scans |
@@ -183,6 +186,76 @@ the effective uid. Honest limits:
 - Running as root (or with CAP_AUDIT_CONTROL + read access to audit.log) is
   required — the same privilege FIM on `/etc/shadow` already needs.
 
+### Process-exec telemetry + process-tree lineage
+
+The periodic **Process Monitor** only *samples* the live process list every
+metrics interval, so it misses short-lived processes and carries no lineage.
+With `enableProcessExec` on, `exsiem-proctree.js` adds a proper process
+*execution* event stream — every new exec, with its parent chain, command line,
+and user — emitted as `source: "process-exec"`, `category: "process"`,
+`level: "info"` events whose `metadata` is the normalized exec record:
+
+```json
+{ "pid": 2000, "ppid": 1000, "uid": 0, "user": "alice",
+  "exe": "/usr/bin/dash", "comm": "sh", "cmdline": "/bin/sh -c ls -la",
+  "cwd": "/home/alice", "parentName": "bash", "parentCmd": "bash -i",
+  "execSource": "auditd" }
+```
+
+Each exec is **also fed through the pre-detection engine**, so process *and*
+lineage rules fire on the richer stream. The `process` rule target gains four
+optional fields — `ppid`, `parentName`, `exe`, `cwd` — alongside the existing
+`cmd`/`user`, so an admin can author a lineage rule such as:
+
+```json
+{ "id": "office-spawns-powershell", "name": "Office spawned PowerShell",
+  "severity": "critical", "target": "process",
+  "match": { "all": [
+    { "field": "parentName", "equals": "winword.exe", "nocase": true },
+    { "field": "cmd", "contains": "powershell", "nocase": true } ] } }
+```
+
+Detections ride the durable spool (offline-capable), exactly like every other
+pre-detection verdict.
+
+**Exec source, best-first per OS** (the chosen source is shown on the startup
+banner and via the `process-exec` capability):
+
+- **Linux + auditd** — installs an `execve` audit rule
+  (`-a always,exit -F arch=b64 -S execve -F key=exsiem_exec`, plus `b32`), tails
+  `/var/log/audit/audit.log`, correlates the `SYSCALL`+`EXECVE`+`CWD`+`PATH`
+  record group by event id, reconstructs the command line from the `EXECVE`
+  argv (`a0..aN`, hex-decoded), resolves `auid`/`uid` → username via
+  `/etc/passwd`, and resolves the parent from `/proc/<ppid>`. **This is the only
+  source that reliably catches sub-interval (very short-lived) processes.** It
+  reuses the exact audit-tail + parse machinery of the FIM who-data module, and
+  **coexists** with it: distinct key (`exsiem_exec` vs `exsiem_fim`), each module
+  removes only *its own* rules on stop, and the ruleset is **never** flushed
+  (`auditctl -D` is never issued).
+- **Linux, no auditd** — a lightweight **`/proc` poller**: it diffs the pid set
+  between ticks and, for each new pid, reads `/proc/<pid>/{stat,comm,cmdline,
+  status,loginuid,exe}` and resolves the parent from `/proc/<ppid>`. **Honest
+  limit: this misses any process that lives and dies inside one poll interval**
+  (`procExecPollSecs`, default 5s, min 2s) — auditd is strictly better.
+- **Windows** — Security **EventID 4688** (process creation) via the same
+  `wevtutil` polling the agent already uses: New Process Name, Creator Process
+  (= parent), and Command Line **only when** the *"Include command line in
+  process creation events"* audit policy is enabled. When the **Sysmon** channel
+  (`Microsoft-Windows-Sysmon/Operational`) is present, **EventID 1** is consumed
+  too for a richer record (full cmdline, ParentImage, hashes, resolved user).
+- **macOS** — **best-effort** periodic `ps -o pid,ppid,user,comm,command` diff
+  for new pids with ppid lineage. There is no cheap kernel exec stream without
+  Endpoint Security Framework / a native helper.
+
+For auditd and the Windows event log the module runs its own tail/poll timer;
+for the `/proc` and `ps` fallbacks the agent drives it on the managed
+`procExecPollSecs` interval. **Rate-limited**: emits are capped per second so a
+fork-bomb or a busy build server can't flood the SIEM — excess execs are dropped
+and summarized in a periodic `droppedCount` warning event. Everything is wrapped
+and bounded; a missing collector, garbage input, or a throwing rule never
+propagates. **Off by default.** On shutdown only *our* `exsiem_exec` execve rule
+is removed.
+
 ### Windows registry FIM
 
 On win32, the FIM interval also polls the registry keys in `registryPaths`
@@ -208,7 +281,8 @@ The agent is managed from the SIEM, not just by hand-editing
 `GET /api/agents/config` and applies anything an admin pushed from the
 **Agents** page's Configure dialog: `fimPaths`, `fimIntervalSecs`,
 `enableFim`, `intervalSecs`, `logSources`, `enableSyslog`, `syslogPort`,
-`enableProcessMonitor`, `queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
+`enableProcessMonitor`, `enableProcessExec`, `procExecPollSecs`,
+`queueMaxDiskMb`, `enableWhodata`, `registryPaths`,
 `enableActiveResponse`, `actionPollSecs`,
 `enableLiveQuery`, `queryPollSecs`, `enableThreatScan`,
 `threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,

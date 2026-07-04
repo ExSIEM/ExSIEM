@@ -303,6 +303,42 @@ section("Cap enforcement");
   assert(summary.warnings.some((w: string) => /truncated/.test(w)), "cap truncation is warned");
 }
 
+// ── Lineage / exec fields (process-exec stream) ───────────────────────────────
+section("Lineage / exec fields");
+{
+  // A lineage rule: a child of winword.exe running powershell (classic macro
+  // → LOLBin). Uses the new ppid/parentName/exe/cwd process fields.
+  const eng = createPreDetect({});
+  const summary = eng.load({ includeDefaults: false, rules: [
+    { id: "office-spawn-ps", name: "Office spawns PowerShell", severity: "critical", target: "process",
+      match: { all: [
+        { field: "parentName", equals: "winword.exe", nocase: true },
+        { field: "cmd", contains: "powershell", nocase: true },
+      ] } },
+  ] });
+  assert(summary.warnings.length === 0, "lineage rule (parentName + cmd) validates");
+
+  const fired = eng.evalProcess({ pid: 42, ppid: 7, cmd: "powershell -enc AAAA", user: "alice", parentName: "winword.exe", exe: "C:/pwsh.exe", cwd: "C:/Users/alice" });
+  assert(fired.length === 1, "lineage rule fires: winword.exe -> powershell");
+  assert(fired[0].metadata.parentName === "winword.exe", "detection metadata carries parentName");
+  assert(fired[0].metadata.ppid === 7, "detection metadata carries ppid");
+  assert(fired[0].metadata.exe === "C:/pwsh.exe", "detection metadata carries exe");
+  assert(fired[0].metadata.cwd === "C:/Users/alice", "detection metadata carries cwd");
+
+  // Same command line, but parent is a normal shell -> the ALL rule must NOT fire.
+  const noFire = eng.evalProcess({ pid: 43, ppid: 9, cmd: "powershell -enc AAAA", user: "alice", parentName: "explorer.exe" });
+  assert(noFire.length === 0, "lineage rule does NOT fire when parent isn't winword.exe");
+
+  // A rule on exe alone still matches the exec stream (fields are additive/optional).
+  const eng2 = createPreDetect({});
+  eng2.load({ includeDefaults: false, rules: [
+    { id: "exe-tmp", name: "exec from /tmp", severity: "medium", target: "process",
+      match: { any: [{ field: "exe", regex: "^/tmp/" }] } },
+  ] });
+  assert(eng2.evalProcess({ pid: 50, cmd: "/tmp/x foo", exe: "/tmp/x" }).length === 1, "rule on exe field matches");
+  assert(eng2.evalProcess({ pid: 51, cmd: "/bin/ls", exe: "/bin/ls" }).length === 0, "non-matching exe does not fire");
+}
+
 // ── Summary ────────────────────────────────────────────────────────────────────
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Agent pre-detection tests: ${passed} passed, ${failed} failed`);

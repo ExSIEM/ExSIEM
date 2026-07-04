@@ -78,7 +78,12 @@ const MAX_THRESHOLD_COUNT = 100000;
 
 const VALID_TARGETS = new Set(["process", "log", "connection", "container"]);
 const FIELDS_BY_TARGET = {
-  process: new Set(["cmd", "user"]),
+  // cmd/user are the classic fields the periodic process monitor supplies; the
+  // process-EXEC telemetry stream (exsiem-proctree.js) additionally supplies
+  // lineage fields ppid/parentName plus exe/cwd, so admins can write rules like
+  // parentName=='winword.exe' AND cmd contains 'powershell'. All optional — a
+  // rule on cmd/user still matches the plain periodic stream.
+  process: new Set(["cmd", "user", "ppid", "parentName", "exe", "cwd"]),
   log: new Set(["line", "source"]),
   // Network connections enumerated by exsiem-netmon.js. remotePort/localPort/pid
   // arrive as numbers; the matchers stringify, so `equals: "4444"` matches
@@ -386,6 +391,11 @@ function createPreDetect(deps = {}) {
       if (fields.pid != null) metadata.pid = fields.pid;
       if (fields.user != null) metadata.user = fields.user;
       if (fields.cmd != null) metadata.command = truncate(fields.cmd, 500);
+      // Lineage / exec context, when the match came from the process-exec stream.
+      if (fields.ppid != null) metadata.ppid = fields.ppid;
+      if (fields.parentName != null) metadata.parentName = truncate(fields.parentName, 240);
+      if (fields.exe != null) metadata.exe = truncate(fields.exe, 500);
+      if (fields.cwd != null) metadata.cwd = truncate(fields.cwd, 500);
     } else if (target === "connection") {
       if (fields.remoteIp != null) metadata.remoteIp = fields.remoteIp;
       if (fields.remotePort != null) metadata.remotePort = fields.remotePort;
@@ -461,7 +471,16 @@ function createPreDetect(deps = {}) {
   function evalProcess(proc, ctx) {
     try {
       if (!proc) return [];
-      return evalTarget("process", { pid: proc.pid, cmd: proc.cmd || "", user: proc.user }, ctx);
+      return evalTarget("process", {
+        pid: proc.pid,
+        cmd: proc.cmd || "",
+        user: proc.user,
+        // Lineage / exec fields (only present on the process-exec stream).
+        ppid: proc.ppid,
+        parentName: proc.parentName,
+        exe: proc.exe,
+        cwd: proc.cwd,
+      }, ctx);
     } catch (e) {
       logOnce("proc-failure", `Pre-detection process eval failure (isolated): ${e && e.message ? e.message : String(e)}`);
       return [];

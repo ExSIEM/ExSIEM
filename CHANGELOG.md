@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.20.0] - 2026-07-04
+
+### Process-exec telemetry + process-tree lineage (agent 1.16.0)
+
+The process monitor only sampled the running process *list* periodically —
+missing short-lived processes and carrying no parent→child lineage. The agent
+now emits a process-*execution* event stream with lineage, the "SIEM agent →
+XDR agent" jump. Off by default (`enableProcessExec`).
+
+- **Sources** (`agent/exsiem-proctree.js`, new): Linux + auditd (primary) —
+  installs an `execve` audit rule (key `exsiem_exec`, coexisting with whodata's
+  `exsiem_fim`; each removes only its own rules, never `auditctl -D`), tails
+  audit.log, and correlates SYSCALL+EXECVE+CWD+PATH records (reusing whodata's
+  parse helpers), reconstructing the command line from the argv fields. Without
+  auditd it falls back to a `/proc` poller diffing pid sets (honest limit:
+  misses sub-interval processes). Windows uses Security 4688 (+ Sysmon
+  EventID 1 when present); macOS a best-effort `ps` diff.
+- **Lineage**: each exec event carries `{pid, ppid, uid, user, exe, cmdline,
+  cwd, comm}` plus the resolved parent (`parentName`/`parentCmd` from
+  `/proc/<ppid>`; exited parents reported honestly as null).
+- **Detection**: every exec flows through the pre-detection engine, and the
+  `process` rule target gained optional `ppid`/`parentName`/`exe`/`cwd` fields —
+  so admins can write lineage rules like `parentName=='winword.exe' AND cmd
+  contains powershell`. Matches ride the durable spool (offline-capable). The
+  stream is rate-limited (default 50/s) with a dropped-count summary so a build
+  server or fork-bomb can't flood.
+- Remote-config pushable; capability `process-exec`; banner shows the active
+  source (auditd/proc-poll/eventlog/none). Tests: `agent-proctree` (108) + new
+  lineage cases in `agent-predetect` in CI; verified live on this box (no
+  auditd) — the `/proc` poller caught a real spawned `sleep 2` with
+  `ppid=node`, cmdline, and user resolved — plus fixture auditd/4688/Sysmon/ps
+  parsing.
+- Honest limits: `/proc` poll misses sub-interval processes (auditd is strictly
+  better); Windows 4688 cmdline needs the audit policy and the richer stream
+  needs Sysmon; macOS is best-effort; the stream is rate-limited.
+
 ## [2.19.0] - 2026-07-04
 
 ### Cloud metadata / IMDS enrichment (agent 1.15.0)

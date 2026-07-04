@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.19.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.20.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.19.0) — Cloud metadata / IMDS enrichment (agent 1.15.0):** the
+> **Latest (2.20.0) — Process-exec telemetry + lineage (agent 1.16.0):** the
+> agent now emits a process-*execution* stream with parent→child lineage
+> (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) — Linux via auditd
+> execve (with a `/proc`-diff fallback), Windows via Security 4688 + Sysmon —
+> instead of just sampling the process list. Feeds the detection engine so you
+> can write lineage rules ("winword.exe spawning powershell"). Verified live
+> catching a real spawned process with its parent chain. See
+> [CHANGELOG.md](CHANGELOG.md#2200---2026-07-04).
+
+> **2.19.0 — Cloud metadata / IMDS enrichment (agent 1.15.0):** the
 > agent detects its cloud (AWS/GCP/Azure via IMDS), collects instance identity
 > — instance id, region, account/project, IAM role **name** (never the
 > credential keys) — stamps it onto every event and inventory so alerts are
@@ -715,6 +724,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Fleet-Wide Query Broadcast** — Ask the same read-only live query across all agents, a group, or a selected set at once, and aggregate the answers per host ("which of my hosts has this file / process / connection?"); fans out to individually-signed per-agent queries over the same channel, so the agent is unchanged
 - **Edge Log Pipeline** — A server-pushed pipeline runs on the agent before events ship: drop noise, sample high-volume sources (deterministic), redact secrets/PII (AWS keys, JWTs, emails, `password=`), and enrich with tags — cutting SIEM cost and bandwidth at the source; fail-open so a bad rule never drops data, and the agent's own health/audit events always bypass
 - **Cloud Metadata Enrichment** — The agent detects its cloud (AWS/GCP/Azure via IMDS) and stamps instance identity — instance id, region, account/project, IAM role name (never credential keys) — onto every event and inventory so alerts are cloud-attributable, and flags the IMDSv1-enabled SSRF-to-credentials misconfig; fast-fails on non-cloud hosts
+- **Process-Exec Telemetry + Lineage** — A process-execution event stream with parent→child lineage (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) via auditd execve (with a `/proc`-diff fallback), Windows Security 4688 + Sysmon — not just periodic process-list sampling — feeding the detection engine so you can write lineage rules like "Office spawning a shell"; rate-limited and offline-capable
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
@@ -2758,6 +2768,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.20.0 (2026-07-04)
+
+**Process-exec telemetry + process-tree lineage (agent 1.16.0)**
+- New `exsiem-proctree.js`: process-execution stream with lineage — Linux auditd execve (reuses whodata's audit-tail/parse; coexists via key `exsiem_exec`) with a `/proc`-diff fallback; Windows Security 4688 + Sysmon 1; macOS `ps` diff
+- Each exec carries `{pid, ppid, user, exe, cmdline, cwd, comm, parentName, parentCmd}`; the pre-detect `process` target gains `ppid`/`parentName`/`exe`/`cwd` for lineage rules; matches ride the durable spool
+- Rate-limited (default 50/s) with dropped-count summary; off by default (`enableProcessExec`); banner shows the active source
+- 108-check CI suite + lineage cases in agent-predetect; verified live catching a real spawned `sleep 2` with parent=node via the `/proc` poller + fixture auditd/4688/Sysmon parsing
 
 ### v2.19.0 (2026-07-04)
 

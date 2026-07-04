@@ -39,12 +39,13 @@ const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
 const { createLogPipeline, isAgentOwnEvent } = require("./exsiem-logpipe");
 const { createCloudMeta } = require("./exsiem-cloudmeta");
+const { createProcTree } = require("./exsiem-proctree");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.15.0";
+const AGENT_VERSION = "1.16.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -127,6 +128,16 @@ function loadConfig() {
     syslogPort: parseInt(get("SYSLOG_PORT", "syslogPort", "514"), 10),
     enableSyslog: getBool("ENABLE_SYSLOG", "enableSyslog", false),
     enableProcessMonitor: getBool("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", true),
+    // Process-EXECUTION telemetry + process-tree lineage (see exsiem-proctree.js).
+    // Unlike enableProcessMonitor (which SAMPLES the live process list on the
+    // metrics interval and misses short-lived processes), this streams every new
+    // process exec with its parent chain / command line / user. Source per OS:
+    // Linux+auditd (execve rule, catches sub-interval procs) → else /proc poll;
+    // Windows 4688 (+ Sysmon 1); macOS ps-diff (best-effort). OFF BY DEFAULT —
+    // opt-in. procExecPollSecs drives the /proc + ps poll fallbacks (auditd/
+    // eventlog use their own tail); it floors at 2s so a config can't hot-spin it.
+    enableProcessExec: getBool("ENABLE_PROCESS_EXEC", "enableProcessExec", false),
+    procExecPollSecs: Math.max(2, parseInt(get("PROC_EXEC_POLL_SECS", "procExecPollSecs", "5"), 10) || 5),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -292,6 +303,7 @@ let mtls = null;
 const REMOTE_CONFIG_KEYS = [
   "fimPaths", "fimIntervalSecs", "enableFim", "intervalSecs", "logSources",
   "enableSyslog", "syslogPort", "enableProcessMonitor",
+  "enableProcessExec", "procExecPollSecs",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -989,6 +1001,70 @@ async function checkProcesses() {
   }
 }
 
+// ── Process-execution telemetry + process-tree lineage ───────────────────────
+// exsiem-proctree.js streams EVERY new process exec (not just a periodic list
+// diff): Linux via an auditd execve rule (key exsiem_exec, coexists with
+// whodata's exsiem_fim FIM rules) or a /proc poll fallback; Windows via 4688 +
+// Sysmon 1; macOS via a ps diff. Each exec rides the durable spool as a
+// source:'process-exec' event and is ALSO fed through the pre-detection engine
+// (with lineage fields ppid/parentName/exe/cwd) so process + lineage rules fire.
+// Rate-limited so a fork-bomb / build server can't flood the SIEM. OFF BY
+// DEFAULT. For auditd/eventlog the module runs its own tail/poll timer; for the
+// /proc + ps fallbacks the agent drives it on a managed interval.
+const procTree = createProcTree({
+  platform: PLATFORM,
+  pollSecs: config.procExecPollSecs,
+  log: (m) => console.warn("[process-exec] " + m),
+  emit: (ev) => enqueue(ev),
+  // Only route execs through pre-detection when local detection is on; the
+  // built-in engine holds the compiled process rules (incl. lineage rules).
+  evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
+});
+let procExecStarted = false;
+
+function procExecPollMs() {
+  return Math.max(2, parseInt(config.procExecPollSecs, 10) || 5) * 1000;
+}
+
+// Bring the process-exec stream in line with the current config — called at
+// startup and whenever a remote push touches enableProcessExec/procExecPollSecs.
+// Idempotent: starts/stops the source and (re)arms the poll interval only for
+// the poll-driven fallbacks (auditd/eventlog self-drive).
+function syncProcExec() {
+  try {
+    if (config.enableProcessExec) {
+      if (!procExecStarted) {
+        const src = procTree.start();
+        procExecStarted = true;
+        console.log(`[process-exec] Started (source: ${src})`);
+      }
+      if (procTree.isPollDriven()) {
+        setManagedInterval("procexec", procExecTick, procExecPollMs());
+      } else if (managedIntervals.has("procexec")) {
+        clearInterval(managedIntervals.get("procexec"));
+        managedIntervals.delete("procexec");
+      }
+    } else {
+      if (managedIntervals.has("procexec")) {
+        clearInterval(managedIntervals.get("procexec"));
+        managedIntervals.delete("procexec");
+      }
+      if (procExecStarted) {
+        try { procTree.stop(); } catch {}
+        procExecStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[process-exec] sync failed (continuing):", e.message);
+  }
+}
+
+// One poll cycle for the /proc + ps fallbacks. Never throws into the interval.
+async function procExecTick() {
+  if (shuttingDown || !config.enableProcessExec) return;
+  try { procTree.poll(); } catch (err) { stats.lastError = `procexec: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -1499,6 +1575,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
+  "exsiem-proctree.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2009,6 +2086,7 @@ async function selfEnrollCert() {
 async function register() {
   try {
     const capabilities = ["metrics", "auth-logs", "process-monitor"];
+    if (config.enableProcessExec) capabilities.push("process-exec");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2135,6 +2213,12 @@ async function pullRemoteConfig() {
     // watched path set re-syncs the auditd rules/tail live (only our rule
     // delta is touched). registryPaths needs no re-arm — the registry scan
     // reads config on every FIM tick.
+    // Process-exec telemetry: a change to the toggle or poll interval (dis)arms
+    // the source live. syncProcExec starts/stops the auditd rule / proc-poll / ps
+    // source and (re)arms the poll interval for the poll-driven fallbacks.
+    if (changedKeys.some((k) => ["enableProcessExec", "procExecPollSecs"].includes(k))) {
+      syncProcExec();
+    }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
     }
@@ -2308,6 +2392,10 @@ async function shutdown(signal) {
   // them per path); the system audit ruleset is never flushed.
   try { whodata.stop(); } catch {}
 
+  // Stop the process-exec source and remove ONLY our execve audit rule
+  // (key exsiem_exec) — distinct from whodata's exsiem_fim; never flushes.
+  try { procTree.stop(); } catch {}
+
   // Close syslog server
   if (syslogServer) {
     try { syslogServer.close(); } catch {}
@@ -2459,6 +2547,11 @@ async function main() {
   // fails fast and this is a no-op. No-op entirely when the module is disabled.
   await refreshCloudMeta(true);
 
+  // Start the process-exec telemetry source (auditd rule / proc-poll / eventlog /
+  // ps) up front so the banner + register() capability reflect the real source
+  // and the poll interval (if any) is armed. No-op when disabled.
+  syncProcExec();
+
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
   console.log(`  Hostname : ${config.hostname}`);
@@ -2468,6 +2561,7 @@ async function main() {
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
+  console.log(`  ProcExec : ${config.enableProcessExec ? `enabled (exec telemetry + lineage, source: ${procExecStarted ? procTree.getSource() : "pending"}${procTree.isPollDriven() ? `, poll every ${Math.round(procExecPollMs() / 1000)}s` : ""})` : "disabled"}`);
   console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);
