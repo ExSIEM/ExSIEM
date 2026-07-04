@@ -105,6 +105,28 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Change-detection over the autostart surfaces: cron/scheduled-task/systemd-timer jobs (T1053/.005/.006), systemd/Windows/launchd services & agents (T1543), Run-key/Startup-folder & login-item autostart (T1547/.001), shell-profile & Winlogon/IFEO event-triggered execution (T1546), and rc/init boot scripts (T1037). Reports NEW/CHANGED/REMOVED autoruns against a baseline; sub-techniques absent from the platform catalog roll up to their covered base.",
   },
   {
+    capability: "identity",
+    kind: "detection",
+    description: "Identity / local-account & logon-activity monitoring (exsiem-identity.js)",
+    // Baselines the identity surfaces and reports added/changed/removed accounts,
+    // privilege changes and logon events per platform. Real (sub-)techniques per
+    // surface: new local account (T1136.001); UID→0 / nologin→shell escalation
+    // (T1078.003); privileged-group membership + SSH authorized_keys + Windows
+    // group/password changes (T1098; the SSH-keys sub T1098.004 isn't in the
+    // platform catalog, so it rolls up to the T1098 base); sudoers NOPASSWD grants
+    // (T1548.003); Windows 4672 admin logon (T1078). Only catalog-present ids are
+    // listed explicitly; the rest roll up to their covered base — same honesty
+    // convention as credential-guard's T1003.007/.008.
+    techniques: [
+      "T1136", "T1136.001",
+      "T1098",
+      "T1078", "T1078.003",
+      "T1548", "T1548.003",
+    ],
+    rationale:
+      "Change-detection over the account/identity surfaces: new/removed local accounts (T1136/.001), UID→0 and dormant-account-enabled privilege escalation (T1078.003), privileged-group membership + SSH authorized_keys + Windows group/password changes (T1098; SSH-keys sub rolls up), and sudoers NOPASSWD grants (T1548/.003); Windows Security-log 4720/4722/4724/4728/4732 account changes + 4672 admin logon (T1078). Reports NEW/CHANGED/REMOVED against a baseline; sub-techniques absent from the platform catalog roll up to their covered base.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

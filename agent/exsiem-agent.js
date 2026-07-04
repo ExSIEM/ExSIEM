@@ -42,12 +42,13 @@ const { createCloudMeta } = require("./exsiem-cloudmeta");
 const { createProcTree } = require("./exsiem-proctree");
 const { createCredGuard } = require("./exsiem-credguard");
 const { createPersist } = require("./exsiem-persist");
+const { createIdentity } = require("./exsiem-identity");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.19.0";
+const AGENT_VERSION = "1.20.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -169,6 +170,21 @@ function loadConfig() {
     // DEFAULT — opt-in. persistPollSecs floors at 30s so a config can't hot-spin it.
     enablePersistence: getBool("ENABLE_PERSISTENCE", "enablePersistence", false),
     persistPollSecs: Math.max(30, parseInt(get("PERSIST_POLL_SECS", "persistPollSecs", "300"), 10) || 300),
+    // Identity / local-account & logon-activity monitoring (MITRE T1136 Create
+    // Account / T1098 Account Manipulation / T1078 Valid Accounts / T1548 Sudo;
+    // see exsiem-identity.js). Enumerates the identity surfaces every poll and
+    // reports NEW/CHANGED (warning; error for the highest-signal cases) or
+    // REMOVED (info) accounts/keys/grants against a FIM-style baseline: Linux
+    // /etc/passwd users (T1136.001), UID→0 & nologin→shell escalations
+    // (T1078.003), privileged-group membership (T1098), sudoers NOPASSWD grants
+    // (T1548.003) and SSH authorized_keys (T1098.004); Windows net user +
+    // Administrators diff (T1136.001/T1098) plus a Security event-log poll (4720/
+    // 4722/4724/4728/4732/4672); macOS dscl users + admin group (T1136.001/
+    // T1098). Each change maps to a MITRE (sub-)technique and is fed through
+    // pre-detection. Read-only enumeration, poll-driven. OFF BY DEFAULT — opt-in.
+    // identityPollSecs floors at 30s so a config can't hot-spin it.
+    enableIdentity: getBool("ENABLE_IDENTITY", "enableIdentity", false),
+    identityPollSecs: Math.max(30, parseInt(get("IDENTITY_POLL_SECS", "identityPollSecs", "300"), 10) || 300),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -337,6 +353,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableProcessExec", "procExecPollSecs",
   "enableCredentialGuard", "credGuardPollSecs", "credSignatures", "credLsassWhitelist",
   "enablePersistence", "persistPollSecs",
+  "enableIdentity", "identityPollSecs",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1222,6 +1239,66 @@ async function persistTick() {
   try { persist.poll(); } catch (err) { stats.lastError = `persist: ${err.message}`; }
 }
 
+// ── Identity / account & logon-activity monitoring (MITRE T1136/T1098/T1078/ ──
+// T1548) ─────────────────────────────────────────────────────────────────────
+// exsiem-identity.js enumerates the identity surfaces (Linux /etc/passwd users,
+// privileged /etc/group membership, sudoers grants and SSH authorized_keys;
+// Windows local users + Administrators + a Security event-log poll; macOS dscl
+// users + admin group), baselines them on the first poll, and thereafter emits a
+// source:'identity' event for every NEW/CHANGED (warning; error for UID→0,
+// NOPASSWD sudo and new privileged-group members) or REMOVED (info) account/key/
+// grant, each mapped to a MITRE (sub-)technique and fed through pre-detection.
+// Read-only enumeration; ALWAYS poll-driven, so the agent drives it on a managed
+// interval. OFF BY DEFAULT.
+const identity = createIdentity({
+  platform: PLATFORM,
+  pollSecs: config.identityPollSecs,
+  log: (m) => console.warn("[identity] " + m),
+  emit: (ev) => enqueue(ev),
+  // Route the offending identity record through pre-detection when local
+  // detection is on (so subject/cmdline rules fire on top of change-detection).
+  evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
+});
+let identityStarted = false;
+
+function identityPollMs() {
+  return Math.max(30, parseInt(config.identityPollSecs, 10) || 300) * 1000;
+}
+
+// Bring the identity monitor in line with the current config — called at startup
+// and whenever a remote push touches enableIdentity/identityPollSecs. Identity is
+// always poll-driven, so when enabled we always arm the managed interval;
+// idempotent start/stop otherwise.
+function syncIdentity() {
+  try {
+    if (config.enableIdentity) {
+      if (!identityStarted) {
+        const src = identity.start();
+        identityStarted = true;
+        console.log(`[identity] Started (source: ${src})`);
+      }
+      setManagedInterval("identity", identityTick, identityPollMs());
+    } else {
+      if (managedIntervals.has("identity")) {
+        clearInterval(managedIntervals.get("identity"));
+        managedIntervals.delete("identity");
+      }
+      if (identityStarted) {
+        try { identity.stop(); } catch {}
+        identityStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[identity] sync failed (continuing):", e.message);
+  }
+}
+
+// One enumeration + diff cycle. Never throws into the interval.
+async function identityTick() {
+  if (shuttingDown || !config.enableIdentity) return;
+  try { identity.poll(); } catch (err) { stats.lastError = `identity: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -1733,6 +1810,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
   "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
+  "exsiem-identity.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2246,6 +2324,7 @@ async function register() {
     if (config.enableProcessExec) capabilities.push("process-exec");
     if (config.enableCredentialGuard) capabilities.push("credential-guard");
     if (config.enablePersistence) capabilities.push("persistence");
+    if (config.enableIdentity) capabilities.push("identity");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2402,6 +2481,10 @@ async function pullRemoteConfig() {
     // Persistence: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enablePersistence", "persistPollSecs"].includes(k))) {
       syncPersist();
+    }
+    // Identity: a change to the toggle or poll interval (dis)arms the monitor live.
+    if (changedKeys.some((k) => ["enableIdentity", "identityPollSecs"].includes(k))) {
+      syncIdentity();
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -2745,6 +2828,7 @@ async function main() {
   // cmdline poll interval (if any) is armed. No-op when disabled.
   syncCredGuard();
   syncPersist();
+  syncIdentity();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);

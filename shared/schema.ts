@@ -2022,6 +2022,11 @@ export const updateAgentConfigSchema = z.object({
   // persistPollSecs drives the enumeration+diff poll and floors at 30s.
   enablePersistence: z.boolean().optional(),
   persistPollSecs: z.number().int().min(30).max(604800).optional(),
+  // Identity / local-account & logon-activity monitoring (users, privileged
+  // groups, sudoers, SSH keys; Windows account/Security-log; macOS dscl). OFF BY
+  // DEFAULT — opt-in per agent. identityPollSecs drives the diff poll, floors 30s.
+  enableIdentity: z.boolean().optional(),
+  identityPollSecs: z.number().int().min(30).max(604800).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),

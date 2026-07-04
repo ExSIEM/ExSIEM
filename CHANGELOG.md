@@ -2,6 +2,63 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.25.0] - 2026-07-04
+
+### Identity / account & logon-session monitoring (agent 1.20.0)
+
+The *identity* leg of ExSIEM's XDR pitch, delivered concretely: a dedicated
+endpoint capability that baselines and change-detects the host's local accounts,
+privileges, and logons — the surface attackers manipulate to create backdoors,
+escalate, and persist. Mapped to MITRE, fed through pre-detection, off by
+default.
+
+- **New agent module** (`agent/exsiem-identity.js`, zero deps beyond Node core +
+  `crypto` for SSH key fingerprints): a poll-driven `createIdentity({...})`
+  collector modeled on `exsiem-persist.js` — silent baseline on first poll, then
+  an `identity` event only on change, rate-limited (20/s) with a periodic
+  drop-count summary. Read-only enumeration; all impurity injectable.
+- **Linux surfaces + techniques.** `/etc/passwd` — new local user (T1136.001);
+  an existing account's **UID flipped to 0**, a **freshly-created UID-0 account**
+  (root-equivalent backdoor), or a `nologin`→interactive-shell change escalated
+  to **error** and attributed to **T1078.003**. `/etc/group` — a new member of a
+  privileged group (root/sudo/wheel/**docker**/adm) → **T1098** (error;
+  docker-group membership noted root-equivalent). `/etc/sudoers` +
+  `sudoers.d/*` — new grants, NOPASSWD raised to error → **T1548.003**.
+  `~/.ssh/authorized_keys` — a new key → **T1098** (only a `SHA256:` fingerprint
+  rides the event; key material is never logged).
+- **Windows surfaces.** `net user` / `net localgroup administrators` diffs
+  (T1136.001 / T1098) plus a Security event-log poll (`wevtutil`): 4720/4722
+  account created/enabled (T1136.001), 4724 password reset, 4728/4732 added to a
+  security-enabled group (T1098, Administrators = error), 4672 special-privilege
+  (admin) logon (T1078).
+- **macOS surfaces.** `dscl . -list /Users` new accounts (T1136.001, service
+  accounts skipped) and `dscl . -read /Groups/admin` membership (T1098).
+- **Config.** `enableIdentity` (default `false`) and `identityPollSecs` (default
+  300, floor 30) added to the agent config, `updateAgentConfigSchema`
+  (server-validated), and `REMOTE_CONFIG_KEYS` for live central toggling. An
+  `identity` capability is reported at registration, added to the
+  self-protection runtime-hash set, and shipped by the installer (`RUNTIME_JS`).
+- **ATT&CK coverage.** A `persistence`-sibling `identity` (`detection`) entry in
+  `server/agentAttackCoverage.ts`'s `CAPABILITY_MAP` with catalog-valid
+  techniques (T1136/.001, T1098, T1078/.003, T1548/.003) so the heatmap lights
+  up the corresponding tactics when an agent reports the capability.
+- **Tests.** `tests/agent-identity.test.ts` (164 assertions): baseline-then-diff,
+  added/changed/removed classification, UID→0 and new-UID-0-backdoor escalation,
+  privileged-group and NOPASSWD-sudo escalation, SSH-key fingerprinting, the
+  Windows/macOS parsers, rate-limiting, the pre-detection feed, and MITRE
+  mapping. Verified live end-to-end (baseline silent → an injected UID-0 backdoor
+  account surfaced as an error mapped to T1078.003, and a new docker-group member
+  as an error mapped to T1098).
+
+### Honest limitations
+
+- The Windows/macOS collectors are exercised against injected `exec` fixtures,
+  not a live OS, so real-world locale/version output variance isn't observable
+  here. Windows Security-log events are point-in-time (cursor seeded at `start()`
+  so no historical flood; events between arming and the first poll surface on the
+  second). Linux `/etc/passwd`/`/etc/group`/sudoers/authorized_keys reads are
+  fully fixture-tested.
+
 ## [2.24.0] - 2026-07-04
 
 ### Persistence / autoruns monitoring (agent 1.19.0)
