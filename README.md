@@ -866,6 +866,17 @@ detail, [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) for the full agent
 specification (size, requirements, capability × MITRE matrix), and
 [CHANGELOG.md](CHANGELOG.md) for the wave-by-wave build history.
 
+> **⏳ Deferred / gated (revisit after this testing round):** All 27 capability
+> modules today are **userland** (poll/tail) — event-driven, real-time
+> **kernel-level telemetry** (Linux **eBPF** + Windows **ETW**, with inline
+> prevention as a later phase) is **scoped but intentionally not built yet**. It
+> is gated behind a go/no-go decision because it introduces an optional compiled
+> **sidecar** (the pure-JS, zero-dependency agent core stays intact, but a
+> sidecar means the agent is no longer strictly "zero external binaries"). The
+> full design, trade-offs, and open decisions live in
+> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md) — this note
+> is the bookmark to return to it once the current userland round is validated.
+
 ---
 
 ## What Makes ExSIEM Different
