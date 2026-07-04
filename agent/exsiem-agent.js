@@ -41,12 +41,13 @@ const { createLogPipeline, isAgentOwnEvent } = require("./exsiem-logpipe");
 const { createCloudMeta } = require("./exsiem-cloudmeta");
 const { createProcTree } = require("./exsiem-proctree");
 const { createCredGuard } = require("./exsiem-credguard");
+const { createPersist } = require("./exsiem-persist");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.18.0";
+const AGENT_VERSION = "1.19.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -155,6 +156,19 @@ function loadConfig() {
     credGuardPollSecs: Math.max(10, parseInt(get("CRED_GUARD_POLL_SECS", "credGuardPollSecs", "30"), 10) || 30),
     credSignatures: getList("CRED_SIGNATURES", "credSignatures"),
     credLsassWhitelist: getList("CRED_LSASS_WHITELIST", "credLsassWhitelist"),
+    // Persistence / autoruns change monitoring (MITRE Persistence TA0003; see
+    // exsiem-persist.js). Enumerates the OS autostart surfaces every poll and
+    // reports NEW/CHANGED (warning) or REMOVED (info) autorun entries against a
+    // FIM-style baseline: Linux crontabs + cron.d/run-parts (T1053.003), systemd
+    // services (T1543.002) + timers (T1053.006), rc.local (T1037.004) and shell
+    // init profiles (T1546.004); Windows Run/RunOnce keys + Startup folder
+    // (T1547.001), scheduled tasks (T1053.005), services (T1543.003) and
+    // Winlogon/IFEO (T1546.012); macOS LaunchAgents/LaunchDaemons (T1543.001) +
+    // login items (T1547.015). Each change maps to a MITRE (sub-)technique and is
+    // fed through pre-detection. Read-only enumeration, poll-driven. OFF BY
+    // DEFAULT — opt-in. persistPollSecs floors at 30s so a config can't hot-spin it.
+    enablePersistence: getBool("ENABLE_PERSISTENCE", "enablePersistence", false),
+    persistPollSecs: Math.max(30, parseInt(get("PERSIST_POLL_SECS", "persistPollSecs", "300"), 10) || 300),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -322,6 +336,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableSyslog", "syslogPort", "enableProcessMonitor",
   "enableProcessExec", "procExecPollSecs",
   "enableCredentialGuard", "credGuardPollSecs", "credSignatures", "credLsassWhitelist",
+  "enablePersistence", "persistPollSecs",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1149,6 +1164,64 @@ async function credGuardTick() {
   try { credGuard.poll(); } catch (err) { stats.lastError = `credguard: ${err.message}`; }
 }
 
+// ── Persistence / autoruns change monitoring (MITRE Persistence, TA0003) ─────
+// exsiem-persist.js enumerates the OS autostart surfaces (crontabs, systemd
+// units + timers, rc.local, shell profiles on Linux; Run keys, Startup folder,
+// scheduled tasks, services, Winlogon/IFEO on Windows; LaunchAgents/Daemons +
+// login items on macOS), baselines them on the first poll, and thereafter emits
+// a source:'persistence' event for every NEW/CHANGED (warning) or REMOVED (info)
+// autorun, each mapped to a MITRE (sub-)technique and fed through pre-detection.
+// Read-only enumeration; ALWAYS poll-driven, so the agent drives it on a managed
+// interval. OFF BY DEFAULT.
+const persist = createPersist({
+  platform: PLATFORM,
+  pollSecs: config.persistPollSecs,
+  log: (m) => console.warn("[persistence] " + m),
+  emit: (ev) => enqueue(ev),
+  // Route the offending autorun record through pre-detection when local
+  // detection is on (so cmdline rules fire on top of the change-detection).
+  evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
+});
+let persistStarted = false;
+
+function persistPollMs() {
+  return Math.max(30, parseInt(config.persistPollSecs, 10) || 300) * 1000;
+}
+
+// Bring the persistence monitor in line with the current config — called at
+// startup and whenever a remote push touches enablePersistence/persistPollSecs.
+// Persistence is always poll-driven, so when enabled we always arm the managed
+// interval; idempotent start/stop otherwise.
+function syncPersist() {
+  try {
+    if (config.enablePersistence) {
+      if (!persistStarted) {
+        const src = persist.start();
+        persistStarted = true;
+        console.log(`[persistence] Started (source: ${src})`);
+      }
+      setManagedInterval("persist", persistTick, persistPollMs());
+    } else {
+      if (managedIntervals.has("persist")) {
+        clearInterval(managedIntervals.get("persist"));
+        managedIntervals.delete("persist");
+      }
+      if (persistStarted) {
+        try { persist.stop(); } catch {}
+        persistStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[persistence] sync failed (continuing):", e.message);
+  }
+}
+
+// One enumeration + diff cycle. Never throws into the interval.
+async function persistTick() {
+  if (shuttingDown || !config.enablePersistence) return;
+  try { persist.poll(); } catch (err) { stats.lastError = `persist: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -1659,7 +1732,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
-  "exsiem-proctree.js", "exsiem-credguard.js",
+  "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2172,6 +2245,7 @@ async function register() {
     const capabilities = ["metrics", "auth-logs", "process-monitor"];
     if (config.enableProcessExec) capabilities.push("process-exec");
     if (config.enableCredentialGuard) capabilities.push("credential-guard");
+    if (config.enablePersistence) capabilities.push("persistence");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2324,6 +2398,10 @@ async function pullRemoteConfig() {
     }
     if (changedKeys.some((k) => ["credSignatures", "credLsassWhitelist"].includes(k))) {
       console.log("[credential-guard] Signature / whitelist changes require an agent restart to take effect.");
+    }
+    // Persistence: a change to the toggle or poll interval (dis)arms the monitor live.
+    if (changedKeys.some((k) => ["enablePersistence", "persistPollSecs"].includes(k))) {
+      syncPersist();
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -2666,6 +2744,7 @@ async function main() {
   // front so the banner + register() capability reflect the real source and the
   // cmdline poll interval (if any) is armed. No-op when disabled.
   syncCredGuard();
+  syncPersist();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);

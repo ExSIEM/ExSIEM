@@ -2,6 +2,59 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.24.0] - 2026-07-04
+
+### Persistence / autoruns monitoring (agent 1.19.0)
+
+A dedicated endpoint capability that watches every OS **autostart surface** and
+change-detects it — the persistence half of the kill chain that FIM, exec
+lineage and credential-theft detection didn't yet cover. Mapped to MITRE
+Persistence (TA0003), fed through pre-detection, off by default.
+
+- **New agent module** (`agent/exsiem-persist.js`, zero dependencies): a
+  poll-driven collector that enumerates the autostart surfaces, seeds a silent
+  baseline on the first poll, then emits a `persistence` event only for
+  **added**/**changed** (level `warning`) or **removed** (level `info`) entries.
+  Each event carries the normalized record (`surface`, `id`, `path`, `command`,
+  `user`), the `changeType`, and a precise MITRE `techniqueId`/`techniqueName`.
+  Added/changed records are also run through the pre-detection engine so
+  process/lineage rules fire on top. Emits are rate-limited (20/s default) with
+  a periodic dropped-count summary; read-only enumeration, no state mutation.
+  All impurity (fs, exec, clock, emit, pre-detect) is injectable for unit tests.
+- **Surfaces + techniques.** Linux: crontabs (`/etc/crontab`, `/etc/cron.d/*`,
+  `/var/spool/cron/*`) and `cron.{hourly,daily,weekly,monthly}` run-parts
+  (T1053.003), systemd `*.service` ExecStart (T1543.002) and `*.timer`
+  (T1053.006), `/etc/rc.local` (T1037.004), shell profiles (T1546.004). Windows:
+  Run/RunOnce HKLM+HKCU and the Startup folder (T1547.001), scheduled tasks
+  (T1053.005), services (T1543.003), Winlogon Shell/Userinit + IFEO Debugger
+  (T1546.012). macOS: LaunchAgents/LaunchDaemons (T1543.001), login items
+  (T1547.015).
+- **Config.** `enablePersistence` (default `false`) and `persistPollSecs`
+  (default 300, floor 30) added to the agent config, the `updateAgentConfigSchema`
+  (server-validated), and `REMOTE_CONFIG_KEYS` so the toggle/interval can be
+  pushed centrally and re-arm the monitor live. A `persistence` capability is
+  reported at registration, added to the self-protection runtime-hash set, and
+  shipped by the installer (`RUNTIME_JS`).
+- **ATT&CK coverage.** A `persistence` (`detection`) entry added to
+  `server/agentAttackCoverage.ts`'s `CAPABILITY_MAP` so the technique heatmap
+  lights up the Persistence tactic when an agent reports the capability. Only
+  catalog-present sub-techniques are listed; the rest roll up to their base
+  (same convention as the credential-guard entry) while the per-record
+  `techniqueId` keeps the precise sub-technique.
+- **Tests.** `tests/agent-persist.test.ts` (92 assertions): baseline-then-diff,
+  added/changed/removed classification, per-platform enumeration with injected
+  fixtures, rate-limiting, the pre-detection feed, and MITRE mapping. Verified
+  live end-to-end (baseline silent → injected malicious cron line surfaced as an
+  `added` warning mapped to T1053.003).
+
+### Honest limitations
+
+- Enumeration is snapshot/poll-based, so an autorun created **and** removed
+  entirely between two polls is never seen (same trade-off as the rootcheck /
+  container collectors). Windows/macOS collectors are exec-based best-effort,
+  unit-tested against injected fixtures rather than a live OS. Binary macOS
+  plists aren't decoded — the collector falls back to the plist filename.
+
 ## [2.23.0] - 2026-07-04
 
 ### Endpoint-agent MITRE ATT&CK coverage map

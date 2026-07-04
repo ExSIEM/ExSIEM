@@ -2017,6 +2017,11 @@ export const updateAgentConfigSchema = z.object({
   // procExecPollSecs drives the /proc + ps fallbacks and floors at 2s.
   enableProcessExec: z.boolean().optional(),
   procExecPollSecs: z.number().int().min(2).max(3600).optional(),
+  // Persistence / autoruns change monitoring (crontabs/systemd/Run-keys/
+  // scheduled-tasks/LaunchAgents/…). OFF BY DEFAULT — opt-in per agent.
+  // persistPollSecs drives the enumeration+diff poll and floors at 30s.
+  enablePersistence: z.boolean().optional(),
+  persistPollSecs: z.number().int().min(30).max(604800).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),

@@ -1,0 +1,806 @@
+/**
+ * ExSIEM persistence / autoruns change monitor (MITRE Persistence, TA0003).
+ *
+ * Attackers survive reboots and logouts by planting an autostart entry — a cron
+ * job, a systemd service/timer, a Run-key value, a scheduled task, a LaunchAgent
+ * plist. Each of those surfaces is individually visible to the agent's FIM, but
+ * nothing tied them together into ONE cross-OS "a new autorun appeared" stream.
+ * This module enumerates the persistence surfaces per platform every poll,
+ * baselines them on the first cycle (silently, like a FIM baseline), and from
+ * then on emits an event for every autorun that was ADDED or CHANGED (its
+ * command/path differs for the same id) — and a low-noise info event when one is
+ * REMOVED (an attacker cleaning up after themselves is also signal). Every entry
+ * is normalized to { surface, id, path, command, user, techniqueId,
+ * techniqueName } and mapped to a MITRE ATT&CK (sub-)technique.
+ *
+ * Surfaces per platform (each collector is best-effort and independently
+ * wrapped — a broken/absent surface warns once and yields nothing):
+ *   Linux:
+ *     • crontabs — /etc/crontab, /etc/cron.d/*, per-user spool
+ *       (/var/spool/cron/crontabs/* or `crontab -l`) and the
+ *       cron.{hourly,daily,weekly,monthly} run-parts dirs.            (T1053.003)
+ *     • systemd — *.service ExecStart under /etc/systemd/system +
+ *       /lib/systemd/system.                                          (T1543.002)
+ *       and *.timer units (OnCalendar/OnBootSec).                     (T1053.006)
+ *     • /etc/rc.local legacy boot script.                             (T1037.004)
+ *     • shell init profiles — /etc/profile, /etc/profile.d/*,
+ *       /etc/bash.bashrc and per-user ~/.bashrc/.bash_profile/.profile.(T1546.004)
+ *   Windows (via exec of reg/schtasks/sc, best-effort):
+ *     • Run / RunOnce registry keys (HKLM + HKCU).                    (T1547.001)
+ *     • the per-user + common Startup folder.                         (T1547.001)
+ *     • scheduled tasks (`schtasks /query`).                          (T1053.005)
+ *     • services (`sc query` + registry ImagePath).                   (T1543.003)
+ *     • Winlogon Shell/Userinit + Image File Execution Options
+ *       Debugger hijacks.                                             (T1546.012)
+ *   macOS (best-effort):
+ *     • LaunchAgents / LaunchDaemons plists in the standard dirs.     (T1543.001)
+ *     • login items (osascript).                                      (T1547.015)
+ *
+ * Poll-driven only (isPollDriven() === true): the agent drives poll() on a
+ * managed interval, exactly like exsiem-container.js / exsiem-rootcheck.js. It is
+ * READ-ONLY — it only enumerates; it never writes a crontab, enables a unit, or
+ * mutates a registry key. Emits are rate-limited with a periodic dropped-count
+ * summary (same approach as proctree/credguard) and the offending record is fed
+ * through the injected pre-detection evalProcess so cmdline rules can also fire.
+ * OFF BY DEFAULT.
+ *
+ * Zero dependencies (Node core only). All impurity (exec, fs reads, clock, emit,
+ * pre-detect) is injectable via createPersist() so the enumeration / parse / diff
+ * logic is fully unit-testable without a live OS — same testability pattern as
+ * exsiem-credguard.js / exsiem-container.js.
+ */
+
+"use strict";
+
+const fs = require("fs");
+const { execSync } = require("child_process");
+
+// ── Bounds / defaults ─────────────────────────────────────────────────────────
+const DEFAULT_EXEC_TIMEOUT_MS = 8_000;
+const DEFAULT_MAX_RECORDS = 4096;      // autorun records enumerated per cycle
+const DEFAULT_MAX_EVENTS_PER_SEC = 20; // emit cap; excess is summarized
+const RATE_SUMMARY_MIN_INTERVAL_MS = 10_000;
+const MAX_COMMAND_LEN = 1024;          // per-record command field cap
+const MAX_HOME_DIRS = 512;             // per-user surface enumeration cap
+
+// MITRE ATT&CK technique names for every (sub-)technique this module surfaces.
+const TECHNIQUES = {
+  "T1053.003": "Scheduled Task/Job: Cron",
+  "T1053.005": "Scheduled Task/Job: Scheduled Task",
+  "T1053.006": "Scheduled Task/Job: Systemd Timers",
+  "T1543.001": "Create or Modify System Process: Launch Agent",
+  "T1543.002": "Create or Modify System Process: Systemd Service",
+  "T1543.003": "Create or Modify System Process: Windows Service",
+  "T1546.004": "Event Triggered Execution: Unix Shell Configuration Modification",
+  "T1546.012": "Event Triggered Execution: Image File Execution Options Injection",
+  "T1547.001": "Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder",
+  "T1547.015": "Boot or Logon Autostart Execution: Login Items",
+  "T1037.004": "Boot or Logon Initialization Scripts: RC Scripts",
+};
+
+/** Technique family from a (sub-)technique id ("T1053.003" → "T1053"). */
+function techniqueFamily(id) {
+  const s = String(id || "");
+  const dot = s.indexOf(".");
+  return dot === -1 ? s : s.slice(0, dot);
+}
+
+/** basename of a Windows or POSIX path. */
+function baseName(p) {
+  if (!p) return null;
+  return String(p).replace(/^.*[\\/]/, "").trim() || null;
+}
+
+/** Clamp a command/value string to MAX_COMMAND_LEN, collapsing whitespace. */
+function clampCommand(s) {
+  const t = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  return t.length > MAX_COMMAND_LEN ? t.slice(0, MAX_COMMAND_LEN) : t;
+}
+
+/**
+ * Build a normalized autorun record. Any missing field is nulled; the technique
+ * name is resolved from the TECHNIQUES table (or the family label as a fallback).
+ */
+function makeRecord(surface, id, path, command, user, techniqueId) {
+  return {
+    surface: String(surface || ""),
+    id: String(id || ""),
+    path: path != null ? String(path) : null,
+    command: clampCommand(command),
+    user: user != null ? String(user) : null,
+    techniqueId: String(techniqueId || ""),
+    techniqueName: TECHNIQUES[techniqueId] || techniqueFamily(techniqueId),
+  };
+}
+
+// ── Pure parsing helpers (exported for tests) ─────────────────────────────────
+
+/**
+ * Parse crontab text into [{ schedule, user, command }]. Comments (#…) and
+ * environment assignments (NAME=value) are skipped. System-format crontabs
+ * (/etc/crontab, /etc/cron.d/*) carry a user field between the schedule and the
+ * command — pass { hasUser: true }; per-user spool crontabs do not. `@reboot`,
+ * `@daily`, … nickname schedules are handled (one token replaces the 5 time
+ * fields). Never throws.
+ */
+function parseCrontab(text, opts = {}) {
+  const hasUser = !!opts.hasUser;
+  const entries = [];
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    // Environment assignment (NAME=value, no whitespace before '=') — not a job.
+    if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(line)) continue;
+    let schedule = null;
+    let user = null;
+    let command = null;
+    const parts = line.split(/\s+/);
+    if (line.charAt(0) === "@") {
+      schedule = parts[0];
+      if (hasUser) { user = parts[1] || null; command = parts.slice(2).join(" "); }
+      else { command = parts.slice(1).join(" "); }
+    } else {
+      const need = hasUser ? 7 : 6;
+      if (parts.length < need) continue;
+      schedule = parts.slice(0, 5).join(" ");
+      if (hasUser) { user = parts[5]; command = parts.slice(6).join(" "); }
+      else { command = parts.slice(5).join(" "); }
+    }
+    command = (command || "").trim();
+    if (!command) continue;
+    entries.push({ schedule, user, command });
+  }
+  return entries;
+}
+
+/**
+ * Extract the meaningful directive from a systemd unit body. For a .service the
+ * ExecStart= line(s) are the executed command; for a .timer the OnCalendar= /
+ * OnBootSec= / OnUnitActiveSec= schedule plus the Unit= it triggers. Returns a
+ * single normalized command string ("" when nothing relevant is present).
+ * Leading '@'/'-'/'+' ExecStart prefixes are preserved as-is. Never throws.
+ */
+function parseSystemdUnit(text, opts = {}) {
+  const isTimer = !!opts.timer;
+  const lines = String(text || "").split("\n");
+  const execs = [];
+  const timing = [];
+  let triggers = null;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const eq = line.indexOf("=");
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (/^ExecStart(Pre|Post)?$/i.test(key) && val) execs.push(val);
+    else if (/^On(Calendar|BootSec|UnitActiveSec|Startup|ActiveSec)$/i.test(key) && val) timing.push(`${key}=${val}`);
+    else if (/^Unit$/i.test(key) && val) triggers = val;
+  }
+  if (isTimer) {
+    const bits = timing.slice();
+    if (triggers) bits.push(`Unit=${triggers}`);
+    return bits.join(" ");
+  }
+  return execs.join(" ; ");
+}
+
+/**
+ * Parse `reg query <key>` output into [{ name, command }] value rows. Each value
+ * line is rendered as "    <Name>    <Type>    <Data>" (indented, tab- or
+ * multi-space separated). The "(Default)" value and the echoed key-path header
+ * lines are skipped. Never throws.
+ */
+function parseRegValues(text) {
+  const rows = [];
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (!/^\s/.test(line)) continue;              // key-path headers are unindented
+    const m = line.trim().match(/^(.+?)\s+(REG_[A-Z_]+)\s+(.*)$/);
+    if (!m) continue;
+    const name = m[1].trim();
+    if (!name || name === "(Default)") continue;
+    rows.push({ name, command: (m[3] || "").trim() });
+  }
+  return rows;
+}
+
+/**
+ * Parse `schtasks /query /fo csv /nh /v` output into [{ name, command }]. The
+ * verbose CSV columns vary by locale/version, so we take the TaskName (col 1)
+ * and the "Task To Run" column when a header is present, else the whole row as
+ * the command. Header rows ("TaskName","Status",…) are skipped. Never throws.
+ */
+function parseSchtasksCsv(text) {
+  const rows = [];
+  let taskToRunIdx = -1;
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (!line) continue;
+    const cols = parseCsvLine(line);
+    if (cols.length < 2) continue;
+    // A header row (present with /v, absent with /nh) tells us the column index.
+    if (/^"?TaskName"?$/i.test(cols[0])) {
+      taskToRunIdx = cols.findIndex((c) => /task to run/i.test(c));
+      continue;
+    }
+    const name = cols[0];
+    if (!name || name === "TaskName") continue;
+    let command = "";
+    if (taskToRunIdx >= 0 && taskToRunIdx < cols.length) command = cols[taskToRunIdx];
+    if (!command) command = cols.slice(1).join(" ");
+    rows.push({ name, command });
+  }
+  return rows;
+}
+
+/** Minimal CSV line splitter (double-quoted fields, "" escape). Never throws. */
+function parseCsvLine(line) {
+  const out = [];
+  let cur = "";
+  let inQ = false;
+  const s = String(line || "");
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inQ) {
+      if (c === '"') {
+        if (s[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = false;
+      } else cur += c;
+    } else if (c === '"') inQ = true;
+    else if (c === ",") { out.push(cur); cur = ""; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out.map((f) => f.trim());
+}
+
+/**
+ * Extract the launched program from an XML .plist body: the ProgramArguments
+ * array (joined) or a bare Program string. Binary plists / unparseable bodies
+ * yield "". Best-effort regex parse (no XML dependency). Never throws.
+ */
+function parsePlistProgram(text) {
+  const t = String(text || "");
+  // ProgramArguments: <key>ProgramArguments</key><array><string>…</string>…</array>
+  const argsM = t.match(/<key>\s*ProgramArguments\s*<\/key>\s*<array>([\s\S]*?)<\/array>/i);
+  if (argsM) {
+    const strs = [];
+    const re = /<string>([\s\S]*?)<\/string>/gi;
+    let m;
+    while ((m = re.exec(argsM[1])) !== null) strs.push(m[1].trim());
+    if (strs.length) return strs.join(" ");
+  }
+  const progM = t.match(/<key>\s*Program\s*<\/key>\s*<string>([\s\S]*?)<\/string>/i);
+  if (progM) return progM[1].trim();
+  return "";
+}
+
+/**
+ * Diff two autorun-record lists keyed by record.id. Returns
+ * { added, changed, removed } where each element is the record carrying a
+ * `changeType`. A record is CHANGED when the same id's command or path differs.
+ * Pure; the caller handles rate-limiting + event building. Never throws.
+ */
+function diffAutoruns(prev, curr) {
+  const prevMap = new Map();
+  for (const r of Array.isArray(prev) ? prev : []) if (r && r.id) prevMap.set(r.id, r);
+  const currMap = new Map();
+  for (const r of Array.isArray(curr) ? curr : []) if (r && r.id) currMap.set(r.id, r);
+
+  const added = [];
+  const changed = [];
+  const removed = [];
+  for (const [id, r] of currMap) {
+    const before = prevMap.get(id);
+    if (!before) { added.push({ ...r, changeType: "added" }); continue; }
+    if (before.command !== r.command || before.path !== r.path) {
+      changed.push({ ...r, changeType: "changed", previousCommand: before.command });
+    }
+  }
+  for (const [id, r] of prevMap) {
+    if (!currMap.has(id)) removed.push({ ...r, changeType: "removed" });
+  }
+  return { added, changed, removed };
+}
+
+// ── Factory ───────────────────────────────────────────────────────────────────
+/**
+ * @param {{
+ *   platform?: string,
+ *   pollSecs?: number,
+ *   maxEventsPerSec?: number,
+ *   maxRecords?: number,
+ *   homeRoot?: string,               // where per-user homes live (default /home)
+ *   now?: () => number,
+ *   log?: (msg: string) => void,
+ *   emit?: (event: object) => void,
+ *   evalProcess?: (rec: object) => object[],
+ *   exec?: (cmd: string, timeoutMs: number) => string,
+ *   readFileSync?: (p: string) => string,
+ *   readdirSync?: (p: string) => string[],
+ *   existsSync?: (p: string) => boolean,
+ * }} options
+ */
+function createPersist(options = {}) {
+  const platform = options.platform || process.platform;
+  const pollSecs = options.pollSecs > 0 ? options.pollSecs : 300;
+  const maxEventsPerSec = options.maxEventsPerSec > 0 ? options.maxEventsPerSec : DEFAULT_MAX_EVENTS_PER_SEC;
+  const maxRecords = options.maxRecords > 0 ? options.maxRecords : DEFAULT_MAX_RECORDS;
+  const execTimeoutMs = options.execTimeoutMs > 0 ? options.execTimeoutMs : DEFAULT_EXEC_TIMEOUT_MS;
+  const homeRoot = options.homeRoot || "/home";
+  const now = typeof options.now === "function" ? options.now : () => Date.now();
+  const log = options.log || ((m) => console.warn("[persistence] " + m));
+  const emitRaw = typeof options.emit === "function" ? options.emit : () => {};
+  const evalProcess = typeof options.evalProcess === "function" ? options.evalProcess : () => [];
+
+  const deps = {
+    exec: options.exec || ((cmd, timeoutMs) => {
+      try {
+        return execSync(cmd, {
+          encoding: "utf8",
+          timeout: timeoutMs,
+          maxBuffer: 16 * 1024 * 1024,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+      } catch (e) {
+        // A non-zero exit (missing key/tool) has no usable stdout; "" degrades
+        // the collector honestly rather than throwing.
+        return (e && typeof e.stdout === "string") ? e.stdout : "";
+      }
+    }),
+    readFileSync: options.readFileSync || ((p) => fs.readFileSync(p, "utf8")),
+    readdirSync: options.readdirSync || ((p) => fs.readdirSync(p)),
+    existsSync: options.existsSync || ((p) => fs.existsSync(p)),
+  };
+
+  // ── State ──
+  let source = null;
+  let baseline = null;      // Map(id -> record) — null until the first poll seeds it
+  let started = false;
+
+  // Rate-limit state (same shape as credguard).
+  let rateWindowStart = now();
+  let rateCount = 0;
+  let dropped = 0;
+  let lastDropSummaryAt = 0;
+
+  const warned = new Set();
+  function warnOnce(name, err) {
+    if (warned.has(name)) return;
+    warned.add(name);
+    log(`${name} failed (continuing): ${err && err.message ? err.message : err}`);
+  }
+
+  // ── Safe fs helpers (never throw) ──
+  function readText(p) {
+    try { return String(deps.readFileSync(p)); } catch { return null; }
+  }
+  function listDir(p) {
+    try { const l = deps.readdirSync(p); return Array.isArray(l) ? l : []; } catch { return []; }
+  }
+  function exists(p) {
+    try { return !!deps.existsSync(p); } catch { return false; }
+  }
+  function joinPath(dir, name) {
+    const sep = platform === "win32" ? "\\" : "/";
+    return dir.endsWith(sep) ? dir + name : dir + sep + name;
+  }
+
+  // ── Rate limiting ──
+  function rateAllows() {
+    const t = now();
+    if (t - rateWindowStart >= 1000) { rateWindowStart = t; rateCount = 0; }
+    if (rateCount >= maxEventsPerSec) return false;
+    rateCount++;
+    return true;
+  }
+  function maybeEmitDropSummary() {
+    const t = now();
+    if (dropped > 0 && t - lastDropSummaryAt >= RATE_SUMMARY_MIN_INTERVAL_MS) {
+      const n = dropped;
+      dropped = 0;
+      lastDropSummaryAt = t;
+      try {
+        emitRaw({
+          message: `persistence: rate limit exceeded — dropped ${n} change${n === 1 ? "" : "s"} (cap ${maxEventsPerSec}/s)`,
+          source: "persistence",
+          level: "warning",
+          category: "persistence",
+          timestamp: new Date(t).toISOString(),
+          metadata: { droppedCount: n, capPerSec: maxEventsPerSec },
+        });
+      } catch (e) { warnOnce("drop-summary", e); }
+    }
+  }
+
+  // ── Linux collectors ──────────────────────────────────────────────────────
+  function collectLinuxCron(out) {
+    // System crontab + drop-in dir (both carry a user field).
+    const sysFiles = ["/etc/crontab"];
+    for (const f of listDir("/etc/cron.d")) sysFiles.push(joinPath("/etc/cron.d", f));
+    for (const path of sysFiles) {
+      const text = readText(path);
+      if (text == null) continue;
+      const entries = parseCrontab(text, { hasUser: true });
+      entries.forEach((e, i) => {
+        out.push(makeRecord("cron", `cron|${path}|${i}`, path,
+          `${e.schedule} ${e.command}`, e.user, "T1053.003"));
+      });
+    }
+    // Per-user spool crontabs (no user field — the file name is the user).
+    for (const spoolDir of ["/var/spool/cron/crontabs", "/var/spool/cron"]) {
+      for (const uname of listDir(spoolDir)) {
+        const path = joinPath(spoolDir, uname);
+        const text = readText(path);
+        if (text == null) continue;
+        const entries = parseCrontab(text, { hasUser: false });
+        entries.forEach((e, i) => {
+          out.push(makeRecord("cron", `cron|${path}|${i}`, path,
+            `${e.schedule} ${e.command}`, uname, "T1053.003"));
+        });
+      }
+    }
+    // run-parts directories: every script file is itself an autorun.
+    for (const dir of ["/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly"]) {
+      for (const name of listDir(dir)) {
+        if (name === ".placeholder" || name === "README") continue;
+        const path = joinPath(dir, name);
+        out.push(makeRecord("cron-script", `cron-script|${path}`, path, path, null, "T1053.003"));
+      }
+    }
+  }
+
+  function collectLinuxSystemd(out) {
+    for (const dir of ["/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"]) {
+      for (const name of listDir(dir)) {
+        const isService = /\.service$/i.test(name);
+        const isTimer = /\.timer$/i.test(name);
+        if (!isService && !isTimer) continue;
+        const path = joinPath(dir, name);
+        const text = readText(path);
+        if (text == null) continue; // symlink-to-missing / unreadable — skip
+        if (isTimer) {
+          const cmd = parseSystemdUnit(text, { timer: true });
+          out.push(makeRecord("systemd-timer", `systemd-timer|${name}`, path, cmd || name, null, "T1053.006"));
+        } else {
+          const cmd = parseSystemdUnit(text, { timer: false });
+          if (!cmd) continue; // .target/oneshot-less units carry no ExecStart
+          out.push(makeRecord("systemd-service", `systemd-service|${name}`, path, cmd, null, "T1543.002"));
+        }
+      }
+    }
+  }
+
+  function collectLinuxRcLocal(out) {
+    for (const path of ["/etc/rc.local", "/etc/rc.d/rc.local"]) {
+      const text = readText(path);
+      if (text == null) continue;
+      const body = text.split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#") && !/^exit\s+0$/.test(l) && l !== "exit 0")
+        .join(" ; ");
+      if (!body) continue;
+      out.push(makeRecord("rc-local", `rc-local|${path}`, path, body, "root", "T1037.004"));
+    }
+  }
+
+  function collectLinuxProfiles(out) {
+    const systemProfiles = ["/etc/profile", "/etc/bash.bashrc"];
+    for (const name of listDir("/etc/profile.d")) systemProfiles.push(joinPath("/etc/profile.d", name));
+    for (const path of systemProfiles) {
+      const text = readText(path);
+      if (text == null) continue;
+      out.push(makeRecord("shell-profile", `shell-profile|${path}`, path, hashableBody(text), "root", "T1546.004"));
+    }
+    // Per-user shell init files.
+    const homes = [];
+    if (exists("/root")) homes.push({ dir: "/root", user: "root" });
+    for (const uname of listDir(homeRoot).slice(0, MAX_HOME_DIRS)) {
+      homes.push({ dir: joinPath(homeRoot, uname), user: uname });
+    }
+    for (const h of homes) {
+      for (const fname of [".bashrc", ".bash_profile", ".profile", ".zshrc"]) {
+        const path = joinPath(h.dir, fname);
+        const text = readText(path);
+        if (text == null) continue;
+        out.push(makeRecord("shell-profile", `shell-profile|${path}`, path, hashableBody(text), h.user, "T1546.004"));
+      }
+    }
+  }
+
+  // A profile's meaningful content = its non-comment, non-blank lines joined.
+  // Used as the record's `command` so an edit (a planted line) reads as changed.
+  function hashableBody(text) {
+    return String(text || "").split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"))
+      .join(" ; ");
+  }
+
+  // ── Windows collectors ────────────────────────────────────────────────────
+  function collectWindowsRunKeys(out) {
+    const keys = [
+      ["HKLM", "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "Run"],
+      ["HKLM", "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "RunOnce"],
+      ["HKCU", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "Run"],
+      ["HKCU", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "RunOnce"],
+    ];
+    for (const [hive, key, label] of keys) {
+      const text = safeExec(`reg query "${key}"`, `reg-run-${hive}-${label}`);
+      if (!text) continue;
+      for (const v of parseRegValues(text)) {
+        out.push(makeRecord("run-key", `run-key|${key}|${v.name}`, key, v.command, hive === "HKLM" ? "SYSTEM" : "user", "T1547.001"));
+      }
+    }
+  }
+
+  function collectWindowsStartup(out) {
+    const dirs = [
+      "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+      joinPath(process.env.APPDATA || "%APPDATA%", "Microsoft\\Windows\\Start Menu\\Programs\\Startup"),
+    ];
+    for (const dir of dirs) {
+      for (const name of listDir(dir)) {
+        if (name.toLowerCase() === "desktop.ini") continue;
+        const path = joinPath(dir, name);
+        out.push(makeRecord("startup-folder", `startup-folder|${path}`, path, path, null, "T1547.001"));
+      }
+    }
+  }
+
+  function collectWindowsSchtasks(out) {
+    const text = safeExec("schtasks /query /fo csv /nh /v", "schtasks");
+    if (!text) return;
+    for (const t of parseSchtasksCsv(text)) {
+      if (!t.command || t.command === "N/A") continue;
+      out.push(makeRecord("scheduled-task", `scheduled-task|${t.name}`, t.name, t.command, null, "T1053.005"));
+    }
+  }
+
+  function collectWindowsServices(out) {
+    // ImagePath per service from the registry — auto-start services are the
+    // persistence-relevant ones, but we record all resolvable binaries.
+    const key = "HKLM\\System\\CurrentControlSet\\Services";
+    const listing = safeExec(`reg query "${key}"`, "svc-list");
+    if (!listing) return;
+    const names = [];
+    for (const line of listing.split("\n")) {
+      const m = line.trim().match(/\\Services\\([^\\\r\n]+)$/);
+      if (m) names.push(m[1].trim());
+    }
+    for (const svc of names.slice(0, maxRecords)) {
+      const text = safeExec(`reg query "${key}\\${svc}" /v ImagePath`, "svc-imagepath");
+      if (!text) continue;
+      const rows = parseRegValues(text);
+      const img = rows.find((r) => /^ImagePath$/i.test(r.name));
+      if (!img || !img.command) continue;
+      out.push(makeRecord("service", `service|${svc}`, `${key}\\${svc}`, img.command, "SYSTEM", "T1543.003"));
+    }
+  }
+
+  function collectWindowsWinlogon(out) {
+    const key = "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+    const text = safeExec(`reg query "${key}"`, "winlogon");
+    if (text) {
+      for (const v of parseRegValues(text)) {
+        if (!/^(Shell|Userinit|Taskman|AppSetup|GinaDLL)$/i.test(v.name)) continue;
+        out.push(makeRecord("winlogon", `winlogon|${v.name}`, key, v.command, "SYSTEM", "T1547.001"));
+      }
+    }
+    // Image File Execution Options Debugger hijacks (T1546.012).
+    const ifeoKey = "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options";
+    const listing = safeExec(`reg query "${ifeoKey}"`, "ifeo-list");
+    if (listing) {
+      const subs = [];
+      for (const line of listing.split("\n")) {
+        const m = line.trim().match(/Image File Execution Options\\([^\\\r\n]+)$/);
+        if (m) subs.push(m[1].trim());
+      }
+      for (const img of subs.slice(0, maxRecords)) {
+        const dbg = safeExec(`reg query "${ifeoKey}\\${img}" /v Debugger`, "ifeo-dbg");
+        if (!dbg) continue;
+        const row = parseRegValues(dbg).find((r) => /^Debugger$/i.test(r.name));
+        if (!row || !row.command) continue;
+        out.push(makeRecord("ifeo", `ifeo|${img}`, `${ifeoKey}\\${img}`, row.command, "SYSTEM", "T1546.012"));
+      }
+    }
+  }
+
+  // ── macOS collectors ──────────────────────────────────────────────────────
+  function collectMacLaunch(out) {
+    const dirs = [
+      { dir: "/System/Library/LaunchDaemons", user: "root" },
+      { dir: "/Library/LaunchDaemons", user: "root" },
+      { dir: "/System/Library/LaunchAgents", user: "root" },
+      { dir: "/Library/LaunchAgents", user: "root" },
+    ];
+    for (const uname of listDir("/Users").slice(0, MAX_HOME_DIRS)) {
+      dirs.push({ dir: `/Users/${uname}/Library/LaunchAgents`, user: uname });
+    }
+    for (const { dir, user } of dirs) {
+      for (const name of listDir(dir)) {
+        if (!/\.plist$/i.test(name)) continue;
+        const path = joinPath(dir, name);
+        const text = readText(path);
+        if (text == null) continue;
+        const cmd = parsePlistProgram(text) || name;
+        out.push(makeRecord("launch-item", `launch-item|${path}`, path, cmd, user, "T1543.001"));
+      }
+    }
+  }
+
+  function collectMacLoginItems(out) {
+    const text = safeExec(
+      `osascript -e 'tell application "System Events" to get the name of every login item'`,
+      "login-items",
+    );
+    if (!text) return;
+    for (const name of text.split(",").map((s) => s.trim()).filter(Boolean)) {
+      out.push(makeRecord("login-item", `login-item|${name}`, null, name, null, "T1547.015"));
+    }
+  }
+
+  function safeExec(cmd, name) {
+    try { return String(deps.exec(cmd, execTimeoutMs) || ""); }
+    catch (e) { warnOnce(name, e); return ""; }
+  }
+
+  // ── Enumeration dispatch ──────────────────────────────────────────────────
+  /**
+   * Enumerate every persistence surface applicable to this platform into a flat
+   * list of normalized autorun records. Never throws: each collector is wrapped;
+   * a failure warns once and yields nothing. The list is capped at maxRecords.
+   */
+  function enumerate() {
+    const out = [];
+    const run = (name, fn) => { try { fn(out); } catch (e) { warnOnce(name, e); } };
+    if (platform === "linux") {
+      run("cron", collectLinuxCron);
+      run("systemd", collectLinuxSystemd);
+      run("rc-local", collectLinuxRcLocal);
+      run("profiles", collectLinuxProfiles);
+    } else if (platform === "win32") {
+      run("run-keys", collectWindowsRunKeys);
+      run("startup", collectWindowsStartup);
+      run("schtasks", collectWindowsSchtasks);
+      run("services", collectWindowsServices);
+      run("winlogon", collectWindowsWinlogon);
+    } else if (platform === "darwin") {
+      run("launch", collectMacLaunch);
+      run("login-items", collectMacLoginItems);
+    }
+    // De-dupe by id (a unit can be present in two dirs) — first-seen wins — and
+    // cap the total so a pathological host can't blow up the baseline.
+    const seen = new Set();
+    const deduped = [];
+    for (const r of out) {
+      if (!r || !r.id || seen.has(r.id)) continue;
+      seen.add(r.id);
+      deduped.push(r);
+      if (deduped.length >= maxRecords) break;
+    }
+    return deduped;
+  }
+
+  // ── Event emit + pre-detect feed ──────────────────────────────────────────
+  function emitChange(rec) {
+    if (!rateAllows()) { dropped++; maybeEmitDropSummary(); return; }
+    const changeType = rec.changeType;
+    const level = changeType === "removed" ? "info" : "warning";
+    const verb = changeType === "added" ? "new" : changeType;
+    const metadata = {
+      surface: rec.surface,
+      id: rec.id,
+      path: rec.path,
+      command: rec.command,
+      user: rec.user,
+      techniqueId: rec.techniqueId,
+      techniqueName: rec.techniqueName,
+      changeType,
+      mitre: { techniqueId: rec.techniqueId, techniqueName: rec.techniqueName },
+    };
+    if (rec.previousCommand !== undefined) metadata.previousCommand = rec.previousCommand;
+    try {
+      emitRaw({
+        message: `Persistence ${verb} autorun [${rec.techniqueId} ${rec.techniqueName}]: ${rec.surface} ${baseName(rec.path) || rec.id} — ${rec.command || "(empty)"}`,
+        source: "persistence",
+        level,
+        category: "persistence",
+        timestamp: new Date(now()).toISOString(),
+        metadata,
+      });
+    } catch (e) { warnOnce("emit", e); }
+    // Feed the offending autorun through pre-detection (added/changed only — a
+    // removed entry has no live command to rule-match). Same as credguard.
+    if (changeType === "removed") return;
+    let detections = [];
+    try {
+      detections = evalProcess({
+        pid: null,
+        cmd: rec.command || "",
+        user: rec.user || undefined,
+        exe: rec.path || undefined,
+        surface: rec.surface,
+        techniqueId: rec.techniqueId,
+      }) || [];
+    } catch (e) { warnOnce("predetect", e); detections = []; }
+    for (const ev of detections) {
+      try { emitRaw(ev); } catch (e) { warnOnce("emit-detection", e); }
+    }
+  }
+
+  // ── Lifecycle ─────────────────────────────────────────────────────────────
+  /** Arm the module. Persistence is always poll-driven; returns "persist-poll". */
+  function start() {
+    started = true;
+    source = "persist-poll";
+    return source;
+  }
+
+  /**
+   * One enumeration + diff cycle. The first call seeds the baseline SILENTLY
+   * (logs the count, emits nothing) exactly like a FIM baseline; later calls emit
+   * added/changed (warning) and removed (info) events. Never throws out.
+   */
+  function poll() {
+    try {
+      let records;
+      try { records = enumerate(); } catch (e) { warnOnce("enumerate", e); return; }
+      if (!Array.isArray(records)) records = [];
+      if (baseline === null) {
+        baseline = new Map(records.map((r) => [r.id, r]));
+        log(`baseline established: ${baseline.size} autorun entr${baseline.size === 1 ? "y" : "ies"} across persistence surfaces`);
+        return;
+      }
+      const prev = Array.from(baseline.values());
+      const { added, changed, removed } = diffAutoruns(prev, records);
+      for (const r of added) emitChange(r);
+      for (const r of changed) emitChange(r);
+      for (const r of removed) emitChange(r);
+      baseline = new Map(records.map((r) => [r.id, r]));
+      maybeEmitDropSummary();
+    } catch (e) {
+      warnOnce("poll", e);
+    }
+  }
+
+  /** Persistence is always agent-driven on a managed interval. */
+  function isPollDriven() { return true; }
+
+  /** Stop the module. No timers/rules are owned, so this only clears state. */
+  function stop() {
+    started = false;
+    baseline = null;
+  }
+
+  return {
+    start,
+    stop,
+    poll,
+    isPollDriven,
+    getSource: () => source,
+    isStarted: () => started,
+    pollSecs: () => pollSecs,
+    baselineSize: () => (baseline ? baseline.size : 0),
+    // Test / introspection hooks
+    enumerate,
+  };
+}
+
+module.exports = {
+  createPersist,
+  TECHNIQUES,
+  DEFAULT_MAX_EVENTS_PER_SEC,
+  // Pure helpers exported for unit tests
+  parseCrontab,
+  parseSystemdUnit,
+  parseRegValues,
+  parseSchtasksCsv,
+  parseCsvLine,
+  parsePlistProgram,
+  diffAutoruns,
+  techniqueFamily,
+  baseName,
+  makeRecord,
+};

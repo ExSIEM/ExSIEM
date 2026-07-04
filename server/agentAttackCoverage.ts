@@ -82,6 +82,29 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Sysmon-10/4656 LSASS access, reg-save SAM, comsvcs MiniDump, mimikatz/procdump cmdlines (T1003.001/.002); Linux auditd ptrace/process_vm_readv + /etc/shadow reads (roll up to T1003); macOS security dump-keychain (T1555). High-signal, precise sub-technique per finding.",
   },
   {
+    capability: "persistence",
+    kind: "detection",
+    description: "Persistence / autoruns change monitoring (exsiem-persist.js)",
+    // Baselines the OS autostart surfaces and reports added/changed/removed
+    // autoruns per platform. Real sub-techniques per surface: cron (T1053.003) /
+    // scheduled task (T1053.005) / systemd timer (T1053.006); systemd service
+    // (T1543.002) / Windows service (T1543.003) / LaunchAgent-Daemon (T1543.001);
+    // Run keys + Startup folder (T1547.001) / login items (T1547.015); shell
+    // profiles (T1546.004) / Winlogon-IFEO (T1546.012); rc.local (T1037.004).
+    // Only the sub-techniques present in the platform catalog are listed
+    // explicitly; the rest (T1053.003, the T1543/.001/.002/.003 subs, T1547.015,
+    // the T1546.* subs, T1037.004) roll up to their covered base — same honesty
+    // convention as credential-guard's T1003.007/.008.
+    techniques: [
+      "T1053", "T1053.005", "T1053.006",
+      "T1543",
+      "T1547", "T1547.001",
+      "T1546", "T1037",
+    ],
+    rationale:
+      "Change-detection over the autostart surfaces: cron/scheduled-task/systemd-timer jobs (T1053/.005/.006), systemd/Windows/launchd services & agents (T1543), Run-key/Startup-folder & login-item autostart (T1547/.001), shell-profile & Winlogon/IFEO event-triggered execution (T1546), and rc/init boot scripts (T1037). Reports NEW/CHANGED/REMOVED autoruns against a baseline; sub-techniques absent from the platform catalog roll up to their covered base.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

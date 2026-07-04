@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.23.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.24.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.23.0) — Endpoint-agent MITRE ATT&CK coverage map:** a heatmap of
+> **Latest (2.24.0) — Persistence / autoruns monitoring (agent 1.19.0):** the
+> agent now baselines and change-detects every OS **autostart surface** and
+> reports new/changed/removed entries as `persistence` events mapped to MITRE
+> Persistence (TA0003) — Linux cron/systemd services+timers/rc.local/shell
+> profiles (T1053/T1543/T1037/T1546), Windows Run keys/Startup/scheduled
+> tasks/services/Winlogon+IFEO (T1547/T1053/T1543/T1546), macOS
+> LaunchAgents/Daemons + login items (T1543/T1547) — fed through pre-detection,
+> rate-limited, off by default. See [CHANGELOG.md](CHANGELOG.md#2240---2026-07-04).
+
+> **2.23.0 — Endpoint-agent MITRE ATT&CK coverage map:** a heatmap of
 > which ATT&CK techniques the endpoint agent can surface, computed from the
 > capabilities your agents actually report plus their detection rules — honestly
 > framed ("can surface a signal, not a tuned detection; most capabilities off by
@@ -718,7 +727,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
-Response), not just EDR. A single zero-dependency Node.js agent (v1.18.0, 20
+Response), not just EDR. A single zero-dependency Node.js agent (v1.19.0, 21
 capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
@@ -733,7 +742,7 @@ identity** into one correlation pipeline — which is precisely what puts the
 
 ![ExSIEM XDR Endpoint Agent capabilities](docs/exsiem-xdr-agent-capabilities.jpg)
 
-The 20 capability modules span eight domains — Endpoint Integrity, Threat
+The 21 capability modules span eight domains — Endpoint Integrity, Threat
 Detection, Network & Cloud, Vulnerability & Compliance, Response, Reliability &
 Trust, Fleet Operations, and Foundation — every one off by default, opt-in per
 capability, remotely toggled from the server, and live-verified in CI. See
@@ -777,6 +786,7 @@ detail and [CHANGELOG.md](CHANGELOG.md) for the wave-by-wave build history.
 - **Process-Exec Telemetry + Lineage** — A process-execution event stream with parent→child lineage (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) via auditd execve (with a `/proc`-diff fallback), Windows Security 4688 + Sysmon — not just periodic process-list sampling — feeding the detection engine so you can write lineage rules like "Office spawning a shell"; rate-limited and offline-capable
 - **Fleet Health SLA** — The server enforces a heartbeat SLA: an agent that goes silent or reports high cpu/ram/disk flips to `stale`/`degraded` and raises a transition-debounced alert (dead agents don't spam every sweep), with a Fleet Health dashboard, per-tenant SLA policy, and optional auto-quarantine of reachable tamper-flagged agents
 - **Credential-Theft Detection (T1003)** — The agent detects OS credential dumping: Windows LSASS access (Sysmon EventID 10 with mimikatz/procdump access masks, benign accessors whitelisted) and SAM/registry dumps; Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads via auditd plus `/proc/*/mem` cmdline heuristics — each tagged with its precise MITRE T1003 sub-technique
+- **Persistence / Autoruns Monitoring** — The agent baselines every OS autostart surface and change-detects it on a poll: Linux crontabs, `cron.*` run-parts, systemd services and timers, `/etc/rc.local`, and shell init profiles; Windows Run/RunOnce keys, the Startup folder, scheduled tasks, services, and Winlogon/IFEO; macOS LaunchAgents/LaunchDaemons and login items — emitting a `persistence` event (warning on add/change, info on removal) mapped to its precise MITRE Persistence sub-technique (T1053 scheduled task/cron, T1543 services/systemd, T1547 boot/logon autostart, T1546 event-triggered, T1037 init scripts) and fed through pre-detection; rate-limited, read-only, off by default
 - **Endpoint-Agent ATT&CK Coverage Map** — A heatmap of which MITRE ATT&CK techniques the endpoint agent can surface, computed from the capabilities your agents actually report plus their detection rules, with a gaps list telling you what to enable to light up a technique — honestly framed as "can surface a signal," not a tuned detection
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
