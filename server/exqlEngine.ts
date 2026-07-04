@@ -4293,6 +4293,42 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 // ── Post-processing pipes ─────────────────────────────────────────────────────
 
 function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
+  // Normalize a `count` pipe into the equivalent `stats count` so the in-memory
+  // aggregation machinery below handles it. The DB-aggregation sources
+  // (logs/alerts/offenses/iocs/assets) strip the agg pipe before calling this, so
+  // a `count` pipe only reaches here for the metadata sources
+  // (rules/users/playbooks/agents) and the deferred-agg ioclookup path — both of
+  // which otherwise silently dropped `count` / `count by X` and returned raw rows.
+  pipes = pipes.map(p => {
+    if (p.type !== "count") return p;
+    if (p.args.field && !p.args.totalOnly) {
+      return { type: "stats", args: { fn: "count", field: p.args.field, byFields: [p.args.field], rawByFields: [p.args.field], fnAlias: p.args.fnAlias } } as Pipe;
+    }
+    // Total count (`| count` or `| count as alias`) → single-row aggregate.
+    return { type: "stats", args: { fn: "count", field: "source", fnAlias: p.args.fnAlias, totalOnly: true } } as Pipe;
+  });
+
+  // `top`/`rare N field` = group-by-count, order by count desc (top) / asc (rare),
+  // take N. The DB-agg sources handle this in SQL, but the metadata sources
+  // (rules/users/playbooks/agents) route through here and previously ignored
+  // top/rare entirely, returning raw rows. Handle them explicitly so grouping,
+  // ordering, and the N limit are all applied.
+  const topRarePipe = pipes.find(p => p.type === "top" || p.type === "rare");
+  if (topRarePipe && topRarePipe.args.field) {
+    const field = topRarePipe.args.field as string;
+    const counts = new Map<string, { key: any; count: number }>();
+    for (const r of rows) {
+      const raw = r[field] ?? r[normalizeField(field)];
+      const k = String(raw ?? "");
+      const cur = counts.get(k) ?? { key: raw, count: 0 };
+      cur.count++;
+      counts.set(k, cur);
+    }
+    const ordered = [...counts.values()].sort((a, b) =>
+      topRarePipe.type === "top" ? b.count - a.count : a.count - b.count);
+    const n = Math.max(1, (topRarePipe.args.n as number) ?? 10);
+    return ordered.slice(0, n).map(({ key, count }) => ({ [field]: key, count }));
+  }
   let result = rows;
   // Capture the original row fields at entry so post-eval where only applies to eval-added fields
   const originalRowFields = rows.length > 0 ? new Set(Object.keys(rows[0])) : new Set<string>();

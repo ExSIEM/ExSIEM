@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — `count`/`top`/`rare` were ignored on metadata sources
+
+Testing ExQL across every source revealed that the shorthand aggregations
+`count by X`, `top N X`, and `rare N X` were **silently dropped** on the
+metadata sources — `rules`, `users`, `playbooks`, `agents` (and `tenants`) —
+returning the full raw row list instead of grouped counts. `rules | count by
+ruleType` gave 1761 rule rows; `rules | top 3 ruleType` the same. The explicit
+`stats count by X` form worked, because those sources aggregate in-memory via
+`applyPostProcessing`, which only honored a `stats` pipe — a bare `count`/`top`/
+`rare` pipe (produced by the shorthand and handled only by the DB-aggregation
+sources like `logs`/`alerts`) fell through.
+
+`applyPostProcessing` now normalizes a `count` pipe to its `stats count`
+equivalent (group-by and total forms) and implements `top`/`rare` directly
+(group, count, order desc/asc, take N). This also fixes the deferred-aggregation
+`… | count by X | ioclookup` path on `logs`. Verified: `rules | count by
+ruleType` → `{ruleType, count}` rows, `rules | top 3 ruleType` → the 3 biggest
+rule types, `rules | rare 2 outputSeverity` → the 2 rarest — while the
+DB-aggregation sources and all 252 documented examples are unchanged.
+
 ## [2.29.0] - 2026-07-04
 
 ### Removable-media / USB device monitoring (agent 1.21.0)
