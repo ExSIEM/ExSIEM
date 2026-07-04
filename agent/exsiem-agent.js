@@ -40,12 +40,13 @@ const { createMtls } = require("./exsiem-mtls");
 const { createLogPipeline, isAgentOwnEvent } = require("./exsiem-logpipe");
 const { createCloudMeta } = require("./exsiem-cloudmeta");
 const { createProcTree } = require("./exsiem-proctree");
+const { createCredGuard } = require("./exsiem-credguard");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.17.0";
+const AGENT_VERSION = "1.18.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -138,6 +139,22 @@ function loadConfig() {
     // eventlog use their own tail); it floors at 2s so a config can't hot-spin it.
     enableProcessExec: getBool("ENABLE_PROCESS_EXEC", "enableProcessExec", false),
     procExecPollSecs: Math.max(2, parseInt(get("PROC_EXEC_POLL_SECS", "procExecPollSecs", "5"), 10) || 5),
+    // Credential-theft / memory-access detection (MITRE T1003; see
+    // exsiem-credguard.js). Detects LSASS memory reads (Windows Sysmon EventID 10
+    // ProcessAccess / Security 4656+4663, and SAM/reg-save/procdump/tool cmdlines
+    // via 4688+Sysmon 1), and on Linux ptrace/process_vm_readv + /etc/shadow reads
+    // via an auditd rule set (key exsiem_cred, coexists with exsiem_fim/exsiem_exec)
+    // plus /proc-mem & tool cmdline heuristics; macOS is cmdline-heuristics only.
+    // Each finding maps to a T1003 sub-technique and is fed through pre-detection.
+    // OFF BY DEFAULT — opt-in. credGuardPollSecs drives the Linux/macOS cmdline
+    // ps-diff poll (Windows/auditd self-drive their own tail/poll); it floors at
+    // 10s so a config can't hot-spin it. credSignatures ADD to the built-in
+    // cmdline signatures; credLsassWhitelist ADDS benign LSASS accessors to the
+    // built-in whitelist (both merged, never replacing the built-ins).
+    enableCredentialGuard: getBool("ENABLE_CREDENTIAL_GUARD", "enableCredentialGuard", false),
+    credGuardPollSecs: Math.max(10, parseInt(get("CRED_GUARD_POLL_SECS", "credGuardPollSecs", "30"), 10) || 30),
+    credSignatures: getList("CRED_SIGNATURES", "credSignatures"),
+    credLsassWhitelist: getList("CRED_LSASS_WHITELIST", "credLsassWhitelist"),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -304,6 +321,7 @@ const REMOTE_CONFIG_KEYS = [
   "fimPaths", "fimIntervalSecs", "enableFim", "intervalSecs", "logSources",
   "enableSyslog", "syslogPort", "enableProcessMonitor",
   "enableProcessExec", "procExecPollSecs",
+  "enableCredentialGuard", "credGuardPollSecs", "credSignatures", "credLsassWhitelist",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1065,6 +1083,72 @@ async function procExecTick() {
   try { procTree.poll(); } catch (err) { stats.lastError = `procexec: ${err.message}`; }
 }
 
+// ── Credential-theft / memory-access detection (MITRE T1003) ─────────────────
+// exsiem-credguard.js detects OS credential dumping per platform: Windows LSASS
+// memory access (Sysmon EventID 10 dangerous GrantedAccess / Security 4656+4663
+// handle-to-lsass) + SAM/reg-save/procdump/tool cmdlines; Linux ptrace /
+// process_vm_readv / /etc/shadow reads via an auditd rule set (key exsiem_cred,
+// coexists with whodata's exsiem_fim + proctree's exsiem_exec) plus /proc-mem &
+// tool cmdline heuristics; macOS cmdline heuristics. Each finding is a
+// source:'credential-guard' / level:'error' event mapped to a T1003 sub-technique
+// and is ALSO fed through pre-detection. OFF BY DEFAULT. Windows self-drives a
+// wevtutil timer and Linux+auditd self-drives an audit tail; the Linux/macOS
+// cmdline ps-diff poll is agent-driven on a managed interval.
+const credGuard = createCredGuard({
+  platform: PLATFORM,
+  signatures: config.credSignatures,
+  lsassWhitelist: config.credLsassWhitelist,
+  log: (m) => console.warn("[credential-guard] " + m),
+  emit: (ev) => enqueue(ev),
+  // Route findings' offending process/cmdline through pre-detection when local
+  // detection is on (so cmdline-based rules fire on top of the built-in checks).
+  evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
+});
+let credGuardStarted = false;
+
+function credGuardPollMs() {
+  return Math.max(10, parseInt(config.credGuardPollSecs, 10) || 30) * 1000;
+}
+
+// Bring credential-guard in line with the current config — called at startup and
+// whenever a remote push touches enableCredentialGuard/credGuardPollSecs.
+// Idempotent: starts/stops the source and (re)arms the cmdline ps poll only for
+// the poll-driven platforms (Linux/macOS; Windows + auditd self-drive).
+function syncCredGuard() {
+  try {
+    if (config.enableCredentialGuard) {
+      if (!credGuardStarted) {
+        const src = credGuard.start();
+        credGuardStarted = true;
+        console.log(`[credential-guard] Started (source: ${src})`);
+      }
+      if (credGuard.isPollDriven()) {
+        setManagedInterval("credguard", credGuardTick, credGuardPollMs());
+      } else if (managedIntervals.has("credguard")) {
+        clearInterval(managedIntervals.get("credguard"));
+        managedIntervals.delete("credguard");
+      }
+    } else {
+      if (managedIntervals.has("credguard")) {
+        clearInterval(managedIntervals.get("credguard"));
+        managedIntervals.delete("credguard");
+      }
+      if (credGuardStarted) {
+        try { credGuard.stop(); } catch {}
+        credGuardStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[credential-guard] sync failed (continuing):", e.message);
+  }
+}
+
+// One poll cycle for the Linux/macOS cmdline ps-diff. Never throws into the interval.
+async function credGuardTick() {
+  if (shuttingDown || !config.enableCredentialGuard) return;
+  try { credGuard.poll(); } catch (err) { stats.lastError = `credguard: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -1575,7 +1659,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
-  "exsiem-proctree.js",
+  "exsiem-proctree.js", "exsiem-credguard.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2087,6 +2171,7 @@ async function register() {
   try {
     const capabilities = ["metrics", "auth-logs", "process-monitor"];
     if (config.enableProcessExec) capabilities.push("process-exec");
+    if (config.enableCredentialGuard) capabilities.push("credential-guard");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2230,6 +2315,15 @@ async function pullRemoteConfig() {
     // source and (re)arms the poll interval for the poll-driven fallbacks.
     if (changedKeys.some((k) => ["enableProcessExec", "procExecPollSecs"].includes(k))) {
       syncProcExec();
+    }
+    // Credential-guard: a change to the toggle or poll interval (dis)arms the
+    // source live. A change to the signature or LSASS whitelist lists needs a
+    // restart (they are compiled once at module construction); log that once.
+    if (changedKeys.some((k) => ["enableCredentialGuard", "credGuardPollSecs"].includes(k))) {
+      syncCredGuard();
+    }
+    if (changedKeys.some((k) => ["credSignatures", "credLsassWhitelist"].includes(k))) {
+      console.log("[credential-guard] Signature / whitelist changes require an agent restart to take effect.");
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -2408,6 +2502,10 @@ async function shutdown(signal) {
   // (key exsiem_exec) — distinct from whodata's exsiem_fim; never flushes.
   try { procTree.stop(); } catch {}
 
+  // Stop credential-guard and remove ONLY our cred audit rules (key exsiem_cred,
+  // distinct from exsiem_fim/exsiem_exec) — never flushes the ruleset.
+  try { credGuard.stop(); } catch {}
+
   // Close syslog server
   if (syslogServer) {
     try { syslogServer.close(); } catch {}
@@ -2564,6 +2662,11 @@ async function main() {
   // and the poll interval (if any) is armed. No-op when disabled.
   syncProcExec();
 
+  // Start credential-guard (auditd cred rules / wevtutil / ps cmdline poll) up
+  // front so the banner + register() capability reflect the real source and the
+  // cmdline poll interval (if any) is armed. No-op when disabled.
+  syncCredGuard();
+
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
   console.log(`  Hostname : ${config.hostname}`);
@@ -2574,6 +2677,7 @@ async function main() {
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
   console.log(`  ProcExec : ${config.enableProcessExec ? `enabled (exec telemetry + lineage, source: ${procExecStarted ? procTree.getSource() : "pending"}${procTree.isPollDriven() ? `, poll every ${Math.round(procExecPollMs() / 1000)}s` : ""})` : "disabled"}`);
+  console.log(`  CredGuard: ${config.enableCredentialGuard ? `enabled (T1003 credential-dumping detection, source: ${credGuardStarted ? credGuard.getSource() : "pending"}, ${credGuard.signatureCount()} signatures${credGuard.isPollDriven() ? `, cmdline poll every ${Math.round(credGuardPollMs() / 1000)}s` : ""})` : "disabled"}`);
   console.log(`  RegFIM   : ${PLATFORM === "win32" && config.enableFim && config.registryPaths.length > 0 ? `enabled (${config.registryPaths.length} keys, on the FIM interval)` : "disabled"}`);
   console.log(`  SCA      : ${config.enableSca && config.scaPolicies.length > 0 ? `enabled (${config.scaPolicies.length} policies, every ${config.scaIntervalSecs}s)` : "disabled"}`);
   console.log(`  Inventory: ${config.enableInventory ? `enabled (every ${config.inventoryIntervalSecs}s)` : "disabled"}`);

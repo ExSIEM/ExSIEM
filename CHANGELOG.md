@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.22.0] - 2026-07-04
+
+### Credential-theft / memory-access detection — MITRE T1003 (agent 1.18.0)
+
+Focused, high-signal detection of OS credential dumping — the LSASS/SAM/shadow/
+memory access attackers actually use. Off by default (`enableCredentialGuard`).
+
+- **Windows** (`agent/exsiem-credguard.js`, new): Sysmon EventID 10
+  ProcessAccess to `lsass.exe` with a dangerous `GrantedAccess` mask
+  (PROCESS_VM_READ / the mimikatz-procdump masks — QUERY-only never fires) →
+  **T1003.001**, with a whitelist of benign accessors (wininit/csrss/services/
+  MsMpEng…) to cut noise; Security 4656/4663 handle-to-lsass fallback; and
+  4688/Sysmon-1 cmdlines (`reg save hklm\sam`, `procdump lsass`, `comsvcs
+  MiniDump`, mimikatz/lsassy/nanodump/gsecdump/pwdump) → T1003.001/.002.
+- **Linux**: auditd rules (key `exsiem_cred`, coexisting with the FIM/exec keys;
+  removes only its own, never `auditctl -D`) for `ptrace`/`process_vm_readv`
+  (→ **T1003.007**) and reads of `/etc/shadow`/`/etc/gshadow` (→ **T1003.008**),
+  plus cmdline heuristics (`cat /proc/<pid>/mem`, gcore, gdb-attach, mimipenguin,
+  LaZagne, unshadow). **macOS**: `dscl … ShadowHashData` / `security
+  dump-keychain` heuristics.
+- Each finding carries its precise T1003 sub-technique; the offending process/
+  cmdline is also fed through the pre-detection engine (matches ride the durable
+  spool). 24 built-in signatures, extensible via `credSignatures`; rate-limited
+  (20/s) + deduped; never throws; clean shutdown removes only its audit rules.
+- Remote-config pushable; capability `credential-guard`. Tests: `agent-credguard`
+  (110) in CI; verified live — real cmdline heuristics fired on `cat /proc/self/
+  mem` (T1003.007), `mimipenguin`/`cat /etc/shadow` (T1003.008) and stayed silent
+  on benign commands; Sysmon-10/4656/auditd parse + whitelist + rate-limit via
+  fixtures.
+- Honest limits: Windows LSASS detection needs Sysmon 10 (or 4656 + lsass SACL);
+  Linux memory-read detection needs auditd; cmdline heuristics are evadable by
+  renaming (the auditd/Sysmon behavioral layer is the evasion-resistant one) —
+  high-signal but not exhaustive.
+
 ## [2.21.0] - 2026-07-04
 
 ### Fleet health SLA + stale-agent detection + auto-quarantine (agent 1.17.0)

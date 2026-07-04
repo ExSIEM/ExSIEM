@@ -10,6 +10,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Custom Log Files** — Tail any files you specify; rotation-aware
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)
 - **Process-Exec Telemetry + Lineage** — a process *execution* event stream (not just a periodic list sample): every new process exec with its **parent chain** (who spawned what), command line, and user. Source per OS, best-first: **Linux + auditd** (an `execve` audit rule — the only source that reliably catches *short-lived* processes) → else a **`/proc` poller** (honest limit: misses sub-interval processes); **Windows** Security **4688** (parent = Creator Process; command line only when the "Include command line in process creation events" audit policy is on) plus **Sysmon EventID 1** (richer: full cmdline, parent image, hashes, user) when the Sysmon channel exists; **macOS** a best-effort **`ps` diff**. Each exec also flows through the pre-detection engine, so **lineage rules** like `parentName == 'winword.exe' AND cmd contains 'powershell'` fire. Rate-limited (a fork-bomb / build server can't flood the SIEM). **Off by default.** See the dedicated section below
+- **Credential-Theft / Memory-Access Detection (MITRE T1003)** — focused, high-signal detection of OS credential dumping per platform: **Windows LSASS access** (Sysmon **EventID 10** ProcessAccess where the target is `lsass.exe` and `GrantedAccess` grants `PROCESS_VM_READ` / a known mimikatz-procdump mask → **T1003.001**; Security **4656/4663** handle-to-lsass as a fallback when Sysmon is absent), **SAM / registry hive dump** cmdlines (`reg save HKLM\SAM|SYSTEM`, `esentutl …\SAM`, `vssadmin create shadow`, procdump/comsvcs MiniDump lsass, and tool names — mimikatz, gsecdump, pwdump, lsassy, nanodump → **T1003.001/.002**) from 4688/Sysmon-1; **Linux** `ptrace` / `process_vm_readv` cross-process memory reads and **`/etc/shadow`** reads via an **auditd** rule set (key `exsiem_cred`, coexisting with FIM/exec rules → **T1003.007/.008**), plus `/proc/<pid>/mem`, gcore, gdb-attach, mimipenguin, LaZagne, unshadow cmdline heuristics; **macOS** best-effort `dscl` / `security dump-keychain` heuristics. Each finding is a `source: "credential-guard"`, `level: "error"`, `category: "credential-access"` event mapped to a T1003 sub-technique, and is fed through the pre-detection engine. Benign LSASS accessors (Defender, wininit, csrss, taskmgr, …) are whitelisted to cut noise. **Off by default.** See the dedicated section below
 - **File Integrity Monitoring (FIM)** — SHA-256 baseline + periodic re-hash of high-value config/auth files; reports added/modified/deleted changes
 - **FIM who-data (Linux)** — optional auditd-based attribution: FIM change events carry *who* made the change (user, auid, pid, exe, comm, syscall) when auditd is available
 - **Windows Registry FIM** — poll-based value diffing of the classic persistence keys (Run/RunOnce, Services, Image File Execution Options, Winlogon), reported as registry-kind file-integrity events
@@ -67,6 +68,10 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_PROCESS_MONITOR` | No | `true` | Set `false` to disable process monitoring |
 | `ENABLE_PROCESS_EXEC` | No | `false` | Set `true` to stream process-execution telemetry + lineage (auditd/`/proc`/4688/Sysmon/`ps`) |
 | `PROC_EXEC_POLL_SECS` | No | `5` | Poll interval for the `/proc` + `ps` exec fallbacks (minimum 2; auditd/eventlog self-drive) |
+| `ENABLE_CREDENTIAL_GUARD` | No | `false` | Set `true` to enable credential-theft / memory-access detection (MITRE T1003: LSASS / SAM / `/etc/shadow` / `/proc` memory) |
+| `CRED_GUARD_POLL_SECS` | No | `30` | Poll interval for the Linux/macOS cmdline heuristic `ps` diff (minimum 10; Windows/auditd self-drive) |
+| `CRED_SIGNATURES` | No | — | JSON array of extra cmdline signatures `{id, pattern, sub, detail}` merged with the built-ins |
+| `CRED_LSASS_WHITELIST` | No | — | JSON array of extra benign LSASS-accessor process names merged with the built-in whitelist |
 | `ENABLE_FIM` | No | `true` | Set `false` to disable file integrity monitoring |
 | `FIM_PATHS` | No | platform default* | JSON array of absolute file paths to baseline and watch |
 | `FIM_INTERVAL_SECS` | No | `300` | Seconds between file integrity re-scans |
@@ -256,6 +261,89 @@ and summarized in a periodic `droppedCount` warning event. Everything is wrapped
 and bounded; a missing collector, garbage input, or a throwing rule never
 propagates. **Off by default.** On shutdown only *our* `exsiem_exec` execve rule
 is removed.
+
+### Credential-theft / memory-access detection (MITRE T1003)
+
+Credential dumping — reading **LSASS** memory on Windows, another process's memory
+or **`/etc/shadow`** on Linux — is one of the highest-signal attacker techniques,
+and the periodic monitors can't see it. With `enableCredentialGuard` on,
+`exsiem-credguard.js` adds focused detection for the concrete, high-confidence
+behaviors per OS. Each finding is emitted as `source: "credential-guard"`,
+`level: "error"`, `category: "credential-access"`, with
+`metadata: { technique: "T1003", subTechnique, detail, pid, process, user, target }`,
+and the offending process/cmdline is **also fed through the pre-detection engine**
+so cmdline rules fire on top of the module's built-in checks (verdicts ride the
+durable spool, offline-capable).
+
+**Per-OS detections and their MITRE T1003 sub-technique mapping:**
+
+| OS | Behavior detected | Source | Sub-technique |
+|----|-------------------|--------|---------------|
+| Windows | LSASS opened with `PROCESS_VM_READ` / a mimikatz-procdump `GrantedAccess` mask (`0x1010`, `0x1410`, `0x1438`, `0x143a`, `0x1fffff`) | Sysmon **EventID 10** (ProcessAccess) | **T1003.001** |
+| Windows | Handle to `lsass.exe` opened with read access (Sysmon-absent fallback) | Security **4656 / 4663** | **T1003.001** |
+| Windows | `reg save HKLM\SAM\|SYSTEM\|SECURITY`, `esentutl …\SAM`, `vssadmin create shadow`, gsecdump / pwdump / fgdump | 4688 / Sysmon 1 cmdline | **T1003.002** |
+| Windows | procdump / `comsvcs.dll MiniDump` of lsass, mimikatz / sekurlsa / lsadump, lsassy, nanodump | 4688 / Sysmon 1 cmdline | **T1003.001** |
+| Linux | `ptrace` (ATTACH/SEIZE/PEEK*) of another process, `process_vm_readv` | auditd (`exsiem_cred`) | **T1003.007** |
+| Linux | read of `/etc/shadow` / `/etc/gshadow` | auditd (`-w /etc/shadow -p r`) | **T1003.008** |
+| Linux | `cat /proc/<pid>/mem`, `/proc/<pid>/maps`, `gcore`, `gdb -p …`, `strings /proc/…` | cmdline heuristic | **T1003.007** |
+| Linux | mimipenguin, LaZagne, `unshadow`, `cat /etc/shadow` | cmdline heuristic | **T1003.008** |
+| macOS | `dscl … ShadowHashData`, `security dump-keychain` | cmdline heuristic | **T1003.008 / T1555.001** |
+
+**The Windows `GrantedAccess` mask logic.** Sysmon EventID 10 fires on *every*
+process-to-process open, so the mask is the discriminator: a finding is raised
+only when the granted access includes `PROCESS_VM_READ` (`0x10`) or is one of the
+known mimikatz / procdump / MiniDump masks (which all include memory read). A
+**QUERY-only** mask (`PROCESS_QUERY_(LIMITED_)INFORMATION`, e.g. `0x1400` — what
+Task Manager and benign tooling use to enumerate processes) is **not** dangerous
+and never fires. To further cut noise, a **whitelist of benign LSASS accessors**
+(`wininit.exe`, `csrss.exe`, `services.exe`, `svchost.exe`, `taskmgr.exe`,
+Defender's `MsMpEng.exe` / `MsSense.exe`, …) suppresses even a read from those
+images; a `VM_READ` from any **unusual** image still fires. Add your own trusted
+EDR/AV process names via `credLsassWhitelist` (merged with the built-ins).
+
+**The Linux auditd rules and coexistence.** With auditd present the module installs
+its own rules under the distinct key **`exsiem_cred`**:
+`-a always,exit -F arch=b64 -S ptrace -F key=exsiem_cred` (plus `b32` and
+`process_vm_readv`), and `-w /etc/shadow -p r -k exsiem_cred` (plus `/etc/gshadow`).
+It tails `/var/log/audit/audit.log` (rotation-aware) and correlates
+`SYSCALL`+`PATH` record groups by event id, reusing the who-data parse machinery.
+This **coexists** with FIM who-data (`exsiem_fim`) and process-exec (`exsiem_exec`):
+each module removes **only its own** rules on stop, and the ruleset is **never**
+flushed (`auditctl -D` is never issued).
+
+**The cmdline heuristic signatures** are a built-in list (regex, case-insensitive)
+extensible via `credSignatures` — a `{ id, pattern, sub, detail }` array merged
+with the built-ins (server-pushable via central config, like FIM paths).
+`ptrace` requests that don't read memory (e.g. `PTRACE_TRACEME`) are ignored, and
+`ptrace`/`process_vm_readv` of *self* is ignored.
+
+**Sources per OS, best-first** (shown on the startup banner and the
+`credential-guard` capability): Windows runs its own `wevtutil` poll; Linux+auditd
+runs its own audit-tail timer *and* a light `ps`-diff poll for tool cmdlines;
+Linux-without-auditd and macOS are the `ps`-diff cmdline poll only (agent-driven
+on the `credGuardPollSecs` interval). **Rate-limited** (findings are capped per
+second with a periodic `droppedCount` summary) and **deduplicated** over a short
+window. Everything is wrapped and bounded; garbage input or a throwing collector
+never propagates. **Off by default.** On shutdown only *our* `exsiem_cred` rules
+are removed.
+
+**Honest limits — this is high-signal but not exhaustive.**
+
+- **Windows LSASS detection needs Sysmon** (EventID 10) for the strong signal, or
+  the "Audit Handle Manipulation" policy + a SACL on lsass for the 4656/4663
+  fallback. With neither, only the *cmdline* signatures (SAM dump / tool names)
+  apply.
+- **Linux memory-read detection needs auditd.** Without it, only the cmdline
+  heuristics run — and a `ps` diff **misses a process that lives and dies inside
+  one poll interval**.
+- **Cmdline heuristics can be evaded by renaming** a tool or obfuscating its
+  arguments; they catch the common, named tooling, not a bespoke in-memory
+  implant. The auditd/Sysmon behavioral rules (ptrace / VM_READ) are the
+  evasion-resistant layer.
+- **The LSASS whitelist trades a little coverage for far less noise** — a truly
+  malicious read from a whitelisted (e.g. impersonated) image name would be
+  suppressed; keep the whitelist tight and rely on other layers (image hash,
+  path) where that matters.
 
 ### Windows registry FIM
 

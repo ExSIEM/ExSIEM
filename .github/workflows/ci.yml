@@ -52,6 +52,8 @@ jobs:
         run: npx tsx tests/agent-whodata.test.ts
       - name: Agent process-exec telemetry & lineage (auditd/proc-poll/4688/sysmon/ps)
         run: npx tsx tests/agent-proctree.test.ts
+      - name: Agent credential-theft / memory-access detection (T1003 LSASS/SAM/shadow/proc-mem; Sysmon-10 mask logic, auditd ptrace/vm_readv/shadow, cmdline heuristics)
+        run: npx tsx tests/agent-credguard.test.ts
       - name: Agent active response (guardrails, per-OS commands, structure)
         run: npx tsx tests/agent-actions.test.ts
       - name: Active response server (signature roundtrip, RBAC, lifecycle)

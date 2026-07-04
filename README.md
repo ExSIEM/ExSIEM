@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.21.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.22.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.21.0) — Fleet health SLA + auto-quarantine (agent 1.17.0):** the
+> **Latest (2.22.0) — Credential-theft detection, MITRE T1003 (agent 1.18.0):**
+> the agent now detects OS credential dumping — Windows LSASS access (Sysmon
+> EventID 10 with mimikatz/procdump access masks, benign-accessor whitelisted),
+> SAM/registry dumps, and Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads
+> via auditd plus `/proc/*/mem` cmdline heuristics — each tagged with its
+> precise T1003 sub-technique. Verified live. See
+> [CHANGELOG.md](CHANGELOG.md#2220---2026-07-04).
+
+> **2.21.0 — Fleet health SLA + auto-quarantine (agent 1.17.0):** the
 > server now enforces a heartbeat SLA — an agent that goes silent (crashed,
 > killed, or disabled by an attacker) or reports high cpu/ram/disk flips to
 > `stale`/`degraded` and raises a transition-debounced alert (dead agents don't
@@ -734,6 +742,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Cloud Metadata Enrichment** — The agent detects its cloud (AWS/GCP/Azure via IMDS) and stamps instance identity — instance id, region, account/project, IAM role name (never credential keys) — onto every event and inventory so alerts are cloud-attributable, and flags the IMDSv1-enabled SSRF-to-credentials misconfig; fast-fails on non-cloud hosts
 - **Process-Exec Telemetry + Lineage** — A process-execution event stream with parent→child lineage (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) via auditd execve (with a `/proc`-diff fallback), Windows Security 4688 + Sysmon — not just periodic process-list sampling — feeding the detection engine so you can write lineage rules like "Office spawning a shell"; rate-limited and offline-capable
 - **Fleet Health SLA** — The server enforces a heartbeat SLA: an agent that goes silent or reports high cpu/ram/disk flips to `stale`/`degraded` and raises a transition-debounced alert (dead agents don't spam every sweep), with a Fleet Health dashboard, per-tenant SLA policy, and optional auto-quarantine of reachable tamper-flagged agents
+- **Credential-Theft Detection (T1003)** — The agent detects OS credential dumping: Windows LSASS access (Sysmon EventID 10 with mimikatz/procdump access masks, benign accessors whitelisted) and SAM/registry dumps; Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads via auditd plus `/proc/*/mem` cmdline heuristics — each tagged with its precise MITRE T1003 sub-technique
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
@@ -2777,6 +2786,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.22.0 (2026-07-04)
+
+**Credential-theft / memory-access detection — MITRE T1003 (agent 1.18.0)**
+- New `exsiem-credguard.js`: Windows LSASS access (Sysmon 10 dangerous GrantedAccess masks + 4656/4663 fallback, benign-accessor whitelist) → T1003.001; SAM/reg dumps + tool cmdlines → T1003.001/.002
+- Linux auditd `ptrace`/`process_vm_readv` (→ T1003.007) + `/etc/shadow` reads (→ T1003.008) via key `exsiem_cred` (coexists with fim/exec keys); `/proc/*/mem`, gcore, mimipenguin, LaZagne cmdline heuristics; macOS keychain/dscl heuristics
+- Each finding tagged with its T1003 sub-technique + fed through pre-detect; 24 built-in signatures extensible via config; rate-limited + deduped; off by default (`enableCredentialGuard`)
+- 110-check CI suite + live verification (real cmdline heuristics fired on proc-mem/shadow, silent on benign; Sysmon/auditd via fixtures)
 
 ### v2.21.0 (2026-07-04)
 
