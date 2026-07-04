@@ -195,6 +195,24 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Observe+flag over the host's resolved domains: a high-entropy / random SLD is a Domain Generation Algorithm rendezvous (T1568.002, folded up into the covered T1568 base); long / base32 / hex labels, an over-long qname, or a high count of distinct subdomains under one registrable parent is DNS tunneling / Exfiltration Over Unencrypted Non-C2 Protocol (T1048.003); an exact/suffix hit on the merged blocklist is a known DNS command-and-control channel — Application Layer Protocol: DNS (T1071.004 / T1071 base). Sources: Windows ipconfig /displaydns (universal); Linux a configurable dnsmasq-style query log (honest no-op until an admin points dnsQueryLogPath at one); macOS dscacheutil (best-effort). Emits ONLY suspicious NEW domains against a baseline seen-set (benign lookups never emit) — the DNS-layer DGA / tunneling / exfil / C2 dimension no other capability covers.",
   },
   {
+    capability: "cryptominer-monitor",
+    kind: "detection",
+    description: "Cryptomining / resource-hijacking detection (exsiem-cryptomine.js)",
+    // Enumerates the host's processes with their %CPU (Linux /proc/<pid> stat+cmdline
+    // %CPU delta; Windows Win32_PerfFormattedData_PerfProc_Process; macOS ps pcpu)
+    // and emits ONLY on a real signal, KEEPING FALSE POSITIVES LOW: a curated miner
+    // signature match (xmrig / cpuminer / a stratum+tcp:// pool URL / a
+    // --donate-level flag, …) fires regardless of CPU, and a process sustained above
+    // the CPU threshold for N consecutive polls FROM a suspicious exe path (/tmp,
+    // /dev/shm, /var/tmp, a hidden dir, or a `(deleted)` inode — the fileless/dropped
+    // miner shape) fires as well. Sustained high CPU on a BENIGN path never emits, so
+    // a busy compiler/db/encoder is not flagged. This is Resource Hijacking (T1496 —
+    // in the catalog, claimed directly).
+    techniques: ["T1496"],
+    rationale:
+      "Detects cryptojacking / resource hijacking (T1496) with a deliberately low false-positive design: a curated miner-behavior signature (process name or cmdline — xmrig/cpuminer/minerd/…, a stratum+tcp:// pool URL, a --donate-level / --nicehash / --cpu-priority flag) is a confident, CPU-independent hit, merged with an admin-supplied minerSignatures list; a process holding >= the CPU threshold for >= sustainedSamples consecutive polls AND running from a suspicious exe path (/tmp, /dev/shm, /var/tmp, a hidden directory, or a `(deleted)` inode) is the fileless / dropped-miner shape. A busy-but-legitimate process at high CPU on a normal path never raises an alert. Sources: Linux /proc/<pid> stat+cmdline with a per-interval %CPU delta (CLK_TCK assumed 100); Windows Win32_PerfFormattedData_PerfProc_Process (Name-only signature match); macOS ps pcpu. Read-only, poll-driven, OFF BY DEFAULT — the endpoint producer for the platform's cryptominer hunts.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

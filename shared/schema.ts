@@ -2052,6 +2052,13 @@ export const updateAgentConfigSchema = z.object({
   dnsMonPollSecs: z.number().int().min(15).max(604800).optional(),
   dnsQueryLogPath: z.string().max(512).optional().nullable(),
   dnsBlocklist: z.array(z.string().max(253)).max(10000).optional(),
+  // Cryptominer / resource-hijacking monitoring (MITRE T1496). OFF BY DEFAULT —
+  // opt-in per agent. cryptoMonPollSecs floors 30s. minerSignatures merges an
+  // admin/server-pushed list of extra name/cmdline substrings with the built-ins.
+  enableCryptominerMonitor: z.boolean().optional(),
+  cryptoMonPollSecs: z.number().int().min(30).max(604800).optional(),
+  cryptoCpuThreshold: z.number().int().min(1).max(100).optional(),
+  minerSignatures: z.array(z.string().max(200)).max(1000).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),

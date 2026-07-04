@@ -47,12 +47,13 @@ const { createUsbMon } = require("./exsiem-usbmon");
 const { createFwMon } = require("./exsiem-fwmon");
 const { createKmod } = require("./exsiem-kmod");
 const { createDnsMon } = require("./exsiem-dnsmon");
+const { createCryptoMine } = require("./exsiem-cryptomine");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.24.0";
+const AGENT_VERSION = "1.25.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -246,6 +247,25 @@ function loadConfig() {
     dnsMonPollSecs: Math.max(15, parseInt(get("DNS_MON_POLL_SECS", "dnsMonPollSecs", "60"), 10) || 60),
     dnsQueryLogPath: get("DNS_QUERY_LOG_PATH", "dnsQueryLogPath", null),
     dnsBlocklist: getList("DNS_BLOCKLIST", "dnsBlocklist"),
+    // Cryptominer / resource-hijacking monitoring (MITRE T1496 Resource Hijacking;
+    // see exsiem-cryptomine.js). Enumerates processes with their %CPU and emits ONLY
+    // on a real signal — a curated miner-behavior signature (name/cmdline: xmrig,
+    // cpuminer, a stratum+tcp:// pool URL, a --donate-level flag, …) which fires
+    // regardless of CPU, OR a process sustained above cryptoCpuThreshold% for
+    // cryptoMonPollSecs polls FROM a suspicious exe path (/tmp, /dev/shm, /var/tmp,
+    // a hidden dir, a `(deleted)` inode — the fileless miner shape). Sustained high
+    // CPU on a BENIGN path NEVER emits, so a busy compiler/db/encoder is not flagged
+    // (deliberately LOW false positives). Sources: Linux /proc/<pid> stat+cmdline
+    // %CPU delta; Windows Win32_PerfFormattedData_PerfProc_Process (Name match only);
+    // macOS ps pcpu. minerSignatures merges an admin/server-pushed list of extra
+    // name/cmdline substrings with the built-ins. A mining verdict is not a process/
+    // connection, so — like the USB / firewall / kernel / DNS monitors — it does NOT
+    // feed pre-detection. Read-only, poll-driven. OFF BY DEFAULT — opt-in.
+    // cryptoMonPollSecs floors at 30s so a config can't hot-spin it.
+    enableCryptominerMonitor: getBool("ENABLE_CRYPTOMINER_MONITOR", "enableCryptominerMonitor", false),
+    cryptoMonPollSecs: Math.max(30, parseInt(get("CRYPTO_MON_POLL_SECS", "cryptoMonPollSecs", "60"), 10) || 60),
+    cryptoCpuThreshold: Math.min(100, Math.max(1, parseInt(get("CRYPTO_CPU_THRESHOLD", "cryptoCpuThreshold", "85"), 10) || 85)),
+    minerSignatures: getList("MINER_SIGNATURES", "minerSignatures"),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -419,6 +439,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableFirewallMonitor", "fwMonPollSecs",
   "enableKernelMonitor", "kernelMonPollSecs",
   "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
+  "enableCryptominerMonitor", "cryptoMonPollSecs", "cryptoCpuThreshold", "minerSignatures",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1591,6 +1612,63 @@ async function dnsMonTick() {
   try { dnsMon.poll(); } catch (err) { stats.lastError = `dnsmon: ${err.message}`; }
 }
 
+// ── Cryptominer / resource-hijacking monitor (MITRE T1496) ────────────────────
+// Enumerates processes with their %CPU and emits ONLY on a real signal — a curated
+// miner-behavior signature (CPU-independent) or sustained high CPU from a suspicious
+// exe path (fileless/dropped miner). Sustained high CPU on a benign path NEVER emits
+// (deliberately LOW false positives). A mining verdict is not a process/connection,
+// so — like the USB / firewall / kernel / DNS monitors — it does NOT feed
+// pre-detection. Read-only; ALWAYS poll-driven. OFF BY DEFAULT. The signature list is
+// merged into the module at build, so a minerSignatures change needs a re-sync
+// (restart of the source) — the push handler logs that below.
+const cryptoMine = createCryptoMine({
+  platform: PLATFORM,
+  pollSecs: config.cryptoMonPollSecs,
+  cpuThreshold: config.cryptoCpuThreshold,
+  signatures: config.minerSignatures,
+  log: (m) => console.warn("[cryptominer] " + m),
+  emit: (ev) => enqueue(ev),
+});
+let cryptoMineStarted = false;
+
+function cryptoMinePollMs() {
+  return Math.max(30, parseInt(config.cryptoMonPollSecs, 10) || 60) * 1000;
+}
+
+// Bring the cryptominer monitor in line with the current config — called at startup
+// and whenever a remote push touches enableCryptominerMonitor/cryptoMonPollSecs.
+// Cryptominer monitoring is always poll-driven, so when enabled we always arm the
+// managed interval; idempotent start/stop otherwise.
+function syncCryptoMine() {
+  try {
+    if (config.enableCryptominerMonitor) {
+      if (!cryptoMineStarted) {
+        const src = cryptoMine.start();
+        cryptoMineStarted = true;
+        console.log(`[cryptominer] Started (source: ${src})`);
+      }
+      setManagedInterval("cryptomine", cryptoMineTick, cryptoMinePollMs());
+    } else {
+      if (managedIntervals.has("cryptomine")) {
+        clearInterval(managedIntervals.get("cryptomine"));
+        managedIntervals.delete("cryptomine");
+      }
+      if (cryptoMineStarted) {
+        try { cryptoMine.stop(); } catch {}
+        cryptoMineStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[cryptominer] sync failed (continuing):", e.message);
+  }
+}
+
+// One enumerate + classify cycle. Never throws into the interval.
+async function cryptoMineTick() {
+  if (shuttingDown || !config.enableCryptominerMonitor) return;
+  try { cryptoMine.poll(); } catch (err) { stats.lastError = `cryptomine: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -2107,6 +2185,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-fwmon.js",
   "exsiem-kmod.js",
   "exsiem-dnsmon.js",
+  "exsiem-cryptomine.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2625,6 +2704,7 @@ async function register() {
     if (config.enableFirewallMonitor) capabilities.push("firewall-monitor");
     if (config.enableKernelMonitor) capabilities.push("kernel-monitor");
     if (config.enableDnsMonitor) capabilities.push("dns-monitor");
+    if (config.enableCryptominerMonitor) capabilities.push("cryptominer-monitor");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2805,6 +2885,15 @@ async function pullRemoteConfig() {
     }
     if (changedKeys.some((k) => ["dnsQueryLogPath", "dnsBlocklist"].includes(k))) {
       console.log("[dns-monitor] Blocklist / query-log-path changes require an agent restart to take effect.");
+    }
+    // Cryptominer monitor: a toggle, poll-interval or CPU-threshold change (dis)arms
+    // it live. A minerSignatures change is merged at build, so we stop/start it (via
+    // syncCryptoMine's re-sync path) to pick up the new list — log it like credguard.
+    if (changedKeys.some((k) => ["enableCryptominerMonitor", "cryptoMonPollSecs", "cryptoCpuThreshold"].includes(k))) {
+      syncCryptoMine();
+    }
+    if (changedKeys.includes("minerSignatures")) {
+      console.log("[cryptominer] Miner-signature list changes require an agent restart to take effect.");
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -3153,6 +3242,7 @@ async function main() {
   syncFwMon();
   syncKmod();
   syncDnsMon();
+  syncCryptoMine();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);

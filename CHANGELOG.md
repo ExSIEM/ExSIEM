@@ -2,6 +2,73 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.33.0] - 2026-07-04
+
+### Cryptominer / resource-hijacking detection (agent 1.25.0)
+
+The on-device producer for cryptojacking detection (MITRE T1496, Resource
+Hijacking) — the agent side of the platform's cryptominer ExQL hunts, which
+previously had no producer. Poll-driven, deliberately low-false-positive, off by
+default.
+
+- **New agent module** (`agent/exsiem-cryptomine.js`, zero dependencies): a
+  `createCryptoMine({...})` collector modeled on the dnsmon/kmod pattern. Each
+  poll enumerates processes with CPU usage, maintains a per-pid CPU snapshot to
+  compute %CPU across the interval (Linux) and a per-pid high-CPU streak counter;
+  the first poll seeds snapshots silently (a delta is needed). Rate-limited;
+  read-only; does not feed pre-detection; dedupes once per pid per detection with
+  re-arm.
+- **Low-FP detection precedence.** (1) A **miner signature** match on the process
+  name/cmdline — curated built-ins (`xmrig`, `cpuminer`, `minerd`, `ethminer`,
+  `nheqminer`, `xmr-stak`, `cgminer`, …) and flags (`--stratum`,
+  `stratum+tcp://`, `--donate-level`, `--nicehash`, pool markers only when paired
+  with a mining flag), merged with the operator's `minerSignatures` — fires
+  regardless of CPU. (2) **Sustained** ≥ `cryptoCpuThreshold`% for ≥
+  `sustainedSamples` consecutive polls **AND** a suspicious exe path (`/tmp`,
+  `/dev/shm`, `/var/tmp`, a hidden dir, a `(deleted)` binary) → fires. (3)
+  Sustained high CPU on a **benign path with no signature → no event** — a busy
+  compiler / database / encoder never alerts. All hits map to **T1496**.
+- **Sources.** Linux: `/proc/<pid>/stat` (utime f14 + stime f15, CLK_TCK=100) +
+  cmdline, with the exe path resolved via `readlink` only for sustained
+  candidates. Windows: `Get-CimInstance
+  Win32_PerfFormattedData_PerfProc_Process` (PercentProcessorTime direct),
+  signature-matched on process name. macOS: `ps -A -o pid=,pcpu=,comm=,command=`.
+- **Config.** `enableCryptominerMonitor` (default `false`), `cryptoMonPollSecs`
+  (default 60, floor 30), `cryptoCpuThreshold` (default 85), and `minerSignatures`
+  added to the agent config, `updateAgentConfigSchema`, and `REMOTE_CONFIG_KEYS`.
+  A `cryptominer-monitor` capability is reported at registration, added to the
+  self-protection runtime-hash set, and shipped by the installer.
+- **ATT&CK coverage + auto-alerting.** A `cryptominer-monitor` (`detection`) entry
+  in `server/agentAttackCoverage.ts` (T1496, catalog-verified). The Wave-12
+  bridge treats the `cryptominer` category as promotable and maps it to a
+  **`malware`** alert — a cryptominer is malicious software — flowing into SOAR.
+- **Tests.** `tests/agent-cryptomine.test.ts` (148 assertions): `parseProcStat`
+  (field 14/15 with tricky `comm`), `computeCpuPercent` math + guards, signature
+  matching (incl. the benign "pool" NON-match), `isSuspiciousExePath`,
+  `classifyProcess` precedence, the seed-silent lifecycle, sustained-streak +
+  dedupe + re-arm, FP-avoidance on benign paths, `parseWinPerfCsv` / `parsePsCpu`,
+  rate limiting. Verified live end-to-end (an `xmrig --stratum` process → a
+  T1496 warning by signature; a benign `cc1plus` compiler pinned at 100% CPU on a
+  normal path → no event).
+
+### Also
+
+- **New:** [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) — a full endpoint-agent
+  specification: install footprint (< 1 MB, 28 runtime files, ≈ 214 KB gzipped,
+  zero dependencies), platform support, the complete capability × MITRE matrix,
+  communication/security model, configuration surface, and resource usage.
+
+### Honest limitations
+
+- The sustained-CPU-from-suspicious-path rule is **Linux-only** (exe-path
+  resolution); on Windows/macOS the detector relies on signature matching alone,
+  so a renamed miner binary can evade detection there. `CLK_TCK` is assumed 100
+  (the near-universal Linux default). A miner that lives and dies entirely
+  between polls (cadence ≥ 30 s) is missed, and the sustained rule needs
+  ~`sustainedSamples`+1 polls after seeding to fire. A benign process legitimately
+  named like a miner, or an over-broad `minerSignatures` entry, can false-positive
+  by signature.
+
 ### ExQL — NL translation understands ATT&CK techniques + the database source
 
 Extended the natural-language translator: a bare ATT&CK technique id in a prompt

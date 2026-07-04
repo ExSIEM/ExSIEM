@@ -47,6 +47,7 @@ export const AGENT_DETECTION_CATEGORIES = new Set([
   "firewall",
   "kernel",
   "dns",
+  "cryptominer",
   // "detection" is emitted by the agent's pre-detection engine (exsiem-predetect)
   // when a server-pushed / built-in content-pack rule matches a process,
   // connection, log, or container — a high-fidelity, MITRE-tagged rule hit. Its
@@ -104,6 +105,8 @@ const CRITICAL_TECHNIQUE_PREFIXES: { prefix: string; why: string }[] = [
 function mapAgentCategoryToAlertCategory(agentCategory: string): AlertCategory {
   switch (agentCategory) {
     case "malware":
+    // A cryptominer is malicious software running on the host.
+    case "cryptominer":
       return "malware";
     case "credential-access":
     case "network":
@@ -165,6 +168,8 @@ function humanizeCategory(agentCategory: string): string {
       return "Kernel module / driver load";
     case "dns":
       return "Suspicious DNS activity";
+    case "cryptominer":
+      return "Cryptomining / resource hijacking";
     case "container":
       return "Container runtime anomaly";
     case "network":
