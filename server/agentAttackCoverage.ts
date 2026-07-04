@@ -177,6 +177,24 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Baseline+diff over the loaded kernel-module / driver surface: a newly-loaded ring-0 module is Boot or Logon Autostart Execution: Kernel Modules and Extensions (T1547.006, folded up into the covered T1547 base), and when it is unsigned / out-of-tree / tainted it is the Rootkit (T1014) / BYOVD Exploitation for Privilege Escalation (T1068) shape and is escalated to an error. Sources: Linux /proc/modules (+ /sys/module/<name>/taint for the E/O/P unsigned/out-of-tree flags); Windows driverquery /v /fo csv (kernel-type drivers); macOS kextstat (best-effort). Reports LOADED (warning/error) / UNLOADED (info) against a baseline — the kernel-module / rootkit / BYOVD dimension the /proc-based rootcheck explicitly does not cover.",
   },
   {
+    capability: "dns-monitor",
+    kind: "detection",
+    description: "DNS-activity monitoring — DGA / tunneling / exfil / C2 (exsiem-dnsmon.js)",
+    // Observes the domains the host resolves (Windows ipconfig /displaydns; Linux a
+    // configurable dnsmasq-style query log; macOS dscacheutil) and emits ONLY the
+    // new domains a pure heuristic flags. A random/high-entropy SLD is a Domain
+    // Generation Algorithm (T1568.002 — absent from the platform catalog, so it
+    // rolls up to the covered T1568 base, the same honesty convention kernel-monitor
+    // uses for T1547.006); long/base32/hex labels or a high distinct-subdomain
+    // cardinality under one parent is Exfiltration Over Unencrypted Non-C2 Protocol
+    // (T1048.003); a blocklist hit / DNS command channel is Application Layer
+    // Protocol: DNS (T1071.004, plus the T1071 base) — all three ARE in the catalog
+    // so they are claimed directly.
+    techniques: ["T1568", "T1048.003", "T1071.004", "T1071"],
+    rationale:
+      "Observe+flag over the host's resolved domains: a high-entropy / random SLD is a Domain Generation Algorithm rendezvous (T1568.002, folded up into the covered T1568 base); long / base32 / hex labels, an over-long qname, or a high count of distinct subdomains under one registrable parent is DNS tunneling / Exfiltration Over Unencrypted Non-C2 Protocol (T1048.003); an exact/suffix hit on the merged blocklist is a known DNS command-and-control channel — Application Layer Protocol: DNS (T1071.004 / T1071 base). Sources: Windows ipconfig /displaydns (universal); Linux a configurable dnsmasq-style query log (honest no-op until an admin points dnsQueryLogPath at one); macOS dscacheutil (best-effort). Emits ONLY suspicious NEW domains against a baseline seen-set (benign lookups never emit) — the DNS-layer DGA / tunneling / exfil / C2 dimension no other capability covers.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

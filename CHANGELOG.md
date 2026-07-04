@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.32.0] - 2026-07-04
+
+### DNS monitoring — DGA / tunneling / exfil / C2 detection (agent 1.24.0)
+
+Gives the agent its first DNS-layer visibility — the network channel attackers
+use for command-and-control and data exfiltration — with algorithmic detection
+of malicious domains rather than raw-log forwarding. Mapped to MITRE, off by
+default.
+
+- **New agent module** (`agent/exsiem-dnsmon.js`, zero dependencies): a
+  poll-driven `createDnsMon({...})` collector. Unlike the other diff modules it
+  uses an **observe → diff → flag** model: each poll gathers currently-resolved
+  domains, diffs against a bounded (50k, oldest-evicted) seen-set to find *new*
+  domains, and emits **only** the ones a heuristic flags — a benign lookup
+  produces no event, so the SIEM is never flooded. First poll seeds the seen-set
+  silently; rate-limited; read-only; does not feed pre-detection.
+- **Pure detection heuristics** (the core value, heavily unit-tested):
+  `shannonEntropy`, `registrableDomain` (a small built-in two-level-suffix
+  approximation — co.uk/com.au/co.jp/… — no external PSL dep), `scoreDga`
+  (entropy + consonant-run + digit ratios + length → 0..1 score gated by a
+  tunable `dgaThreshold`, benign CDNs/short SLDs suppressed), and
+  `detectTunneling` (label ≥ 40 chars, total qname ≥ 100, hex/base32 long
+  labels, and a stateful high-distinct-subdomain-per-parent count). Precedence:
+  **blocklist** (error, **T1071.004**) > **tunneling/exfil** (error|warning,
+  **T1048.003**) > **DGA** (warning, **T1568.002**) > benign → no event.
+  Suspicious-TLD is annotation-only and never fires alone.
+- **Sources.** Windows: `ipconfig /displaydns` (universal) → `parseDisplayDns`.
+  Linux: a configurable dnsmasq-style query log (`dnsQueryLogPath`, tailing the
+  trailing window) → `parseDnsmasqLog`; an honest no-op with no log configured
+  (there is no universal Linux resolver cache to read). macOS:
+  `dscacheutil -cachedump` (best-effort).
+- **Config.** `enableDnsMonitor` (default `false`), `dnsMonPollSecs` (default 60,
+  floor 15), `dnsQueryLogPath` (Linux log path), and `dnsBlocklist` (a domain
+  blocklist, merged like threatscan's inline lists) added to the agent config,
+  `updateAgentConfigSchema`, and `REMOTE_CONFIG_KEYS`. A `dns-monitor` capability
+  is reported at registration, added to the self-protection runtime-hash set, and
+  shipped by the installer (`RUNTIME_JS`).
+- **ATT&CK coverage + auto-alerting.** A `dns-monitor` (`detection`) entry added
+  to `server/agentAttackCoverage.ts` (T1048.003 / T1071.004 / T1071 claimed
+  directly; T1568.002 rolls up to the covered T1568 base, as it's absent from the
+  platform catalog). The Wave-12 bridge treats the `dns` category as promotable —
+  a suspicious-DNS event auto-promotes to an `intrusion` alert (and thence SOAR).
+- **Tests.** `tests/agent-dnsmon.test.ts` (166 assertions): entropy,
+  registrable-domain (incl. co.uk), DGA scoring on DGA-looking vs benign domains,
+  tunneling (long-label / hex / subdomain-cardinality), blocklist precedence,
+  `classifyDomain` returning null for benign, both parsers, the observe→flag
+  lifecycle, rate limiting, and the honest Linux no-op. Verified live end-to-end
+  (a DGA domain → T1568.002 warning; a hex-label tunnel → T1048.003; a
+  blocklisted C2 → T1071.004 error; a benign domain emitted nothing).
+
+### Honest limitations
+
+- **Linux needs a configured query log** — there is no universal resolver-cache
+  to read, so the module emits nothing until an admin points `dnsQueryLogPath` at
+  a dnsmasq-style log. Windows/macOS collectors are unit-tested against fixtures.
+  The registrable-domain suffix list is a deliberate PSL approximation (a miss
+  degrades to the last two labels). DGA scoring trades recall for precision
+  (benign CDNs and short/dictionary SLDs are suppressed), tunable via
+  `dgaThreshold`.
+
 ### ExQL — MITRE ATT&CK technique-hunt pack (library now 328)
 
 Added a new **MITRE ATT&CK** category: 24 technique-mapped hunts spanning the kill

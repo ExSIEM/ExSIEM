@@ -46,12 +46,13 @@ const { createIdentity } = require("./exsiem-identity");
 const { createUsbMon } = require("./exsiem-usbmon");
 const { createFwMon } = require("./exsiem-fwmon");
 const { createKmod } = require("./exsiem-kmod");
+const { createDnsMon } = require("./exsiem-dnsmon");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.23.0";
+const AGENT_VERSION = "1.24.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -228,6 +229,23 @@ function loadConfig() {
     // it.
     enableKernelMonitor: getBool("ENABLE_KERNEL_MONITOR", "enableKernelMonitor", false),
     kernelMonPollSecs: Math.max(30, parseInt(get("KERNEL_MON_POLL_SECS", "kernelMonPollSecs", "120"), 10) || 120),
+    // DNS-activity monitoring (MITRE T1568.002 Domain Generation Algorithms;
+    // T1048.003 Exfiltration Over Unencrypted Non-C2 Protocol; T1071.004
+    // Application Layer Protocol: DNS; see exsiem-dnsmon.js). Observes the domains
+    // the host resolves and emits ONLY the ones a pure heuristic flags as DGA /
+    // DNS-tunneling / DNS-exfil / DNS-C2 — a benign lookup produces no event, so
+    // the SIEM is never flooded. Sources: Windows `ipconfig /displaydns`; Linux a
+    // configurable dnsmasq-style query log (dnsQueryLogPath — honest note: Linux
+    // has NO usable source and emits nothing until an admin points this at a DNS
+    // query log); macOS dscacheutil (best-effort). dnsBlocklist merges an
+    // admin/server-pushed list of known-bad domains (highest signal). A resolved
+    // domain is not a process, so — like the USB / firewall / kernel monitors — it
+    // does NOT feed pre-detection. Read-only, poll-driven. OFF BY DEFAULT — opt-in.
+    // dnsMonPollSecs floors at 15s so a config can't hot-spin it.
+    enableDnsMonitor: getBool("ENABLE_DNS_MONITOR", "enableDnsMonitor", false),
+    dnsMonPollSecs: Math.max(15, parseInt(get("DNS_MON_POLL_SECS", "dnsMonPollSecs", "60"), 10) || 60),
+    dnsQueryLogPath: get("DNS_QUERY_LOG_PATH", "dnsQueryLogPath", null),
+    dnsBlocklist: getList("DNS_BLOCKLIST", "dnsBlocklist"),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -400,6 +418,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableUsbMonitor", "usbMonPollSecs",
   "enableFirewallMonitor", "fwMonPollSecs",
   "enableKernelMonitor", "kernelMonPollSecs",
+  "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1513,6 +1532,65 @@ async function kmodTick() {
   try { kmod.poll(); } catch (err) { stats.lastError = `kmod: ${err.message}`; }
 }
 
+// ── DNS-activity monitoring (MITRE T1568.002 / T1048.003 / T1071.004) ──────────
+// exsiem-dnsmon.js observes the domains the host resolves (Windows ipconfig
+// /displaydns; Linux a configurable dnsmasq-style query log; macOS dscacheutil),
+// seeds a baseline on the first poll, and thereafter emits a source:'dns' event
+// ONLY for a NEW domain a pure heuristic flags as DGA (T1568.002), DNS tunneling /
+// exfil (T1048.003) or a blocklist / DNS-C2 hit (T1071.004) — benign lookups never
+// emit. A resolved domain is not a process/connection, so — like the USB /
+// firewall / kernel monitors — it does NOT feed pre-detection. Read-only; ALWAYS
+// poll-driven. OFF BY DEFAULT. The blocklist is merged into the module at build,
+// so a list/path change needs a re-sync (restart of the source) — the push handler
+// logs that below.
+const dnsMon = createDnsMon({
+  platform: PLATFORM,
+  pollSecs: config.dnsMonPollSecs,
+  queryLogPath: config.dnsQueryLogPath,
+  blocklist: config.dnsBlocklist,
+  log: (m) => console.warn("[dns-monitor] " + m),
+  emit: (ev) => enqueue(ev),
+});
+let dnsMonStarted = false;
+
+function dnsMonPollMs() {
+  return Math.max(15, parseInt(config.dnsMonPollSecs, 10) || 60) * 1000;
+}
+
+// Bring the DNS monitor in line with the current config — called at startup and
+// whenever a remote push touches enableDnsMonitor/dnsMonPollSecs. DNS monitoring is
+// always poll-driven, so when enabled we always arm the managed interval;
+// idempotent start/stop otherwise.
+function syncDnsMon() {
+  try {
+    if (config.enableDnsMonitor) {
+      if (!dnsMonStarted) {
+        const src = dnsMon.start();
+        dnsMonStarted = true;
+        console.log(`[dns-monitor] Started (source: ${src})`);
+      }
+      setManagedInterval("dnsmon", dnsMonTick, dnsMonPollMs());
+    } else {
+      if (managedIntervals.has("dnsmon")) {
+        clearInterval(managedIntervals.get("dnsmon"));
+        managedIntervals.delete("dnsmon");
+      }
+      if (dnsMonStarted) {
+        try { dnsMon.stop(); } catch {}
+        dnsMonStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[dns-monitor] sync failed (continuing):", e.message);
+  }
+}
+
+// One observe + diff cycle. Never throws into the interval.
+async function dnsMonTick() {
+  if (shuttingDown || !config.enableDnsMonitor) return;
+  try { dnsMon.poll(); } catch (err) { stats.lastError = `dnsmon: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -2028,6 +2106,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-usbmon.js",
   "exsiem-fwmon.js",
   "exsiem-kmod.js",
+  "exsiem-dnsmon.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2545,6 +2624,7 @@ async function register() {
     if (config.enableUsbMonitor) capabilities.push("usb-monitor");
     if (config.enableFirewallMonitor) capabilities.push("firewall-monitor");
     if (config.enableKernelMonitor) capabilities.push("kernel-monitor");
+    if (config.enableDnsMonitor) capabilities.push("dns-monitor");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2716,6 +2796,15 @@ async function pullRemoteConfig() {
     // Kernel monitor: a change to the toggle or poll interval (dis)arms it live.
     if (changedKeys.some((k) => ["enableKernelMonitor", "kernelMonPollSecs"].includes(k))) {
       syncKmod();
+    }
+    // DNS monitor: a toggle or poll-interval change (dis)arms it live. A blocklist
+    // or query-log-path change requires a re-sync — the module merges the blocklist
+    // at build, so we stop/start it to pick up the new list/source.
+    if (changedKeys.some((k) => ["enableDnsMonitor", "dnsMonPollSecs"].includes(k))) {
+      syncDnsMon();
+    }
+    if (changedKeys.some((k) => ["dnsQueryLogPath", "dnsBlocklist"].includes(k))) {
+      console.log("[dns-monitor] Blocklist / query-log-path changes require an agent restart to take effect.");
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -3063,6 +3152,7 @@ async function main() {
   syncUsbMon();
   syncFwMon();
   syncKmod();
+  syncDnsMon();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);

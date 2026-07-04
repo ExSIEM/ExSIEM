@@ -2043,6 +2043,15 @@ export const updateAgentConfigSchema = z.object({
   // floors 30s.
   enableKernelMonitor: z.boolean().optional(),
   kernelMonPollSecs: z.number().int().min(30).max(604800).optional(),
+  // DNS-activity monitoring (Windows ipconfig /displaydns; Linux a configurable
+  // dnsmasq-style query log at dnsQueryLogPath; macOS dscacheutil). Flags DGA /
+  // DNS-tunneling / DNS-exfil / DNS-C2. MITRE T1568.002 / T1048.003 / T1071.004.
+  // OFF BY DEFAULT — opt-in per agent. dnsMonPollSecs floors 15s. dnsBlocklist is
+  // a merged list of known-bad domains (exact/suffix match, highest signal).
+  enableDnsMonitor: z.boolean().optional(),
+  dnsMonPollSecs: z.number().int().min(15).max(604800).optional(),
+  dnsQueryLogPath: z.string().max(512).optional().nullable(),
+  dnsBlocklist: z.array(z.string().max(253)).max(10000).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),

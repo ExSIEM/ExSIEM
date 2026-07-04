@@ -46,6 +46,7 @@ export const AGENT_DETECTION_CATEGORIES = new Set([
   "malware",
   "firewall",
   "kernel",
+  "dns",
   // "detection" is emitted by the agent's pre-detection engine (exsiem-predetect)
   // when a server-pushed / built-in content-pack rule matches a process,
   // connection, log, or container — a high-fidelity, MITRE-tagged rule hit. Its
@@ -113,6 +114,9 @@ function mapAgentCategoryToAlertCategory(agentCategory: string): AlertCategory {
     case "detection":
     case "firewall":
     case "kernel":
+    // DNS C2 / tunneling / exfil is an active intrusion channel. (data_exfil
+    // exists, but intrusion is consistent with the other host detectors here.)
+    case "dns":
       return "intrusion";
     case "device":
       return "policy_violation";
@@ -159,6 +163,8 @@ function humanizeCategory(agentCategory: string): string {
       return "Host firewall change";
     case "kernel":
       return "Kernel module / driver load";
+    case "dns":
+      return "Suspicious DNS activity";
     case "container":
       return "Container runtime anomaly";
     case "network":
