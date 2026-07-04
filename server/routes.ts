@@ -1884,6 +1884,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-livequery.js',
         'exsiem-mtls.js',
         'exsiem-logpipe.js',
+        'exsiem-cloudmeta.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -3948,6 +3949,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Bearer API key (no browser session) — used by /api/agents/logs,
   // /register, /heartbeat, /config, and /inventory. Writes the 401 response
   // itself and returns null on failure so callers can `if (!agent) return;`.
+  // Sanitize the cloud-metadata object an agent self-reports (register /
+  // heartbeat / inventory). We WHITELIST the known identity fields and, as
+  // defense-in-depth against a compromised/buggy agent, DROP any field whose
+  // name looks credential-shaped — so a temporary AWS AccessKeyId/SecretAccessKey/
+  // Token can never be persisted on the agent row or a network asset even if a
+  // client tried to send it. Returns undefined when there is nothing valid to
+  // store (so callers can leave the column untouched).
+  const CLOUD_SECRETISH = /secret|accesskey|access_key|sessiontoken|session_token|credential|privatekey|private_key|password|passwd|\btoken\b/i;
+  const CLOUD_META_FIELDS = [
+    "cloud", "instanceId", "instanceType", "region", "zone",
+    "accountId", "projectId", "subscriptionId", "privateIp",
+    "iamRole", "serviceAccount", "imageId", "resourceGroup", "osType",
+    "imdsVersion", "collectedAt",
+  ];
+  function sanitizeCloudMetadata(raw: any): Record<string, any> | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const cloud = raw.cloud;
+    if (cloud !== "aws" && cloud !== "gcp" && cloud !== "azure") return undefined;
+    const out: Record<string, any> = {};
+    for (const k of CLOUD_META_FIELDS) {
+      if (CLOUD_SECRETISH.test(k)) continue;
+      const v = raw[k];
+      if (v === undefined || v === null || v === "") continue;
+      if (typeof v === "string") out[k] = v.slice(0, 512);
+      else if (typeof v === "number" || typeof v === "boolean") out[k] = v;
+      // tags (if ever added) — a shallow string map, bounded
+    }
+    // Final belt-and-suspenders: strip any credential-shaped key that slipped
+    // through the whitelist (future-proofing).
+    for (const k of Object.keys(out)) { if (CLOUD_SECRETISH.test(k)) delete out[k]; }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
   async function authenticateAgent(req: any, res: any) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -4099,7 +4133,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
 
-      const { hostname, platform, version, capabilities, nodeVersion, intervalSeconds } = req.body ?? {};
+      const { hostname, platform, version, capabilities, nodeVersion, intervalSeconds, cloudMetadata } = req.body ?? {};
+      const cloudMeta = sanitizeCloudMetadata(cloudMetadata);
 
       await storage.updateAgent(agent.id, {
         hostname: typeof hostname === "string" ? hostname.slice(0, 253) : agent.hostname,
@@ -4113,7 +4148,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
             intervalSeconds: typeof intervalSeconds === "number" ? intervalSeconds : undefined,
           },
         } as any,
-      });
+        // Cloud identity (role NAME only, never credentials). Only overwrite when
+        // the agent actually reported a valid cloud context this cycle.
+        ...(cloudMeta ? { cloudMetadata: cloudMeta } : {}),
+      } as any);
       await storage.updateAgentLastSeen(agent.id, req.ip);
       await storage.recordAgentActivity({
         agentId: agent.id,
@@ -4137,7 +4175,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
 
-      const { queueDepth, totalSent, uptime } = req.body ?? {};
+      const { queueDepth, totalSent, uptime, cloudMetadata } = req.body ?? {};
+
+      // Keep the agent's cloud identity fresh (a rotated IAM role / fixed IMDSv1
+      // misconfig shows up on the next heartbeat). Only writes when a valid
+      // context was reported; never persists credentials (role NAME only).
+      const cloudMeta = sanitizeCloudMetadata(cloudMetadata);
+      if (cloudMeta) {
+        try { await storage.updateAgent(agent.id, { cloudMetadata: cloudMeta } as any); } catch {}
+      }
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
       await storage.recordAgentActivity({
@@ -4231,7 +4277,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "sca-policies/linux-baseline.json"];
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -4264,10 +4310,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await authenticateAgent(req, res);
       if (!agent) return;
 
-      const { hostname, operatingSystem, packages, ports, users, patches, firewall, dependencies } = req.body ?? {};
+      const { hostname, operatingSystem, packages, ports, users, patches, firewall, dependencies, cloudMetadata } = req.body ?? {};
       const targetHostname = (typeof hostname === "string" && hostname) ? hostname : agent.hostname;
       if (!targetHostname) {
         return res.status(400).json({ message: "hostname is required" });
+      }
+      // Cloud identity (role NAME only, never credentials) — stamped onto both
+      // the network-asset record and the agent row.
+      const cloudMeta = sanitizeCloudMetadata(cloudMetadata);
+      if (cloudMeta) {
+        try { await storage.updateAgent(agent.id, { cloudMetadata: cloudMeta } as any); } catch {}
       }
 
       // Application-dependency (SCA) list: [{name, version, ecosystem}], capped.
@@ -4287,6 +4339,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         patches: patches && typeof patches === "object" ? patches : {},
         firewall: firewall && typeof firewall === "object" ? firewall : {},
         dependencies: depList,
+        ...(cloudMeta ? { cloud: cloudMeta } : {}),
         collectedAt: new Date().toISOString(),
       };
 

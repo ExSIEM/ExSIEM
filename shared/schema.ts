@@ -1661,6 +1661,15 @@ export const agents = pgTable("agents", {
   config: jsonb("config").default({}),
   configUpdatedAt: timestamp("config_updated_at").defaultNow(),
 
+  // Cloud identity / IMDS context self-reported by the agent (exsiem-cloudmeta.js):
+  // { cloud, instanceId, instanceType, region, zone, accountId/projectId/
+  //   subscriptionId, privateIp, iamRole/serviceAccount, imageId, resourceGroup? }.
+  // NEVER contains credentials — only the IAM ROLE NAME (the agent reads the role
+  // name from IMDS, never the temporary keys). Nullable — null on a non-cloud
+  // host or when the agent's cloud-metadata module is off. Requires `npm run
+  // db:push` to add the column.
+  cloudMetadata: jsonb("cloud_metadata"),
+
   // Optional membership in an agent group. The group carries a shared config
   // TEMPLATE; the agent's effective config is the group template deep-merged
   // with this row's own `config` overrides (agent-specific wins). Nullable —
@@ -1998,6 +2007,15 @@ export const updateAgentConfigSchema = z.object({
   // (certificateFingerprint), set via the enroll routes — not through this
   // config push, which only toggles the agent-side behavior.
   enableMtls: z.boolean().optional(),
+  // Cloud metadata / IMDS enrichment. OFF BY DEFAULT — opt-in (recommended ON in
+  // any cloud deployment; it's pure context + fast, and a non-cloud host fails
+  // fast to a no-op). When on, the agent detects the cloud (AWS→GCP→Azure),
+  // collects instance identity ONCE, stamps it onto every event + the inventory
+  // + register/heartbeat, and flags the AWS IMDSv1-enabled misconfig. It reads
+  // only the IAM ROLE NAME, never the temporary credentials. cloudMetadataRefreshSecs
+  // floors at 300s (identity is stable; the role/tags can rotate).
+  enableCloudMetadata: z.boolean().optional(),
+  cloudMetadataRefreshSecs: z.number().int().min(300).max(604800).optional(),
 }).strict();
 
 export type Agent = typeof agents.$inferSelect;

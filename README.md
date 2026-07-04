@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.18.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.19.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.18.0) — Agent edge log pipeline (agent 1.14.0):** cut SIEM noise,
+> **Latest (2.19.0) — Cloud metadata / IMDS enrichment (agent 1.15.0):** the
+> agent detects its cloud (AWS/GCP/Azure via IMDS), collects instance identity
+> — instance id, region, account/project, IAM role **name** (never the
+> credential keys) — stamps it onto every event and inventory so alerts are
+> cloud-attributable, and flags the IMDSv1-enabled SSRF-to-credentials
+> misconfig. Fast-fails on non-cloud hosts. See
+> [CHANGELOG.md](CHANGELOG.md#2190---2026-07-04).
+
+> **2.18.0 — Agent edge log pipeline (agent 1.14.0):** cut SIEM noise,
 > bandwidth, and storage at the source — a server-pushed pipeline runs on the
 > agent before events ship: **drop** noise, **sample** high-volume sources
 > (deterministic, not random), **redact** secrets/PII (AWS keys, JWTs, emails,
@@ -706,6 +714,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Live Query** — Ask a live endpoint a one-shot question (processes, connections, file-present-and-hash, find-files, package/service status, kernel modules) and get rows back within a poll interval; signed and TTL-bounded like active response, admin-gated, and read-only by design (a fixed collector allowlist, no arbitrary shell)
 - **Fleet-Wide Query Broadcast** — Ask the same read-only live query across all agents, a group, or a selected set at once, and aggregate the answers per host ("which of my hosts has this file / process / connection?"); fans out to individually-signed per-agent queries over the same channel, so the agent is unchanged
 - **Edge Log Pipeline** — A server-pushed pipeline runs on the agent before events ship: drop noise, sample high-volume sources (deterministic), redact secrets/PII (AWS keys, JWTs, emails, `password=`), and enrich with tags — cutting SIEM cost and bandwidth at the source; fail-open so a bad rule never drops data, and the agent's own health/audit events always bypass
+- **Cloud Metadata Enrichment** — The agent detects its cloud (AWS/GCP/Azure via IMDS) and stamps instance identity — instance id, region, account/project, IAM role name (never credential keys) — onto every event and inventory so alerts are cloud-attributable, and flags the IMDSv1-enabled SSRF-to-credentials misconfig; fast-fails on non-cloud hosts
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
@@ -2749,6 +2758,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.19.0 (2026-07-04)
+
+**Cloud metadata / IMDS enrichment (agent 1.15.0)**
+- New `exsiem-cloudmeta.js`: detects AWS (IMDSv2→v1) / GCP / Azure, collects instance id, region, account/project, IAM role name, private IP; precedence AWS→GCP→Azure, cached + hourly refresh, fast-fail to null on non-cloud
+- Stamps `metadata.cloud` on every event + inventory + register/heartbeat (alerts become cloud-attributable); agents UI shows a cloud badge
+- Credential-safe: only the IAM role name is read (never the temporary keys), scrubbed agent-side + re-sanitized server-side; IMDSv1-enabled misconfig raises a cloud-posture finding
+- New nullable `agents.cloud_metadata` jsonb (`npm run db:push` on upgrade); 73-check CI suite + live fast-fail + fixture per-cloud verification
 
 ### v2.18.0 (2026-07-04)
 

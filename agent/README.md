@@ -23,6 +23,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Network Connection Monitoring + C2 Detection** — enumerates the host's live connections each cycle and turns three signals into events: **new external connections** (first-seen established connection to a public remote), **possible C2 beaconing** (a destination that re-connects at a roughly regular cadence), and **rule-matched connections** (each connection is evaluated by the pre-detection engine's `connection`-target rules — e.g. `remotePort == 4444`, a bad-CIDR `remoteIp` regex, or `powershell` outbound). **Off by default.** See the dedicated section below for what it catches and its honest limits
 - **Container / Docker Runtime Monitoring** — enumerates the running containers from the local `docker`/`podman`/`nerdctl` CLI each cycle and turns three signals into events: **risky configurations** (`--privileged`, host network / PID namespaces, the docker socket bind-mounted in, root user, dangerous capabilities — each reported once per container), **lifecycle changes** (containers that started or stopped/were removed), and **rule-matched containers** (each container is evaluated by the pre-detection engine's `container`-target rules — e.g. `privileged == true`, `mountsSock == true`, or an untrusted-registry `image` regex). Read-only; disables itself honestly when no runtime is reachable. **Off by default.** See the dedicated section below for what it catches and its honest limits
 - **Agent Self-Protection / Anti-Tamper** — hashes the agent's own runtime files and config into a baseline and **reports tampering**: a swapped runtime `.js` module (HIGH severity), monitoring **disabled locally** in `agent-config.json` (an `enable*` flag flipped `true → false`), a **deliberate stop** (recorded before flush so a kill is captured), and an **unclean prior termination** (a missing clean-exit marker catches `kill -9`). A legitimate signed self-upgrade re-baselines silently (handshake), so a real upgrade never trips the alarm. **Tamper-evident, not tamper-proof** — off by default; recommended **on** behind a protected systemd service. See the dedicated section below
+- **Cloud Metadata / IMDS Enrichment** — detects the cloud from the link-local Instance Metadata Service (AWS → GCP → Azure, first responder wins), collects instance identity **once** at startup, and **stamps it onto every reported event** (`metadata.cloud`) plus the asset inventory and register/heartbeat, so every alert carries which cloud/instance/region/account/role it came from. Also flags the **AWS IMDSv1-enabled misconfig** (metadata reachable without a session token — an SSRF-to-credential-theft exposure). **Credential-safe: only the IAM *role name* is collected, never the temporary keys.** A non-cloud host **fails fast** (link-local address unreachable, ~sub-second) and the whole thing is a no-op. **Off by default; recommended on in any cloud deployment.** See the dedicated section below
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **Live Query** — optional, osquery-style on-demand READ-ONLY interrogation: an analyst asks a live endpoint a one-shot question (running processes, live connections, a file + its sha256, an installed package, loaded kernel modules, …) and gets rows back within one poll interval. An allowlist of collectors only — **no arbitrary command execution. Off by default.** See the dedicated section below
 - **SIEM-Managed** — registers and checks in with the server (capabilities, OS, version) and pulls centrally-pushed config (FIM paths/intervals, etc.) on every heartbeat, no local file edits required to change settings
@@ -100,6 +101,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_MTLS` | No | `false` | Set `true` to present a client certificate and pin its fingerprint with the SIEM (mTLS-style defense-in-depth). See **Certificate pinning / mTLS** below. **Opt-in.** |
 | `CLIENT_CERT_PATH` | No | `agent-client-cert.pem` (next to config) | Path to the PEM client certificate to present on HTTPS requests |
 | `CLIENT_KEY_PATH` | No | `agent-client-key.pem` (next to config) | Path to the PEM private key for the client certificate |
+| `ENABLE_CLOUD_METADATA` | No | `false` | Set `true` to detect the cloud (AWS→GCP→Azure) via IMDS, collect instance identity once, stamp it onto every event + the inventory + register/heartbeat, and flag the AWS IMDSv1-enabled misconfig. **Recommended on** in any cloud deployment (pure context + fast; a non-cloud host fails fast to a no-op). Only the IAM **role name** is collected — never the temporary credentials |
+| `CLOUD_METADATA_REFRESH_SECS` | No | `3600` | Seconds between IMDS re-collections (minimum 300). Instance identity is stable; this picks up a rotated IAM role / tags (or a fixed IMDSv1 misconfig) without a restart |
 | `QUEUE_MAX_DISK_MB` | No | `50` | Disk cap in MB for spooling undeliverable logs (`0` disables spooling) |
 
 Hash lists (`threatHashes`) and YARA-subset rules (`threatYaraRules`) are normally managed centrally (see the **On-endpoint threat scanning** section) and pulled from the server, but can also be supplied inline via `THREAT_HASHES` / `THREAT_YARA_RULES` (JSON arrays) or `agent-config.json`; the agent merges the pulled and local sets.
@@ -1052,6 +1055,76 @@ pin yet** (first use) is always permitted.
 `enableMtls` is remote-config pushable (a config push can toggle the agent-side
 behavior fleet-wide); the pin itself lives on the agent record and is set only
 via the enroll routes. Reported capability: `mtls`.
+
+---
+
+### Cloud metadata / IMDS enrichment
+
+A cloud VM carries a lot of identity/context the SIEM would otherwise never
+know — which cloud, the instance id, region/zone, owning account/project/
+subscription, machine type, private IP, the attached IAM role / service account,
+and the base image — all served locally over the **Instance Metadata Service
+(IMDS)**, a link-local HTTP endpoint (`http://169.254.169.254`, or GCP's
+`metadata.google.internal`) the VM can query with **no credentials**. With
+`ENABLE_CLOUD_METADATA=true` the agent detects the cloud **once** at startup,
+collects this context, **stamps it onto every reported event** (`metadata.cloud`),
+and surfaces it on the asset inventory and register/heartbeat so the SIEM can
+show which cloud/instance an agent is. **Off by default; recommended on in any
+cloud deployment** (it's pure context and fast, and a non-cloud host fails fast
+to a no-op). Reported capability: `cloud-metadata`.
+
+**What is collected per cloud** (all best-effort, short ~1s timeouts, never
+blocking):
+
+- **AWS** — **IMDSv2 token-first**: `PUT /latest/api/token`
+  (`X-aws-ec2-metadata-token-ttl-seconds: 21600`), then the metadata GETs carry
+  the returned `X-aws-ec2-metadata-token`: `instance-id`, `instance-type`,
+  `placement/region`, `placement/availability-zone`, `local-ipv4`, `ami-id`,
+  `iam/security-credentials/` (the **role NAME** — see below), and
+  `/latest/dynamic/instance-identity/document` for the `accountId`. Falls back to
+  **IMDSv1** (no token) if v2 is refused.
+- **GCP** — `GET http://metadata.google.internal/computeMetadata/v1/…` with the
+  **required** header `Metadata-Flavor: Google`: `instance/id`, `instance/zone`
+  (region derived), `instance/machine-type`, `project/project-id`,
+  `instance/service-accounts/default/email`, `instance/network-interfaces/0/ip`.
+- **Azure** — `GET http://169.254.169.254/metadata/instance?api-version=2021-02-01`
+  with the **required** header `Metadata: true`: `compute.vmId`, `location`,
+  `resourceGroupName`, `subscriptionId`, `vmSize`, `osType`, and the first
+  private IP from the network interface list.
+
+Detection precedence is **AWS → GCP → Azure**; the first service that responds
+wins (AWS and Azure share the `169.254.169.254` address, so AWS is probed with
+its token PUT / v1 marker first and a non-AWS box falls through fast). The result
+is cached and refreshed on a long interval (`CLOUD_METADATA_REFRESH_SECS`,
+default `3600`, minimum `300`) since instance identity is stable but the IAM
+role / tags can rotate.
+
+**Credential safety (role name only).** For AWS the agent reads **only the IAM
+role NAME** from the `iam/security-credentials/` listing — it **never** descends
+into `iam/security-credentials/<role>`, which would return the temporary
+`AccessKeyId` / `SecretAccessKey` / `Token`. As defense-in-depth the normalized
+context is scrubbed of any field whose name looks credential-shaped, and the
+server re-sanitizes the reported object (whitelist + secret-key drop) before
+storing it — so a temporary credential can never leak into an event, the
+inventory, or the agent record even if a client tried to send it.
+
+**IMDSv1 misconfig check.** On AWS, if the metadata service is reachable
+**without** a session token (a tokenless GET of `instance-id` succeeds), the
+agent emits a `cloud-posture` / `cloud` finding: **IMDSv1 is still enabled** — an
+SSRF on the instance could reach IMDS and, if a role is attached, steal its
+credentials. Remediation: set `HttpTokens=required` (IMDSv2-only). Severity is
+`error` when a role is attached, `warn` otherwise. The finding is emitted **once
+per boot** (and again only if it changes). We report only what is actually
+observable from inside the instance — the IMDS **hop-limit** is not reliably
+discernible from the guest, so it is **not** fabricated.
+
+**Fast-fail on non-cloud.** On bare metal / on-prem / a laptop, the link-local
+address is unreachable or refuses, every probe fails within its short timeout
+(measured **sub-second** end-to-end), and `collect()` resolves with `cloud=null`:
+no enrichment, no findings, no delay — the agent is entirely unaffected.
+
+`enableCloudMetadata` and `cloudMetadataRefreshSecs` are remote-config pushable,
+so a fleet can be switched on centrally.
 
 ---
 

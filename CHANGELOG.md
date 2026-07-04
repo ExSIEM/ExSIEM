@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.19.0] - 2026-07-04
+
+### Cloud metadata / IMDS enrichment (agent 1.15.0)
+
+Cloud VMs carry rich identity via their metadata service; the agent now
+collects it, stamps it onto every event and inventory, and flags IMDS
+misconfig. Off by default (`enableCloudMetadata`); recommend on in-cloud.
+
+- **Per-cloud collection** (`agent/exsiem-cloudmeta.js`, new; ~1s timeouts,
+  never blocks): **AWS** IMDSv2 token-first (falls back to v1) — instance id,
+  type, region/AZ, account id, private IP, AMI, IAM role **name**; **GCP**
+  (`Metadata-Flavor: Google`) — id, zone, machine type, project id, service
+  account, IP; **Azure** (`Metadata: true`) — vmId, location, resource group,
+  subscription, size, IP. Detection precedence AWS→GCP→Azure (first responder
+  wins), cached + hourly refresh; a non-cloud host fast-fails to `cloud=null`.
+- **Credential safety**: only the IAM role **name** is read (never the
+  `.../role` path that returns temporary keys); a `scrubSecrets()` pass drops
+  any credential-shaped field, and the server re-sanitizes (whitelist + secret
+  drop) before storing. The temporary credentials are never requested or sent.
+- **Enrichment**: `metadata.cloud` is stamped on every reported event, the
+  inventory POST, and register/heartbeat — so alerts are cloud-attributable.
+  The agents UI shows a cloud badge (provider · region · instance) per agent.
+- **IMDS misconfig**: AWS IMDSv1-enabled (a tokenless GET succeeds → SSRF-to-
+  credential risk) raises a `cloud-posture` finding (error if a role is
+  attached, else warn), once per boot. Hop-limit isn't observable from the
+  guest, so it's honestly omitted.
+- New nullable `agents.cloud_metadata` jsonb — **run `npm run db:push` on
+  upgrade**. Tests: `agent-cloudmeta` (73) in CI; verified live fast-fail on a
+  non-cloud host (26 ms → null, no hang) + fixture-driven AWS/GCP/Azure parse,
+  IMDSv1 finding, and the no-credential-leak assertion.
+
 ## [2.18.0] - 2026-07-04
 
 ### Agent edge log pipeline — filter / sample / redact / enrich (agent 1.14.0)

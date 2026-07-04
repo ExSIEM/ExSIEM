@@ -16,7 +16,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
-import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search } from "lucide-react";
+import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 
 // Per-OS installer metadata for the Install dialog. `os` maps to the
@@ -1270,6 +1270,27 @@ export default function AgentsPage() {
                           {new Date(agent.lastSeen).toLocaleDateString()}
                         </Badge>
                       )}
+                      {(agent as any).cloudMetadata?.cloud && (
+                        <Badge
+                          variant="outline"
+                          className="flex items-center font-mono"
+                          title={[
+                            `Cloud: ${(agent as any).cloudMetadata.cloud}`,
+                            (agent as any).cloudMetadata.instanceId && `Instance: ${(agent as any).cloudMetadata.instanceId}`,
+                            (agent as any).cloudMetadata.region && `Region: ${(agent as any).cloudMetadata.region}`,
+                            (agent as any).cloudMetadata.accountId && `Account: ${(agent as any).cloudMetadata.accountId}`,
+                            (agent as any).cloudMetadata.projectId && `Project: ${(agent as any).cloudMetadata.projectId}`,
+                            (agent as any).cloudMetadata.subscriptionId && `Subscription: ${(agent as any).cloudMetadata.subscriptionId}`,
+                            (agent as any).cloudMetadata.iamRole && `Role: ${(agent as any).cloudMetadata.iamRole}`,
+                            (agent as any).cloudMetadata.serviceAccount && `Service account: ${(agent as any).cloudMetadata.serviceAccount}`,
+                          ].filter(Boolean).join("\n")}
+                          data-testid={`badge-cloud-${agent.id}`}
+                        >
+                          <Cloud className="w-3 h-3 mr-1" />
+                          {String((agent as any).cloudMetadata.cloud).toUpperCase()}
+                          {(agent as any).cloudMetadata.region ? ` · ${(agent as any).cloudMetadata.region}` : ""}
+                        </Badge>
+                      )}
                     </div>
                   </div>
                 </CardHeader>
@@ -1337,6 +1358,18 @@ export default function AgentsPage() {
                       <Label className="text-muted-foreground">Created</Label>
                       <p className="font-medium">{agent.createdAt && !isNaN(new Date(agent.createdAt).getTime()) ? new Date(agent.createdAt).toLocaleDateString() : 'Unknown'}</p>
                     </div>
+                    {(agent as any).cloudMetadata?.instanceId && (
+                      <div>
+                        <Label className="text-muted-foreground">Cloud instance</Label>
+                        <p className="font-medium font-mono text-xs break-all">{(agent as any).cloudMetadata.instanceId}</p>
+                      </div>
+                    )}
+                    {((agent as any).cloudMetadata?.iamRole || (agent as any).cloudMetadata?.serviceAccount) && (
+                      <div>
+                        <Label className="text-muted-foreground">Cloud identity (role)</Label>
+                        <p className="font-medium font-mono text-xs break-all">{(agent as any).cloudMetadata.iamRole || (agent as any).cloudMetadata.serviceAccount}</p>
+                      </div>
+                    )}
                   </div>
 
                   <div className="border rounded-lg p-4 bg-muted/50">

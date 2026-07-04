@@ -38,12 +38,13 @@ const { createSelfUpdate } = require("./exsiem-selfupdate");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
 const { createLogPipeline, isAgentOwnEvent } = require("./exsiem-logpipe");
+const { createCloudMeta } = require("./exsiem-cloudmeta");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.14.0";
+const AGENT_VERSION = "1.15.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -243,6 +244,18 @@ function loadConfig() {
     enableMtls: getBool("ENABLE_MTLS", "enableMtls", false),
     clientCertPath: get("CLIENT_CERT_PATH", "clientCertPath", path.join(process.cwd(), "agent-client-cert.pem")),
     clientKeyPath: get("CLIENT_KEY_PATH", "clientKeyPath", path.join(process.cwd(), "agent-client-key.pem")),
+    // Cloud metadata / IMDS enrichment (see exsiem-cloudmeta.js). When on, the
+    // agent probes the link-local Instance Metadata Service (AWS → GCP → Azure,
+    // first responder wins), collects instance identity ONCE, stamps it onto
+    // every reported event + the inventory + register/heartbeat, and flags the
+    // IMDSv1-enabled misconfig on AWS. OFF BY DEFAULT — opt-in, matching the
+    // other modules (it is pure context + fast, recommended ON in any cloud
+    // deployment; see agent/README.md). On a non-cloud host it fails fast (the
+    // link-local address is unreachable) and stays a pure no-op. The context is
+    // refreshed on a long interval (default hourly, floor 300s) since instance
+    // identity is stable but the IAM role / tags can rotate.
+    enableCloudMetadata: getBool("ENABLE_CLOUD_METADATA", "enableCloudMetadata", false),
+    cloudMetadataRefreshSecs: Math.max(300, parseInt(get("CLOUD_METADATA_REFRESH_SECS", "cloudMetadataRefreshSecs", "3600"), 10) || 3600),
     // Disk spool cap for undeliverable logs — 0 disables spooling entirely.
     queueMaxDiskMb: parseInt(get("QUEUE_MAX_DISK_MB", "queueMaxDiskMb", "50"), 10),
   };
@@ -294,6 +307,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
   "enableSelfProtection", "selfProtectionIntervalSecs",
   "enableMtls",
+  "enableCloudMetadata", "cloudMetadataRefreshSecs",
 ];
 
 // Centrally-pushed config is persisted here (separate from the
@@ -455,6 +469,12 @@ function enqueue(logEntry) {
     metadata: logEntry.metadata || {},
     timestamp: new Date().toISOString(),
   };
+  // Cloud metadata enrichment: stamp the cached IMDS context (cloud/instanceId/
+  // region/account/…) onto EVERY event's metadata — agent-own events included,
+  // since this is context tagging, not filtering. Cheap shallow set and a no-op
+  // when there is no cloud context (module disabled or a non-cloud host). Runs
+  // BEFORE the log pipeline so any redact/enrich rule sees a consistent shape.
+  if (config.enableCloudMetadata && cloudMeta.isActive()) cloudMeta.enrich(event);
   // Edge log pipeline: drop/sample/redact/enrich collected + tailed events
   // BEFORE they hit the queue/spool. Gated by enableLogPipeline (default off =
   // passthrough). The agent's OWN operational/health signals ALWAYS bypass —
@@ -1121,6 +1141,18 @@ async function pullDetectionRules() {
 // The agent's OWN operational/health events always bypass (see enqueue). A
 // failing rule is fail-open — it can never lose an event.
 const logPipeline = createLogPipeline({ log: (m) => console.warn("[log-pipe] " + m) });
+
+// ── Cloud metadata / IMDS enrichment (see exsiem-cloudmeta.js) ────────────────
+// Detects the cloud (AWS→GCP→Azure) and collects instance identity ONCE, then
+// stamps event.metadata.cloud onto every enqueued event (enrich() below) and
+// surfaces the context on the inventory + register/heartbeat. OFF BY DEFAULT.
+// A non-cloud host fails fast and this stays a no-op. Refreshed on a long
+// interval so a rotated IAM role / tags are picked up without a restart.
+const cloudMeta = createCloudMeta({ log: (m) => console.warn("[cloud-meta] " + m) });
+// Rate-limit re-emission of the same posture finding so a refresh loop can't
+// spam the SIEM if the misconfig persists (it's emitted once per boot, then
+// only if the finding set actually changes).
+let lastCloudFindingKeys = "";
 // Last rule set pulled from the server, kept so we can re-merge with local
 // config whenever either side changes without another network round trip.
 let serverPipelineRules = [];
@@ -1179,6 +1211,34 @@ function emitLogPipelineStats() {
     },
   });
   logPipeline.resetStats();
+}
+
+// ── Cloud metadata / IMDS collection + posture findings ───────────────────────
+// Detect the cloud + (re)collect the instance context, then emit any IMDS
+// posture findings (AWS IMDSv1-enabled) through the normal event pipeline. Runs
+// once at startup and on a long refresh interval. Never throws — collect()
+// resolves cloud=null on a non-cloud host and this becomes a no-op. Findings are
+// re-emitted only when the finding set actually changes (so a persistent
+// misconfig is reported once per boot, not every refresh).
+async function refreshCloudMeta(firstRun) {
+  if (!config.enableCloudMetadata) return;
+  try {
+    const { context, findings } = await cloudMeta.collect();
+    if (firstRun) {
+      console.log(`[cloud-meta] ${context ? `Detected ${cloudMeta.describe()}` +
+        (context.iamRole ? ` (role ${context.iamRole})` : context.serviceAccount ? ` (sa ${context.serviceAccount})` : "")
+        : "No cloud metadata service reachable (not a cloud instance) — enrichment disabled"}`);
+    }
+    const keys = (findings || []).map((f) => f.key).sort().join(",");
+    if (keys && keys !== lastCloudFindingKeys) {
+      for (const f of findings) {
+        enqueue({ message: f.message, source: f.source, level: f.level, category: f.category, metadata: f.metadata });
+      }
+    }
+    lastCloudFindingKeys = keys;
+  } catch (err) {
+    stats.lastError = `cloud-metadata collect failed: ${err.message}`;
+  }
 }
 
 // ── Network connection monitoring + C2 detection ──────────────────────────────
@@ -1438,7 +1498,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
-  "exsiem-livequery.js", "exsiem-logpipe.js",
+  "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -1456,6 +1516,10 @@ const selfProtect = createSelfProtect({
 
 function selfProtectIntervalMs() {
   return Math.max(30, parseInt(config.selfProtectionIntervalSecs, 10) || 120) * 1000;
+}
+
+function cloudMetaRefreshMs() {
+  return Math.max(300, parseInt(config.cloudMetadataRefreshSecs, 10) || 3600) * 1000;
 }
 
 // One self-protection cycle. Never throws — the module isolates each stage; a
@@ -1733,6 +1797,9 @@ async function scanInventory() {
       patches: data.patches,
       firewall: data.firewall,
       dependencies: depResult.dependencies,
+      // Cloud identity for the network-asset record (region/account/role NAME —
+      // never credentials). Omitted on a non-cloud host / when the module is off.
+      cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
     });
   } catch (err) {
     console.warn("[inventory] Scan failed:", err.message);
@@ -1961,6 +2028,7 @@ async function register() {
     if (config.enableAutoUpgrade) capabilities.push("auto-upgrade");
     if (config.enableSelfProtection) capabilities.push("self-protection");
     if (config.enableMtls && mtls && mtls.isReady()) capabilities.push("mtls");
+    if (config.enableCloudMetadata && cloudMeta.isActive()) capabilities.push("cloud-metadata");
 
     await sendWithRetry(
       `${config.url}/api/agents/register`,
@@ -1974,6 +2042,10 @@ async function register() {
         tenantId: config.tenantId || undefined,
         agentType: "exsiem-lightweight",
         intervalSeconds: config.intervalSecs,
+        // Cloud identity (instance id / region / account / role NAME only — never
+        // credentials) so the server can show which cloud/instance this agent is.
+        // null on a non-cloud host or when the module is off.
+        cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
       },
     );
     console.log("[agent] Registered with ExSIEM");
@@ -1994,6 +2066,7 @@ async function sendHeartbeat() {
         queueDepth: logQueue.length,
         totalSent: stats.totalSent,
         uptime: Math.round(process.uptime()),
+        cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
       },
     );
   } catch {
@@ -2168,6 +2241,20 @@ async function pullRemoteConfig() {
       } else if (managedIntervals.has("upgrade")) {
         clearInterval(managedIntervals.get("upgrade"));
         managedIntervals.delete("upgrade");
+      }
+    }
+    // Cloud metadata: a change to the toggle or refresh interval (dis)arms the
+    // collect loop live. Enabling collects immediately (so the very next event
+    // is already stamped) and re-arms the refresh; disabling clears the loop and
+    // drops the cached context so enqueue() stops stamping.
+    if (changedKeys.some((k) => ["enableCloudMetadata", "cloudMetadataRefreshSecs"].includes(k))) {
+      if (config.enableCloudMetadata) {
+        await refreshCloudMeta(true);
+        setManagedInterval("cloudmeta", () => { refreshCloudMeta(false); }, cloudMetaRefreshMs());
+      } else if (managedIntervals.has("cloudmeta")) {
+        clearInterval(managedIntervals.get("cloudmeta"));
+        managedIntervals.delete("cloudmeta");
+        lastCloudFindingKeys = "";
       }
     }
     if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
@@ -2366,6 +2453,12 @@ async function main() {
   // reflect it and every request from here on presents it.
   initMtls();
 
+  // Detect the cloud + collect instance identity ONCE up front so the banner +
+  // register() capability + the first enqueued events all carry cloud context.
+  // Bounded (short per-IMDS timeout, first responder wins); a non-cloud host
+  // fails fast and this is a no-op. No-op entirely when the module is disabled.
+  await refreshCloudMeta(true);
+
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
   console.log(`  Hostname : ${config.hostname}`);
@@ -2390,6 +2483,7 @@ async function main() {
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
+  console.log(`  CloudMeta: ${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 
@@ -2524,6 +2618,14 @@ async function main() {
   // baseline is already established above; the tick re-hashes and diffs.
   if (config.enableSelfProtection) {
     setManagedInterval("selfprotect", selfProtectTick, selfProtectIntervalMs());
+  }
+
+  // Periodic cloud-metadata refresh — the initial collect already ran before the
+  // banner; this re-collects on a long interval so a rotated IAM role / tags (or
+  // a fixed IMDSv1 misconfig) are picked up without a restart. Bounded + no-op
+  // on a non-cloud host.
+  if (config.enableCloudMetadata) {
+    setManagedInterval("cloudmeta", () => { refreshCloudMeta(false); }, cloudMetaRefreshMs());
   }
 
   // Active response poll loop — only armed when explicitly enabled. Resolves

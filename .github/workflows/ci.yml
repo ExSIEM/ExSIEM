@@ -70,6 +70,8 @@ jobs:
         run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Agent edge log pipeline (drop/sample/redact/enrich engine, deterministic sampling, fail-open, agent-own bypass)
         run: npx tsx tests/agent-logpipe.test.ts
+      - name: Agent cloud metadata / IMDS enrichment (AWS IMDSv2 token flow + IMDSv1 fallback/misconfig, GCP/Azure parse, detection precedence, credential-safety, enrich, fast-fail)
+        run: npx tsx tests/agent-cloudmeta.test.ts
       - name: Log-pipeline server (rule validator, priority-ordered config-pull assembly, RBAC, tenant isolation)
         run: npx tsx tests/log-pipeline-api.test.ts
       - name: Agent network monitor (proc/net parsing, inode→pid, new-connection baseline, C2 beaconing, connection rules)
