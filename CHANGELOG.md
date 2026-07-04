@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — richer NL→ExQL translation + 25 more example queries
+
+Expanded how natural-language prompts turn into ExQL, and grew the example
+library to **277**.
+
+- **AI (LLM) translation.** The generator's system prompt now grounds the model
+  in the *full* grammar pulled live from the syntax help (all sources, 46 pipe
+  commands, every operator/stats function/shortcut) and uses a **diverse
+  few-shot** — one example per detection category (~44 spanning 43 categories)
+  instead of the first 30, which were all "Threat Hunting". `looksLikeExQL` no
+  longer treats a bare trailing time window as ExQL when the text reads as a
+  natural-language request, so "average threat score by category last 7d" is
+  translated instead of run verbatim (real ExQL — pipes, `stats fn(...)`,
+  `field op value`, `field:value`, source prefixes — still runs directly).
+- **Heuristic fallback (no LLM needed).** Now extracts CVE ids, file hashes,
+  explicit ports, and firewall actions as shortcuts; detects more first-class
+  sources (iocs/assets/agents/playbooks/rules/UEBA profiles); and maps
+  aggregation intent — `rare`/least-common → `rare N`, average/sum/max/min/
+  median/p95 of a numeric field → `stats fn(field) by group`, unique/distinct →
+  `distinct`/`dedup`, how-many → `count`, plus "per X" grouping. Fixed a
+  username mis-extraction ("by user today" no longer yields `user:today`) and a
+  category false-match ("source ips" no longer maps to IDS/IPS).
+- **25 new example queries** covering advanced pipes and analytics — `case`/
+  `strftime`/`len` evals, `rex` field extraction, `eventstats`/`streamstats`,
+  `transaction` sessions, `sequence` detection, multi-field group-by, risk
+  rollups (`sum`/`p95`), and cross-domain hunts (cloud AssumeRole, container
+  exec, DLP, IAM MFA, netflow top-talkers). Each validated end-to-end; all 277
+  documented examples pass.
+
 ### ExQL — `count`/`top`/`rare` were ignored on metadata sources
 
 Testing ExQL across every source revealed that the shorthand aggregations
