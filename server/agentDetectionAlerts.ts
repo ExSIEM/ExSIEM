@@ -43,6 +43,12 @@ export const AGENT_DETECTION_CATEGORIES = new Set([
   "network",
   "process",
   "malware",
+  // "detection" is emitted by the agent's pre-detection engine (exsiem-predetect)
+  // when a server-pushed / built-in content-pack rule matches a process,
+  // connection, log, or container — a high-fidelity, MITRE-tagged rule hit. Its
+  // metadata.mitre is a bare technique-id STRING (not the {techniqueId} object
+  // the module detectors use); readMitreTechnique() below normalizes both.
+  "detection",
 ]);
 
 // ── Alert enum types (mirror shared/schema.ts alerts table) ──────────────────
@@ -101,10 +107,34 @@ function mapAgentCategoryToAlertCategory(agentCategory: string): AlertCategory {
     case "persistence":
     case "identity":
     case "process":
+    case "detection":
       return "intrusion";
     default:
       return "other";
   }
+}
+
+/**
+ * Normalize an agent event's MITRE technique into { techniqueId, techniqueName }.
+ * The module detectors (persistence/identity/…) carry an OBJECT
+ * `metadata.mitre = { techniqueId, techniqueName }`; the pre-detection engine
+ * carries a bare STRING `metadata.mitre = "T1566.001"`. Accept both, plus a
+ * top-level `metadata.techniqueId` fallback. Returns empty fields if absent.
+ */
+function readMitreTechnique(
+  metadata: any,
+): { techniqueId?: string; techniqueName?: string } {
+  const m = metadata?.mitre;
+  if (typeof m === "string" && m.length > 0) {
+    return { techniqueId: m, techniqueName: metadata?.ruleName || metadata?.mitreName };
+  }
+  if (m && typeof m === "object") {
+    return { techniqueId: m.techniqueId, techniqueName: m.techniqueName };
+  }
+  if (typeof metadata?.techniqueId === "string") {
+    return { techniqueId: metadata.techniqueId, techniqueName: metadata?.techniqueName };
+  }
+  return {};
 }
 
 /** Human-readable label for a bare agent category (used when no technique name). */
@@ -124,6 +154,8 @@ function humanizeCategory(agentCategory: string): string {
       return "Suspicious process activity";
     case "malware":
       return "Malware detection";
+    case "detection":
+      return "Endpoint rule match";
     default:
       return "Endpoint anomaly";
   }
@@ -164,8 +196,7 @@ export function classifyAgentDetection(
   if (!AGENT_DETECTION_CATEGORIES.has(category)) return null;
 
   const level = String(entry.level ?? "").toLowerCase();
-  const techniqueId: string | undefined = entry.metadata?.mitre?.techniqueId;
-  const techniqueName: string | undefined = entry.metadata?.mitre?.techniqueName;
+  const { techniqueId, techniqueName } = readMitreTechnique(entry.metadata);
 
   const isErr = level === "error";
   const isWarn = level === "warn" || level === "warning";

@@ -167,6 +167,35 @@ async function main() {
   const fpNoCtx = classifyAgentDetection(baseEntry)!.fingerprintKey;
   assert(typeof fpNoCtx === "string" && fpNoCtx.includes("credential-access"), "classify works without ctx");
 
+  // ── pre-detection content-pack events (category "detection", string mitre) ───
+  section("pre-detection 'detection' category with string mitre");
+  {
+    assert(AGENT_DETECTION_CATEGORIES.has("detection"), "category set includes detection");
+    // The agent pre-detection engine emits metadata.mitre as a bare STRING.
+    const preDet = classifyAgentDetection({
+      category: "detection", level: "error",
+      message: "Pre-detection: Office application spawning a shell",
+      source: "web-01",
+      metadata: { mitre: "T1566.001", ruleId: "oob-office-spawns-shell", ruleName: "Office application spawning a shell" },
+    } as any);
+    assert(preDet !== null, "pre-detection event promotes");
+    assert(preDet!.techniqueId === "T1566.001", "string mitre extracted as techniqueId");
+    assert(preDet!.category === "intrusion", "detection category maps to intrusion");
+    assert(preDet!.severity === "high", "error-level detection is high");
+    // A credential-dumping content-pack hit (string mitre) still escalates to critical.
+    const critHit = classifyAgentDetection({
+      category: "detection", level: "error", message: "comsvcs MiniDump of lsass",
+      metadata: { mitre: "T1003.001", ruleId: "oob-lsass-comsvcs" },
+    } as any);
+    assert(critHit!.severity === "critical", "T1003.001 string-mitre detection escalates to critical");
+    // Info level WITH a technique still promotes (rule hits carry a technique).
+    const infoWithTech = classifyAgentDetection({
+      category: "detection", level: "info", message: "rule match",
+      metadata: { mitre: "T1053.003" },
+    } as any);
+    assert(infoWithTech !== null, "info-level detection with a technique still promotes");
+  }
+
   // ── robustness ──────────────────────────────────────────────────────────────
   section("robustness");
   assert(classifyAgentDetection(null as any) === null, "null entry → null");

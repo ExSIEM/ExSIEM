@@ -18,6 +18,7 @@ import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
+import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
 import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
@@ -384,6 +385,11 @@ async function startServer(): Promise<void> {
       seedDefaultGateRules().then(({ seeded }) => {
         if (seeded > 0) log(`Seeded ${seeded} default log-gate rules`);
       }).catch((err: any) => startLog.error(`[Seed] Gate-rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+
+      seedOutOfBoxAgentDetectionRules().then(({ seeded, skipped }) => {
+        if (seeded > 0) log(`Seeded ${seeded} out-of-box agent detection rules`);
+        if (skipped > 0) log(`Skipped ${skipped} agent rules (already exist)`);
+      }).catch((err: any) => startLog.error(`[Seed] Agent-rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       // Apply database performance optimizations once on startup
       optimizeDatabase().catch((err: any) => startLog.error(`[DB-Optimize] Error: ${err?.message ?? String(err)}`, { stack: err?.stack }));

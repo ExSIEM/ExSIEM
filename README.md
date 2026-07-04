@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.26.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.27.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.26.0) — Agent detection → SOAR auto-response:** high-fidelity
+> **Latest (2.27.0) — Endpoint detection-rule content pack:** the agent's
+> pre-detection engine now ships with **42 curated, MITRE-mapped rules** seeded
+> per-tenant across all four targets — process/lineage (Office→shell, LSASS
+> comsvcs dump, LOLBins, ransomware shadow-deletion, sudoers/SSH-key/UID-0
+> persistence), connection (C2 ports, RDP/SMB lateral, shell-owned egress),
+> container (privileged / hostPID / docker-sock / dangerous-caps escapes), and
+> thresholded log rules (SSH/sudo brute force) — so an agent flags real TTPs
+> day-one, even offline. A pre-detection rule hit now also **auto-promotes to an
+> alert** (Wave 12 extended to normalize the engine's string MITRE tag), closing
+> the detect→respond loop for the content pack too. Verified live end-to-end
+> (an Office→shell rule fired in the real agent engine → promoted to a T1566.001
+> alert). See [CHANGELOG.md](CHANGELOG.md#2270---2026-07-04).
+
+> **2.26.0 — Agent detection → SOAR auto-response:** high-fidelity
 > endpoint detections (persistence, identity, credential-theft, container,
 > network, process, malware) now promote **directly** to first-class alerts —
 > carrying the agent's MITRE technique and a severity derived from the finding
@@ -810,6 +823,7 @@ detail and [CHANGELOG.md](CHANGELOG.md) for the wave-by-wave build history.
 - **Process-Exec Telemetry + Lineage** — A process-execution event stream with parent→child lineage (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) via auditd execve (with a `/proc`-diff fallback), Windows Security 4688 + Sysmon — not just periodic process-list sampling — feeding the detection engine so you can write lineage rules like "Office spawning a shell"; rate-limited and offline-capable
 - **Fleet Health SLA** — The server enforces a heartbeat SLA: an agent that goes silent or reports high cpu/ram/disk flips to `stale`/`degraded` and raises a transition-debounced alert (dead agents don't spam every sweep), with a Fleet Health dashboard, per-tenant SLA policy, and optional auto-quarantine of reachable tamper-flagged agents
 - **Credential-Theft Detection (T1003)** — The agent detects OS credential dumping: Windows LSASS access (Sysmon EventID 10 with mimikatz/procdump access masks, benign accessors whitelisted) and SAM/registry dumps; Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads via auditd plus `/proc/*/mem` cmdline heuristics — each tagged with its precise MITRE T1003 sub-technique
+- **Endpoint Detection-Rule Content Pack** — The agent's pre-detection engine ships with 42 curated, MITRE-mapped rules seeded per-tenant across all four targets: process/lineage (Office→shell spawn T1566.001, LSASS comsvcs MiniDump T1003.001, LOLBins certutil/regsvr32/mshta/bitsadmin, ransomware shadow-copy deletion T1490, sudoers-NOPASSWD / SSH-authorized_keys / UID-0 persistence), connection (C2 ports 4444/1337/31337, RDP/SMB lateral movement, shell-owned egress), container (privileged / hostPID / docker-sock / dangerous-capability escapes T1610-T1611), and thresholded log rules (SSH & sudo brute force T1110). Every rule is validated against the live agent engine so none is silently dropped; the pack works offline and a hit auto-promotes to an alert. Verified live end-to-end (an Office→shell rule fired in the real agent engine → promoted to a T1566.001 alert)
 - **Agent Detection → SOAR Auto-Response** — High-fidelity endpoint detections (persistence, identity, credential-theft, container, network, process, malware) promote directly to first-class alerts carrying the agent's MITRE technique and a finding-derived severity (T1003 / T1078.003 / T1610-T1611 / T1014 escalate to critical) — no brittle free-text correlation rule required — and flow into the existing SOAR auto-trigger path so an endpoint finding can auto-fire a response playbook (block IP, kill process, isolate host, quarantine). Deduped by fingerprint, tenant-scoped, and admin-gated: the response only fires if an admin has enabled a matching `alert_based` playbook. Verified live (T1003 detection → critical alert → playbook completed)
 - **Identity / Account & Logon Monitoring** — The agent baselines and change-detects the endpoint's local identity surface: new/removed local users (T1136.001) — with a fresh **UID-0 backdoor account** escalated to a root-equivalent alert (T1078.003) — new members of privileged groups (root/sudo/wheel/**docker**, docker flagged root-equivalent) and SSH `authorized_keys` additions (T1098), NOPASSWD sudoers grants (T1548.003), and (Windows) Security-log account/group/admin-logon events 4720/4722/4724/4728/4732/4672; macOS via `dscl`. Each is an `identity` event mapped to its precise MITRE sub-technique (highest-signal cases raised to error), fed through pre-detection; SSH key material is never logged (only a `SHA256:` fingerprint); rate-limited, read-only, off by default
 - **Persistence / Autoruns Monitoring** — The agent baselines every OS autostart surface and change-detects it on a poll: Linux crontabs, `cron.*` run-parts, systemd services and timers, `/etc/rc.local`, and shell init profiles; Windows Run/RunOnce keys, the Startup folder, scheduled tasks, services, and Winlogon/IFEO; macOS LaunchAgents/LaunchDaemons and login items — emitting a `persistence` event (warning on add/change, info on removal) mapped to its precise MITRE Persistence sub-technique (T1053 scheduled task/cron, T1543 services/systemd, T1547 boot/logon autostart, T1546 event-triggered, T1037 init scripts) and fed through pre-detection; rate-limited, read-only, off by default

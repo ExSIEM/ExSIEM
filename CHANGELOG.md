@@ -2,6 +2,64 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.27.0] - 2026-07-04
+
+### Endpoint detection-rule content pack
+
+Ships the agent's pre-detection engine with real day-one coverage. Previously
+only 11 process rules were baked into the agent and the `agent_detection_rules`
+table had zero seeded defaults — connection, container, and log targets had no
+content, and none of the TTPs the agent can now see (lineage, persistence,
+cred-theft cmdlines, container escapes, C2) were covered. This adds a curated,
+MITRE-mapped pack seeded per-tenant.
+
+- **42-rule content pack** (`server/outOfBoxAgentRules.ts`, new): original,
+  vendor-neutral rules across all four agent targets — **process 26, connection
+  6, container 6, log 4**. Coverage includes Office→shell lineage (T1566.001),
+  LSASS comsvcs MiniDump + SAM/SYSTEM export (T1003), shadow-copy create +
+  ransomware inhibit (T1490), `/etc/shadow` read, cron.d/systemd/schtasks
+  persistence (T1053/T1543), `authorized_keys` + NOPASSWD sudoers (T1098/
+  T1548.003), setuid, user/group add, base64-pipe-shell, history tamper,
+  security-tooling disable (T1562.001), event-log clear (T1070.001), five LOLBins
+  (certutil/bitsadmin/regsvr32/mshta/rundll32), reverse shells; C2 ports
+  4444/1337/31337 + RDP/SMB lateral + shell-owned egress (T1571/T1021/T1071);
+  privileged / hostPID / hostNetwork / docker-sock / dangerous-cap / root
+  containers (T1610/T1611); and thresholded SSH/sudo/su brute-force log rules
+  (T1110).
+- **Seeder** `seedOutOfBoxAgentDetectionRules()` mirrors the correlation-rule
+  seeder: a dedicated advisory lock, per-tenant top-up matched by rule name
+  (partial tenants complete, full tenants no-op), chunked
+  `onConflictDoNothing()`, `{seeded, skipped}` return. Wired into startup in
+  `server/index.ts` behind the single-worker guard, alongside the existing
+  out-of-box seeders.
+- **Every rule is validated against the real agent engine** — the test asserts
+  all 42 `definition`s pass `validateDetectionRule` (from `server/predetect.ts`)
+  and use only allowed fields per target, so a malformed rule can't be silently
+  dropped by `assembleDetectionRuleBlock`. `tests/outofbox-agent-rules.test.ts`
+  (21 assertions) also checks unique names/ids, MITRE-id format, per-target
+  coverage, and behavioral regex/threshold spot-checks.
+- **Closes the detect→respond loop for the content pack** (extends Wave 12): the
+  pre-detection engine emits a `category: "detection"` event whose `metadata.mitre`
+  is a bare technique-id STRING (not the `{techniqueId}` object the module
+  detectors use). `server/agentDetectionAlerts.ts` now adds `detection` to the
+  promotable categories and normalizes both MITRE shapes via a new
+  `readMitreTechnique()`, so a content-pack rule hit auto-promotes to an alert
+  (and thence SOAR) with the correct technique and critical escalation.
+- **Verified live end-to-end** against Postgres + the running server: seeding
+  inserted 42 rules/tenant; the agent pulled them via
+  `GET /api/agents/detection-rules`; the `oob-office-spawns-shell` rule **fired
+  in the real agent pre-detection engine** (`T1566.001`, matched on WINWORD.EXE)
+  while a benign process matched nothing; and posting that detection to
+  `/api/agents/logs` promoted it to a `T1566.001` alert.
+
+### Honest limitations
+
+- The field/matcher model has no IP-range logic, so the shell-owned-egress rule
+  matches any dotted-quad `remoteIp` (fires on internal IPs too) — the
+  shell-owns-a-socket signal is the load-bearing part. A few Windows path/log
+  regexes are deliberately loosened (path separator matched with `.`, broad
+  su/lockout alternations) to survive distro/locale variance.
+
 ## [2.26.0] - 2026-07-04
 
 ### Agent detection → SOAR auto-response
