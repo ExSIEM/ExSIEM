@@ -1,6 +1,6 @@
 # Kernel-Level Telemetry — Scoping (Linux eBPF + Windows)
 
-**Status: consumer-side integration BUILT (agent 1.26.0, `exsiem-ktelemetry.js`, gated off by default); the compiled sidecars below remain proposal / not yet built.** This document scopes two future capabilities
+**Status: Linux eBPF add-on BUILT & live-verified (`agent-addons/ebpf-linux/`, platform 2.35.0) + the agent-side consumer (`exsiem-ktelemetry.js`, agent 1.26.0). Both off by default. Windows ETW + inline-prevention phases below remain proposal / not yet built.** This document scopes two future capabilities
 that would move the ExSIEM agent from *userland poll-and-tail* toward *kernel-level
 real-time telemetry* — the single biggest architectural gap between our lean agent
 and kernel-EDR products (CrowdStrike, SentinelOne, Defender for Endpoint).
@@ -47,11 +47,20 @@ hash+HMAC-verified add-on* rather than a rewrite.
 
 ## 2. Wave K-1 — Linux eBPF telemetry
 
+> **✅ BUILT & LIVE-VERIFIED (`agent-addons/ebpf-linux/`).** A real Go +
+> `cilium/ebpf` sidecar that attaches to `sched:sched_process_exec` and
+> `sock:inet_sock_set_state`, drains a BPF ring buffer, and emits the KTEL NDJSON
+> contract. Confirmed end-to-end on a live kernel: real `exec`/`connect` events
+> were captured and flowed through the agent's `exsiem-ktelemetry.js` consumer
+> into pre-detection. It is an **optional add-on** (off by default; the agent
+> degrades to polling without it). Remaining below: more tracepoints
+> (ptrace/module-load/setuid/mount) and the optional LSM-BPF prevention phase.
+
 ### Approach options considered
 
 | Option | How | Verdict |
 |---|---|---|
-| **A. Go CO-RE sidecar** (`cilium/ebpf`) | A small statically-linked Go binary loads prebuilt CO-RE BPF objects, attaches to tracepoints/kprobes, emits JSON. No libbcc, no clang-at-runtime, no kernel headers. | **Recommended** |
+| **A. Go sidecar** (`cilium/ebpf`) — **BUILT** in `agent-addons/ebpf-linux/`, live-verified | A small statically-linked Go binary loads prebuilt CO-RE BPF objects, attaches to tracepoints/kprobes, emits JSON. No libbcc, no clang-at-runtime, no kernel headers. | **Recommended** |
 | B. bcc/bpftrace scripts | Shell out to `bpftrace`. | Rejected — requires bcc + per-kernel headers installed; fragile, heavy. |
 | C. Node native N-API addon (libbpf) | A compiled C addon in the agent. | Rejected — breaks pure-JS core, needs per-arch prebuilds inside the agent. |
 

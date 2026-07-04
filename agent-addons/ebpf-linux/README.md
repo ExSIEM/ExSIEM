@@ -1,0 +1,94 @@
+# ExSIEM Linux eBPF Telemetry Sidecar (optional add-on)
+
+Real-time, **kernel-level** process-exec and outbound-connection telemetry for
+the ExSIEM endpoint agent — the event-driven visibility that closes the
+between-poll gaps of the userland modules and moves ExSIEM toward kernel-EDR
+parity (CrowdStrike / SentinelOne class).
+
+This is a **standalone, opt-in add-on**. The ExSIEM Node.js agent stays pure-JS
+and zero-dependency; it *supervises* this native binary and consumes its output.
+The agent runs fully without it — if the sidecar is absent or the kernel can't
+support eBPF, the agent degrades gracefully to its userland poll/tail modules.
+
+## What it does
+
+It loads a small eBPF program (embedded in the binary) that attaches to two
+stable kernel tracepoints and streams events over a BPF ring buffer:
+
+| Kernel tracepoint | Event | Emitted as (`t`) | MITRE |
+|---|---|---|---|
+| `sched:sched_process_exec` | every successful `execve` (no sampling gaps) | `exec` | T1059 |
+| `sock:inet_sock_set_state` (SYN_SENT) | every outbound TCP connect | `connect` | T1071 |
+
+Each event is enriched in userland (`ppid`, real `exe` path, resolved `user`
+from `/proc` + `/etc/passwd`) and written to **stdout as the KTEL NDJSON
+contract** — one JSON object per line — which the agent's `exsiem-ktelemetry.js`
+consumer normalizes into the existing detection pipeline (feeding pre-detection
+so lineage / C2 rules fire in real time). Example line:
+
+```json
+{"t":"exec","ts":1783207384696,"pid":8219,"ppid":7805,"comm":"whoami","exe":"/usr/bin/whoami","args":"/usr/bin/whoami","user":"root","source":"ebpf"}
+{"t":"connect","ts":1783207384721,"pid":8221,"comm":"python3","process":"python3","raddr":"127.0.0.1","rport":5432,"proto":"tcp","direction":"outbound","source":"ebpf"}
+```
+
+## Design notes
+
+- **No CO-RE / no `vmlinux.h` / no BTF required.** It attaches to tracepoints
+  whose field layout is a stable kernel ABI (verified against the kernel's own
+  `/sys/kernel/tracing/events/.../format`). That means one prebuilt binary loads
+  across kernels **≥ 5.8** (ring buffer) without per-host compilation or BTF —
+  broader host coverage than a CO-RE build, at the cost of not walking
+  `task_struct` in-kernel (ppid/exe are filled from `/proc` instead).
+- **Read-only observation.** No LSM hooks, no blocking, no kernel writes. The BPF
+  verifier guarantees the programs cannot crash the kernel.
+- **Requires** root (or `CAP_BPF` + `CAP_PERFMON` + `CAP_SYS_RESOURCE`) and a
+  kernel with the two tracepoints above (ubiquitous on Linux ≥ 5.8).
+- Zero runtime dependencies — a single static-ish Go binary with the eBPF object
+  embedded via `go:embed`.
+
+## Build
+
+```sh
+# Debian/Ubuntu:  apt-get install -y clang libbpf-dev golang
+# RHEL/Fedora:    dnf install -y clang libbpf-devel golang
+make            # → ./exsiem-ktel-ebpf  (compiles the BPF object, then the Go binary)
+make test       # pure decode unit tests (no kernel)
+make probe      # build, then check whether this host can load the eBPF programs
+```
+
+## Run / integrate
+
+Standalone (writes NDJSON to stdout):
+
+```sh
+sudo ./exsiem-ktel-ebpf            # stream real kernel events
+./exsiem-ktel-ebpf --synthetic     # emit sample events (pipeline self-test, no eBPF)
+./exsiem-ktel-ebpf --probe         # 0 = eBPF supported on this host
+./exsiem-ktel-ebpf --version
+```
+
+With the agent — install the binary on the host, then point the agent at it
+(off by default):
+
+```json
+// agent-config.json (or via server remote config)
+{
+  "enableKernelTelemetry": true,
+  "kernelTelemetrySidecarPath": "/opt/exsiem-agent/exsiem-ktel-ebpf"
+}
+```
+
+The agent spawns and supervises it (restart-with-backoff), reads its NDJSON, and
+routes the kernel events through detection + alert promotion + SOAR — the same
+path every other capability uses.
+
+## Roadmap
+
+- More tracepoints behind the same contract: `ptrace`/`process_vm_readv` (T1003),
+  `finit_module` (T1547.006), `setuid` (T1548), `mount` (T1611), file opens on
+  sensitive paths (T1552).
+- Optional **LSM-BPF prevention** (kernel ≥ 5.7) — *deny* a flagged `execve`
+  before it runs. Gated separately; observation ships first. See
+  [../../docs/KERNEL_TELEMETRY_SCOPING.md](../../docs/KERNEL_TELEMETRY_SCOPING.md).
+
+GPLv2 (the eBPF programs use GPL-only kernel helpers).

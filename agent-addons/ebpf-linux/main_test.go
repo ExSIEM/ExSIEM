@@ -1,0 +1,117 @@
+package main
+
+import "testing"
+
+// mkComm packs a comm string into the fixed 16-byte field.
+func mkComm(s string) [16]byte {
+	var c [16]byte
+	copy(c[:], s)
+	return c
+}
+
+func mkArg(b []byte) [256]byte {
+	var a [256]byte
+	copy(a[:], b)
+	return a
+}
+
+func TestCstr(t *testing.T) {
+	bash := mkComm("bash")
+	if got := cstr(bash[:]); got != "bash" {
+		t.Fatalf("cstr bash: got %q", got)
+	}
+	// no NUL terminator → whole slice, trimmed by copy semantics
+	full := [16]byte{'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p'}
+	if got := cstr(full[:]); got != "abcdefghijklmnop" {
+		t.Fatalf("cstr full: got %q", got)
+	}
+	if got := cstr([]byte{0, 'x'}); got != "" {
+		t.Fatalf("cstr leading-nul: got %q", got)
+	}
+}
+
+func TestDecodeExec(t *testing.T) {
+	ev := ktelEvent{
+		Kind: ktelExec, Pid: 4242, Uid: 0,
+		Comm: mkComm("powershell"),
+		Arg:  mkArg([]byte("/usr/bin/pwsh")),
+	}
+	l, ok := decode(ev)
+	if !ok {
+		t.Fatal("exec decode returned !ok")
+	}
+	if l.T != "exec" {
+		t.Fatalf("t: got %q want exec", l.T)
+	}
+	if l.Pid != 4242 {
+		t.Fatalf("pid: got %d", l.Pid)
+	}
+	if l.Comm != "powershell" {
+		t.Fatalf("comm: got %q", l.Comm)
+	}
+	if l.Args != "/usr/bin/pwsh" {
+		t.Fatalf("args: got %q", l.Args)
+	}
+}
+
+func TestDecodeConnectV4(t *testing.T) {
+	// 203.0.113.9 = 0xCB 0x00 0x71 0x09
+	ev := ktelEvent{
+		Kind: ktelConnect, Pid: 5555, Rport: 4444, Family: 4,
+		Comm: mkComm("nc"),
+		Arg:  mkArg([]byte{203, 0, 113, 9}),
+	}
+	l, ok := decode(ev)
+	if !ok {
+		t.Fatal("connect v4 decode returned !ok")
+	}
+	if l.T != "connect" {
+		t.Fatalf("t: got %q", l.T)
+	}
+	if l.Raddr != "203.0.113.9" {
+		t.Fatalf("raddr: got %q want 203.0.113.9", l.Raddr)
+	}
+	if l.Rport != 4444 {
+		t.Fatalf("rport: got %d", l.Rport)
+	}
+	if l.Proto != "tcp" || l.Direction != "outbound" {
+		t.Fatalf("proto/dir: got %q/%q", l.Proto, l.Direction)
+	}
+	if l.Process != "nc" {
+		t.Fatalf("process: got %q", l.Process)
+	}
+}
+
+func TestDecodeConnectV6(t *testing.T) {
+	// ::1 (loopback) = 15 zero bytes then 0x01
+	var v6 [16]byte
+	v6[15] = 1
+	ev := ktelEvent{
+		Kind: ktelConnect, Pid: 6, Rport: 443, Family: 6,
+		Comm: mkComm("curl"),
+		Arg:  mkArg(v6[:]),
+	}
+	l, ok := decode(ev)
+	if !ok {
+		t.Fatal("connect v6 decode returned !ok")
+	}
+	if l.Raddr != "::1" {
+		t.Fatalf("raddr v6: got %q want ::1", l.Raddr)
+	}
+	if l.Rport != 443 {
+		t.Fatalf("rport: got %d", l.Rport)
+	}
+}
+
+func TestDecodeUnknownKind(t *testing.T) {
+	if _, ok := decode(ktelEvent{Kind: 99}); ok {
+		t.Fatal("unknown kind should return !ok")
+	}
+}
+
+func TestDecodeConnectBadFamily(t *testing.T) {
+	// family 0 → no ip → dropped
+	if _, ok := decode(ktelEvent{Kind: ktelConnect, Family: 0}); ok {
+		t.Fatal("connect with no family should be dropped")
+	}
+}
