@@ -42,6 +42,18 @@ Verified: `values(category)` → `"dns, authentication, endpoint"`,
 `first(sourceIp)` → a real IP, `distinct(sourceIp)` → the true count, while
 `avg`/`max`/percentile outputs are byte-for-byte unchanged.
 
+### ExQL — 25 new example queries in the explorer
+
+Added 25 new hunt queries to the ExQL example library (now 252), each validated
+end-to-end against the live engine. They cover password spray, Kerberoasting,
+SMB lateral-movement fan-out, DNS-tunneling by query length, C2 beacon-cadence
+(`timechart ... by destinationIp`), scheduled-task/Run-key persistence, encoded
+PowerShell, LSASS access, cloud access-key creation and console brute-force,
+weighted-severity scoring (`case` eval), multi-stat risk profiles, single-IOC
+pivot timelines, CVE extraction (`rex`), and session source-IP changes
+(`first`/`last`). They exercise the just-fixed space-separated multi-stat and
+`values`/`first`/`last` paths so the docs match real behavior.
+
 ### A malformed agent timestamp could drop a whole batch of logs (+ 500s)
 
 Fuzzing the agent log-ingestion endpoint (`POST /api/agents/logs`) with a real
