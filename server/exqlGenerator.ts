@@ -317,6 +317,9 @@ export function looksLikeExQL(query: string): boolean {
   // sources, shortcuts, and aggregations, which running it verbatim would miss.
   const nlRequest = /\b(show|give|find|display|list\s+all|how\s+many|number\s+of|average|mean|median|sum\s+of|total\s+of|most\s+(common|frequent)|least\s+(common|frequent)|rarest|uncommon|unusual|unique|distinct|per\s+\w+|which|what|who|whom)\b/i.test(q);
   if (nlRequest) return false;
+  // A bare ATT&CK technique id (not already the mitre:/technique:/ttp: shortcut)
+  // is an NL hunt request — let the translator map it to the mitre: shortcut.
+  if (/\bT\d{4}(?:\.\d{3})?\b/i.test(q) && !/(mitre|technique|ttp)\s*:\s*T\d/i.test(q)) return false;
   if (/\blast\s+\d+\s*(s|m|h|d|w|min|hour|day|week)/i.test(q)) return true;
   if (/\b(where|count by|stats|sort|dedup|top \d|rare \d|timechart|timeline)\b/i.test(q)) return true;
   return false;

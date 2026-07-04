@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — NL translation understands ATT&CK techniques + the database source
+
+Extended the natural-language translator: a bare ATT&CK technique id in a prompt
+("hunt for T1059", "show me technique T1003", "T1078 activity last 7d") is now
+extracted to the `mitre:` shortcut, and `looksLikeExQL` routes bare-technique
+prompts to translation instead of running them verbatim (real ExQL — a
+`mitre:`/`technique:` shortcut or a pipe — still runs directly). Also added
+`database` source detection ("sql queries by user", "db access"). Verified across
+prompts; all 352 examples unchanged.
+
 ### ExQL — cloud-provider + compliance query packs (library now 352)
 
 Added 24 validated hunts across eight new categories. **Cloud**: AWS (no-MFA

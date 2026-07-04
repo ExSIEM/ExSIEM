@@ -649,6 +649,7 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
   else if (/\bplaybooks?\b|soar\b/i.test(q)) parts.push("playbooks");
   else if (/\bcorrelation\s+rules?\b|\bdetection\s+rules?\b/i.test(q)) parts.push("rules");
   else if (/\bagents?\b|collectors?\b|sensors?\b/i.test(q)) parts.push("agents");
+  else if (/\bdatabase\b|\bsql\s+quer|\bdb\s+(access|activity|logs?)/i.test(q)) parts.push("database");
 
   // Extract IP addresses
   const ips = query.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g);
@@ -658,6 +659,11 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
   // vulnerability category). e.g. "CVE-2021-44228 exploit attempts".
   const cveMatch = query.match(/\bCVE-\d{4}-\d{4,7}\b/i);
   if (cveMatch) parts.push(`cve:${cveMatch[0].toUpperCase()}`);
+
+  // Extract an ATT&CK technique id → mitre: shortcut ("hunt for T1059",
+  // "technique T1003.001", "T1078 activity"). Very common in threat hunting.
+  const ttpMatch = query.match(/\bT\d{4}(?:\.\d{3})?\b/i);
+  if (ttpMatch) parts.push(`mitre:${ttpMatch[0].toUpperCase()}`);
 
   // Extract a file hash (md5/sha1/sha256) → hash: shortcut.
   const hashMatch = query.match(/\b([a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/i);
@@ -828,10 +834,10 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
   // returned ALL recent logs instead of matching the term. When no content
   // filter and no aggregation pipe was derived, treat the leftover text as a
   // literal keyword search so executeExQL matches it against the message.
-  const FIRST_CLASS_SOURCES = new Set(["alerts", "offenses", "iocs", "assets", "playbooks", "rules", "agents"]);
+  const FIRST_CLASS_SOURCES = new Set(["alerts", "offenses", "iocs", "assets", "playbooks", "rules", "agents", "database"]);
   const hasContentFilter = parts.some(p =>
     p.startsWith("category=") || p.startsWith("ip:") || p.startsWith("user:") ||
-    p.startsWith("cve:") || p.startsWith("hash:") || p.startsWith("port:") ||
+    p.startsWith("cve:") || p.startsWith("mitre:") || p.startsWith("hash:") || p.startsWith("port:") ||
     p.startsWith("action=") || p.startsWith("blade:") || FIRST_CLASS_SOURCES.has(p));
   if (!hasContentFilter && pipes.length === 0) {
     const kw = query
