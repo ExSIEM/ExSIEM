@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Security — gate the /api/_debug/parse-log dev endpoint to admin
+
+An audit of the newest agent code (Waves 14–18: removable-media, host-firewall,
+kernel-module, DNS, and cryptominer monitoring) came back clean — the server-side
+ingestion/promotion path was fuzzed with malformed detections for every new
+category (0 crashes, 0 batch errors), the fleet config deep-merge is
+prototype-pollution-safe (both inputs are `.strict()`-validated), and the agent
+collectors' parsers (cryptominer /proc + CPU%, DNS DGA entropy/scoring) guard
+every division and never throw. The GET (443) and viewer-authz mutating (461)
+sweeps found no new 500s or authorization gaps.
+
+The one item worth hardening: `POST /api/_debug/parse-log` — a debug-namespace
+utility not wired into any UI — was reachable by any authenticated user,
+including read-only viewers. A `/_debug/` endpoint exposed to viewers is an audit
+red flag in a security product even when it's read-only and only parses the
+caller's own input. It now requires admin. Verified: viewer/analyst `403`, admin
+`200`.
+
 ## [2.33.0] - 2026-07-04
 
 ### Cryptominer / resource-hijacking detection (agent 1.25.0)

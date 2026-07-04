@@ -2113,7 +2113,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Debug-only: directly call parseLogLine from logParsers.ts (the parser
   // used by the syslog UDP worker). Used to compare against the
   // autoLogNormalizer behaviour exposed by /api/logs/normalize-auto.
-  app.post("/api/_debug/parse-log", apiLimiter, isAuthenticated, async (req: any, res) => {
+  // Debug/dev utility: parse a raw log line and return the structured result.
+  // Not wired into any UI flow. Gated to admin — a `/_debug/` endpoint exposed to
+  // read-only viewers in a security product is an audit red flag even when it's
+  // read-only and only touches the caller's own input.
+  app.post("/api/_debug/parse-log", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
     try {
       const { parseLogLine } = await import("./logParsers");
       const r = (parseLogLine as any)(String(req.body?.line || ""));
