@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useState, lazy, Suspense } from "react";
 import type { ReactNode } from "react";
-import Uppy from "@uppy/core";
-import { DashboardModal } from "@uppy/react";
-import "@uppy/core/dist/style.min.css";
-import "@uppy/dashboard/dist/style.min.css";
-import AwsS3 from "@uppy/aws-s3";
 import type { UploadResult } from "@uppy/core";
 import { Button } from "@/components/ui/button";
+
+// The Uppy machinery lives in a separate module so it is code-split into its
+// own async chunk. It is only imported the first time the user opens the
+// uploader, keeping Uppy off the initial page chunk (e.g. the assets page).
+const UppyDashboard = lazy(() => import("./UppyDashboard"));
 
 interface ObjectUploaderProps {
   maxNumberOfFiles?: number;
@@ -26,7 +26,7 @@ interface ObjectUploaderProps {
 /**
  * A file upload component that renders as a button and provides a modal interface for
  * file management.
- * 
+ *
  * Features:
  * - Renders as a customizable button that opens a file upload modal
  * - Provides a modal interface for:
@@ -34,10 +34,11 @@ interface ObjectUploaderProps {
  *   - File preview
  *   - Upload progress tracking
  *   - Upload status display
- * 
+ *
  * The component uses Uppy under the hood to handle all file upload functionality.
- * All file management features are automatically handled by the Uppy dashboard modal.
- * 
+ * Uppy is lazily loaded on first open so it does not weigh down the initial page
+ * bundle. All file management features are handled by the Uppy dashboard modal.
+ *
  * @param props - Component props
  * @param props.maxNumberOfFiles - Maximum number of files allowed to be uploaded
  *   (default: 1)
@@ -62,37 +63,36 @@ export function ObjectUploader({
   allowedFileTypes = ["text/csv"],
 }: ObjectUploaderProps) {
   const [showModal, setShowModal] = useState(false);
-  const [uppy] = useState(() =>
-    new Uppy({
-      restrictions: {
-        maxNumberOfFiles,
-        maxFileSize,
-        allowedFileTypes,
-      },
-      autoProceed: false,
-    })
-      .use(AwsS3, {
-        shouldUseMultipart: false,
-        getUploadParameters: onGetUploadParameters,
-      })
-      .on("complete", (result) => {
-        onComplete?.(result);
-        setShowModal(false);
-      })
-  );
+  // Once opened the modal stays mounted so the Uppy instance (and its in-flight
+  // upload state) survives close/reopen; it is never mounted until first click.
+  const [everOpened, setEverOpened] = useState(false);
 
   return (
     <div>
-      <Button onClick={() => setShowModal(true)} className={buttonClassName} data-testid="upload-csv-button">
+      <Button
+        onClick={() => {
+          setEverOpened(true);
+          setShowModal(true);
+        }}
+        className={buttonClassName}
+        data-testid="upload-csv-button"
+      >
         {children}
       </Button>
 
-      <DashboardModal
-        uppy={uppy}
-        open={showModal}
-        onRequestClose={() => setShowModal(false)}
-        proudlyDisplayPoweredByUppy={false}
-      />
+      {everOpened && (
+        <Suspense fallback={null}>
+          <UppyDashboard
+            open={showModal}
+            onRequestClose={() => setShowModal(false)}
+            maxNumberOfFiles={maxNumberOfFiles}
+            maxFileSize={maxFileSize}
+            allowedFileTypes={allowedFileTypes}
+            onGetUploadParameters={onGetUploadParameters}
+            onComplete={onComplete}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
