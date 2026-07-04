@@ -14131,7 +14131,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         updateData.approvedBy = userId;
         updateData.approvedAt = new Date();
       }
-      const execution = await storage.updateSoarPlaybookExecution(req.params.id, updateData);
+      // Atomic, compare-and-swap transition guarded on the current status. If a
+      // concurrent request (or a UI double-click) already moved this execution out
+      // of `existing.status`, no row matches and we return 409 without resuming —
+      // this prevents a double-approval from executing the playbook's actions twice.
+      const execution = await storage.updateSoarPlaybookExecutionIfStatus(
+        req.params.id,
+        existing.status as string,
+        updateData,
+      );
+      if (!execution) {
+        return res.status(409).json({ message: "Execution was already updated by another request" });
+      }
       // Resume execution asynchronously when approved
       if (status === "approved" && existing.playbookId) {
         executePlaybook(

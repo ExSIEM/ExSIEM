@@ -624,6 +624,7 @@ export interface IStorage {
   createSoarPlaybookExecution(execution: InsertSoarPlaybookExecution): Promise<SoarPlaybookExecution>;
   getSoarPlaybookExecutions(playbookId?: string, tenantId?: string): Promise<SoarPlaybookExecution[]>;
   updateSoarPlaybookExecution(id: string, execution: Partial<SoarPlaybookExecution>): Promise<SoarPlaybookExecution>;
+  updateSoarPlaybookExecutionIfStatus(id: string, expectedStatus: string, execution: Partial<SoarPlaybookExecution>): Promise<SoarPlaybookExecution | undefined>;
 
   // Attack Path operations
   createAttackPath(path: InsertAttackPath): Promise<AttackPath>;
@@ -3803,6 +3804,23 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  // Atomic status transition: only applies the update if the execution is still in
+  // `expectedStatus`. Returns the updated row, or undefined if no row matched
+  // (i.e. another request already transitioned it). This is the concurrency guard
+  // that prevents a double-approval from resuming a playbook twice.
+  async updateSoarPlaybookExecutionIfStatus(
+    id: string,
+    expectedStatus: string,
+    execution: Partial<SoarPlaybookExecution>,
+  ): Promise<SoarPlaybookExecution | undefined> {
+    const [result] = await db
+      .update(soarPlaybookExecutions)
+      .set(execution)
+      .where(and(eq(soarPlaybookExecutions.id, id), eq(soarPlaybookExecutions.status, expectedStatus)))
+      .returning();
+    return result;
+  }
+
   // Attack Path operations
 
   async createAttackPath(path: InsertAttackPath): Promise<AttackPath> {
@@ -6070,6 +6088,19 @@ export class MemStorage implements IStorage {
 
   async updateSoarPlaybookExecution(id: string, execution: Partial<SoarPlaybookExecution>): Promise<SoarPlaybookExecution> {
     const [result] = await db.update(soarPlaybookExecutions).set(execution).where(eq(soarPlaybookExecutions.id, id)).returning();
+    return result;
+  }
+
+  async updateSoarPlaybookExecutionIfStatus(
+    id: string,
+    expectedStatus: string,
+    execution: Partial<SoarPlaybookExecution>,
+  ): Promise<SoarPlaybookExecution | undefined> {
+    const [result] = await db
+      .update(soarPlaybookExecutions)
+      .set(execution)
+      .where(and(eq(soarPlaybookExecutions.id, id), eq(soarPlaybookExecutions.status, expectedStatus)))
+      .returning();
     return result;
   }
 

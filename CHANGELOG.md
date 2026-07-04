@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Security — close a SOAR approval TOCTOU that could double-execute a playbook
+
+Auditing the SOAR playbook execution path surfaced a time-of-check/time-of-use
+race in the approval endpoint. `PATCH /api/soar/executions/:id` read the
+execution's current status, checked the transition against an allowlist
+(`waiting_approval → approved`), and then issued an **unconditional** status
+update before resuming the playbook. Two approvals arriving together — two
+analysts, or a single UI double-click — both read `waiting_approval`, both
+passed the allowlist, and both called `executePlaybook(...)` to resume. The
+resume path runs the playbook's remaining steps, so any dangerous actions still
+pending (`block_ip`, `isolate_host`, `run_script`) executed **twice**.
+
+The transition is now a compare-and-swap: a new
+`storage.updateSoarPlaybookExecutionIfStatus(id, expectedStatus, patch)` applies
+the update with a `WHERE id = ? AND status = ?` guard and returns the row only
+if it actually matched. The route resumes the playbook **only** when that update
+returned a row; a loser gets `409 "already updated by another request"` and does
+not resume. Verified with two concurrent approvals against a live
+`waiting_approval` row: exactly one wins, the other returns undefined, and a
+stale re-approve after the transition is rejected.
+
 ### Security — gate the /api/_debug/parse-log dev endpoint to admin
 
 An audit of the newest agent code (Waves 14–18: removable-media, host-firewall,
