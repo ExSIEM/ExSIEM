@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.17.0] - 2026-07-04
+
+### Fleet-wide live-query broadcast
+
+Ask one read-only question across the whole fleet at once — "which of my hosts
+has this file / this process / a connection to this IP?" — and watch answers
+aggregate as agents report. Builds entirely on the Wave 5a live-query
+machinery; the **agent is unchanged**.
+
+- **Fan-out**: `POST /api/agents/queries/broadcast` ({queryType, params,
+  target:{mode:'all'|'group'|'agents'}}) creates one `agent_query_batches` row
+  plus N individually-signed per-agent `agent_queries` (each stamped with
+  `query_batch_id`). Those children flow through the *exact same* machine
+  endpoints as a single query — each signed over its own agentId, so a
+  signature only validates for the host it was minted for.
+- **Target resolution** (tenant-scoped): all active agents, a group's members,
+  or a specific set (cross-tenant/unknown ids → 404, not silent drop);
+  fan-out capped at 1000; each target's `configUpdatedAt` is bumped to poll
+  promptly.
+- **Aggregation**: `GET /api/agents/queries/batches/:id` returns the batch, a
+  summary (answered / matched / pending / failed, total rows), and per-agent
+  results (hostname, status, rowCount, rows) — bounded across agents with a
+  truncation flag. Batch rollup status (`in_progress`/`partial`/`completed`/
+  `expired`) is computed on read from the children, so the machine result
+  callback is untouched. `GET /api/agents/queries/batches` lists history.
+- **UI**: a new admin-only **Fleet Query** page (query type + params, target
+  picker, aggregated per-host table with a summary header + batch history).
+  New `agent_query_batches` table + `agent_queries.query_batch_id` — **run
+  `npm run db:push` on upgrade**.
+- Tests: `fleet-query-api` (39) in CI; verified live end-to-end (broadcast to
+  15 agents, each got a signed pending query, an agent answered, the batch
+  rolled up with its rows; invalid query type rejected).
+
 ## [2.16.0] - 2026-07-04
 
 ### Container / Docker runtime monitoring (agent 1.13.0)

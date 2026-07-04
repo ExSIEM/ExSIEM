@@ -2,7 +2,7 @@ import type { Express } from "express";
 import express from "express";
 import { createServer, type Server } from "http";
 import passport from "passport";
-import { storage } from "./storage";
+import { storage, computeBatchRollupStatus } from "./storage";
 import { createChildLogger } from "./logger";
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./rbac";
 import { setupAuth, isAuthenticated } from "./auth";
@@ -3341,6 +3341,251 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`POST /api/agents/queries/:queryId/result failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to record query result" });
+    }
+  });
+
+  // ── Fleet-wide live query broadcast ─────────────────────────────────────────
+  // Ask the SAME read-only question of MANY agents at once. A broadcast is NOT a
+  // new agent protocol: it creates ONE batch row plus N individually-signed
+  // per-agent agentQueries that flow through the EXACT machine pull/result path
+  // above — agents need zero changes. Admin-only, tenant-scoped, allowlisted.
+  // Registered before /api/agents/:id so the literal path is never captured.
+  const MAX_BROADCAST_TARGETS = 1000;
+
+  app.post("/api/agents/queries/broadcast", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "No tenant context" });
+
+      const { queryType, params, target, ttlSecs } = req.body ?? {};
+
+      // Same allowlist + param validation as the single-agent live query.
+      const validated = validateQuery(queryType, params);
+      if (!validated.ok) {
+        return res.status(400).json({ message: `Validation failed: ${validated.error}` });
+      }
+
+      const mode = target?.mode;
+      if (mode !== "all" && mode !== "group" && mode !== "agents") {
+        return res.status(400).json({ message: "target.mode must be 'all', 'group', or 'agents'" });
+      }
+      const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 30), 3600) : 300;
+
+      // Resolve the target agent set WITHIN the caller's tenant. Cross-tenant
+      // agents are never reachable — getAgents is tenant-scoped and explicit ids
+      // are re-checked below.
+      const tenantAgents = await storage.getAgents(tenantId);
+      const activeAgents = tenantAgents.filter((a: any) => a.status === "active");
+      let targets: any[] = [];
+      const targetSpec: any = { mode };
+
+      if (mode === "all") {
+        targets = activeAgents;
+      } else if (mode === "group") {
+        const groupId = typeof target.groupId === "string" ? target.groupId : "";
+        if (!groupId) return res.status(400).json({ message: "target.groupId is required for mode 'group'" });
+        const group = await storage.getAgentGroupById(groupId);
+        if (!group || (group as any).tenantId !== tenantId) {
+          return res.status(404).json({ message: "Group not found" });
+        }
+        targetSpec.groupId = groupId;
+        targets = activeAgents.filter((a: any) => a.groupId === groupId);
+      } else {
+        const agentIds: string[] = Array.isArray(target.agentIds) ? target.agentIds.filter((x: any) => typeof x === "string") : [];
+        if (agentIds.length === 0) return res.status(400).json({ message: "target.agentIds must be a non-empty array for mode 'agents'" });
+        targetSpec.agentIds = agentIds;
+        const byId = new Map(tenantAgents.map((a: any) => [a.id, a]));
+        for (const id of agentIds) {
+          const a = byId.get(id);
+          // Reject cross-tenant / unknown ids explicitly rather than silently
+          // dropping — an analyst targeting a wrong-tenant host should know.
+          if (!a) return res.status(404).json({ message: `Agent ${id} not found in this tenant` });
+          if ((a as any).status === "active") targets.push(a);
+        }
+        // De-dup in case the same id was listed twice.
+        const seen = new Set<string>();
+        targets = targets.filter((a: any) => (seen.has(a.id) ? false : (seen.add(a.id), true)));
+      }
+
+      if (targets.length === 0) {
+        return res.status(400).json({ message: "No active target agents matched the selection" });
+      }
+      if (targets.length > MAX_BROADCAST_TARGETS) {
+        return res.status(400).json({ message: `Fan-out too large: ${targets.length} targets exceeds the cap of ${MAX_BROADCAST_TARGETS}. Narrow the selection.` });
+      }
+
+      const userId = (req as any).user?.id;
+      const createdAt = new Date();
+
+      // Create the correlation batch first so every child can point back at it.
+      const batch = await storage.createAgentQueryBatch({
+        tenantId,
+        queryType: validated.queryType!,
+        params: validated.params!,
+        targetSpec,
+        requestedBy: userId,
+        totalTargets: targets.length,
+        status: "pending",
+      } as any);
+
+      // Fan out: one signed, TTL-bounded per-agent query each. Each is signed
+      // individually over ITS agentId, so a signature only validates for the
+      // agent it was minted for (per-agent tamper/replay detection unchanged).
+      for (const agent of targets) {
+        const signature = computeQuerySignature({
+          agentId: agent.id,
+          queryType: validated.queryType!,
+          params: validated.params!,
+          createdAt,
+          ttlSecs: ttl,
+        });
+        await storage.createAgentQuery({
+          tenantId,
+          agentId: agent.id,
+          queryBatchId: batch.id,
+          queryType: validated.queryType!,
+          params: validated.params!,
+          status: "pending",
+          requestedBy: userId,
+          ttlSecs: ttl,
+          signature,
+          createdAt,
+        } as any);
+        // Bump configUpdatedAt so each agent polls promptly on its next heartbeat.
+        try { await storage.updateAgent(agent.id, { configUpdatedAt: new Date() } as any); } catch {}
+      }
+
+      await storage.recordAgentActivity({
+        agentId: targets[0].id,
+        activityType: "live_query_broadcast",
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers["user-agent"] || undefined,
+        status: "success",
+        metadata: { queryType: validated.queryType, batchId: batch.id, totalTargets: targets.length, mode, requestedBy: userId },
+      } as any);
+
+      res.status(201).json({ batchId: batch.id, totalTargets: targets.length });
+    } catch (error: any) {
+      routeLog.error(`POST /api/agents/queries/broadcast failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to broadcast query" });
+    }
+  });
+
+  // Admin-facing: list recent broadcast batches with their rollup status + counts.
+  app.get("/api/agents/queries/batches", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "No tenant context" });
+      const limit = Math.min(parseInt(String(req.query.limit ?? "50"), 10) || 50, 200);
+      const batches = await storage.getAgentQueryBatches(tenantId, { limit });
+
+      const out = [] as any[];
+      for (const b of batches) {
+        const children = await storage.getAgentQueries(tenantId, { queryBatchId: b.id, limit: 2000 });
+        const statuses = children.map((c: any) => c.status);
+        const rollup = computeBatchRollupStatus(statuses);
+        out.push({
+          id: b.id,
+          queryType: b.queryType,
+          params: b.params,
+          targetSpec: b.targetSpec,
+          totalTargets: b.totalTargets,
+          requestedBy: b.requestedBy,
+          createdAt: b.createdAt,
+          status: rollup,
+          answered: statuses.filter((s: string) => s === "completed").length,
+          failed: statuses.filter((s: string) => s === "failed").length,
+          expired: statuses.filter((s: string) => s === "expired").length,
+          matched: children.filter((c: any) => (c.rowCount ?? 0) > 0).length,
+        });
+      }
+      res.json(out);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/queries/batches failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch batches" });
+    }
+  });
+
+  // Admin-facing aggregation view: the batch + its per-agent results. This is
+  // the endpoint the Fleet Query UI polls. Rows are bounded across agents (cap
+  // total rows; beyond the cap keep per-agent rowCounts but drop row bodies with
+  // a truncation note) so one huge fleet answer can't blow up the response.
+  const MAX_BATCH_TOTAL_ROWS = 5000;
+  app.get("/api/agents/queries/batches/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "No tenant context" });
+      const batch = await storage.getAgentQueryBatchById(req.params.id);
+      if (!batch || (batch as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Batch not found" });
+      }
+
+      const children = await storage.getAgentQueries(tenantId, { queryBatchId: batch.id, limit: 2000 });
+      const tenantAgents = await storage.getAgents(tenantId);
+      const agentById = new Map(tenantAgents.map((a: any) => [a.id, a]));
+
+      const statuses = children.map((c: any) => c.status);
+      const rollup = computeBatchRollupStatus(statuses);
+
+      let rowsBudget = MAX_BATCH_TOTAL_ROWS;
+      let totalRows = 0;
+      let responseTruncated = false;
+      const agentsOut = children
+        .sort((a: any, b: any) => (b.rowCount ?? 0) - (a.rowCount ?? 0))
+        .map((c: any) => {
+          const agent = agentById.get(c.agentId);
+          const allRows: any[] = Array.isArray(c.result?.rows) ? c.result.rows : [];
+          totalRows += allRows.length;
+          let rows = allRows;
+          let truncated = !!c.result?.truncated;
+          if (allRows.length > rowsBudget) {
+            rows = allRows.slice(0, Math.max(0, rowsBudget));
+            truncated = true;
+            responseTruncated = true;
+          }
+          rowsBudget = Math.max(0, rowsBudget - rows.length);
+          return {
+            queryId: c.id,
+            agentId: c.agentId,
+            agentName: (agent as any)?.name ?? null,
+            hostname: (agent as any)?.hostname ?? null,
+            status: c.status,
+            rowCount: c.rowCount ?? allRows.length,
+            rows,
+            truncated,
+            note: c.result?.note,
+            completedAt: c.completedAt,
+          };
+        });
+
+      const summary = {
+        totalTargets: batch.totalTargets,
+        answered: statuses.filter((s: string) => s === "completed").length,
+        matched: children.filter((c: any) => (c.rowCount ?? 0) > 0).length,
+        pending: statuses.filter((s: string) => s === "pending" || s === "sent").length,
+        failed: statuses.filter((s: string) => s === "failed").length,
+        expired: statuses.filter((s: string) => s === "expired").length,
+        totalRows,
+        responseTruncated,
+      };
+
+      res.json({
+        batch: {
+          id: batch.id,
+          queryType: batch.queryType,
+          params: batch.params,
+          targetSpec: batch.targetSpec,
+          totalTargets: batch.totalTargets,
+          requestedBy: batch.requestedBy,
+          createdAt: batch.createdAt,
+          status: rollup,
+        },
+        summary,
+        agents: agentsOut,
+      });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/queries/batches/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch batch" });
     }
   });
 

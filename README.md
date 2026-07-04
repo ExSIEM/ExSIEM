@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.16.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.17.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.16.0) — Container/Docker runtime monitoring (agent 1.13.0):** the
+> **Latest (2.17.0) — Fleet-wide live-query broadcast:** ask one read-only
+> question across your whole fleet at once ("which of my hosts has this file /
+> this process / a connection to this IP?") and watch answers aggregate as
+> agents report. A broadcast fans out to individually-signed per-agent queries
+> over the existing live-query channel — the agent is unchanged — with a Fleet
+> Query page that rolls up per-host results. Verified live across 15 agents. See
+> [CHANGELOG.md](CHANGELOG.md#2170---2026-07-04).
+
+> **2.16.0 — Container/Docker runtime monitoring (agent 1.13.0):** the
 > agent now watches the container runtime (docker/podman/nerdctl) — enumerating
 > running containers, flagging risky configs (privileged, host network/PID,
 > docker.sock mounted, running as root, dangerous capabilities), reporting
@@ -688,6 +696,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Network Connection Monitoring** — The agent enumerates live connections (with the owning process resolved via `/proc` socket inodes on Linux), reports new external outbound connections, flags C2 beaconing by cadence, and matches connections against detection rules (`connection` target) — the endpoint's first real network visibility
 - **Agent Self-Protection** — Tamper-evident endpoint agent: it hashes its own runtime modules and reports modification/replacement, flags when a monitoring flag is disabled locally, and records stop signals and `kill -9` via the durable spool — so an attacker blinding the agent leaves evidence; a signed self-upgrade re-baselines silently
 - **Live Query** — Ask a live endpoint a one-shot question (processes, connections, file-present-and-hash, find-files, package/service status, kernel modules) and get rows back within a poll interval; signed and TTL-bounded like active response, admin-gated, and read-only by design (a fixed collector allowlist, no arbitrary shell)
+- **Fleet-Wide Query Broadcast** — Ask the same read-only live query across all agents, a group, or a selected set at once, and aggregate the answers per host ("which of my hosts has this file / process / connection?"); fans out to individually-signed per-agent queries over the same channel, so the agent is unchanged
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
@@ -2731,6 +2740,13 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.17.0 (2026-07-04)
+
+**Fleet-wide live-query broadcast**
+- `POST /api/agents/queries/broadcast` fans a read-only query out to all agents / a group / a selected set as individually-signed per-agent queries (agent unchanged); target resolution is tenant-scoped, capped at 1000, cross-tenant ids rejected
+- Aggregation endpoint returns a per-host result table + summary (answered/matched/pending/failed, total rows); batch rollup status computed on read from children; new admin-only Fleet Query page
+- New `agent_query_batches` table + `agent_queries.query_batch_id` (`npm run db:push` on upgrade); 39-check CI suite + live end-to-end verification across 15 agents
 
 ### v2.16.0 (2026-07-04)
 

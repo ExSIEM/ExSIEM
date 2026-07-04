@@ -1079,6 +1079,19 @@ only for admins and only once the agent reports the `live-query` capability; the
 result rows render in a table and the per-agent query history (status, row count,
 timestamp) is shown alongside.
 
+**Fleet-wide broadcast (same allowlist, one aggregated answer).** The SIEM's
+**Fleet Query** page (admins only) lets an analyst ask the SAME read-only
+question of MANY agents at once — all active agents, a group, or a hand-picked
+set — to answer "which of my hosts has this file / this process / a connection
+to this IP?". This requires **no agent-side changes**: the server fans a
+broadcast out into N individually-signed per-agent queries that arrive through
+the exact `GET /api/agents/queries/pending` / `POST
+/api/agents/queries/:id/result` path each agent already serves. The **same
+read-only allowlist, HMAC signing, and TTL** apply per query, and answers
+aggregate as agents report — the page shows a per-host result table and a
+rollup (X/Y agents answered, how many hosts matched). A fan-out cap bounds how
+many endpoints one broadcast can touch.
+
 ---
 
 ## Installation

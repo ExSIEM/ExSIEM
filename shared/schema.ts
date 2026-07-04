@@ -1824,10 +1824,54 @@ export const AGENT_QUERY_STATUSES = [
 ] as const;
 export type AgentQueryStatus = (typeof AGENT_QUERY_STATUSES)[number];
 
+// ── Fleet-wide live query broadcast ───────────────────────────────────────────
+// An analyst asks the SAME read-only question of MANY agents at once. A single
+// broadcast fans out into N per-agent agentQueries (each individually signed,
+// TTL-bounded, and delivered through the SAME machine pull/result path — agents
+// need ZERO changes). This batch row correlates the fan-out so the UI can show
+// one aggregated fleet answer ("which of my 500 hosts has this file?"). The
+// batch's rollup status is DERIVED from its child queries (see storage helper).
+export const AGENT_QUERY_BATCH_STATUSES = [
+  "pending", "in_progress", "completed", "partial", "expired",
+] as const;
+export type AgentQueryBatchStatus = (typeof AGENT_QUERY_BATCH_STATUSES)[number];
+
+export const agentQueryBatches = pgTable("agent_query_batches", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  queryType: text("query_type").notNull(), // one of AGENT_QUERY_TYPES
+  params: jsonb("params").default({}).notNull(), // {} | {name} | {path} | {dir,namePattern}
+  // How the target set was chosen — {mode:'all'|'group'|'agents', groupId?, agentIds?}.
+  // Persisted for audit; the actual per-agent fan-out lives in agent_queries.
+  targetSpec: jsonb("target_spec").default({}).notNull(),
+  requestedBy: varchar("requested_by").references(() => users.id),
+  totalTargets: integer("total_targets").notNull().default(0),
+  // Stored seed status; the authoritative rollup is computed from children on
+  // read. Kept so a batch with zero targets still has a sensible resting state.
+  status: text("status").notNull().default("pending"), // one of AGENT_QUERY_BATCH_STATUSES
+  createdAt: timestamp("created_at").defaultNow(),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_agent_query_batches_tenant_created").on(table.tenantId, table.createdAt),
+]);
+
+export const insertAgentQueryBatchSchema = createInsertSchema(agentQueryBatches).omit({
+  id: true,
+  createdAt: true,
+  completedAt: true,
+});
+
+export type AgentQueryBatch = typeof agentQueryBatches.$inferSelect;
+export type InsertAgentQueryBatch = z.infer<typeof insertAgentQueryBatchSchema>;
+
 export const agentQueries = pgTable("agent_queries", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   agentId: varchar("agent_id").references(() => agents.id, { onDelete: "cascade" }).notNull(),
+  // When set, this per-agent query is one fan-out of a fleet broadcast; it points
+  // back at the agentQueryBatches row so results aggregate. NULL for single-agent
+  // (Wave 5a) queries. Nullable + indexed so batch children are cheap to gather.
+  queryBatchId: varchar("query_batch_id"),
   queryType: text("query_type").notNull(), // one of AGENT_QUERY_TYPES
   params: jsonb("params").default({}).notNull(), // {} | {name} | {path} | {dir,namePattern}
   status: text("status").notNull().default("pending"), // one of AGENT_QUERY_STATUSES
@@ -1845,6 +1889,7 @@ export const agentQueries = pgTable("agent_queries", {
 }, (table) => [
   index("idx_agent_queries_agent_status").on(table.agentId, table.status),
   index("idx_agent_queries_tenant_created").on(table.tenantId, table.createdAt),
+  index("idx_agent_queries_batch").on(table.queryBatchId),
 ]);
 
 export const insertAgentQuerySchema = createInsertSchema(agentQueries).omit({

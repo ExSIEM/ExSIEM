@@ -100,6 +100,8 @@ import {
   agentActions,
   agentQueries,
   type AgentQuery, type InsertAgentQuery,
+  agentQueryBatches,
+  type AgentQueryBatch, type InsertAgentQueryBatch, type AgentQueryBatchStatus,
   threatRules,
   type ThreatRule, type InsertThreatRule,
   agentDetectionRules,
@@ -179,6 +181,25 @@ import { Readable } from 'stream';
 // literally. Without this, user input containing % or _ expands unexpectedly.
 export function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, '\\$&');
+}
+
+// Derive a fleet-broadcast batch's rollup status from its child per-agent
+// queries. Compute-on-read (see routes) keeps the machine result callback
+// untouched — a broadcast is just N normal per-agent queries. Semantics:
+//   no children               -> 'pending'
+//   any child still in-flight -> 'in_progress'  (pending/sent, not yet answered)
+//   all children terminal:
+//     every one completed     -> 'completed'
+//     none completed          -> 'expired'      (nobody answered before TTL)
+//     some completed          -> 'partial'      (some answered, some expired/failed)
+export function computeBatchRollupStatus(childStatuses: string[]): AgentQueryBatchStatus {
+  if (!childStatuses || childStatuses.length === 0) return "pending";
+  const inFlight = childStatuses.filter((s) => s === "pending" || s === "sent").length;
+  if (inFlight > 0) return "in_progress";
+  const completed = childStatuses.filter((s) => s === "completed").length;
+  if (completed === childStatuses.length) return "completed";
+  if (completed === 0) return "expired";
+  return "partial";
 }
 
 export interface IStorage {
@@ -389,9 +410,14 @@ export interface IStorage {
   createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery>;
   getAgentQueryById(id: string): Promise<AgentQuery | undefined>;
   getPendingAgentQueries(agentId: string): Promise<AgentQuery[]>;
-  getAgentQueries(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentQuery[]>;
+  getAgentQueries(tenantId: string, filters?: { agentId?: string; status?: string; queryBatchId?: string; limit?: number }): Promise<AgentQuery[]>;
   updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery>;
   expireStaleAgentQueries(): Promise<number>;
+
+  // Fleet-wide live query broadcast: a batch fans out into N per-agent queries.
+  createAgentQueryBatch(batch: InsertAgentQueryBatch): Promise<AgentQueryBatch>;
+  getAgentQueryBatchById(id: string): Promise<AgentQueryBatch | undefined>;
+  getAgentQueryBatches(tenantId: string, filters?: { limit?: number }): Promise<AgentQueryBatch[]>;
 
   // Endpoint threat-scan rules (hash + YARA-subset, distributed to agents)
   getThreatRules(tenantId?: string, enabledOnly?: boolean): Promise<ThreatRule[]>;
@@ -2708,15 +2734,34 @@ export class DatabaseStorage implements IStorage {
       .limit(100);
   }
 
-  async getAgentQueries(tenantId: string, filters: { agentId?: string; status?: string; limit?: number } = {}): Promise<AgentQuery[]> {
+  async getAgentQueries(tenantId: string, filters: { agentId?: string; status?: string; queryBatchId?: string; limit?: number } = {}): Promise<AgentQuery[]> {
     const conds = [eq(agentQueries.tenantId, tenantId)];
     if (filters.agentId) conds.push(eq(agentQueries.agentId, filters.agentId));
     if (filters.status) conds.push(eq(agentQueries.status, filters.status));
+    if (filters.queryBatchId) conds.push(eq(agentQueries.queryBatchId, filters.queryBatchId));
     return await db.select()
       .from(agentQueries)
       .where(and(...conds))
       .orderBy(desc(agentQueries.createdAt))
-      .limit(Math.min(filters.limit ?? 200, 1000));
+      .limit(Math.min(filters.limit ?? 200, 2000));
+  }
+
+  async createAgentQueryBatch(batch: InsertAgentQueryBatch): Promise<AgentQueryBatch> {
+    const [result] = await db.insert(agentQueryBatches).values(batch as any).returning();
+    return result;
+  }
+
+  async getAgentQueryBatchById(id: string): Promise<AgentQueryBatch | undefined> {
+    const [result] = await db.select().from(agentQueryBatches).where(eq(agentQueryBatches.id, id));
+    return result;
+  }
+
+  async getAgentQueryBatches(tenantId: string, filters: { limit?: number } = {}): Promise<AgentQueryBatch[]> {
+    return await db.select()
+      .from(agentQueryBatches)
+      .where(eq(agentQueryBatches.tenantId, tenantId))
+      .orderBy(desc(agentQueryBatches.createdAt))
+      .limit(Math.min(filters.limit ?? 100, 500));
   }
 
   async updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery> {
@@ -4900,14 +4945,47 @@ export class MemStorage implements IStorage {
       .sort((a, b) => new Date(a.createdAt as any).getTime() - new Date(b.createdAt as any).getTime());
   }
 
-  async getAgentQueries(tenantId: string, filters: { agentId?: string; status?: string; limit?: number } = {}): Promise<AgentQuery[]> {
+  async getAgentQueries(tenantId: string, filters: { agentId?: string; status?: string; queryBatchId?: string; limit?: number } = {}): Promise<AgentQuery[]> {
     this.agentQueriesMap = this.agentQueriesMap || new Map();
     return Array.from(this.agentQueriesMap.values())
       .filter(q => q.tenantId === tenantId
         && (!filters.agentId || q.agentId === filters.agentId)
-        && (!filters.status || q.status === filters.status))
+        && (!filters.status || q.status === filters.status)
+        && (!filters.queryBatchId || (q as any).queryBatchId === filters.queryBatchId))
       .sort((a, b) => new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime())
-      .slice(0, Math.min(filters.limit ?? 200, 1000));
+      .slice(0, Math.min(filters.limit ?? 200, 2000));
+  }
+
+  // ── Fleet-wide live query broadcast (batch of per-agent queries) ─────────
+  private agentQueryBatchesMap?: Map<string, AgentQueryBatch>;
+
+  async createAgentQueryBatch(batch: InsertAgentQueryBatch): Promise<AgentQueryBatch> {
+    this.agentQueryBatchesMap = this.agentQueryBatchesMap || new Map();
+    const record: AgentQueryBatch = {
+      ...(batch as any),
+      id: randomUUID(),
+      params: (batch as any).params ?? {},
+      targetSpec: (batch as any).targetSpec ?? {},
+      totalTargets: (batch as any).totalTargets ?? 0,
+      status: (batch as any).status ?? "pending",
+      createdAt: (batch as any).createdAt ?? new Date(),
+      completedAt: null,
+    } as any;
+    this.agentQueryBatchesMap.set(record.id, record);
+    return record;
+  }
+
+  async getAgentQueryBatchById(id: string): Promise<AgentQueryBatch | undefined> {
+    this.agentQueryBatchesMap = this.agentQueryBatchesMap || new Map();
+    return this.agentQueryBatchesMap.get(id);
+  }
+
+  async getAgentQueryBatches(tenantId: string, filters: { limit?: number } = {}): Promise<AgentQueryBatch[]> {
+    this.agentQueryBatchesMap = this.agentQueryBatchesMap || new Map();
+    return Array.from(this.agentQueryBatchesMap.values())
+      .filter(b => b.tenantId === tenantId)
+      .sort((a, b) => new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime())
+      .slice(0, Math.min(filters.limit ?? 100, 500));
   }
 
   async updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery> {
