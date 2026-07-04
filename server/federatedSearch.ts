@@ -12,6 +12,7 @@ import { workerId } from "./cluster";
 import { createRateLimiter } from "./security";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
+import { requireAdmin, requireAnalyst } from "./rbac";
 import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash, timingSafeEqual } from "crypto";
 
 const fedLog = createChildLogger("federated");
@@ -576,7 +577,10 @@ export function registerFederatedRoutes(app: import("express").Express): void {
   });
 
   // POST /api/federated/instances
-  router.post("/instances", async (req, res) => {
+  // Admin-only: a federated instance stores an encrypted apiKey to a remote SIEM
+  // and defines cross-instance trust. A read-only viewer (or analyst) must not be
+  // able to create/modify/delete this credential-bearing config.
+  router.post("/instances", requireAdmin, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { name, description, baseUrl, apiKey, instanceTenantId, tags } = req.body || {};
@@ -630,7 +634,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
   });
 
   // PATCH /api/federated/instances/:id
-  router.patch("/instances/:id", async (req, res) => {
+  router.patch("/instances/:id", requireAdmin, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -672,7 +676,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
   });
 
   // DELETE /api/federated/instances/:id
-  router.delete("/instances/:id", async (req, res) => {
+  router.delete("/instances/:id", requireAdmin, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -692,7 +696,9 @@ export function registerFederatedRoutes(app: import("express").Express): void {
   });
 
   // POST /api/federated/instances/:id/ping
-  router.post("/instances/:id/ping", async (req, res) => {
+  // Analyst+ : writes ping metadata and makes an outbound request to the remote
+  // instance — an operational action, not something a read-only viewer performs.
+  router.post("/instances/:id/ping", requireAnalyst, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { id } = req.params;
@@ -717,7 +723,10 @@ export function registerFederatedRoutes(app: import("express").Express): void {
   });
 
   // POST /api/federated/search (authenticated, from local UI)
-  router.post("/search", async (req, res) => {
+  // Analyst+ : fans a query out to remote SIEMs using stored credentials. Reading
+  // the sanitized instance list stays open to viewers, but issuing cross-instance
+  // queries is an operational action gated to write-capable users.
+  router.post("/search", requireAnalyst, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { query, resultType, instanceIds } = req.body || {};

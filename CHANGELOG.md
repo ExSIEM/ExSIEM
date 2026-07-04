@@ -45,6 +45,36 @@ installer (`server/agentInstaller.ts`).
   that does not exist; corrected to the real set (`.deb` · shell · PowerShell ·
   macOS · Docker) and annotated with the supported Windows editions.
 
+### Detection rule-tester 500'd on malformed conditions
+
+The rule-builder's "test match" endpoint (`POST
+/api/siem/detection-rules/test-match`) crashed with a 500 when a condition in the
+array was `null`/not an object (`cond.field` on `null` threw) or carried a
+non-string `field` (`field.replace(...)` on a number threw) — both outside the
+per-condition `try/catch`. Conditions arrive as raw JSON from the builder, so an
+odd value shouldn't fault the tester. `field`/`operator`/`value` are now coerced
+to strings and non-object entries are treated as empty. Verified with a fuzz set
+(null conditions, numeric fields, object values, huge lines, ReDoS regex,
+unknown operators): **0 of 20** now 500.
+
+### Security — federated-search config was writable by read-only viewers
+
+A role sweep with a purpose-built `viewer` account found the federated-search
+router (`/api/federated/*`) gated only on `isAuthenticated` + tenant isolation —
+no role floor. A **read-only viewer** could therefore **create, edit, and delete
+federated instances**, each of which stores an encrypted `apiKey` to a remote
+SIEM and defines cross-instance trust (verified: viewer `DELETE
+/api/federated/instances/:id` → `204`). They could also issue cross-instance
+searches that fan out to those remote systems.
+
+Added per-route role floors: `requireAdmin` on `POST`/`PATCH`/`DELETE
+/instances` (credential-bearing config), and `requireAnalyst` on
+`/instances/:id/ping` and `/search` (operational actions that write state or make
+outbound requests). The sanitized `GET /instances` list and `GET
+/search/history` stay readable by any authenticated user. Verified across roles:
+viewer now `403` on all writes and on search; analyst can search but `403`s on
+config; admin retains full access; every role still reads the sanitized list.
+
 ## [2.27.0] - 2026-07-04
 
 ### Endpoint detection-rule content pack

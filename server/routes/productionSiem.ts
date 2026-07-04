@@ -5376,9 +5376,15 @@ router.post("/detection-rules/test-match", isAuthenticated, enforceTenantIsolati
     const conditionResults: { description: string; matched: boolean }[] = [];
 
     for (const cond of conditions) {
-      const field  = cond.field || "message";
-      const op     = cond.operator || "contains";
-      const value  = cond.value || "";
+      // Conditions arrive as raw JSON from the rule builder — a null/array entry
+      // or a non-string field/value (number, object) must not crash the tester.
+      // Coerce to strings and treat a non-object entry as empty. Previously a
+      // null condition (cond.field on null) or a numeric field (field.replace)
+      // threw outside the inner try/catch and 500'd the endpoint.
+      const c = (cond && typeof cond === "object") ? cond : {};
+      const field  = c.field != null ? String(c.field) : "message";
+      const op     = c.operator != null ? String(c.operator) : "contains";
+      const value  = c.value != null ? String(c.value) : "";
 
       // For test-match, treat the logLine as the "message" field;
       // all other fields are resolved from logLine via simple key=value extraction
