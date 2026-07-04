@@ -715,6 +715,33 @@ Navigate to **AI Analyst** and type a natural language query:
 
 ---
 
+## The ExSIEM Endpoint Agent is XDR
+
+Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
+Response), not just EDR. A single zero-dependency Node.js agent (v1.18.0, 20
+capability modules) reports across **endpoint, network, cloud, container, and
+identity** into one correlation pipeline — which is precisely what puts the
+"extended" in XDR:
+
+- **SIEM** — server-side log aggregation, 1,802+ correlation rules, MITRE mapping
+- **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
+  credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
+- **+ NDR** — network detection: live-connection monitoring, C2 beaconing
+- **+ CDR** — cloud & container: AWS/GCP/Azure IMDS enrichment, docker/podman
+  runtime risk
+- **= XDR** — one agent, one console, cross-domain correlation
+
+![ExSIEM XDR Endpoint Agent capabilities](docs/exsiem-xdr-agent-capabilities.jpg)
+
+The 20 capability modules span eight domains — Endpoint Integrity, Threat
+Detection, Network & Cloud, Vulnerability & Compliance, Response, Reliability &
+Trust, Fleet Operations, and Foundation — every one off by default, opt-in per
+capability, remotely toggled from the server, and live-verified in CI. See
+[§ What Makes ExSIEM Different](#what-makes-exsiem-different) for the per-capability
+detail and [CHANGELOG.md](CHANGELOG.md) for the wave-by-wave build history.
+
+---
+
 ## What Makes ExSIEM Different
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
