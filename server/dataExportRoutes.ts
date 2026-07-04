@@ -14,6 +14,7 @@ import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 
 const log = createChildLogger("data-export");
 
@@ -96,6 +97,12 @@ async function sendWebhookTest(
   });
 
   const start = Date.now();
+  // DNS-resolving SSRF check at fetch time (the config-time isAllowedExportUrl
+  // check is literal-only and can be bypassed by a public name resolving to a
+  // private address)
+  if (!(await isPublicFetchUrlSafe(url))) {
+    return { success: false, status: 0, ms: Date.now() - start };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5_000);
 
@@ -135,6 +142,9 @@ async function sendHecTest(
 
   const endpoint = `${splunkUrl.replace(/\/$/, "")}/services/collector/event`;
   const start = Date.now();
+  if (!(await isPublicFetchUrlSafe(endpoint))) {
+    return { success: false, status: 0, ms: Date.now() - start };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5_000);
 

@@ -1,5 +1,6 @@
 import { db } from './db';
 import { createChildLogger } from "./logger";
+import { isPublicFetchUrlSafe } from './lib/ssrfGuard';
 const intLog = createChildLogger("integrations");
 
 // Escape HTML special chars to prevent XSS when embedding in email templates
@@ -21,6 +22,17 @@ function safeHref(url: string): string {
   } catch {
     return '#';
   }
+}
+
+// Async SSRF guard for SEND time: the literal checks below plus DNS resolution
+// via the shared hardened validator, closing the DNS-rebinding bypass (a public
+// hostname whose A record points at 127.0.0.1 / 169.254.169.254 passes the
+// string checks but must not be fetched). Every outbound send in this file goes
+// through this; the sync isAllowedWebhookUrl remains for cheap config-time
+// validation in routes.
+export async function isAllowedWebhookUrlSafe(raw: string): Promise<boolean> {
+  if (!isAllowedWebhookUrl(raw)) return false;
+  return isPublicFetchUrlSafe(raw);
 }
 
 // Block SSRF: reject loopback, private ranges, link-local, and non-http(s) schemes
@@ -113,7 +125,7 @@ export async function sendSlackNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(webhookUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(webhookUrl))) {
       return { success: false, provider: 'slack', error: 'Webhook URL is not allowed' };
     }
     const color = severityColors[payload.severity] || severityColors.info;
@@ -184,7 +196,7 @@ export async function sendDiscordNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(webhookUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(webhookUrl))) {
       return { success: false, provider: 'discord', error: 'Webhook URL is not allowed' };
     }
     const color = parseInt(severityColors[payload.severity]?.replace('#', '') || 'gray', 16);
@@ -227,7 +239,7 @@ export async function sendTeamsNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(webhookUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(webhookUrl))) {
       return { success: false, provider: 'teams', error: 'Webhook URL is not allowed' };
     }
     const color = severityColors[payload.severity] || severityColors.info;
@@ -319,7 +331,7 @@ export async function sendMattermostNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(webhookUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(webhookUrl))) {
       return { success: false, provider: 'mattermost', error: 'Webhook URL is not allowed (private/internal addresses blocked)' };
     }
     const emoji = severityEmoji[payload.severity] || '';
@@ -363,7 +375,7 @@ export async function sendCustomWebhook(
   config: { headers?: Record<string, string>; method?: string }
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(webhookUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(webhookUrl))) {
       return { success: false, provider: 'custom_webhook', error: 'Webhook URL is not allowed (private/internal addresses blocked)' };
     }
     // Sanitize headers: prevent header injection via user-supplied header values
@@ -494,7 +506,7 @@ export async function sendServiceNowNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(config.instanceUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(config.instanceUrl))) {
       return { success: false, provider: 'servicenow', error: 'Instance URL is not allowed (must be a public HTTPS URL)' };
     }
     const impactMap: Record<string, number> = {
@@ -543,7 +555,7 @@ export async function sendJiraNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(config.instanceUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(config.instanceUrl))) {
       return { success: false, provider: 'jira', error: 'Instance URL is not allowed (must be a public HTTPS URL)' };
     }
     const priorityMap: Record<string, string> = {
@@ -616,7 +628,7 @@ export async function sendNtfyNotification(
 ): Promise<IntegrationResult> {
   try {
     const serverUrl = config.serverUrl || 'https://ntfy.sh';
-    if (!isAllowedWebhookUrl(`${serverUrl}/${config.topic || ''}`)) {
+    if (!(await isAllowedWebhookUrlSafe(`${serverUrl}/${config.topic || ''}`))) {
       return { success: false, provider: 'ntfy', error: 'Server URL is not allowed (must be a public HTTPS URL)' };
     }
     const emoji = severityEmoji[payload.severity] || '';
@@ -637,10 +649,12 @@ export async function sendNtfyNotification(
     const response = await fetch(`${serverUrl}/${encodeURIComponent(safeTopic)}`, {
       method: 'POST',
       headers: {
-        'Title': `${emoji} ${payload.title}`,
+        // CR/LF must be stripped from header values (undici rejects them and the
+        // send silently fails) — same sanitization as sendCustomWebhook
+        'Title': `${emoji} ${payload.title}`.replace(/[\r\n]/g, ' '),
         'Priority': String(priorityMap[payload.severity] || 3),
         'Tags': `security,${payload.severity}`,
-        ...(payload.link ? { 'Click': payload.link } : {}),
+        ...(payload.link ? { 'Click': String(payload.link).replace(/[\r\n]/g, '') } : {}),
       },
       body: payload.message,
       signal: AbortSignal.timeout(10000),
@@ -661,7 +675,7 @@ export async function sendGoogleChatNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(webhookUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(webhookUrl))) {
       return { success: false, provider: 'google_chat', error: 'Webhook URL not allowed' };
     }
     const emoji = severityEmoji[payload.severity] || '';
@@ -707,7 +721,7 @@ export async function sendVictorOpsNotification(
     };
     const routingKey = config.routingKey || 'default';
     const url = `https://alert.victorops.com/integrations/generic/20131114/alert/${config.apiKey}/${routingKey}`;
-    if (!isAllowedWebhookUrl(url)) return { success: false, provider: 'victorops', error: 'URL not allowed' };
+    if (!(await isAllowedWebhookUrlSafe(url))) return { success: false, provider: 'victorops', error: 'URL not allowed' };
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -726,7 +740,7 @@ export async function sendSplunkHECNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!isAllowedWebhookUrl(config.hecUrl)) {
+    if (!(await isAllowedWebhookUrlSafe(config.hecUrl))) {
       return { success: false, provider: 'splunk_hec', error: 'Splunk HEC URL not allowed' };
     }
     const event = {
@@ -791,12 +805,20 @@ export async function sendEmailNotification(
       </div>
     `;
 
-    await mailService.send({
-      to: toAddresses,
-      from: config.from || 'alerts@exsiem.io',
-      subject: `[${payload.severity.toUpperCase()}] ${payload.title.replace(/[\r\n]/g, ' ').substring(0, 200)}`,
-      html: htmlBody,
-    });
+    // The SendGrid SDK has no request timeout — a hung TCP/TLS connection would
+    // stall the whole notification dispatch loop (every other fetch in this file
+    // uses AbortSignal.timeout). Race it against a hard 15s cap.
+    await Promise.race([
+      mailService.send({
+        to: toAddresses,
+        from: config.from || 'alerts@exsiem.io',
+        subject: `[${payload.severity.toUpperCase()}] ${payload.title.replace(/[\r\n]/g, ' ').substring(0, 200)}`,
+        html: htmlBody,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Email send timed out after 15s')), 15_000).unref?.()
+      ),
+    ]);
     
     return { success: true, provider: 'email_smtp' };
   } catch (error) {
