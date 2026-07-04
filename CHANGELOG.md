@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Security — federated-search config was writable by read-only viewers
+
+A role sweep with a purpose-built `viewer` account found the federated-search
+router (`/api/federated/*`) gated only on `isAuthenticated` + tenant isolation —
+no role floor. A **read-only viewer** could therefore **create, edit, and delete
+federated instances**, each of which stores an encrypted `apiKey` to a remote
+SIEM and defines cross-instance trust (verified: viewer `DELETE
+/api/federated/instances/:id` → `204`). They could also issue cross-instance
+searches that fan out to those remote systems.
+
+Added per-route role floors: `requireAdmin` on `POST`/`PATCH`/`DELETE
+/instances` (credential-bearing config), and `requireAnalyst` on
+`/instances/:id/ping` and `/search` (operational actions that write state or make
+outbound requests). The sanitized `GET /instances` list and `GET
+/search/history` stay readable by any authenticated user. Verified across roles:
+viewer now `403` on all writes and on search; analyst can search but `403`s on
+config; admin retains full access; every role still reads the sanitized list.
+
 ## [2.27.0] - 2026-07-04
 
 ### Endpoint detection-rule content pack
