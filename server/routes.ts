@@ -93,6 +93,7 @@ import { computeActionSignature, verifyActionSignature, validateAction } from '.
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
 import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
+import { assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
 import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
@@ -1882,6 +1883,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         'exsiem-selfprotect.js',
         'exsiem-livequery.js',
         'exsiem-mtls.js',
+        'exsiem-logpipe.js',
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -3144,6 +3146,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Machine endpoint: the agent pulls the tenant's enabled edge log-pipeline
+  // rules (drop/sample/redact/enrich applied INSIDE enqueue() BEFORE ship, so a
+  // noisy host stops flooding the SIEM). Ordered by ascending priority = the
+  // agent apply order. Bearer-authenticated; registered BEFORE any /:id route.
+  app.get("/api/agents/log-pipeline", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      const rows = await storage.getLogPipelineRules(agent.tenantId, true);
+      const block = assembleLogPipelineBlock(rows);
+      const updatedAt = rows.reduce<string | null>((acc, r) => {
+        const t = (r.updatedAt as any) ? new Date(r.updatedAt as any).toISOString() : null;
+        return t && (!acc || t > acc) ? t : acc;
+      }, null);
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json({ rules: block.rules, updatedAt });
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/log-pipeline failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch log pipeline rules" });
+    }
+  });
+
   // Machine endpoint: the agent pulls the tenant's enabled agent-side detection
   // rules (evaluated ON THE ENDPOINT against new processes + tailed log lines).
   // Bearer auth; registered BEFORE /api/agents/:id — like /config — so the
@@ -4207,7 +4231,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "sca-policies/linux-baseline.json"];
+        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -10261,6 +10285,96 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error deleting threat rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete threat rule" });
+    }
+  });
+
+  // ── Edge log-pipeline rules (admin management) ────────────────────────────
+  // CRUD for the drop/sample/redact/enrich rules endpoint agents pull
+  // (GET /api/agents/log-pipeline) and apply INSIDE enqueue() BEFORE shipping
+  // collected/tailed events, so a noisy host stops flooding the SIEM. Rules
+  // apply in ascending `priority`. Tenant-scoped; mutations require the
+  // content-developer role (same bar as threat-scan rules). The rule JSON is
+  // validated with the SAME validator the agent uses (server/logPipeline).
+  app.get("/api/log-pipeline-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const rules = await storage.getLogPipelineRules((req as any).tenantId);
+      res.json(rules);
+    } catch (error: any) {
+      routeLog.error(`Error listing log pipeline rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list log pipeline rules" });
+    }
+  });
+
+  app.post("/api/log-pipeline-rules", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      if (!name || name.length > 200) return res.status(400).json({ message: "name (1-200 chars) is required" });
+      const definition = req.body?.definition;
+      if (definition == null || typeof definition !== "object" || Array.isArray(definition)) {
+        return res.status(400).json({ message: "definition (object) is required" });
+      }
+      const check = validatePipelineRule(definition);
+      if (!check.ok) return res.status(400).json({ message: `Invalid pipeline rule: ${check.reason}` });
+      const priorityRaw = req.body?.priority;
+      const priority = Number.isFinite(priorityRaw) ? Math.max(0, Math.min(1000000, Math.trunc(priorityRaw))) : 100;
+
+      const rule = await storage.createLogPipelineRule({
+        tenantId: (req as any).tenantId,
+        name,
+        enabled: req.body?.enabled === false ? false : true,
+        priority,
+        definition,
+        source: typeof req.body?.source === "string" ? req.body.source.slice(0, 120) : null,
+        createdBy: (req as any).user?.id ?? null,
+      } as any);
+      res.status(201).json(rule);
+    } catch (error: any) {
+      routeLog.error(`Error creating log pipeline rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to create log pipeline rule" });
+    }
+  });
+
+  app.patch("/api/log-pipeline-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getLogPipelineRuleById(id);
+      if (!existing) return res.status(404).json({ message: "Log pipeline rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Log pipeline rule")) return;
+
+      const updates: any = {};
+      if (typeof req.body?.enabled === "boolean") updates.enabled = req.body.enabled;
+      if (typeof req.body?.name === "string" && req.body.name.trim()) updates.name = req.body.name.trim().slice(0, 200);
+      if (Number.isFinite(req.body?.priority)) updates.priority = Math.max(0, Math.min(1000000, Math.trunc(req.body.priority)));
+      if (typeof req.body?.source === "string") updates.source = req.body.source.slice(0, 120);
+      if (req.body?.definition !== undefined) {
+        if (typeof req.body.definition !== "object" || req.body.definition == null || Array.isArray(req.body.definition)) {
+          return res.status(400).json({ message: "definition must be an object" });
+        }
+        const check = validatePipelineRule(req.body.definition);
+        if (!check.ok) return res.status(400).json({ message: `Invalid pipeline rule: ${check.reason}` });
+        updates.definition = req.body.definition;
+      }
+      if (Object.keys(updates).length === 0) return res.status(400).json({ message: "No updatable fields provided" });
+
+      const updated = await storage.updateLogPipelineRule(id, updates);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error(`Error updating log pipeline rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update log pipeline rule" });
+    }
+  });
+
+  app.delete("/api/log-pipeline-rules/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getLogPipelineRuleById(id);
+      if (!existing) return res.status(404).json({ message: "Log pipeline rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Log pipeline rule")) return;
+      await storage.deleteLogPipelineRule(id, (req as any).tenantId);
+      res.json({ message: "Log pipeline rule deleted" });
+    } catch (error: any) {
+      routeLog.error(`Error deleting log pipeline rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete log pipeline rule" });
     }
   });
 

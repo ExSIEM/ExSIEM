@@ -1968,6 +1968,13 @@ export const updateAgentConfigSchema = z.object({
   // push carry a small extra rule set the agent merges with the pull + defaults.
   enableLocalDetection: z.boolean().optional(),
   localDetectionRules: z.array(z.any()).max(2000).optional(),
+  // Edge log pipeline (drop/sample/redact/enrich BEFORE ship). OFF BY DEFAULT —
+  // disabled is pure passthrough. Rules are primarily managed centrally in the
+  // log_pipeline_rules table and pulled via GET /api/agents/log-pipeline; this
+  // optional inline list lets a config push carry a small extra rule set the
+  // agent merges with the pull. The agent's OWN operational events always bypass.
+  enableLogPipeline: z.boolean().optional(),
+  logPipelineRules: z.array(z.any()).max(2000).optional(),
   // Signed agent self-upgrade. OFF BY DEFAULT — this is powerful (it replaces
   // the running agent binaries), so it must be explicitly opted in, per-agent
   // or fleet-wide via a group template. upgradeCheckSecs floors at 300s.
@@ -2033,6 +2040,41 @@ export const insertThreatRuleSchema = createInsertSchema(threatRules).omit({
 
 export type ThreatRule = typeof threatRules.$inferSelect;
 export type InsertThreatRule = z.infer<typeof insertThreatRuleSchema>;
+
+// ── Edge log-pipeline rules (server-managed, agent-distributed) ───────────────
+// Central store of the ordered drop/sample/redact/enrich rules endpoint agents
+// pull (GET /api/agents/log-pipeline) and apply AT THE EDGE inside enqueue()
+// BEFORE shipping collected/tailed events — so a noisy host stops flooding the
+// SIEM. `definition` is the pipeline rule JSON:
+//   { id, enabled?, match?:{source?,category?,level?,messageRegex?,field?}, action }
+//   action ∈ drop | sample{rate} | redact{patterns,replacement?} | enrich{tags,fields}
+// (see agent/exsiem-logpipe.js / server/logPipeline.ts validatePipelineRule).
+// Rules apply in ascending `priority`. The agent's OWN operational/health events
+// always bypass the pipeline.
+export const logPipelineRules = pgTable("log_pipeline_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  priority: integer("priority").notNull().default(100), // ascending apply order
+  definition: jsonb("definition").notNull(), // the pipeline rule JSON (match + action)
+  source: text("source"), // provenance note (feed name, analyst, etc.)
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_log_pipeline_rules_tenant").on(table.tenantId),
+  index("idx_log_pipeline_rules_tenant_priority").on(table.tenantId, table.priority),
+]);
+
+export const insertLogPipelineRuleSchema = createInsertSchema(logPipelineRules).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type LogPipelineRule = typeof logPipelineRules.$inferSelect;
+export type InsertLogPipelineRule = z.infer<typeof insertLogPipelineRuleSchema>;
 
 // ── Agent-side pre-detection rules (server-managed, agent-distributed) ─────────
 // Central store of the local detection rules endpoint agents pull

@@ -104,6 +104,8 @@ import {
   type AgentQueryBatch, type InsertAgentQueryBatch, type AgentQueryBatchStatus,
   threatRules,
   type ThreatRule, type InsertThreatRule,
+  logPipelineRules,
+  type LogPipelineRule, type InsertLogPipelineRule,
   agentDetectionRules,
   type AgentDetectionRule, type InsertAgentDetectionRule,
   type AgentAction, type InsertAgentAction,
@@ -170,7 +172,7 @@ import {
   type VulnerabilityFinding, type InsertVulnerabilityFinding, vulnerabilityFindings
 } from "@shared/schema";
 import { db, pool, copyPool } from "./db";
-import { eq, desc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
+import { eq, desc, asc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
@@ -425,6 +427,12 @@ export interface IStorage {
   createThreatRule(rule: InsertThreatRule): Promise<ThreatRule>;
   updateThreatRule(id: string, updates: Partial<ThreatRule>): Promise<ThreatRule>;
   deleteThreatRule(id: string, tenantId?: string): Promise<void>;
+  // Edge log-pipeline rules (drop/sample/redact/enrich distributed to agents).
+  getLogPipelineRules(tenantId?: string, enabledOnly?: boolean): Promise<LogPipelineRule[]>;
+  getLogPipelineRuleById(id: string): Promise<LogPipelineRule | undefined>;
+  createLogPipelineRule(rule: InsertLogPipelineRule): Promise<LogPipelineRule>;
+  updateLogPipelineRule(id: string, updates: Partial<LogPipelineRule>): Promise<LogPipelineRule>;
+  deleteLogPipelineRule(id: string, tenantId?: string): Promise<void>;
 
   getAgentDetectionRules(tenantId?: string, enabledOnly?: boolean): Promise<AgentDetectionRule[]>;
   getAgentDetectionRuleById(id: string): Promise<AgentDetectionRule | undefined>;
@@ -2561,6 +2569,43 @@ export class DatabaseStorage implements IStorage {
       ? and(eq(threatRules.id, id), eq(threatRules.tenantId, tenantId))
       : eq(threatRules.id, id);
     await db.delete(threatRules).where(whereClause);
+  }
+
+  // ── Edge log-pipeline rules ─────────────────────────────────────────────────
+  async getLogPipelineRules(tenantId?: string, enabledOnly = false): Promise<LogPipelineRule[]> {
+    const conds: any[] = [];
+    if (tenantId) conds.push(eq(logPipelineRules.tenantId, tenantId));
+    if (enabledOnly) conds.push(eq(logPipelineRules.enabled, true));
+    const q = db.select().from(logPipelineRules);
+    // Ascending priority is the agent apply order; id breaks ties stably.
+    return conds.length
+      ? await q.where(conds.length === 1 ? conds[0] : and(...conds)).orderBy(asc(logPipelineRules.priority), asc(logPipelineRules.id))
+      : await q.orderBy(asc(logPipelineRules.priority), asc(logPipelineRules.id));
+  }
+
+  async getLogPipelineRuleById(id: string): Promise<LogPipelineRule | undefined> {
+    const [result] = await db.select().from(logPipelineRules).where(eq(logPipelineRules.id, id));
+    return result;
+  }
+
+  async createLogPipelineRule(rule: InsertLogPipelineRule): Promise<LogPipelineRule> {
+    const [result] = await db.insert(logPipelineRules).values(rule).returning();
+    return result;
+  }
+
+  async updateLogPipelineRule(id: string, updates: Partial<LogPipelineRule>): Promise<LogPipelineRule> {
+    const [result] = await db.update(logPipelineRules)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(logPipelineRules.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteLogPipelineRule(id: string, tenantId?: string): Promise<void> {
+    const whereClause = tenantId
+      ? and(eq(logPipelineRules.id, id), eq(logPipelineRules.tenantId, tenantId))
+      : eq(logPipelineRules.id, id);
+    await db.delete(logPipelineRules).where(whereClause);
   }
 
   async getAgentDetectionRules(tenantId?: string, enabledOnly = false): Promise<AgentDetectionRule[]> {
@@ -4763,6 +4808,56 @@ export class MemStorage implements IStorage {
     this.threatRules = this.threatRules || new Map();
     const existing = this.threatRules.get(id);
     if (existing && (!tenantId || existing.tenantId === tenantId)) this.threatRules.delete(id);
+  }
+
+  // ── Edge log-pipeline rules ─────────────────────────────────────────────────
+  logPipelineRules: Map<string, any> = new Map();
+
+  async getLogPipelineRules(tenantId?: string, enabledOnly = false): Promise<LogPipelineRule[]> {
+    this.logPipelineRules = this.logPipelineRules || new Map();
+    let rows = Array.from(this.logPipelineRules.values());
+    if (tenantId) rows = rows.filter((r) => r.tenantId === tenantId);
+    if (enabledOnly) rows = rows.filter((r) => r.enabled !== false);
+    // Ascending priority = agent apply order; id breaks ties stably.
+    return rows.sort((a: any, b: any) =>
+      (a.priority ?? 100) - (b.priority ?? 100) || String(a.id).localeCompare(String(b.id)));
+  }
+
+  async getLogPipelineRuleById(id: string): Promise<LogPipelineRule | undefined> {
+    this.logPipelineRules = this.logPipelineRules || new Map();
+    return this.logPipelineRules.get(id);
+  }
+
+  async createLogPipelineRule(rule: InsertLogPipelineRule): Promise<LogPipelineRule> {
+    this.logPipelineRules = this.logPipelineRules || new Map();
+    const now = new Date();
+    const row = {
+      id: randomUUID(),
+      enabled: true,
+      priority: 100,
+      source: null,
+      createdBy: null,
+      ...rule,
+      createdAt: now,
+      updatedAt: now,
+    } as any;
+    this.logPipelineRules.set(row.id, row);
+    return row;
+  }
+
+  async updateLogPipelineRule(id: string, updates: Partial<LogPipelineRule>): Promise<LogPipelineRule> {
+    this.logPipelineRules = this.logPipelineRules || new Map();
+    const existing = this.logPipelineRules.get(id);
+    if (!existing) throw new Error(`Log pipeline rule ${id} not found`);
+    const updated = { ...existing, ...updates, updatedAt: new Date() } as any;
+    this.logPipelineRules.set(id, updated);
+    return updated;
+  }
+
+  async deleteLogPipelineRule(id: string, tenantId?: string): Promise<void> {
+    this.logPipelineRules = this.logPipelineRules || new Map();
+    const existing = this.logPipelineRules.get(id);
+    if (existing && (!tenantId || existing.tenantId === tenantId)) this.logPipelineRules.delete(id);
   }
 
   async getAgentDetectionRules(tenantId?: string, enabledOnly = false): Promise<AgentDetectionRule[]> {

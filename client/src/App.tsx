@@ -43,6 +43,7 @@ const Artifacts           = lazy(() => import("@/pages/artifacts"));
 const IOCManagement       = lazy(() => import("@/pages/ioc-management"));
 const ThreatRules         = lazy(() => import("@/pages/threat-rules"));
 const AgentDetectionRules = lazy(() => import("@/pages/agent-detection-rules"));
+const LogPipelineRules    = lazy(() => import("@/pages/log-pipeline-rules"));
 const IocEnrichment       = lazy(() => import("@/pages/ioc-enrichment"));
 const OnboardingWizard    = lazy(() => import("@/pages/onboarding"));
 const AIAnalyst           = lazy(() => import("@/pages/ai-analyst"));
@@ -212,6 +213,7 @@ function Router() {
       <Route path="/ioc-management" component={IOCManagement} />
       <Route path="/threat-rules" component={ThreatRules} />
       <Route path="/agent-detection-rules" component={AgentDetectionRules} />
+      <Route path="/log-pipeline-rules" component={LogPipelineRules} />
       <Route path="/ioc-enrichment" component={IocEnrichment} />
       <Route path="/onboarding" component={OnboardingWizard} />
       <Route path="/ai-analyst" component={AIAnalyst} />

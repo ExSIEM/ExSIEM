@@ -18,6 +18,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **Windows Missing-Update Inventory** — installed hotfix KBs plus, best-effort, pending Windows updates from the Windows Update Agent, surfaced as "missing security updates" (patch inventory, honestly *not* Windows-OS CVE matching)
 - **Rootkit & Anomaly Checks (rootcheck)** — cross-view detection: hidden processes (`/proc` vs `ps`), hidden listening ports (`/proc/net` vs `ss`/`netstat`), new SUID/SGID binaries against a persisted baseline, world-writable directories missing the sticky bit, and unowned files
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
+- **Edge Log Pipeline (filter / sample / redact / enrich)** — an ordered, server-distributable rule set that runs **at the edge, inside `enqueue()`, BEFORE events are shipped**, so a noisy host stops flooding the SIEM (cost + bandwidth + storage): **drop** low-value noise, **sample** high-volume sources (deterministic hash-based, reproducible), **redact** secrets/PII (built-in email/ipv4/credit-card/jwt/aws-key/`password=…` sets + custom regex), and **enrich** with static tags/fields. **Off by default (pure passthrough — zero behavior change).** The agent's *own* operational/health events always bypass. **Fail-open**: a bad rule can never lose data. See the dedicated section below for the rule schema, examples, and honest limits
 - **Local Offline Detection (pre-detection)** — a compiled detection-rule engine that evaluates new processes, tailed log lines, and network connections **on the endpoint**, so high-confidence threats are flagged locally *even when the SIEM manager is unreachable*; the verdicts ride the durable spool and sync on reconnect (unlike a dumb log shipper where every rule runs on the manager). The 11 formerly-hardcoded process patterns ship as built-in rules; server-managed + inline rules add to them. **On by default.** See the dedicated section below for the rule schema and honest limits
 - **Network Connection Monitoring + C2 Detection** — enumerates the host's live connections each cycle and turns three signals into events: **new external connections** (first-seen established connection to a public remote), **possible C2 beaconing** (a destination that re-connects at a roughly regular cadence), and **rule-matched connections** (each connection is evaluated by the pre-detection engine's `connection`-target rules — e.g. `remotePort == 4444`, a bad-CIDR `remoteIp` regex, or `powershell` outbound). **Off by default.** See the dedicated section below for what it catches and its honest limits
 - **Container / Docker Runtime Monitoring** — enumerates the running containers from the local `docker`/`podman`/`nerdctl` CLI each cycle and turns three signals into events: **risky configurations** (`--privileged`, host network / PID namespaces, the docker socket bind-mounted in, root user, dangerous capabilities — each reported once per container), **lifecycle changes** (containers that started or stopped/were removed), and **rule-matched containers** (each container is evaluated by the pre-detection engine's `container`-target rules — e.g. `privileged == true`, `mountsSock == true`, or an untrusted-registry `image` regex). Read-only; disables itself honestly when no runtime is reachable. **Off by default.** See the dedicated section below for what it catches and its honest limits
@@ -84,6 +85,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `THREAT_SCAN_MAX_BYTES` | No | `10485760` | Max file size (bytes) content-scanned for MD5/SHA-1/YARA (minimum 4096; SHA-256 hash lookups run regardless of size) |
 | `ENABLE_LOCAL_DETECTION` | No | `true` | Set `false` to disable the on-endpoint pre-detection engine (built-in + server + inline rules over new processes and log lines) |
 | `LOCAL_DETECTION_RULES` | No | — | Inline JSON array of extra detection rules merged with the built-in defaults and the server-pulled set (normally managed centrally) |
+| `ENABLE_LOG_PIPELINE` | No | `false` | Set `true` to run the edge log pipeline (drop/sample/redact/enrich) inside `enqueue()` before shipping. Default off = passthrough. Agent-own events always bypass |
+| `LOG_PIPELINE_RULES` | No | — | Inline JSON array of extra pipeline rules merged with the server-pulled set (normally managed centrally on the Log Pipeline page) |
 | `ENABLE_NETWORK_MONITOR` | No | `false` | Set `true` to enumerate live connections each cycle and report new external connections, possible C2 beaconing, and rule-matched connections |
 | `NET_MONITOR_INTERVAL_SECS` | No | `60` | Seconds between network-monitor scans (minimum 15) |
 | `NET_MONITOR_INCLUDE_INTERNAL` | No | `false` | Set `true` to also report new connections to RFC1918 / link-local peers (loopback is always skipped) |
@@ -207,6 +210,7 @@ The agent is managed from the SIEM, not just by hand-editing
 `enableLiveQuery`, `queryPollSecs`, `enableThreatScan`,
 `threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,
 `enableLocalDetection`, `localDetectionRules`,
+`enableLogPipeline`, `logPipelineRules`,
 `enableNetworkMonitor`, `netMonitorIntervalSecs`, `netMonitorIncludeInternal`,
 `enableContainerMonitor`, `containerMonitorIntervalSecs`,
 `enableAutoUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`,
@@ -562,6 +566,99 @@ failure is caught inside the module, logged once, and never breaks FIM.
 - It only ever sees files on the FIM watch list, and only when they are
   added/modified — a file that is already malicious at first baseline is not
   scanned until it next changes.
+
+---
+
+### Edge log pipeline (filter / sample / redact / enrich before ship)
+
+Without this, the agent ships every tailed/collected event as-is — a single
+noisy host can flood the SIEM with low-value events (cost + bandwidth +
+storage). The edge log pipeline (see `exsiem-logpipe.js`) runs an ordered rule
+set **inside `enqueue()`, BEFORE events hit the queue/spool and get shipped**, so
+reduction happens at the source.
+
+**Off by default** (`enableLogPipeline`) — disabled means pure passthrough with
+**zero behavior change**. Rules come from the inline `logPipelineRules` list PLUS
+the server (`GET /api/agents/log-pipeline`, managed on the **Log Pipeline** admin
+page), merged (server rules first). Toggling it or changing the rule set
+recompiles the engine and re-pulls the tenant's rules live.
+
+**What always bypasses the pipeline.** The agent's *own* operational/health
+signals are **never** filtered — `agent-queue`, `agent-selfprotect`/tamper,
+`agent-upgrade`, `agent-logpipe`, `live-query`, `active-response`, and anything
+in the `agent-health` category. Operators must always see what the fleet is
+doing; the pipeline only applies to collected/tailed log + security telemetry.
+
+**Rule model** — an ordered list; each rule:
+
+```json
+{
+  "id": "drop-nginx-health",
+  "enabled": true,
+  "match": {
+    "source": "nginx",
+    "category": "web",
+    "level": "debug",
+    "messageRegex": "GET /healthz",
+    "field": { "name": "path", "regex": "^/ping$" }
+  },
+  "action": { "type": "drop" }
+}
+```
+
+All `match` keys are optional; an empty/absent `match` matches every (filterable)
+event. Rules apply in order; the first `drop` or sampled-out event
+short-circuits the rest, while `redact`/`enrich` mutate the event and continue.
+
+**Actions** (exactly one per rule):
+
+- `{"type":"drop"}` — discard the event entirely (noise reduction).
+- `{"type":"sample","rate":0.1}` — keep only ~`rate` (0..1) of matching events,
+  chosen **deterministically** by a fast hash of `message`+`source` (not
+  `Math.random`) so the same event key always makes the same keep/drop decision,
+  reproducibly across hosts and restarts. `rate=0` drops all, `rate=1` keeps all.
+- `{"type":"redact","patterns":["email","aws-key"],"replacement":"***"}` — mask
+  matches in the message **and every string-valued metadata field** (non-string
+  metadata is untouched). `patterns` entries are a built-in set name or a custom
+  JS RegExp source. Built-in sets: `email`, `ipv4`, `credit-card`, `jwt`,
+  `aws-key`, `secret` (the last masks `password=…`/`token=…`-style assignments,
+  keeping the key and masking only the value).
+- `{"type":"enrich","tags":{"environment":"prod"},"fields":{"dc":"us-east"}}` —
+  add static `tags` (into `metadata.tags`) and `fields` (into `metadata`).
+  Existing metadata keys are **not** clobbered unless `"overwrite": true`.
+
+**Examples:**
+
+```json
+[
+  { "id": "drop-debug",   "match": { "level": "debug" }, "action": { "type": "drop" } },
+  { "id": "sample-access","match": { "source": "nginx-access" }, "action": { "type": "sample", "rate": 0.05 } },
+  { "id": "redact-pii",   "action": { "type": "redact", "patterns": ["email", "credit-card", "secret"] } },
+  { "id": "tag-env",      "action": { "type": "enrich", "tags": { "environment": "prod", "dc": "us-east-1" } } }
+]
+```
+
+**Stats.** When enabled, the agent emits a periodic `agent-logpipe` /
+`agent-health` event summarizing what the pipeline did that window (dropped /
+sampled-out / redacted / enriched / errors) so operators can see the reduction.
+That stats event itself **bypasses** the pipeline.
+
+**Guardrails / caps.** Bounded rule count (256), a per-event wall-clock budget,
+compile-once regexes, and a hard **fail-open** contract: on any per-rule error
+the event passes through unchanged by that rule (logged once); on any engine
+error the whole event passes through. The pipeline can only ever make you ship
+*less* or *cleaner* — never lose an event to a bug.
+
+**Honest limits.**
+
+- Applies **only to events the agent ships** — it is edge reduction, not a
+  server-side retention/parsing/routing policy.
+- Deterministic sampling is **approximate**: ~`rate` over many distinct keys, and
+  identical `message`+`source` events share one decision by design (that is what
+  makes it reproducible, not statistically independent per event).
+- Redaction is **regex-based, not semantic**: it masks exactly what the patterns
+  match — no more, no less. A novel secret format slips through until a pattern
+  covers it. Tune patterns to your data.
 
 ---
 

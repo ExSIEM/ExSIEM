@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.18.0] - 2026-07-04
+
+### Agent edge log pipeline — filter / sample / redact / enrich (agent 1.14.0)
+
+Cut SIEM noise, bandwidth, and storage at the source: a server-pushed pipeline
+runs on the agent BEFORE events ship. Off by default (passthrough — zero
+behavior change until configured).
+
+- **Actions** (`agent/exsiem-logpipe.js`, new): ordered JSON rules
+  (`{id, enabled, match, action}`) — **drop** (discard noise), **sample**
+  `{rate}` (deterministic FNV-1a hash of message+source → keep ~rate, same key
+  → same decision across hosts/restarts, not random), **redact** `{patterns}`
+  (mask message + string fields; built-in sets for email/ipv4/credit-card/jwt/
+  aws-key/`secret`, plus custom regex), **enrich** `{tags, fields}` (static
+  labels like environment=prod). `match` filters by source/category/level/
+  messageRegex/field-regex.
+- **Fail-open + bypass guarantees**: any rule error passes the event through
+  UNCHANGED (a bad rule can never lose data); the agent's own operational
+  events (agent-queue/self-protect/tamper/health/upgrade/logpipe/live-query/
+  active-response) always bypass the pipeline. Bounded (256-rule cap, per-event
+  time budget, compile-once regexes); periodic pipeline-stats health event.
+- **Hook**: applied inside `enqueue()` when `enableLogPipeline` is on; a `drop`/
+  `sample`-out returns null and the event is never queued.
+- **Server**: `log_pipeline_rules` table (priority-ordered); machine pull
+  `GET /api/agents/log-pipeline` (ascending priority); admin CRUD
+  `/api/log-pipeline-rules` validated by a shared `server/logPipeline.ts` mirror.
+  New admin **Log Pipeline** page. **Run `npm run db:push` on upgrade.**
+- Tests: `agent-logpipe` (55) + `log-pipeline-api` (34) in CI; verified live
+  (drop removes matches, sample 0.5 keeps ~530/1000 deterministically, redact
+  masks a fake AWS key + `password=secret` + email, enrich adds environment=prod,
+  a throwing rule passes through unchanged, an agent-health event bypasses).
+- Honest limits: edge reduction only (not server retention/routing); sampling
+  is approximate and shares one decision per identical message+source; redaction
+  is regex-based, not semantic.
+
 ## [2.17.0] - 2026-07-04
 
 ### Fleet-wide live-query broadcast

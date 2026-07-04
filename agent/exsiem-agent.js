@@ -37,12 +37,13 @@ const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
+const { createLogPipeline, isAgentOwnEvent } = require("./exsiem-logpipe");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.13.0";
+const AGENT_VERSION = "1.14.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -187,6 +188,14 @@ function loadConfig() {
     // the server (GET /api/agents/detection-rules) PLUS any inline list here.
     enableLocalDetection: getBool("ENABLE_LOCAL_DETECTION", "enableLocalDetection", true),
     localDetectionRules: getList("LOCAL_DETECTION_RULES", "localDetectionRules"),
+    // Edge log pipeline (see exsiem-logpipe.js): an ordered drop/sample/redact/
+    // enrich rule set that runs INSIDE enqueue() BEFORE events ship, so a noisy
+    // host stops flooding the SIEM (cost + bandwidth + storage). OFF BY DEFAULT
+    // — disabled means pure passthrough, ZERO behavior change. Rules come from
+    // this inline list PLUS the server (GET /api/agents/log-pipeline), merged.
+    // The agent's OWN operational/health events always bypass the pipeline.
+    enableLogPipeline: getBool("ENABLE_LOG_PIPELINE", "enableLogPipeline", false),
+    logPipelineRules: getList("LOG_PIPELINE_RULES", "logPipelineRules"),
     // Network connection monitoring + C2 beaconing detection (see
     // exsiem-netmon.js). Enumerates live connections each cycle, reports NEW
     // external connections, flags possible beaconing, and evaluates every
@@ -279,6 +288,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableLiveQuery", "queryPollSecs",
   "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
   "enableLocalDetection", "localDetectionRules",
+  "enableLogPipeline", "logPipelineRules",
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
   "enableContainerMonitor", "containerMonitorIntervalSecs",
   "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
@@ -436,7 +446,7 @@ const MAX_SPOOL_BATCHES_PER_FLUSH = 3;
 let spoolMode = logSpool.hasData();
 
 function enqueue(logEntry) {
-  logQueue.push({
+  const event = {
     message: logEntry.message || "",
     source: logEntry.source || "exsiem-agent",
     level: logEntry.level || "info",
@@ -444,7 +454,21 @@ function enqueue(logEntry) {
     hostname: config.hostname,
     metadata: logEntry.metadata || {},
     timestamp: new Date().toISOString(),
-  });
+  };
+  // Edge log pipeline: drop/sample/redact/enrich collected + tailed events
+  // BEFORE they hit the queue/spool. Gated by enableLogPipeline (default off =
+  // passthrough). The agent's OWN operational/health signals ALWAYS bypass —
+  // the pipeline never touches agent-queue/agent-selfprotect/agent-upgrade/
+  // agent-logpipe/live-query/active-response/agent-health events (isAgentOwnEvent
+  // is also enforced inside applyPipeline as defense in depth). Fail-open: a bad
+  // rule can never lose an event.
+  if (config.enableLogPipeline && logPipeline.isActive() && !isAgentOwnEvent(event)) {
+    const shaped = logPipeline.applyPipeline(event);
+    if (shaped === null) return; // dropped or sampled out at the edge
+    logQueue.push(shaped);
+    return;
+  }
+  logQueue.push(event);
 }
 
 // Queue-health meta events flow through the normal pipeline via enqueue(),
@@ -1090,6 +1114,73 @@ async function pullDetectionRules() {
   }
 }
 
+// ── Edge log pipeline (drop / sample / redact / enrich before ship) ───────────
+// exsiem-logpipe.js runs an ordered rule set INSIDE enqueue() (above) so noisy
+// hosts stop flooding the SIEM. OFF BY DEFAULT (passthrough). Rules come from
+// local config AND from the server (GET /api/agents/log-pipeline), merged here.
+// The agent's OWN operational/health events always bypass (see enqueue). A
+// failing rule is fail-open — it can never lose an event.
+const logPipeline = createLogPipeline({ log: (m) => console.warn("[log-pipe] " + m) });
+// Last rule set pulled from the server, kept so we can re-merge with local
+// config whenever either side changes without another network round trip.
+let serverPipelineRules = [];
+
+// Recompile the active rule set from the merge of server-pulled rules and any
+// locally-configured logPipelineRules (server rules first, so an inline rule can
+// refine after them). Cheap and idempotent.
+function reloadLogPipeline() {
+  return logPipeline.load({
+    logPipelineRules: [
+      ...(Array.isArray(serverPipelineRules) ? serverPipelineRules : []),
+      ...(Array.isArray(config.logPipelineRules) ? config.logPipelineRules : []),
+    ],
+  });
+}
+
+// Pull the tenant's enabled pipeline rules from the server and re-merge. Only
+// runs when the pipeline is enabled; a failure keeps the last-known rules.
+async function pullLogPipelineRules() {
+  if (!config.enableLogPipeline) return;
+  try {
+    const res = await sendWithRetry(`${config.url}/api/agents/log-pipeline`, "GET", {});
+    const parsed = JSON.parse(res.body || "{}");
+    serverPipelineRules = Array.isArray(parsed.rules) ? parsed.rules : [];
+    const summary = reloadLogPipeline();
+    console.log(`[log-pipe] Loaded ${summary.ruleCount} pipeline rule(s)` +
+      (summary.warnings.length ? ` (${summary.warnings.length} skipped)` : ""));
+  } catch (err) {
+    stats.lastError = `log-pipeline pull failed: ${err.message}`;
+  }
+}
+
+// Emit a periodic pipeline-stats health event so operators can see what the
+// edge pipeline is actually doing (how much it dropped/sampled/redacted). This
+// event uses source 'agent-logpipe' and category 'agent-health', so it BYPASSES
+// the pipeline itself (never filtered/redacted). Rate-limited by the caller's
+// interval. Counters are reset after each emit so each event is a delta window.
+function emitLogPipelineStats() {
+  if (!config.enableLogPipeline || !logPipeline.isActive()) return;
+  const s = logPipeline.getStats();
+  // Nothing shaped this window — skip a noise-free heartbeat of zeros.
+  if (s.dropped === 0 && s.sampledOut === 0 && s.redacted === 0 && s.enriched === 0 && s.errors === 0) {
+    logPipeline.resetStats();
+    return;
+  }
+  enqueue({
+    message: `Edge log pipeline: dropped ${s.dropped}, sampled-out ${s.sampledOut}, redacted ${s.redacted}, enriched ${s.enriched} (${s.ruleCount} rules)` +
+      (s.errors ? `, ${s.errors} rule error(s)` : ""),
+    source: "agent-logpipe",
+    level: s.errors ? "warn" : "info",
+    category: "agent-health",
+    metadata: {
+      evaluated: s.evaluated, dropped: s.dropped, sampledOut: s.sampledOut,
+      redacted: s.redacted, enriched: s.enriched, passed: s.passed,
+      bypassed: s.bypassed, errors: s.errors, ruleCount: s.ruleCount,
+    },
+  });
+  logPipeline.resetStats();
+}
+
 // ── Network connection monitoring + C2 detection ──────────────────────────────
 // exsiem-netmon.js enumerates the host's live connections each cycle (Linux
 // /proc/net + inode→pid, Windows netstat/tasklist, macOS netstat/lsof), reports
@@ -1347,7 +1438,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
   "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
-  "exsiem-livequery.js",
+  "exsiem-livequery.js", "exsiem-logpipe.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -1863,6 +1954,7 @@ async function register() {
     if (config.enableActiveResponse) capabilities.push("active-response");
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
+    if (config.enableLogPipeline) capabilities.push("log-pipeline");
     if (config.enableNetworkMonitor) capabilities.push("network-monitor");
     if (config.enableContainerMonitor) capabilities.push("container-monitor");
     if (config.enableLiveQuery) capabilities.push("live-query");
@@ -2008,6 +2100,19 @@ async function pullRemoteConfig() {
       } else {
         serverDetectionRules = [];
         reloadPreDetect();
+      }
+    }
+    // Edge log pipeline: a change to the toggle or the inline rule list
+    // recompiles the engine live. Enabling also pulls the tenant's server-
+    // managed rules immediately; disabling clears them so enqueue() passes
+    // through untouched again.
+    if (changedKeys.some((k) => ["enableLogPipeline", "logPipelineRules"].includes(k))) {
+      if (config.enableLogPipeline) {
+        reloadLogPipeline();
+        await pullLogPipelineRules();
+      } else {
+        serverPipelineRules = [];
+        reloadLogPipeline();
       }
     }
     // Network monitor: a change to the toggle or interval (dis)arms the poll
@@ -2278,6 +2383,7 @@ async function main() {
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
   console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection / ${preDetect.summary().containerRuleCount} container)` : "disabled"}`);
+  console.log(`  LogPipe  : ${config.enableLogPipeline ? `enabled (edge drop/sample/redact/enrich, ${logPipeline.ruleCount()} rules; agent-own events bypass)` : "disabled (passthrough)"}`);
   console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
   console.log(`  Container: ${config.enableContainerMonitor ? `enabled (docker/podman/nerdctl risky-config + lifecycle, every ${Math.round(containerMonIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  LiveQry  : ${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
@@ -2320,6 +2426,11 @@ async function main() {
   // Merge the tenant's server-managed detection rules into the local engine
   // (built-in defaults + inline are already compiled; no-op when off).
   await pullDetectionRules();
+
+  // Compile any locally-configured pipeline rules, then pull + merge the
+  // tenant's server-managed rules (no-op when the pipeline is off = passthrough).
+  reloadLogPipeline();
+  await pullLogPipelineRules();
 
   // Start long-running watchers
   watchAuthLogs();
@@ -2364,6 +2475,9 @@ async function main() {
     await pullRemoteConfig();
     await pullThreatRules();
     await pullDetectionRules();
+    await pullLogPipelineRules();
+    // Emit an edge-pipeline stats health event (bypasses the pipeline itself).
+    emitLogPipelineStats();
   }, 60_000);
 
   // Status to stdout every 60 seconds

@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.17.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.18.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.17.0) — Fleet-wide live-query broadcast:** ask one read-only
+> **Latest (2.18.0) — Agent edge log pipeline (agent 1.14.0):** cut SIEM noise,
+> bandwidth, and storage at the source — a server-pushed pipeline runs on the
+> agent before events ship: **drop** noise, **sample** high-volume sources
+> (deterministic, not random), **redact** secrets/PII (AWS keys, JWTs, emails,
+> `password=`…), and **enrich** with tags. Fail-open (a bad rule never drops
+> data) and the agent's own health/audit events always bypass. Off by default.
+> See [CHANGELOG.md](CHANGELOG.md#2180---2026-07-04).
+
+> **2.17.0 — Fleet-wide live-query broadcast:** ask one read-only
 > question across your whole fleet at once ("which of my hosts has this file /
 > this process / a connection to this IP?") and watch answers aggregate as
 > agents report. A broadcast fans out to individually-signed per-agent queries
@@ -697,6 +705,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Agent Self-Protection** — Tamper-evident endpoint agent: it hashes its own runtime modules and reports modification/replacement, flags when a monitoring flag is disabled locally, and records stop signals and `kill -9` via the durable spool — so an attacker blinding the agent leaves evidence; a signed self-upgrade re-baselines silently
 - **Live Query** — Ask a live endpoint a one-shot question (processes, connections, file-present-and-hash, find-files, package/service status, kernel modules) and get rows back within a poll interval; signed and TTL-bounded like active response, admin-gated, and read-only by design (a fixed collector allowlist, no arbitrary shell)
 - **Fleet-Wide Query Broadcast** — Ask the same read-only live query across all agents, a group, or a selected set at once, and aggregate the answers per host ("which of my hosts has this file / process / connection?"); fans out to individually-signed per-agent queries over the same channel, so the agent is unchanged
+- **Edge Log Pipeline** — A server-pushed pipeline runs on the agent before events ship: drop noise, sample high-volume sources (deterministic), redact secrets/PII (AWS keys, JWTs, emails, `password=`), and enrich with tags — cutting SIEM cost and bandwidth at the source; fail-open so a bad rule never drops data, and the agent's own health/audit events always bypass
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
@@ -2740,6 +2749,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.18.0 (2026-07-04)
+
+**Agent edge log pipeline (agent 1.14.0)**
+- New `exsiem-logpipe.js`: ordered drop/sample/redact/enrich rules applied in `enqueue()` before events ship; deterministic hash-based sampling (not random); built-in redaction sets (email/ipv4/credit-card/jwt/aws-key/secret) + custom regex
+- Fail-open (a rule error passes the event through unchanged) and agent-own operational events always bypass; bounded (256-rule cap, per-event budget); off by default (`enableLogPipeline`, passthrough)
+- Server `log_pipeline_rules` table (priority-ordered) + machine pull + admin CRUD + Log Pipeline page; shared validator; `npm run db:push` on upgrade
+- 89-check CI coverage (`agent-logpipe` 55 + `log-pipeline-api` 34) + live verification (drop/sample/redact/enrich/fail-open/bypass)
 
 ### v2.17.0 (2026-07-04)
 

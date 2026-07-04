@@ -68,6 +68,10 @@ jobs:
         run: npx tsx tests/agent-predetect.test.ts
       - name: Agent-detection-rules server (rule validator, config-pull assembly, RBAC)
         run: npx tsx tests/agent-detection-rules-api.test.ts
+      - name: Agent edge log pipeline (drop/sample/redact/enrich engine, deterministic sampling, fail-open, agent-own bypass)
+        run: npx tsx tests/agent-logpipe.test.ts
+      - name: Log-pipeline server (rule validator, priority-ordered config-pull assembly, RBAC, tenant isolation)
+        run: npx tsx tests/log-pipeline-api.test.ts
       - name: Agent network monitor (proc/net parsing, inode→pid, new-connection baseline, C2 beaconing, connection rules)
         run: npx tsx tests/agent-netmon.test.ts
       - name: Agent container monitor (runtime detection/fallback, ps+inspect parsing, risky-config flags, once-per-risk suppression, lifecycle diff, container rules)
