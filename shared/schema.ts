@@ -2059,6 +2059,14 @@ export const updateAgentConfigSchema = z.object({
   cryptoMonPollSecs: z.number().int().min(30).max(604800).optional(),
   cryptoCpuThreshold: z.number().int().min(1).max(100).optional(),
   minerSignatures: z.array(z.string().max(200)).max(1000).optional(),
+  // Kernel-level telemetry (Wave K-0 — GATED, OFF BY DEFAULT). Consumes an OPTIONAL
+  // native kernel-telemetry sidecar (eBPF/ETW) that streams NDJSON kernel events
+  // into the agent; no-op without a sidecar. kernelTelemetrySidecarPath points at
+  // the verified sidecar binary; kernelTelemetryEvents optionally restricts which
+  // event types are consumed. See docs/KERNEL_TELEMETRY_SCOPING.md.
+  enableKernelTelemetry: z.boolean().optional(),
+  kernelTelemetrySidecarPath: z.string().max(512).optional().nullable(),
+  kernelTelemetryEvents: z.array(z.string().max(40)).max(64).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),

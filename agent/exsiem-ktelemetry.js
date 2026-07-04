@@ -1,0 +1,698 @@
+/**
+ * ExSIEM kernel-telemetry sidecar integration (Wave K-0 — GATED, OFF BY DEFAULT).
+ *
+ * This is the AGENT-SIDE half of the kernel-telemetry story scoped in
+ * docs/KERNEL_TELEMETRY_SCOPING.md. Every other capability module reads host
+ * state from userland on a timer (/proc, /sys, wevtutil, …) or tails a log — so it
+ * is blind to anything that happens and disappears BETWEEN polls. Kernel telemetry
+ * closes that gap with an EVENT stream, but doing it in-process would require a
+ * compiled eBPF/ETW component and would break the agent's defining constraint —
+ * pure-JS, zero-dependency. The scoping decision keeps the Node core pure and moves
+ * the kernel-adjacent work into an OPTIONAL, separately-distributed native SIDECAR
+ * (Go CO-RE eBPF on Linux, .NET-AOT ETW on Windows — a documented FUTURE phase, NOT
+ * built here) that streams normalized JSON events into the agent over a local
+ * channel. This module is the SUPERVISOR + NORMALIZER that consumes that stream and
+ * feeds it into the SAME enqueue() + pre-detection path every module already uses.
+ *
+ * Relationship to exsiem-proctree.js: proctree is the one existing module that is
+ * NOT purely poll-driven — with auditd it runs its own tail and self-drives, feeding
+ * evalProcess. Kernel telemetry is likewise STREAM-driven (the sidecar self-drives),
+ * so isPollDriven() returns FALSE: the agent does NOT arm a managed poll interval for
+ * it; start() spawns/attaches the source and the events flow on their own — exactly
+ * like proctree's auditd case.
+ *
+ * GRACEFUL DEGRADATION IS THE DEFAULT. With no sidecar configured or present, start()
+ * logs an HONEST message and returns "ktel-disabled(no-sidecar)" — it spawns nothing,
+ * emits nothing, never throws, and the agent stays on its existing userland polling.
+ * A sidecar is an opt-in, hash+HMAC-verified add-on (reusing the selfupdate
+ * machinery), never a requirement.
+ *
+ * ── Sidecar wire contract (NDJSON — one JSON event per line on the sidecar's
+ *    stdout) ───────────────────────────────────────────────────────────────────
+ * The future compiled sidecars MUST emit newline-delimited JSON, one event per line:
+ *   { "t": "exec"|"exit"|"connect"|"file_open"|"ptrace"|"module_load"|"setuid"|"mount",
+ *     "ts": <unix ms>, "pid": N, "ppid": N, "comm": "...", "exe": "...",
+ *     "args": "...", "user": "...", "raddr": "...", "rport": N, "proto": "tcp",
+ *     "direction": "outbound", "path": "...", "module": "...", "target": N,
+ *     "newuid": N, "source": "...", ... }
+ * Unknown / extra fields are ignored; a malformed line is dropped (never throws);
+ * an unknown `t` becomes a generic process info event. The t→{category,level,mitre,
+ * evalAs} mapping is the KTEL_EVENT_MAP table below — the events reuse the agent's
+ * EXISTING promotable categories (process / network / credential-access / kernel /
+ * identity), so no new category is introduced and the same detection rules fire on
+ * the real-time kernel stream.
+ *
+ * Supervision: the sidecar is spawned with stdio ['ignore','pipe','pipe']; its stdout
+ * is read as NDJSON with partial-line buffering across chunks; its stderr is logged
+ * at debug. On an unexpected exit the sidecar is RESTARTED with exponential backoff
+ * (1s, 2s, 4s … capped ~60s), with a restart-storm cap and a stable-uptime reset —
+ * unless stop() was called. The high-volume kernel stream is rate-limited
+ * (maxEventsPerSec, default 500) with a periodic dropped-count summary.
+ *
+ * Zero dependencies (Node core only: child_process, fs). All impurity (spawn,
+ * existsSync, clock, emit, evalProcess, evalConnection, log) is injectable via
+ * createKTelemetry() so the parse / normalize / line-buffering / rate-limit /
+ * supervise logic is fully unit-testable with an injected fake spawn — the same
+ * testability pattern as exsiem-proctree.js / exsiem-cryptomine.js.
+ */
+
+"use strict";
+
+const child_process = require("child_process");
+const fs = require("fs");
+
+// ── Bounds / defaults ─────────────────────────────────────────────────────────
+// Kernel streams are HIGH-VOLUME, so the emit cap is much higher than the
+// poll-driven modules' (a fork-bomb / connection flood must not swamp the SIEM).
+const DEFAULT_MAX_EVENTS_PER_SEC = 500;
+const RATE_SUMMARY_MIN_INTERVAL_MS = 10_000; // at most one drop-summary per 10s
+
+// Sidecar restart supervision (exponential backoff, storm-capped).
+const BASE_BACKOFF_MS = 1_000;   // first restart waits 1s
+const MAX_BACKOFF_MS = 60_000;   // …doubling, capped at ~60s
+const STABLE_UPTIME_MS = 60_000; // a sidecar that ran this long resets the backoff
+const MAX_CONSECUTIVE_RESTARTS = 10; // give up after this many rapid restarts
+
+// NDJSON line buffering: a single line larger than this (a wedged / hostile
+// sidecar) is dropped rather than growing the buffer without bound.
+const MAX_CARRY_BYTES = 1024 * 1024;
+const MAX_FIELD_LEN = 4096;      // per-field string cap on normalized events
+const MAX_STDERR_LOG_LINES = 8;  // cap stderr noise per sidecar lifetime
+
+// ── t → agent-event mapping (the wire contract, made explicit) ────────────────
+// For each sidecar event type `t`:
+//   category — an EXISTING agent detection category (all promotable already).
+//   level    — the default severity of the emitted event.
+//   mitre    — the ATT&CK technique the event class surfaces (null = telemetry).
+//   evalAs   — 'process'   → also feed a procRecord through evalProcess (pre-detect)
+//              'connection'→ also feed a connRecord through evalConnection
+//              null        → emit only; not a rule-matchable subject.
+const KTEL_EVENT_MAP = {
+  // Every process exec — the between-poll gap proctree's /proc-poll can miss.
+  exec: {
+    category: "process",
+    level: "info",
+    mitre: { techniqueId: "T1059", techniqueName: "Command and Scripting Interpreter" },
+    evalAs: "process",
+  },
+  // Process exit — lineage completeness; low-noise telemetry, no technique.
+  exit: {
+    category: "process",
+    level: "info",
+    mitre: null,
+    evalAs: null,
+  },
+  // Outbound/inbound connect with PID — real-time + short-lived connections.
+  connect: {
+    category: "network",
+    level: "info",
+    mitre: { techniqueId: "T1071", techniqueName: "Application Layer Protocol" },
+    evalAs: "connection",
+  },
+  // File open on a sensitive path (path-filtered in the sidecar) — low level.
+  file_open: {
+    category: "process",
+    level: "debug",
+    mitre: null,
+    evalAs: null,
+  },
+  // ptrace / process_vm_readv — the real-time LSASS-equivalent credential access.
+  ptrace: {
+    category: "credential-access",
+    level: "warning",
+    mitre: { techniqueId: "T1003", techniqueName: "OS Credential Dumping" },
+    evalAs: "process",
+  },
+  // Kernel module / driver load — rootkit / persistence surface.
+  module_load: {
+    category: "kernel",
+    level: "warning",
+    mitre: { techniqueId: "T1547.006", techniqueName: "Boot or Logon Autostart Execution: Kernel Modules and Extensions" },
+    evalAs: null,
+  },
+  // setuid / setgid / credential change — privilege-escalation surface.
+  setuid: {
+    category: "identity",
+    level: "info",
+    mitre: { techniqueId: "T1548", techniqueName: "Abuse Elevation Control Mechanism" },
+    evalAs: null,
+  },
+  // mount / umount — container-escape (T1611) when suspicious, else plain info.
+  mount: {
+    category: "process",
+    level: "info",
+    mitre: { techniqueId: "T1611", techniqueName: "Escape to Host" },
+    evalAs: null,
+  },
+};
+
+// ── Pure helpers (exported for tests) ─────────────────────────────────────────
+
+/** Clamp a string field to MAX_FIELD_LEN. Null-safe; returns null for empty. */
+function clampField(s) {
+  if (s == null) return null;
+  const t = String(s);
+  if (!t) return null;
+  return t.length > MAX_FIELD_LEN ? t.slice(0, MAX_FIELD_LEN) : t;
+}
+
+/** Slice a string to n chars for a human-readable message. Null-safe. */
+function clip(s, n) {
+  if (s == null) return "";
+  const t = String(s);
+  return t.length > n ? t.slice(0, n) : t;
+}
+
+/** parseInt guard → a finite int or null (never NaN, never throws). */
+function toInt(v) {
+  if (v == null) return null;
+  const n = typeof v === "number" ? v : parseInt(String(v), 10);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
+/**
+ * Parse one NDJSON line from the sidecar's stdout into an event object, or null on
+ * a blank / malformed / non-object line. PURE and total — never throws. A `\r`
+ * (CRLF) and surrounding whitespace are tolerated. An array or a JSON primitive is
+ * rejected (the wire contract is one object per line).
+ */
+function parseSidecarEvent(line) {
+  if (line == null) return null;
+  const s = String(line).trim();
+  if (!s) return null;
+  let obj;
+  try {
+    obj = JSON.parse(s);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  return obj;
+}
+
+/**
+ * Decide whether a `mount` event is the container-escape shape (T1611). A sidecar
+ * may set `suspicious:true` explicitly; otherwise a mount whose source or target
+ * touches a host-namespace / runtime-control path (the classic escape vector) is
+ * flagged. Everything else is a benign info-level mount. Pure; never throws.
+ */
+function isSuspiciousMount(ev) {
+  if (!ev) return false;
+  if (ev.suspicious === true) return true;
+  const path = String(ev.path == null ? "" : ev.path).toLowerCase();
+  const src = String(ev.source == null ? "" : ev.source).toLowerCase();
+  if (!path && !src) return false;
+  const markers = ["/host", "/proc", "/sys/fs/cgroup", "docker.sock", "/var/run/docker", "/run/docker"];
+  for (const m of markers) {
+    if (path.indexOf(m) !== -1 || src.indexOf(m) !== -1) return true;
+  }
+  return false;
+}
+
+/**
+ * Map a parsed sidecar event to the normalized agent event shape. Returns
+ *   { event, procRecord, connRecord }
+ * where `event` is the object to emit() (source:'kernel-telemetry', an EXISTING
+ * promotable category, a MITRE tag where the class warrants it), and procRecord /
+ * connRecord are non-null ONLY for process- / connection-shaped events so the
+ * caller can ALSO feed them through evalProcess / evalConnection (pre-detection) —
+ * exactly like proctree feeds its exec stream. An unknown `t` maps to a generic
+ * process info event (never throws, never null for a well-formed object). PURE.
+ */
+function normalizeEvent(ev, options) {
+  if (!ev || typeof ev !== "object") return null;
+  const opts = options || {};
+  const t = ev.t != null ? String(ev.t) : "unknown";
+  const spec = Object.prototype.hasOwnProperty.call(KTEL_EVENT_MAP, t) ? KTEL_EVENT_MAP[t] : null;
+
+  const pid = toInt(ev.pid);
+  const ppid = toInt(ev.ppid);
+  const comm = clampField(ev.comm);
+  const exe = clampField(ev.exe);
+  const args = clampField(ev.args);
+  const user = clampField(ev.user);
+  const parentName = clampField(ev.parentName != null ? ev.parentName : ev.pcomm);
+  const tsMs = Number.isFinite(ev.ts) ? ev.ts : null;
+  const mitre = spec ? spec.mitre : null;
+
+  const base = {
+    source: "kernel-telemetry",
+    level: spec ? spec.level : "info",
+    category: spec ? spec.category : "process",
+  };
+  if (tsMs != null) base.timestamp = new Date(tsMs).toISOString();
+  if (opts.platform) base.platform = opts.platform;
+
+  let event;
+  let procRecord = null;
+  let connRecord = null;
+
+  switch (t) {
+    case "exec": {
+      const cmd = args || exe || comm || null;
+      event = {
+        ...base,
+        message: `kernel exec: ${comm || exe || "pid " + pid}${cmd ? ` — ${clip(cmd, 200)}` : ""}`,
+        metadata: { pid, ppid, parentName, exe, cmd, user, stream: "kernel", mitre },
+      };
+      // A real exec record → the same pre-detection subject proctree produces.
+      procRecord = {
+        pid,
+        ppid,
+        parentName: parentName || undefined,
+        exe: exe || undefined,
+        cmd: cmd || "",
+        user: user || undefined,
+      };
+      break;
+    }
+    case "connect": {
+      const raddr = clampField(ev.raddr);
+      const rport = toInt(ev.rport);
+      const proto = clampField(ev.proto) || "tcp";
+      const direction = clampField(ev.direction) || "outbound";
+      event = {
+        ...base,
+        message: `kernel connect: ${comm || "pid " + pid} → ${raddr || "?"}:${rport != null ? rport : "?"}`,
+        metadata: { pid, ppid, comm, raddr, rport, proto, direction, user, stream: "kernel", mitre },
+      };
+      connRecord = {
+        remoteIp: raddr || undefined,
+        remotePort: rport,
+        proto,
+        direction,
+        process: comm || exe || undefined,
+        pid,
+      };
+      break;
+    }
+    case "ptrace": {
+      const target = toInt(ev.target != null ? ev.target : ev.tpid);
+      event = {
+        ...base,
+        message: `kernel ptrace: ${comm || "pid " + pid} → target pid ${target != null ? target : "?"}`,
+        metadata: { pid, ppid, comm, exe, targetPid: target, user, stream: "kernel", mitre },
+      };
+      // ptrace carries a subject process/cmdline — route it through pre-detection
+      // so credential-access cmdline rules can fire on the live kernel signal.
+      procRecord = {
+        pid,
+        ppid,
+        parentName: parentName || undefined,
+        exe: exe || undefined,
+        cmd: args || comm || "",
+        user: user || undefined,
+      };
+      break;
+    }
+    case "module_load": {
+      const module = clampField(ev.module != null ? ev.module : ev.path);
+      event = {
+        ...base,
+        message: `kernel module_load: ${module || "?"}`,
+        metadata: { pid, module, path: clampField(ev.path), user, stream: "kernel", mitre },
+      };
+      break;
+    }
+    case "file_open": {
+      const path = clampField(ev.path);
+      event = {
+        ...base,
+        message: `kernel file_open: ${comm || "pid " + pid} ${path || ""}`.trim(),
+        metadata: { pid, ppid, comm, exe, path, user, stream: "kernel" },
+      };
+      break;
+    }
+    case "setuid": {
+      const newuid = toInt(ev.newuid != null ? ev.newuid : ev.uid);
+      event = {
+        ...base,
+        message: `kernel setuid: ${comm || "pid " + pid} → uid ${newuid != null ? newuid : "?"}`,
+        metadata: { pid, ppid, comm, user, newuid, stream: "kernel", mitre },
+      };
+      break;
+    }
+    case "mount": {
+      const path = clampField(ev.path);
+      const suspicious = isSuspiciousMount(ev);
+      event = {
+        ...base,
+        level: suspicious ? "warning" : "info",
+        message: `kernel mount: ${path || "?"}${suspicious ? " (possible container escape)" : ""}`,
+        metadata: {
+          pid, comm, path, mountSource: clampField(ev.source), suspicious,
+          stream: "kernel", mitre: suspicious ? mitre : null,
+        },
+      };
+      break;
+    }
+    case "exit": {
+      const code = ev.code != null ? ev.code : null;
+      event = {
+        ...base,
+        message: `kernel exit: ${comm || "pid " + pid}${code != null ? ` (code ${code})` : ""}`,
+        metadata: { pid, ppid, comm, exitCode: code, stream: "kernel" },
+      };
+      break;
+    }
+    default: {
+      // Unknown `t`: a generic, honest process info event. NEVER throw.
+      event = {
+        ...base,
+        category: "process",
+        level: "info",
+        message: `kernel event: ${clip(t, 64)}`,
+        metadata: { pid, ppid, comm, exe, user, stream: "kernel", t },
+      };
+    }
+  }
+
+  return { event, procRecord, connRecord };
+}
+
+// ── Factory ───────────────────────────────────────────────────────────────────
+/**
+ * @param {{
+ *   platform?: string,
+ *   log?: (msg: string) => void,
+ *   emit?: (event: object) => void,          // wired to enqueue()
+ *   evalProcess?: (rec: object) => object[], // pre-detection (returns events)
+ *   evalConnection?: (rec: object) => object[],
+ *   spawn?: (cmd, args, opts) => ChildProcess,// defaults to child_process.spawn
+ *   existsSync?: (p: string) => boolean,      // defaults to fs.existsSync
+ *   now?: () => number,
+ *   sidecarPath?: string|null,
+ *   sidecarArgs?: string[],
+ *   eventAllowlist?: string[],                // if set, only these `t` types pass
+ *   maxEventsPerSec?: number,
+ * }} options
+ */
+function createKTelemetry(options = {}) {
+  const platform = options.platform || process.platform;
+  const now = typeof options.now === "function" ? options.now : () => Date.now();
+  const log = options.log || ((m) => console.warn("[kernel-telemetry] " + m));
+  const emitRaw = typeof options.emit === "function" ? options.emit : () => {};
+  const evalProcess = typeof options.evalProcess === "function" ? options.evalProcess : () => [];
+  const evalConnection = typeof options.evalConnection === "function" ? options.evalConnection : () => [];
+  const spawn = typeof options.spawn === "function" ? options.spawn : ((cmd, args, o) => child_process.spawn(cmd, args, o));
+  const existsSync = typeof options.existsSync === "function" ? options.existsSync : ((p) => fs.existsSync(p));
+  // Timers are injectable so the restart/backoff supervision is unit-testable
+  // without real 1s+ waits; they default to the Node globals.
+  const setTimeoutFn = typeof options.setTimeout === "function" ? options.setTimeout : ((fn, ms) => setTimeout(fn, ms));
+  const clearTimeoutFn = typeof options.clearTimeout === "function" ? options.clearTimeout : ((h) => clearTimeout(h));
+  const sidecarPath = options.sidecarPath || null;
+  const sidecarArgs = Array.isArray(options.sidecarArgs) ? options.sidecarArgs : [];
+  const maxEventsPerSec = options.maxEventsPerSec > 0 ? options.maxEventsPerSec : DEFAULT_MAX_EVENTS_PER_SEC;
+  // An allowlist of `t` types; empty/absent means "all events pass".
+  const allowSet = Array.isArray(options.eventAllowlist) && options.eventAllowlist.length
+    ? new Set(options.eventAllowlist.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim()))
+    : null;
+
+  // ── State ──
+  let source = null;         // null | 'ktel-disabled(no-sidecar)' | 'ktel-active'
+  let stopped = false;       // set by stop(); suppresses restarts
+  let child = null;          // the current sidecar ChildProcess (or null)
+  let spawnedAt = 0;         // ms clock when the current child was spawned
+  let restartCount = 0;      // consecutive restarts (reset on a stable run)
+  let restartTimer = null;   // pending backoff timer
+  let stdoutCarry = "";      // NDJSON partial-line buffer
+  let stderrLogged = 0;      // stderr lines logged this lifetime (capped)
+
+  // Counters (introspection / summary()).
+  let totalEvents = 0;       // events emitted
+  let badLines = 0;          // non-blank lines that failed to parse
+  let filtered = 0;          // events dropped by the allowlist
+  let droppedTotal = 0;      // events dropped by the rate limiter
+
+  // Rate-limit window state (same shape as the sibling modules).
+  let rateWindowStart = now();
+  let rateCount = 0;
+  let dropped = 0;           // dropped in the current summary window
+  let lastDropSummaryAt = 0;
+
+  const warned = new Set();
+  function warnOnce(name, err) {
+    if (warned.has(name)) return;
+    warned.add(name);
+    log(`${name} failed (continuing): ${err && err.message ? err.message : err}`);
+  }
+
+  // ── Rate limiting ──
+  function rateAllows() {
+    const t = now();
+    if (t - rateWindowStart >= 1000) { rateWindowStart = t; rateCount = 0; }
+    if (rateCount >= maxEventsPerSec) return false;
+    rateCount++;
+    return true;
+  }
+  function maybeEmitDropSummary() {
+    const t = now();
+    if (dropped > 0 && t - lastDropSummaryAt >= RATE_SUMMARY_MIN_INTERVAL_MS) {
+      const n = dropped;
+      dropped = 0;
+      lastDropSummaryAt = t;
+      try {
+        emitRaw({
+          message: `kernel-telemetry: rate limit exceeded — dropped ${n} event${n === 1 ? "" : "s"} (cap ${maxEventsPerSec}/s)`,
+          source: "kernel-telemetry",
+          level: "warning",
+          category: "process",
+          timestamp: new Date(t).toISOString(),
+          metadata: { droppedCount: n, capPerSec: maxEventsPerSec, stream: "kernel" },
+        });
+      } catch (e) { warnOnce("drop-summary", e); }
+    }
+  }
+
+  // ── One parsed sidecar event → emit + pre-detection fan-out ──
+  function handleEvent(ev) {
+    try {
+      if (!ev) return;
+      const t = ev.t != null ? String(ev.t) : "unknown";
+      // Allowlist: if configured, only the named `t` types pass.
+      if (allowSet && !allowSet.has(t)) { filtered++; return; }
+      const norm = normalizeEvent(ev, { platform });
+      if (!norm || !norm.event) return;
+      if (!rateAllows()) { dropped++; droppedTotal++; maybeEmitDropSummary(); return; }
+      try { emitRaw(norm.event); } catch (e) { warnOnce("emit", e); }
+      totalEvents++;
+      // Feed process- / connection-shaped events through pre-detection so the
+      // real-time kernel stream drives the same rules (matches ride the durable
+      // spool, offline-capable). Detections are isolated — a throwing predetect
+      // never drops the underlying telemetry event.
+      if (norm.procRecord) {
+        let dets = [];
+        try { dets = evalProcess(norm.procRecord) || []; } catch (e) { warnOnce("evalProcess", e); dets = []; }
+        for (const d of dets) { try { emitRaw(d); } catch (e) { warnOnce("emit-detection", e); } }
+      }
+      if (norm.connRecord) {
+        let dets = [];
+        try { dets = evalConnection(norm.connRecord) || []; } catch (e) { warnOnce("evalConnection", e); dets = []; }
+        for (const d of dets) { try { emitRaw(d); } catch (e) { warnOnce("emit-detection", e); } }
+      }
+      maybeEmitDropSummary();
+    } catch (e) {
+      warnOnce("handle-event", e);
+    }
+  }
+
+  /**
+   * Feed a raw stdout chunk into the NDJSON line buffer, dispatching each COMPLETE
+   * line and retaining any trailing partial line for the next chunk. Exposed for
+   * tests (the injected fake child's stdout drives this). Never throws.
+   */
+  function handleStdoutChunk(chunk) {
+    try {
+      stdoutCarry += chunk == null ? "" : String(chunk);
+      if (stdoutCarry.length > MAX_CARRY_BYTES) {
+        // A single oversize line (a wedged / hostile sidecar) — drop the buffer
+        // rather than growing without bound, and resync on the next newline.
+        const nl = stdoutCarry.lastIndexOf("\n");
+        stdoutCarry = nl === -1 ? "" : stdoutCarry.slice(nl + 1);
+        warnOnce("oversize-line", new Error("dropped oversize NDJSON buffer"));
+      }
+      let idx;
+      while ((idx = stdoutCarry.indexOf("\n")) !== -1) {
+        const line = stdoutCarry.slice(0, idx);
+        stdoutCarry = stdoutCarry.slice(idx + 1);
+        const ev = parseSidecarEvent(line);
+        if (ev) handleEvent(ev);
+        else if (line.trim()) badLines++;
+      }
+    } catch (e) {
+      warnOnce("stdout-chunk", e);
+    }
+  }
+
+  function onStderr(chunk) {
+    try {
+      if (stderrLogged >= MAX_STDERR_LOG_LINES) return;
+      const text = String(chunk == null ? "" : chunk);
+      for (const raw of text.split("\n")) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (stderrLogged >= MAX_STDERR_LOG_LINES) return;
+        stderrLogged++;
+        log(`[sidecar stderr] ${clip(line, 500)}`);
+      }
+    } catch { /* stderr logging is best-effort */ }
+  }
+
+  // ── Supervision: spawn + restart-with-backoff ──
+  function scheduleRestart(reason) {
+    if (stopped) return;
+    restartCount++;
+    if (restartCount > MAX_CONSECUTIVE_RESTARTS) {
+      log(`sidecar restarted ${restartCount - 1} times without stabilizing — giving up (${reason}); reconfigure or restart the agent to retry`);
+      source = "ktel-disabled(restart-storm)";
+      return;
+    }
+    const delay = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, restartCount - 1));
+    log(`sidecar exited (${reason}) — restarting in ${Math.round(delay / 1000)}s (attempt ${restartCount})`);
+    restartTimer = setTimeoutFn(() => {
+      restartTimer = null;
+      if (!stopped) spawnChild();
+    }, delay);
+    if (restartTimer && restartTimer.unref) restartTimer.unref();
+  }
+
+  function onChildExit(code, signal) {
+    child = null;
+    stderrLogged = 0;
+    if (stopped) return;
+    // A sidecar that ran long enough to be considered stable resets the backoff,
+    // so a single crash after days of uptime restarts at 1s, not at the cap.
+    const uptime = now() - spawnedAt;
+    if (uptime >= STABLE_UPTIME_MS) restartCount = 0;
+    scheduleRestart(`code=${code == null ? "?" : code} signal=${signal == null ? "?" : signal}`);
+  }
+
+  function spawnChild() {
+    if (stopped) return;
+    let c;
+    try {
+      c = spawn(sidecarPath, sidecarArgs, { stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+      warnOnce("spawn", e);
+      scheduleRestart("spawn-failed");
+      return;
+    }
+    child = c;
+    spawnedAt = now();
+    stdoutCarry = "";
+    try {
+      if (c && c.stdout && typeof c.stdout.on === "function") {
+        if (typeof c.stdout.setEncoding === "function") c.stdout.setEncoding("utf8");
+        c.stdout.on("data", (d) => handleStdoutChunk(d));
+      }
+      if (c && c.stderr && typeof c.stderr.on === "function") {
+        if (typeof c.stderr.setEncoding === "function") c.stderr.setEncoding("utf8");
+        c.stderr.on("data", (d) => onStderr(d));
+      }
+      if (c && typeof c.on === "function") {
+        c.on("exit", (code, signal) => onChildExit(code, signal));
+        // 'error' (e.g. spawn ENOENT) — log; the 'exit' handler drives restart.
+        c.on("error", (err) => warnOnce("child-error", err));
+      }
+    } catch (e) {
+      warnOnce("attach", e);
+    }
+  }
+
+  // ── Lifecycle ──
+  /**
+   * Arm the kernel-telemetry source. With no sidecar configured or present, this is
+   * a SILENT, SAFE NO-OP: it logs an honest message, spawns nothing, and returns
+   * "ktel-disabled(no-sidecar)" — the graceful-degradation default. Otherwise it
+   * spawns + supervises the sidecar and returns "ktel-active". STREAM-driven, so no
+   * managed poll interval is needed (isPollDriven() === false).
+   */
+  function start() {
+    stopped = false;
+    try {
+      if (!sidecarPath || !existsSync(sidecarPath)) {
+        source = "ktel-disabled(no-sidecar)";
+        log("kernel-telemetry sidecar not configured/present — staying on userland polling; see docs/KERNEL_TELEMETRY_SCOPING.md");
+        return source;
+      }
+      source = "ktel-active";
+      restartCount = 0;
+      spawnChild();
+      log(`kernel-telemetry sidecar started (${sidecarPath}) — consuming NDJSON kernel event stream`);
+      return source;
+    } catch (e) {
+      warnOnce("start", e);
+      source = source || "ktel-disabled(no-sidecar)";
+      return source;
+    }
+  }
+
+  /**
+   * Stop the source: mark stopped (suppress restarts), clear the backoff timer, and
+   * SIGTERM the child if one is running. Idempotent — safe to call repeatedly and
+   * safe to call when start() never spawned anything.
+   */
+  function stop() {
+    stopped = true;
+    try {
+      if (restartTimer) { clearTimeoutFn(restartTimer); restartTimer = null; }
+      if (child) {
+        try { if (typeof child.kill === "function") child.kill("SIGTERM"); }
+        catch (e) { warnOnce("kill", e); }
+        child = null;
+      }
+      stdoutCarry = "";
+    } catch (e) {
+      warnOnce("stop", e);
+    }
+  }
+
+  /**
+   * FALSE — kernel telemetry is STREAM-driven (the sidecar self-drives its event
+   * stream), so the agent does NOT arm a managed poll interval, exactly like
+   * proctree's auditd source. Contrast the poll-driven modules (cryptomine, kmod,
+   * dnsmon, …) which return true.
+   */
+  function isPollDriven() { return false; }
+
+  /** True when a sidecar child is live and streaming. */
+  function isActive() { return !stopped && child !== null && source === "ktel-active"; }
+
+  /** Introspection snapshot. */
+  function summary() {
+    return {
+      source,
+      active: isActive(),
+      sidecarPath: sidecarPath || null,
+      restarts: restartCount,
+      events: totalEvents,
+      droppedByRateLimit: droppedTotal,
+      badLines,
+      filteredByAllowlist: filtered,
+      allowlist: allowSet ? Array.from(allowSet) : null,
+    };
+  }
+
+  return {
+    start,
+    stop,
+    isPollDriven,
+    isActive,
+    summary,
+    getSource: () => source,
+    // Test / introspection hooks (also used internally)
+    handleStdoutChunk,
+    handleEvent,
+    childRef: () => child,
+  };
+}
+
+module.exports = {
+  createKTelemetry,
+  KTEL_EVENT_MAP,
+  DEFAULT_MAX_EVENTS_PER_SEC,
+  // Pure helpers exported for unit tests
+  parseSidecarEvent,
+  normalizeEvent,
+  isSuspiciousMount,
+};

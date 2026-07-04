@@ -2,6 +2,62 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.34.0] - 2026-07-04
+
+### Gated kernel-telemetry integration — the consumer half (agent 1.26.0)
+
+Begins closing the biggest architectural gap between ExSIEM's lean userland agent
+and kernel-EDR products: **event-driven, real-time kernel telemetry.** This ships
+the *consumer half* — the agent-side supervisor that ingests a native
+kernel-telemetry sidecar's stream into the existing detection pipeline. The
+compiled sidecars themselves (Go-eBPF on Linux, .NET-ETW on Windows) and inline
+kernel prevention remain a **documented, gated future phase**
+([docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md)).
+
+- **New agent module** (`agent/exsiem-ktelemetry.js`, zero dependencies —
+  `child_process`/`fs` only): a `createKTelemetry({...})` supervisor. **Unlike
+  every other module it is stream-driven, not poll-driven** (`isPollDriven()`
+  returns false; it self-drives like the auditd path of proctree). It spawns an
+  optional native sidecar, reads its **NDJSON** stdout (one kernel event per line,
+  with partial-line buffering), normalizes each event, `emit()`s it, and feeds
+  process/connection events through the **pre-detection engine** in real time —
+  so lineage / C2 / credential-theft rules fire without the between-poll gaps of
+  the userland modules. Rate-limited (500 events/s default) with a drop summary;
+  restart-supervised with exponential backoff; `stop()` kills the child.
+- **Off by default; clean no-op without a sidecar.** With no
+  `kernelTelemetrySidecarPath` (or the binary absent), `start()` returns
+  `ktel-disabled(no-sidecar)`, spawns nothing, emits nothing, and never throws —
+  the agent stays on its userland modules. This is the default and the safe path.
+- **Sidecar wire contract (defined for the future sidecars):** NDJSON lines
+  `{ t, ts, pid, ppid, comm, exe, args, user, raddr, rport, proto, direction,
+  path, module, target, newuid }`. `t` → agent event mapping (`KTEL_EVENT_MAP`):
+  `exec`→process/T1059 (feeds evalProcess), `connect`→network/T1071 (feeds
+  evalConnection), `ptrace`→credential-access/warning/T1003, `module_load`→
+  kernel/warning/T1547.006, `setuid`→identity/T1548, `mount`→process (→T1611 when
+  suspicious), `file_open`→process/debug. Unknown `t` → generic info event;
+  malformed/blank lines are dropped, never thrown.
+- **Config.** `enableKernelTelemetry` (default `false`),
+  `kernelTelemetrySidecarPath`, and `kernelTelemetryEvents` (allowlist) added to
+  the agent config, `updateAgentConfigSchema`, and `REMOTE_CONFIG_KEYS`. A
+  `kernel-telemetry` capability is reported at registration, added to the
+  self-protection runtime-hash set, and shipped by the installer (`RUNTIME_JS`).
+- **ATT&CK coverage.** A `kernel-telemetry` (`detection`) entry in
+  `server/agentAttackCoverage.ts` (T1059/T1055/T1071/T1003/T1547/T1548/T1611) —
+  it only lights up when a sidecar is deployed. Its events reuse the existing
+  promotable categories (process/network/credential-access/kernel/identity), so
+  the Wave-12 alert-promotion path works unchanged.
+- **Tests.** `tests/agent-ktelemetry.test.ts` (185 assertions): the no-sidecar
+  no-op, `parseSidecarEvent` (valid/garbage/partial), `normalizeEvent` for every
+  `t`, NDJSON line-buffering across chunks, the emit + pre-detection feed via an
+  injected fake `spawn`, rate-limiting, restart/backoff, and `stop()` idempotency.
+  Verified live end-to-end with a mock sidecar (kernel exec→T1059, connect→T1071,
+  ptrace→T1003, module_load→T1547.006 flowed in and fed pre-detection; no-sidecar
+  start was a silent no-op).
+
+Honest limitation: this is the **consumer half only** — no real sidecar ships yet;
+enabling one is the point at which the agent is no longer strictly "zero external
+binaries" (the Node core stays pure-JS). Tested with an injected mock `spawn`.
+
 ### Security — DNS-rebinding SSRF closed in every notification/export send
 
 An audit of the notification integration layer found that all outbound connector

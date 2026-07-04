@@ -213,6 +213,26 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Detects cryptojacking / resource hijacking (T1496) with a deliberately low false-positive design: a curated miner-behavior signature (process name or cmdline — xmrig/cpuminer/minerd/…, a stratum+tcp:// pool URL, a --donate-level / --nicehash / --cpu-priority flag) is a confident, CPU-independent hit, merged with an admin-supplied minerSignatures list; a process holding >= the CPU threshold for >= sustainedSamples consecutive polls AND running from a suspicious exe path (/tmp, /dev/shm, /var/tmp, a hidden directory, or a `(deleted)` inode) is the fileless / dropped-miner shape. A busy-but-legitimate process at high CPU on a normal path never raises an alert. Sources: Linux /proc/<pid> stat+cmdline with a per-interval %CPU delta (CLK_TCK assumed 100); Windows Win32_PerfFormattedData_PerfProc_Process (Name-only signature match); macOS ps pcpu. Read-only, poll-driven, OFF BY DEFAULT — the endpoint producer for the platform's cryptominer hunts.",
   },
   {
+    capability: "kernel-telemetry",
+    kind: "detection",
+    description: "Kernel-level real-time telemetry via an optional native sidecar (exsiem-ktelemetry.js)",
+    // Wave K-0: the agent-side supervisor + normalizer that consumes an OPTIONAL
+    // native kernel-telemetry SIDECAR (Go CO-RE eBPF on Linux, .NET-AOT ETW on
+    // Windows — a documented FUTURE phase) streaming NDJSON kernel events. It is
+    // the event-driven, between-poll-gap-free source behind the SAME detections:
+    // real-time exec (T1059) incl. sub-interval processes that /proc-poll misses
+    // and injection via anomalous parentage (T1055); outbound connect (T1071);
+    // ptrace / process_vm_readv credential access (T1003); kernel module load
+    // (T1547.006 — absent from the platform catalog, so it rolls up to the covered
+    // T1547 base, same honesty convention as kernel-monitor); setuid / credential
+    // change (T1548); and suspicious mount / container escape (T1611). This cell
+    // ONLY lights up when a sidecar is actually deployed AND the capability is
+    // reported — with no sidecar the module is a silent no-op and reports nothing.
+    techniques: ["T1059", "T1055", "T1071", "T1003", "T1547", "T1548", "T1611"],
+    rationale:
+      "Consumes an optional native kernel-telemetry sidecar (eBPF on Linux / ETW on Windows) that streams normalized NDJSON kernel events into the agent's existing enqueue() + pre-detection path — the event-driven, real-time source that closes the between-poll gap the userland modules have. Surfaces: every process exec incl. sub-interval ones (T1059) and injection via anomalous parentage (T1055); outbound/inbound connect with PID (T1071); ptrace / process_vm_readv credential access, the LSASS-equivalent (T1003); kernel module / driver load (T1547.006, folded up into the covered T1547 base); setuid / credential change (T1548); and container-escape mounts (T1611). STREAM-driven (the sidecar self-drives, like auditd), zero-dependency Node core, OFF BY DEFAULT — lights up ONLY when a verified sidecar binary is deployed; a clean no-op otherwise. The compiled sidecars are a future phase; this is the consumer half.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

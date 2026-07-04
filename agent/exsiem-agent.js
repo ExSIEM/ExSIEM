@@ -48,12 +48,13 @@ const { createFwMon } = require("./exsiem-fwmon");
 const { createKmod } = require("./exsiem-kmod");
 const { createDnsMon } = require("./exsiem-dnsmon");
 const { createCryptoMine } = require("./exsiem-cryptomine");
+const { createKTelemetry } = require("./exsiem-ktelemetry");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.25.0";
+const AGENT_VERSION = "1.26.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -266,6 +267,19 @@ function loadConfig() {
     cryptoMonPollSecs: Math.max(30, parseInt(get("CRYPTO_MON_POLL_SECS", "cryptoMonPollSecs", "60"), 10) || 60),
     cryptoCpuThreshold: Math.min(100, Math.max(1, parseInt(get("CRYPTO_CPU_THRESHOLD", "cryptoCpuThreshold", "85"), 10) || 85)),
     minerSignatures: getList("MINER_SIGNATURES", "minerSignatures"),
+    // Kernel-level telemetry (Wave K-0 — GATED, OFF BY DEFAULT). This consumes an
+    // OPTIONAL native kernel-telemetry SIDECAR (Go CO-RE eBPF on Linux, .NET-AOT
+    // ETW on Windows) that streams normalized NDJSON kernel events into the agent's
+    // existing enqueue() + pre-detection path — closing proctree's between-poll gap
+    // in real time. The Node core stays pure-JS/zero-dep; the compiled sidecars are
+    // a documented FUTURE phase and are NOT bundled. With no sidecar configured or
+    // present this is a SILENT, SAFE NO-OP — the agent stays on userland polling
+    // (graceful degradation). kernelTelemetrySidecarPath points at the verified
+    // sidecar binary; kernelTelemetryEvents optionally restricts which event `t`
+    // types are consumed. See docs/KERNEL_TELEMETRY_SCOPING.md.
+    enableKernelTelemetry: getBool("ENABLE_KERNEL_TELEMETRY", "enableKernelTelemetry", false),
+    kernelTelemetrySidecarPath: get("KERNEL_TELEMETRY_SIDECAR_PATH", "kernelTelemetrySidecarPath", null),
+    kernelTelemetryEvents: getList("KERNEL_TELEMETRY_EVENTS", "kernelTelemetryEvents"),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -440,6 +454,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableKernelMonitor", "kernelMonPollSecs",
   "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
   "enableCryptominerMonitor", "cryptoMonPollSecs", "cryptoCpuThreshold", "minerSignatures",
+  "enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1669,6 +1684,51 @@ async function cryptoMineTick() {
   try { cryptoMine.poll(); } catch (err) { stats.lastError = `cryptomine: ${err.message}`; }
 }
 
+// ── Kernel-level telemetry sidecar (Wave K-0 — GATED, OFF BY DEFAULT) ─────────
+// exsiem-ktelemetry.js consumes an OPTIONAL native sidecar (Go CO-RE eBPF on
+// Linux, .NET-AOT ETW on Windows — a documented FUTURE phase, not bundled) that
+// streams normalized NDJSON kernel events into the agent, closing proctree's
+// between-poll gap in real time. Each event is emitted (reusing the EXISTING
+// process/network/credential-access/kernel/identity categories) and, for process/
+// connection-shaped events, ALSO fed through pre-detection so the same rules fire
+// on the live kernel stream. It is STREAM-driven (isPollDriven() === false): the
+// sidecar self-drives, so there is NO managed poll interval — syncKTelemetry just
+// starts/stops the source, modelling proctree's self-driven auditd case. With no
+// sidecar configured/present start() is a silent, safe no-op (graceful degradation
+// to userland polling). preDetect exposes evalConnection, so we wire it directly.
+const kTelemetry = createKTelemetry({
+  platform: PLATFORM,
+  sidecarPath: config.kernelTelemetrySidecarPath,
+  eventAllowlist: config.kernelTelemetryEvents,
+  log: (m) => console.warn("[kernel-telemetry] " + m),
+  emit: (ev) => enqueue(ev),
+  evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
+  evalConnection: (rec) => (config.enableLocalDetection && preDetect.evalConnection ? preDetect.evalConnection(rec) : []),
+});
+let kTelemetryStarted = false;
+
+// Bring kernel telemetry in line with the current config — called at startup and
+// whenever a remote push touches enableKernelTelemetry / the sidecar path / the
+// event allowlist. Because the source is STREAM-driven (not poll-driven) this only
+// starts/stops it — it never arms a managed interval (mirrors syncProcExec's
+// self-driven auditd branch where isPollDriven() is false). Idempotent.
+function syncKTelemetry() {
+  try {
+    if (config.enableKernelTelemetry) {
+      if (!kTelemetryStarted) {
+        const src = kTelemetry.start();
+        kTelemetryStarted = true;
+        console.log(`[kernel-telemetry] Started (source: ${src})`);
+      }
+    } else if (kTelemetryStarted) {
+      try { kTelemetry.stop(); } catch {}
+      kTelemetryStarted = false;
+    }
+  } catch (e) {
+    console.warn("[kernel-telemetry] sync failed (continuing):", e.message);
+  }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -2186,6 +2246,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-kmod.js",
   "exsiem-dnsmon.js",
   "exsiem-cryptomine.js",
+  "exsiem-ktelemetry.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2705,6 +2766,7 @@ async function register() {
     if (config.enableKernelMonitor) capabilities.push("kernel-monitor");
     if (config.enableDnsMonitor) capabilities.push("dns-monitor");
     if (config.enableCryptominerMonitor) capabilities.push("cryptominer-monitor");
+    if (config.enableKernelTelemetry) capabilities.push("kernel-telemetry");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2894,6 +2956,16 @@ async function pullRemoteConfig() {
     }
     if (changedKeys.includes("minerSignatures")) {
       console.log("[cryptominer] Miner-signature list changes require an agent restart to take effect.");
+    }
+    // Kernel telemetry: an enable toggle (dis)arms the sidecar supervisor live. The
+    // sidecar path + event allowlist are baked into the module at construction (like
+    // the cryptominer signature list), so a change to those re-syncs the toggle but
+    // needs an agent restart to fully re-spawn against the new path/allowlist.
+    if (changedKeys.some((k) => ["enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents"].includes(k))) {
+      syncKTelemetry();
+    }
+    if (changedKeys.some((k) => ["kernelTelemetrySidecarPath", "kernelTelemetryEvents"].includes(k))) {
+      console.log("[kernel-telemetry] Sidecar-path / event-allowlist changes require an agent restart to take effect.");
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -3243,6 +3315,7 @@ async function main() {
   syncKmod();
   syncDnsMon();
   syncCryptoMine();
+  syncKTelemetry();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
@@ -3271,6 +3344,7 @@ async function main() {
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  mTLS     : ${config.enableMtls ? (mtls && mtls.isReady() ? `enabled (client cert pinned, fingerprint ${mtls.getFingerprint().slice(0, 16)}…)` : `enabled but cert NOT ready (${(mtls && mtls.getReason && mtls.getReason()) || "unavailable"}) — Bearer-only`) : "disabled"}`);
   console.log(`  CloudMeta: ${config.enableCloudMetadata ? `enabled (IMDS detect + enrich, ${cloudMeta.describe()}; refresh every ${Math.round(cloudMetaRefreshMs() / 1000)}s)` : "disabled"}`);
+  console.log(`  KTelem   : ${config.enableKernelTelemetry ? `enabled (kernel-telemetry sidecar consumer, source: ${kTelemetryStarted ? kTelemetry.getSource() : "pending"})` : "disabled"}`);
   console.log(`  Spool    : ${config.queueMaxDiskMb > 0 ? `enabled (cap ${config.queueMaxDiskMb} MB on disk)` : "disabled"}`);
   console.log("");
 

@@ -1,6 +1,6 @@
 # Kernel-Level Telemetry — Scoping (Linux eBPF + Windows)
 
-**Status: proposal / not yet built.** This document scopes two future capabilities
+**Status: consumer-side integration BUILT (agent 1.26.0, `exsiem-ktelemetry.js`, gated off by default); the compiled sidecars below remain proposal / not yet built.** This document scopes two future capabilities
 that would move the ExSIEM agent from *userland poll-and-tail* toward *kernel-level
 real-time telemetry* — the single biggest architectural gap between our lean agent
 and kernel-EDR products (CrowdStrike, SentinelOne, Defender for Endpoint).

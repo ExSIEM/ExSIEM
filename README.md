@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.33.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.34.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.33.0) — Cryptominer / resource-hijacking detection (agent 1.25.0):**
+> **Latest (2.34.0) — Gated kernel-telemetry integration (agent 1.26.0):** the
+> agent now ships the **consumer half** of kernel-level telemetry — a supervisor
+> (`exsiem-ktelemetry.js`) that spawns an optional native **eBPF (Linux) / ETW
+> (Windows) sidecar**, reads its NDJSON event stream, and normalizes each kernel
+> event (exec / connect / ptrace / module-load / setuid / mount …) into the
+> existing detection pipeline **in real time** — feeding pre-detection so
+> lineage / C2 / credential-theft rules fire *without* the between-poll gaps of
+> the userland modules. It is **off by default and a clean no-op when no sidecar
+> is present** (degrades to polling). The compiled sidecars remain a documented,
+> gated future phase — see
+> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md). Verified
+> live with a mock sidecar. See [CHANGELOG.md](CHANGELOG.md#2340---2026-07-04).
+
+> **2.33.0 — Cryptominer / resource-hijacking detection (agent 1.25.0):**
 > the agent gains the on-device producer for cryptojacking detection (MITRE
 > **T1496**) — it flags a process either by **miner signature** (xmrig /
 > cpuminer / `stratum+tcp://` / `--donate-level` …) or by **sustained high CPU
@@ -842,7 +855,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
-Response), not just EDR. A single zero-dependency Node.js agent (v1.25.0, 27
+Response), not just EDR. A single zero-dependency Node.js agent (v1.26.0, 28
 capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
@@ -857,7 +870,7 @@ identity** into one correlation pipeline — which is precisely what puts the
 
 ![ExSIEM XDR Endpoint Agent capabilities](docs/exsiem-xdr-agent-capabilities.jpg)
 
-The 27 capability modules span eight domains — Endpoint Integrity, Threat
+The 28 capability modules span eight domains — Endpoint Integrity, Threat
 Detection, Network & Cloud, Vulnerability & Compliance, Response, Reliability &
 Trust, Fleet Operations, and Foundation — every one off by default, opt-in per
 capability, remotely toggled from the server, and live-verified in CI. See
@@ -866,16 +879,19 @@ detail, [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) for the full agent
 specification (size, requirements, capability × MITRE matrix), and
 [CHANGELOG.md](CHANGELOG.md) for the wave-by-wave build history.
 
-> **⏳ Deferred / gated (revisit after this testing round):** All 27 capability
-> modules today are **userland** (poll/tail) — event-driven, real-time
-> **kernel-level telemetry** (Linux **eBPF** + Windows **ETW**, with inline
-> prevention as a later phase) is **scoped but intentionally not built yet**. It
-> is gated behind a go/no-go decision because it introduces an optional compiled
-> **sidecar** (the pure-JS, zero-dependency agent core stays intact, but a
-> sidecar means the agent is no longer strictly "zero external binaries"). The
-> full design, trade-offs, and open decisions live in
-> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md) — this note
-> is the bookmark to return to it once the current userland round is validated.
+> **⏳ Gated — kernel telemetry (consumer half built; compiled sidecars deferred):**
+> The userland modules are poll/tail based. Event-driven, real-time **kernel-level
+> telemetry** (Linux **eBPF** + Windows **ETW**) is now integrated on the *agent
+> side*: `exsiem-ktelemetry.js` supervises an optional native **sidecar** and
+> streams its normalized kernel events into the detection pipeline in real time —
+> **off by default, a clean no-op when no sidecar is present.** What remains
+> **intentionally deferred / gated** is the **compiled sidecars themselves** (the
+> Go-eBPF and .NET-ETW binaries) and **inline kernel prevention** — because those
+> introduce compiled binaries (the pure-JS agent core stays intact, but the agent
+> would no longer be strictly "zero external binaries") and, for prevention, real
+> BSOD/stability risk. Full design, trade-offs, and open decisions:
+> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md) — the
+> bookmark to build the sidecars once this userland round is validated in the field.
 
 ---
 
@@ -916,6 +932,7 @@ specification (size, requirements, capability × MITRE matrix), and
 - **Credential-Theft Detection (T1003)** — The agent detects OS credential dumping: Windows LSASS access (Sysmon EventID 10 with mimikatz/procdump access masks, benign accessors whitelisted) and SAM/registry dumps; Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads via auditd plus `/proc/*/mem` cmdline heuristics — each tagged with its precise MITRE T1003 sub-technique
 - **Endpoint Detection-Rule Content Pack** — The agent's pre-detection engine ships with 42 curated, MITRE-mapped rules seeded per-tenant across all four targets: process/lineage (Office→shell spawn T1566.001, LSASS comsvcs MiniDump T1003.001, LOLBins certutil/regsvr32/mshta/bitsadmin, ransomware shadow-copy deletion T1490, sudoers-NOPASSWD / SSH-authorized_keys / UID-0 persistence), connection (C2 ports 4444/1337/31337, RDP/SMB lateral movement, shell-owned egress), container (privileged / hostPID / docker-sock / dangerous-capability escapes T1610-T1611), and thresholded log rules (SSH & sudo brute force T1110). Every rule is validated against the live agent engine so none is silently dropped; the pack works offline and a hit auto-promotes to an alert. Verified live end-to-end (an Office→shell rule fired in the real agent engine → promoted to a T1566.001 alert)
 - **Agent Detection → SOAR Auto-Response** — High-fidelity endpoint detections (persistence, identity, credential-theft, container, network, process, malware) promote directly to first-class alerts carrying the agent's MITRE technique and a finding-derived severity (T1003 / T1078.003 / T1610-T1611 / T1014 escalate to critical) — no brittle free-text correlation rule required — and flow into the existing SOAR auto-trigger path so an endpoint finding can auto-fire a response playbook (block IP, kill process, isolate host, quarantine). Deduped by fingerprint, tenant-scoped, and admin-gated: the response only fires if an admin has enabled a matching `alert_based` playbook. Verified live (T1003 detection → critical alert → playbook completed)
+- **Kernel-Telemetry Integration (gated, eBPF/ETW-ready)** — The agent ships the consumer half of kernel-level telemetry: `exsiem-ktelemetry.js` supervises an optional native **eBPF (Linux) / ETW (Windows) sidecar**, reads its NDJSON event stream, and normalizes each kernel event (exec / connect / ptrace / module-load / setuid / mount) into the existing detection pipeline **in real time** — feeding pre-detection so lineage / C2 / credential-theft rules fire without the between-poll gaps of the userland modules. Stream-driven (self-driven, not polled), rate-limited, restart-supervised with backoff, and **off by default with a clean no-op when no sidecar is present** (degrades to polling). The compiled sidecars and inline kernel prevention are a documented, gated future phase — see [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md)
 - **Cryptominer / Resource-Hijacking Detection** — The agent flags cryptojacking (MITRE T1496) two ways: a curated **miner signature** match (xmrig / cpuminer / ethminer names, `stratum+tcp://`, `--donate-level`, pool markers) or **sustained high CPU from a suspicious exe path** (`/tmp`, `/dev/shm`, a hidden dir, a `(deleted)` binary). Deliberately low-false-positive — a busy compiler or database at 100% CPU on a normal path never alerts. Linux via `/proc/<pid>` CPU deltas, Windows via `Win32_PerfFormattedData_PerfProc_Process`, macOS via `ps`. A hit auto-promotes to a `malware` alert (and SOAR). Signature list is extendable via remote config; rate-limited, read-only, off by default
 - **DNS Monitoring — DGA / Tunneling / Exfil / C2** — The agent's DNS-layer visibility: it observes resolved domains and flags only the suspicious ones with pure heuristics — algorithmically-generated domains (Shannon entropy + consonant/digit ratios + length → T1568.002), DNS tunneling / exfiltration (over-long labels, hex/base32 labels, high subdomain cardinality per registrable parent → T1048.003), and a server-pushed C2 blocklist (→ T1071.004). Sources: Windows `ipconfig /displaydns`, Linux a configurable dnsmasq-style query log, macOS `dscacheutil` (best-effort). A suspicious-DNS event auto-promotes to an `intrusion` alert (and SOAR); benign lookups are never emitted (no flooding). Rate-limited, read-only, off by default
 - **Kernel-Module / Driver-Load Monitoring** — The agent baselines and change-detects loaded kernel modules / drivers — the rootkit and BYOVD (bring-your-own-vulnerable-driver) vector — emitting a `kernel` event on a new load mapped to MITRE T1547.006. On Linux it reads `/proc/modules` and best-effort `/sys/module/<name>/taint`, **escalating an out-of-tree / unsigned / tainted module to error** and tagging T1014 (Rootkit) / T1068 (privilege escalation); Windows enumerates kernel drivers via `driverquery`, macOS via `kextstat`. A kernel event auto-promotes to an `intrusion` alert (and SOAR). Rate-limited, read-only, off by default
