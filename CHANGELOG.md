@@ -53,6 +53,58 @@ change-detects removable/USB storage, mapped to MITRE, off by default.
   fixtures, not a live OS. A device inserted **and** removed within a single poll
   interval is missed (baseline+diff only observes state at poll boundaries).
 
+### ExQL — space-separated stats functions + snake_case field projection
+
+Exercised the ExQL engine end-to-end: all **227** documented examples parse and
+execute cleanly (0 errors), and result-producing queries against seeded data
+return correct filters/aggregations/pipes. Two real correctness defects found
+and fixed:
+
+- **Multi-function `stats` silently dropped aggregations unless comma-separated.**
+  `stats avg(x) max(x) by y` (Splunk-style, space-separated) collapsed to a lone
+  `count` with no error — the whole function list failed the single-function
+  regex and defaulted. The parser now tokenizes the function list on the known
+  stat keywords, so comma- *and* space-separated multi-function stats both route
+  to `multistats`. `stats count avg(threat_score) max(threat_score) by category`
+  now returns `count`, `avg_threat_score`, and `max_threat_score` columns.
+- **`table` / `fields` projected an empty column for snake_case names.** `table
+  user,threat_score,category` returned `threat_score` as `undefined` because the
+  projection looked up the raw name while the row key is the camelCase DB column
+  (`threatScore`). Both pipes now resolve each requested field through
+  `normalizeField` (keeping the user's chosen label), so `threat_score`,
+  `src_ip`, etc. select the right value.
+
+Verified: the previously-broken forms now return correct data, the comma /
+single-function / camelCase forms are unchanged, and all 227 examples still pass.
+
+### ExQL — multi-stat `values`/`list`/`first`/`last`/`mode`/`distinct` returned counts
+
+The in-memory `multistats` executor (used whenever a `stats` clause has more than
+one function) `Number()`-coerced every value as it collected it, so any
+non-numeric aggregation silently returned a **count** instead of its real value:
+`values(category)`/`list()` returned a number, `first(sourceIp)`/`last(sourceIp)`
+returned a count (breaking the documented `stats first(sourceIp) as first_ip,
+last(sourceIp) as last_ip by user` example), `mode()` was unimplemented, and
+`distinct(sourceIp)` collapsed every IP to `0` (always ≈1). The executor now
+retains raw values, computes numeric functions over a `Number(v)||0` view
+(identical results to before — no numeric regression), and implements
+`values`/`list`/`first`/`last`/`mode`/`sumsq` plus a correct string `distinct`.
+Verified: `values(category)` → `"dns, authentication, endpoint"`,
+`first(sourceIp)` → a real IP, `distinct(sourceIp)` → the true count, while
+`avg`/`max`/percentile outputs are byte-for-byte unchanged.
+
+### ExQL — 25 new example queries in the explorer
+
+Added 25 new hunt queries to the ExQL example library (now 252), each validated
+end-to-end against the live engine. They cover password spray, Kerberoasting,
+SMB lateral-movement fan-out, DNS-tunneling by query length, C2 beacon-cadence
+(`timechart ... by destinationIp`), scheduled-task/Run-key persistence, encoded
+PowerShell, LSASS access, cloud access-key creation and console brute-force,
+weighted-severity scoring (`case` eval), multi-stat risk profiles, single-IOC
+pivot timelines, CVE extraction (`rex`), and session source-IP changes
+(`first`/`last`). They exercise the just-fixed space-separated multi-stat and
+`values`/`first`/`last` paths so the docs match real behavior.
+
 ### Hardening: a malformed agent timestamp could drop a whole batch of logs (+ 500s)
 
 Fuzzing the agent log-ingestion endpoint (`POST /api/agents/logs`) with a real

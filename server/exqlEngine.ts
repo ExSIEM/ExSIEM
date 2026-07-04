@@ -1774,15 +1774,25 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           ? parts.slice(byIdx + 1).join("").split(",").map(f => f.trim()).filter(Boolean)
           : [];
         const byFields = rawByFields.map(normalizeField);
-        // Detect multiple comma-separated agg functions → route to multistats
-        const fnsArr = rawFnPart.split(",").map(f => f.trim()).filter(Boolean);
-        if (fnsArr.length > 1) {
-          const fns: Array<{ fn: string; field?: string; as: string }> = [];
-          for (const f of fnsArr) {
-            const m = f.match(/^(\w+)(?:\((\w+)\))?(?:\s+as\s+(\w+))?$/i);
-            if (m) fns.push({ fn: m[1].toLowerCase(), field: m[2] ? normalizeField(m[2]) : undefined, as: m[3] || (m[2] ? `${m[1]}_${m[2]}` : m[1]) });
-          }
-          if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields, rawByFields } });
+        // Detect multiple aggregate functions and route to multistats. Functions
+        // may be separated by commas (documented) OR whitespace (Splunk style,
+        // e.g. "stats count avg(x) max(x)"). Previously only comma-separation was
+        // recognized, so a space-separated list silently collapsed to a lone
+        // count — dropping the user's other aggregations with no error. Tokenize
+        // on the known function keywords so a bare `stats count by field` (one
+        // function) still falls through to the single-aggregation path below.
+        const STAT_FN_RE = /\b(count|sum|avg|mean|min|max|median|mode|stddev|std|variance|range|values|list|first|last|sumsq|dc|distinct|p\d{1,3})\b(?:\s*\(\s*(\w+)\s*\))?(?:\s+as\s+(\w+))?/gi;
+        const fns: Array<{ fn: string; field?: string; as: string }> = [];
+        let fnTok: RegExpExecArray | null;
+        while ((fnTok = STAT_FN_RE.exec(rawFnPart)) !== null) {
+          fns.push({
+            fn: fnTok[1].toLowerCase(),
+            field: fnTok[2] ? normalizeField(fnTok[2]) : undefined,
+            as: fnTok[3] || (fnTok[2] ? `${fnTok[1]}_${fnTok[2]}` : fnTok[1]),
+          });
+        }
+        if (fns.length > 1) {
+          pipes.push({ type: "multistats", args: { fns, byFields, rawByFields } });
           break;
         }
         // Single aggregation function
@@ -4734,16 +4744,23 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // fields (include or exclude)
   for (const pipe of pipes) {
     if (pipe.type === "fields") {
+      // Resolve each requested field against the row via normalizeField so a
+      // user-friendly / snake_case name (e.g. threat_score, src_ip) matches the
+      // camelCase DB key (threatScore, sourceIp). Without this, `fields
+      // threat_score` selected an always-undefined column.
       if (pipe.args.exclude) {
         result = result.map(r => {
           const out = { ...r };
-          for (const f of pipe.args.fields) delete out[f];
+          for (const f of pipe.args.fields) { delete out[f]; delete out[normalizeField(f)]; }
           return out;
         });
       } else {
         result = result.map(r => {
           const out: any = {};
-          for (const f of pipe.args.fields) out[f] = r[f];
+          for (const f of pipe.args.fields) {
+            const nf = normalizeField(f);
+            out[f] = r[f] !== undefined ? r[f] : r[nf];
+          }
           return out;
         });
       }
@@ -4755,7 +4772,12 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   if (tablePipe && tablePipe.args.fields?.length > 0) {
     result = result.map(r => {
       const out: any = {};
-      for (const f of tablePipe.args.fields) out[f] = r[f];
+      // Resolve via normalizeField so `table threat_score` (snake_case) maps to
+      // the camelCase DB key threatScore instead of projecting an empty column.
+      for (const f of tablePipe.args.fields) {
+        const nf = normalizeField(f);
+        out[f] = r[f] !== undefined ? r[f] : r[nf];
+      }
       return out;
     });
   }
@@ -5121,7 +5143,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   if (multistatsPipe) {
     const fns: Array<{ fn: string; field?: string; as: string }> = multistatsPipe.args.fns ?? [];
     const byFields: string[] = multistatsPipe.args.byFields ?? [];
-    const groupMap = new Map<string, { keys: Record<string, any>; vals: Record<string, number[]> }>();
+    const groupMap = new Map<string, { keys: Record<string, any>; vals: Record<string, any[]> }>();
     for (const r of result) {
       const key = (byFields ?? []).map(f => String(r[f] ?? "")).join("|");
       if (!groupMap.has(key)) {
@@ -5130,9 +5152,14 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         groupMap.set(key, { keys, vals: {} });
       }
       const grp = groupMap.get(key)!;
-      for (const { fn, field, as: alias } of fns) {
+      for (const { field, as: alias } of fns) {
         if (!grp.vals[alias]) grp.vals[alias] = [];
-        grp.vals[alias].push(field ? (Number(r[field]) || 0) : 1);
+        // Store the RAW value (not Number-coerced). String aggregations
+        // (values/list/first/last/mode) and distinct need the original value;
+        // numeric functions coerce per-fn below. Previously every value was
+        // forced through Number() here, so distinct(sourceIp) collapsed all IPs
+        // to 0 and first/last/values/list silently returned a count.
+        grp.vals[alias].push(field ? r[field] : 1);
       }
     }
     result = [];
@@ -5140,32 +5167,53 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const row: any = { ...keys };
       for (const { fn, field, as: alias } of fns) {
         const arr = vals[alias] ?? [];
-        const sorted = fn.startsWith("p") || fn === "median" ? [...arr].sort((a, b) => a - b) : arr;
+        // Numeric view preserves the pre-existing Number(v)||0 semantics so
+        // sum/avg/min/max/percentile/stddev results are unchanged.
+        const nums = arr.map((v: any) => Number(v) || 0);
+        const sorted = fn.startsWith("p") || fn === "median" ? [...nums].sort((a, b) => a - b) : nums;
         switch (fn) {
           case "count":   row[alias] = arr.length; break;
-          case "sum":     row[alias] = arr.reduce((a, b) => a + b, 0); break;
-          case "avg": case "mean": row[alias] = arr.length ? parseFloat((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(4)) : 0; break;
-          case "min":     row[alias] = arr.length ? arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
-          case "max":     row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) : 0; break;
+          case "sum":     row[alias] = nums.reduce((a: number, b: number) => a + b, 0); break;
+          case "sumsq":   row[alias] = nums.reduce((a: number, b: number) => a + b * b, 0); break;
+          case "avg": case "mean": row[alias] = nums.length ? parseFloat((nums.reduce((a: number, b: number) => a + b, 0) / nums.length).toFixed(4)) : 0; break;
+          case "min":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a < b ? a : b, Infinity) : 0; break;
+          case "max":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a > b ? a : b, -Infinity) : 0; break;
           case "p50": case "median": row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.50)] : 0; break;
           case "p75":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.75)] : 0; break;
           case "p90":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.90)] : 0; break;
           case "p95":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0; break;
           case "p99":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.99)] : 0; break;
-          case "dc": case "distinct": row[alias] = new Set(arr).size; break;
+          case "dc": case "distinct": row[alias] = new Set(arr.filter((v: any) => v != null).map((v: any) => String(v))).size; break;
           case "stddev": case "std": {
-            if (!arr.length) { row[alias] = 0; break; }
-            const mean = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
-            row[alias] = parseFloat(Math.sqrt(arr.reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / arr.length).toFixed(4));
+            if (!nums.length) { row[alias] = 0; break; }
+            const mean = nums.reduce((a: number, b: number) => a + b, 0) / nums.length;
+            row[alias] = parseFloat(Math.sqrt(nums.reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / nums.length).toFixed(4));
             break;
           }
           case "variance": {
-            if (!arr.length) { row[alias] = 0; break; }
-            const mean2 = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
-            row[alias] = parseFloat((arr.reduce((a: number, b: number) => a + (b - mean2) ** 2, 0) / arr.length).toFixed(4));
+            if (!nums.length) { row[alias] = 0; break; }
+            const mean2 = nums.reduce((a: number, b: number) => a + b, 0) / nums.length;
+            row[alias] = parseFloat((nums.reduce((a: number, b: number) => a + (b - mean2) ** 2, 0) / nums.length).toFixed(4));
             break;
           }
-          case "range":   row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) - arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
+          case "range":   row[alias] = nums.length ? nums.reduce((a: number, b: number) => a > b ? a : b, -Infinity) - nums.reduce((a: number, b: number) => a < b ? a : b, Infinity) : 0; break;
+          case "values":  row[alias] = [...new Set(arr.filter((v: any) => v != null).map((v: any) => String(v)))].join(", "); break;
+          case "list":    row[alias] = arr.filter((v: any) => v != null).map((v: any) => String(v)).join(", "); break;
+          case "first":   row[alias] = arr.length ? arr[0] : null; break;
+          case "last":    row[alias] = arr.length ? arr[arr.length - 1] : null; break;
+          case "mode": {
+            const freq = new Map<string, number>();
+            let best: any = null, bestN = -1;
+            for (const v of arr) {
+              if (v == null) continue;
+              const k = String(v);
+              const n = (freq.get(k) ?? 0) + 1;
+              freq.set(k, n);
+              if (n > bestN) { bestN = n; best = v; }
+            }
+            row[alias] = best;
+            break;
+          }
           default:        row[alias] = arr.length;
         }
       }
@@ -6959,6 +7007,32 @@ export const EXQL_SYNTAX_HELP = {
     // ── MDM / Mobile ──────────────────────────────────────────────────────────
     { category: "Infrastructure", query: "jamf last 24h | where message contains jailbreak OR message contains non-compliant | count by hostname | head 10", description: "Jamf non-compliant or jailbroken devices" },
     { category: "Infrastructure", query: "intune last 24h | where level = error | table timestamp,message | head 20", description: "Intune MDM compliance errors" },
+    // ── Added examples (validated v3.1) ─────────────────────────────────────
+    { category: "Credential Attacks", query: "auth last 24h | where level = error | stats count as fails, distinct(user) as users by sourceIp | where users > 5 | sort fails desc | head 20", description: "Password spray: one source failing against many distinct users" },
+    { category: "Credential Attacks", query: "auth last 1h | where message contains kerberos | where user starts_with svc_ | count by user | sort count desc | head 10", description: "Possible Kerberoasting of service accounts" },
+    { category: "Credential Attacks", query: "auth last 24h | stats count avg(threatScore) max(threatScore) by user | sort max_threatScore desc | head 15", description: "Users ranked by peak auth threat score (multi-stat)" },
+    { category: "Lateral Movement", query: "port:445 last 6h | where action = allow | stats distinct(destinationIp) as targets by sourceIp | where targets > 10 | sort targets desc", description: "SMB fan-out: one host reaching many internal targets" },
+    { category: "Lateral Movement", query: "endpoint last 12h | where process:psexec.exe OR process:wmic.exe | count by sourceIp | sort count desc | head 10", description: "Remote-exec tooling (PsExec/WMIC) by source host" },
+    { category: "Exfiltration", query: "dns last 6h | eval qlen=len(message) | where qlen > 100 | stats count avg(qlen) by sourceIp | sort avg_qlen desc | head 10", description: "DNS tunneling: abnormally long query names by source" },
+    { category: "Exfiltration", query: "web last 24h | where action = allow | stats sum(port) as bytes by destinationIp | sort bytes desc | head 10", description: "Largest outbound web transfers by destination" },
+    { category: "Advanced Analytics", query: "last 24h | where action = allow | timechart span=1h count by destinationIp | head 50", description: "Per-hour connection cadence — spot regular C2 beacon intervals" },
+    { category: "Advanced Analytics", query: "last 7d | stats stddev(threatScore) as jitter, avg(threatScore) as base by sourceIp | where jitter < 5 | sort base desc | head 20", description: "Low-variance high-score sources (steady automated activity)" },
+    { category: "Persistence", query: "endpoint last 24h | where message contains schtasks OR message contains 'New-ScheduledTask' | count by sourceIp | sort count desc", description: "Scheduled-task creation (persistence)" },
+    { category: "Persistence", query: "windows last 24h | where message regex 'run(once)?\\\\key' | timeline | head 30", description: "Registry Run-key persistence writes" },
+    { category: "User Behavior", query: "auth last 7d | dedup sourceIp | stats distinct(sourceIp) as locations by user | where locations > 8 | sort locations desc | head 15", description: "Users authenticating from an unusually large number of source IPs" },
+    { category: "User Behavior", query: "last 24h | where user is_not_null | stats count by user | where count > 500 | sort count desc | head 10", description: "Hyperactive accounts (possible automation/compromise)" },
+    { category: "Windows / Sysmon", query: "endpoint last 12h | where process:lsass.exe | where message contains 'access' | stats count distinct(user) as who by sourceIp | sort count desc", description: "LSASS access (credential dumping) with distinct accessing users" },
+    { category: "Windows / Sysmon", query: "windows last 6h | where message contains 'powershell' | where message regex '-enc(odedcommand)?' | timeline | head 25", description: "Encoded PowerShell command execution" },
+    { category: "Cloud Security", query: "cloud last 24h | where message contains 'CreateAccessKey' | count by user | sort count desc | head 10", description: "New cloud access-key creation events by principal" },
+    { category: "Cloud Security", query: "cloud last 7d | where message contains 'ConsoleLogin' | where message contains 'Failure' | stats count by sourceIp | where count > 20 | sort count desc", description: "Cloud console login brute-force by source" },
+    { category: "Detection Engineering", query: "last 24h | eval sev=case(level=\"critical\",100,level=\"error\",70,level=\"warn\",40,true(),10) | stats avg(sev) as risk by category | sort risk desc", description: "Weighted severity score per category (case eval)" },
+    { category: "Detection Engineering", query: "last 7d | where threatScore > 90 | stats count as hits, values(category) as cats by sourceIp | sort hits desc | head 20", description: "Top high-threat sources with the categories they triggered" },
+    { category: "Network Analysis", query: "net:10.0.0.0/8 last 24h | where action in block,deny,drop | stats count by destinationIp | sort count desc | head 20", description: "Most-blocked internal destinations (misconfig or scanning)" },
+    { category: "Network Analysis", query: "last 1h | where port between 1 and 1024 | where action = allow | dedup destinationIp | table sourceIp,destinationIp,port,protocol", description: "Allowed privileged-port connections (fresh review)" },
+    { category: "Incident Response", query: "last 4h | where threatScore > 80 | sort timestamp desc | table timestamp,sourceIp,destinationIp,user,category,threatScore | head 50", description: "Recent high-severity events triage table" },
+    { category: "Incident Response", query: "ip:203.0.113.7 last 7d | timeline | table timestamp,category,action,message | head 100", description: "Full timeline for a single indicator IP (pivot)" },
+    { category: "IOC / Threat Intel", query: "last 30d | where message regex 'CVE-[0-9]{4}-[0-9]+' | rex \"(?P<cve>CVE-[0-9]{4}-[0-9]+)\" from message | top 15 cve", description: "Most-referenced CVEs across all logs (rex extraction)" },
+    { category: "Session Analysis", query: "auth last 24h | stats first(sourceIp) as first_ip, last(sourceIp) as last_ip, count as events by user | where first_ip != last_ip | head 20", description: "Sessions where the source IP changed mid-day per user" },
   ],
   pipes: [
     { name: "where",        syntax: "where <field> <op> <value>",                      description: "Filter rows — see operators section for all ops" },
