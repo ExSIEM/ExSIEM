@@ -511,7 +511,10 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
 }
 
 function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
-  if (rule.tenantId && log.tenantId && rule.tenantId !== log.tenantId) return false;
+  // Strict form (same as the streaming path): a tenant-scoped rule must never
+  // match a log with a missing/other tenant — `log.tenantId &&` here would let
+  // tenantless logs bypass the guard and be evaluated against every tenant's rules.
+  if (rule.tenantId && rule.tenantId !== (log.tenantId || "")) return false;
   return rule.conditions.every(cond => evaluateCondition(log, cond));
 }
 
@@ -713,7 +716,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // for 50k logs × 100 rules that's 10M+ redundant toLowerCase calls.
       const lcBatch = buildLowerCache(log);
       for (const rule of compiledRules) {
-        if (rule.tenantId && log.tenantId && rule.tenantId !== log.tenantId) continue;
+        if (rule.tenantId && rule.tenantId !== (log.tenantId || "")) continue;
         if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
           ruleMatches.push({ rule, log });
         }

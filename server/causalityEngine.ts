@@ -66,6 +66,48 @@ const TACTIC_ORDER: Record<string, number> = {
   "Exfiltration": 13, "Impact": 14,
 };
 
+// The event sources feed lowercase category strings (alert.category enum,
+// securityLogs.category, uebaAnomalies.anomalyCategory) — none of which match
+// the title-cased TACTIC_ORDER keys directly. Map them to canonical tactic
+// names so kill-chain ordering, phase labels, and attack-type classification
+// actually work instead of every event landing at order 99.
+const CATEGORY_TO_TACTIC: Record<string, string> = {
+  // alert.category enum
+  reconnaissance: "Reconnaissance",
+  intrusion: "Initial Access",
+  phishing: "Initial Access",
+  malware: "Execution",
+  data_exfil: "Exfiltration",
+  dos: "Impact",
+  // securityLogs.category values
+  authentication: "Credential Access",
+  credential_access: "Credential Access",
+  execution: "Execution",
+  persistence: "Persistence",
+  lateral_movement: "Lateral Movement",
+  exfiltration: "Exfiltration",
+  defense_evasion: "Defense Evasion",
+  privilege_escalation: "Privilege Escalation",
+  discovery: "Discovery",
+  collection: "Collection",
+  command_and_control: "Command and Control",
+  c2: "Command and Control",
+  initial_access: "Initial Access",
+  impact: "Impact",
+  // uebaAnomalies.anomalyCategory values
+  access: "Initial Access",
+  data: "Collection",
+  privilege: "Privilege Escalation",
+};
+
+// Normalize a raw category string to a canonical TACTIC_ORDER key ("" if unmapped)
+function toTactic(raw: string | null | undefined): string {
+  if (!raw) return "";
+  if (TACTIC_ORDER[raw] !== undefined) return raw; // already canonical
+  const key = raw.toLowerCase().replace(/[\s-]+/g, "_");
+  return CATEGORY_TO_TACTIC[key] ?? "";
+}
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface ChainEvent {
@@ -256,7 +298,7 @@ async function collectEvents(tenantId: string): Promise<ChainEvent[]> {
   for (const alert of recentAlerts) {
     const ips = (alert.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
     const techniques = alert.mitreTechniqueIds || [];
-    const tactic = alert.category || "";
+    const tactic = toTactic(alert.category) || alert.category || "";
 
     events.push({
       id: `alert:${alert.id}`,
@@ -295,9 +337,9 @@ async function collectEvents(tenantId: string): Promise<ChainEvent[]> {
       destinationIp: null,
       user: null, // Will be enriched from profile
       hostname: null,
-      mitreTactic: anomaly.anomalyCategory || "",
+      mitreTactic: toTactic(anomaly.anomalyCategory) || anomaly.anomalyCategory || "",
       mitreTechnique: evidence.mitreTechniqueId || undefined,
-      killChainOrder: TACTIC_ORDER[anomaly.anomalyCategory || ""] || 99,
+      killChainOrder: TACTIC_ORDER[toTactic(anomaly.anomalyCategory)] || 99,
       evidenceLogIds: anomaly.relatedLogIds || [],
     });
   }
@@ -327,9 +369,9 @@ async function collectEvents(tenantId: string): Promise<ChainEvent[]> {
       destinationIp: logEntry.destinationIp || null,
       user: logEntry.user || null,
       hostname: null,
-      mitreTactic: logEntry.category || "",
+      mitreTactic: toTactic(logEntry.category) || logEntry.category || "",
       mitreTechnique: undefined,
-      killChainOrder: TACTIC_ORDER[logEntry.category || ""] || 99,
+      killChainOrder: TACTIC_ORDER[toTactic(logEntry.category)] || 99,
       evidenceLogIds: [logEntry.id],
     });
   }

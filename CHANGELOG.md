@@ -2,6 +2,48 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Security — DNS-rebinding SSRF closed in every notification/export send
+
+An audit of the notification integration layer found that all outbound connector
+sends (Slack, Discord, Teams, Mattermost, custom webhooks, ServiceNow, Jira,
+ntfy, Google Chat, VictorOps, Splunk HEC) were guarded only by a literal-string
+URL check that never resolves DNS. A public hostname whose A record points at
+`127.0.0.1` or `169.254.169.254` (cloud metadata) passed the check and was
+fetched — blind SSRF into loopback/metadata services. Every send site now goes
+through a new `isAllowedWebhookUrlSafe` guard that layers the shared
+DNS-resolving validator on top of the literal checks; the data-export webhook
+and Splunk HEC test fetches got the same treatment. Verified with
+`localtest.me` (a real public name resolving to 127.0.0.1): the old check
+passed it, the new one blocks it, and public URLs still pass. Also fixed in the
+same file: the SendGrid email send had no timeout (a hung TLS connection would
+stall the whole notification dispatch loop — now capped at 15s), and ntfy
+Title/Click headers now strip CR/LF (undici rejects such values, silently
+failing the send).
+
+### Fix — offense scoring and causality chains were reading fields that don't exist
+
+Two deterministic correctness bugs in the correlation engines, found by audit:
+
+- **SmartScore under-scored every offense.** The stitching engine's MITRE
+  progression and tactic-breadth factors read `alert.mitreTactics` — a column
+  that doesn't exist (alerts carry `mitreTechniqueIds`). The structured path was
+  dead code: progression silently fell back to scanning descriptions for
+  literal `TA00xx` strings, and the tactic-breadth bonus (up to ~7 points)
+  never fired. Tactics are now derived from the alert's technique IDs via a
+  technique→tactic map built from the ATT&CK library.
+- **Causality chains classified every attack as generic "apt".** The causality
+  engine keyed its kill-chain ordering by title-cased tactic names
+  ("Lateral Movement") but fed it lowercase category strings
+  (`lateral_movement`, `authentication`, `malware`) — nothing ever matched, so
+  every event got order 99, root-cause selection collapsed to
+  earliest-timestamp, and attack-type classification never triggered. A
+  category→tactic normalizer now maps all three event sources' category
+  vocabularies onto canonical tactic names.
+
+Also aligned the batch correlation tenant guard with the strict streaming form:
+a tenant-scoped rule can no longer be evaluated against a log with a missing
+tenant ID (the old check let tenantless logs bypass the guard).
+
 ### Security — AI analyst could run another tenant's playbook (and broke the audit trail)
 
 The AI analyst's `run_playbook` tool called `executePlaybook(playbookId, …)`

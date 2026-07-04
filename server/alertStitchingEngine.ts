@@ -22,7 +22,7 @@ import {
   correlationRules, securityLogs, logOffenseMapping,
 } from "@shared/schema";
 import { eq, and, asc, desc, sql, gte, inArray } from "drizzle-orm";
-import { extractIOCs } from "./mitreAttackLibrary";
+import { extractIOCs, MITRE_TACTICS } from "./mitreAttackLibrary";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 
@@ -54,6 +54,32 @@ const TACTIC_ORDER: Record<string, number> = {
   "TA0010": 13, // Exfiltration
   "TA0040": 14, // Impact
 };
+
+// Technique ID → tactic ID, built once from the ATT&CK library. Alerts carry
+// mitreTechniqueIds (there is no mitreTactics column), so tactics for scoring
+// must be derived from the techniques.
+const TECHNIQUE_TO_TACTIC: Record<string, string> = (() => {
+  const m: Record<string, string> = {};
+  for (const tactic of MITRE_TACTICS) {
+    for (const tech of tactic.techniques) {
+      m[tech.id] = tactic.id;
+      const base = tech.id.split(".")[0];
+      if (!m[base]) m[base] = tactic.id;
+    }
+  }
+  return m;
+})();
+
+// Derive the tactic IDs represented by an alert's mitreTechniqueIds
+function tacticsForAlert(alert: { mitreTechniqueIds?: string[] | null }): string[] {
+  const out = new Set<string>();
+  for (const t of alert.mitreTechniqueIds || []) {
+    const id = String(t);
+    const tacticId = TECHNIQUE_TO_TACTIC[id] || TECHNIQUE_TO_TACTIC[id.split(".")[0]];
+    if (tacticId) out.add(tacticId);
+  }
+  return [...out];
+}
 
 // ── SmartScore Calculation ───────────────────────────────────────────────────
 
@@ -479,11 +505,12 @@ async function updateSmartScores(): Promise<number> {
         if (alert.correlationRuleId) allSources.add(alert.correlationRuleId);
       }
 
-      // Calculate MITRE progression — use alert.mitreTactics arrays (accurate) with description fallback
+      // Calculate MITRE progression — derive tactics from the alert's structured
+      // mitreTechniqueIds (there is no mitreTactics column), description fallback
       let maxTacticStage = 0;
       for (const alert of relatedAlerts) {
-        // Primary: use structured mitreTactics array
-        const tactics: string[] = Array.isArray(alert.mitreTactics) ? alert.mitreTactics : [];
+        // Primary: tactics derived from structured technique IDs
+        const tactics: string[] = tacticsForAlert(alert as any);
         for (const tacticId of tactics) {
           const stage = TACTIC_ORDER[tacticId as keyof typeof TACTIC_ORDER];
           if (stage) maxTacticStage = Math.max(maxTacticStage, stage);
@@ -503,10 +530,10 @@ async function updateSmartScores(): Promise<number> {
         : STITCH_WINDOW_MS;
       const alertsPerMinute = relatedAlerts.length / (timeSpanMs / 60000);
 
-      // Count distinct tactics across all alerts
+      // Count distinct tactics across all alerts (derived from technique IDs)
       const allTactics = new Set<string>();
       for (const alert of relatedAlerts) {
-        for (const tactic of (alert.mitreTactics || [])) allTactics.add(tactic);
+        for (const tactic of tacticsForAlert(alert as any)) allTactics.add(tactic);
       }
 
       const score = calculateSmartScore({
