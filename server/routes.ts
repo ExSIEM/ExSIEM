@@ -4,6 +4,7 @@ import { createServer, type Server } from "http";
 import passport from "passport";
 import { storage, computeBatchRollupStatus } from "./storage";
 import { createChildLogger } from "./logger";
+import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./rbac";
 import { setupAuth, isAuthenticated } from "./auth";
 
@@ -4090,6 +4091,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       let accepted = 0, dropped = 0;
       const gatedEntries: IngestableLog[] = [];
+      // Wave 12: agent detection events (persistence/identity/credential-access/
+      // container/network/process/malware) that qualify are ALSO promoted to
+      // first-class alerts so they can auto-trigger SOAR playbooks. This is
+      // additive — these categories are non-telemetry, so they still route to
+      // gatedEntries/processIngestedLogs exactly as before.
+      const detectionEntries: Array<{ category: string; level: string; source: string; message: string; timestamp: Date; metadata: any }> = [];
 
       for (const entry of entries) {
         const message = entry?.message || entry?.raw || "";
@@ -4110,12 +4117,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         } else {
           gatedEntries.push({ timestamp, source, level, category, message, rawPayload: entry?.metadata || {} });
         }
+
+        if (AGENT_DETECTION_CATEGORIES.has(category)) {
+          detectionEntries.push({ category, level, source, message, timestamp, metadata: entry?.metadata || {} });
+        }
       }
 
       if (gatedEntries.length > 0) {
         const result = await processIngestedLogs(gatedEntries, agent.tenantId, randomUUID(), "agent");
         accepted += result.accepted;
         dropped += result.dropped;
+      }
+
+      // Fire-and-forget alert promotion so it never blocks the 201 response,
+      // mirroring how SOAR triggers are fired elsewhere. Promotion to an alert
+      // is benign; any response playbook remains admin-gated + opt-in.
+      if (detectionEntries.length > 0) {
+        promoteAgentDetectionsToAlerts(detectionEntries, agent, agent.tenantId)
+          .catch((err: any) => routeLog.warn(`Agent detection alert promotion failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
       }
 
       res.status(201).json({

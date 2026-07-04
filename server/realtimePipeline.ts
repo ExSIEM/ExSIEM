@@ -947,7 +947,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
   }
 }
 
-async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry): Promise<void> {
+export async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry): Promise<void> {
   try {
     // Dedup: if there's already an open/investigating offense from the same correlation
     // rule in the last 24 h, link this alert to it instead of creating a new offense.
@@ -1239,7 +1239,7 @@ export function startRealtimePipeline(): void {
 
 // ── Alert Notification Dispatch ──────────────────────────────────────────────
 
-async function dispatchAlertNotifications(alert: any, tenantId: string): Promise<void> {
+export async function dispatchAlertNotifications(alert: any, tenantId: string): Promise<void> {
   try {
     const payload = {
       title: `ExSIEM Alert: ${alert.title}`,

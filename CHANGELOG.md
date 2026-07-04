@@ -2,6 +2,58 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.26.0] - 2026-07-04
+
+### Agent detection → SOAR auto-response
+
+Closes the response loop for endpoint detections. Previously, a high-fidelity
+agent finding (a credential-theft T1003 event, a persistence T1053 event, an
+identity T1078 root-backdoor) became an alert only if a free-text server
+correlation rule happened to match its message — so it couldn't reliably
+auto-trigger a response playbook. Now qualifying agent detections promote
+**directly** to first-class alerts that feed the existing SOAR auto-trigger path.
+
+- **New module** (`server/agentDetectionAlerts.ts`): a pure
+  `classifyAgentDetection()` classifier + a DB-facing
+  `promoteAgentDetectionsToAlerts()`. Promotion fires only for detection
+  categories (persistence, identity, credential-access, container, network,
+  process, malware) when the event is error/warn level OR carries a MITRE
+  technique. Severity is derived from the finding (error→high, warn→medium) and
+  **escalated to critical** for the highest-signal techniques — T1003 (OS
+  credential dumping), T1078.003 (local/root valid-account backdoor),
+  T1610/T1611 (container escape/deploy), T1014 (rootkit). Category maps to the
+  alert taxonomy (malware→malware, the rest→intrusion), threatScore 9/7/5/3.
+- **Direct-to-alert path** mirrors `createAlertFromRule` exactly: the same
+  `INSERT … ON CONFLICT (fingerprint) DO UPDATE SET duplicate_count …` dedup
+  (a repeated detection collapses instead of spamming), `correlation_rule_id`
+  NULL, a `wsManager` broadcast, fire-and-forget `checkPlaybookTriggers("alert",
+  …)`, alert notifications, and offense creation for high/critical. Wired into
+  `/api/agents/logs` additively (the existing correlation path is untouched) and
+  fired after the 201 so it never blocks ingestion.
+- **Safety.** Promoting to an alert is benign; the dangerous part — a playbook
+  that blocks IPs / kills processes / isolates hosts — stays admin-gated and
+  opt-in. It only runs if an admin has created an **enabled** `alert_based`
+  playbook whose trigger conditions match, and `checkPlaybookTriggers` already
+  skips manual-approval playbooks in auto paths. No new auto-execution was added
+  outside that path.
+- **Tests.** `tests/agent-detection-alerts.test.ts` (66 assertions) covers the
+  pure classifier: promote/skip per category+level, the critical-escalation
+  table (incl. prefix matching and the T1078 vs T1078.003 distinction),
+  category/threatScore mapping, title + fingerprint formation and stability.
+- **Verified live end-to-end** against Postgres + the running server: a posted
+  `credential-guard` T1003.001 detection produced a **critical** alert
+  (`threat_score 9`, `correlation_rule_id` NULL) and auto-executed an enabled
+  `alert_based` playbook to completion (`soar_playbook_executions.status =
+  completed`, `trigger_source = alert_based`, one step run).
+
+### Honest limitations
+
+- If a server correlation rule *also* matches the same agent event, two distinct
+  alerts (one promoted, one correlation) can result — they carry different
+  fingerprints. Default content does not correlate these detection categories, so
+  in practice the promoted alert is the only one; Wave 13's content pack is
+  authored with this in mind.
+
 ## [2.25.0] - 2026-07-04
 
 ### Identity / account & logon-session monitoring (agent 1.20.0)
