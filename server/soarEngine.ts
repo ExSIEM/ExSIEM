@@ -39,7 +39,7 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
 
 import { db } from "./db";
 import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses } from "@shared/schema";
-import { eq, and, desc, sql, asc } from "drizzle-orm";
+import { eq, and, ne, desc, sql, asc } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification } from "./integrationService";
 import { storage } from "./storage";
 
@@ -588,6 +588,20 @@ export async function executePlaybook(
       continue;
     }
 
+    // Cooperative cancellation: an analyst can PATCH the execution to
+    // 'cancelled' while it is running. Re-read the persisted status before each
+    // step so a cancel actually halts the playbook instead of being cosmetic —
+    // without this the loop would keep firing dangerous actions (block_ip,
+    // isolate_host, run_script) after the operator asked to stop.
+    const [current] = await db.select({ status: soarPlaybookExecutions.status })
+      .from(soarPlaybookExecutions)
+      .where(eq(soarPlaybookExecutions.id, execution.id));
+    if (current?.status === "cancelled") {
+      slog.info(`Playbook "${playbook.name}" execution ${execution.id} cancelled; halting before step "${step.name}"`);
+      finalStatus = "cancelled";
+      break;
+    }
+
     // Update current step
     await db.update(soarPlaybookExecutions).set({
       currentStep: i + 1,
@@ -685,7 +699,12 @@ export async function executePlaybook(
   const completedAt = new Date();
   const duration = completedAt.getTime() - execution.startedAt!.getTime();
 
-  await db.update(soarPlaybookExecutions).set({
+  // Persist the terminal state, but never resurrect a cancellation: if a cancel
+  // landed in the window between the last step and this write, the row is already
+  // 'cancelled' and an unconditional overwrite to 'completed'/'failed' would erase
+  // it. When we didn't ourselves detect the cancel in-loop, guard the write so it
+  // only applies while the row is not already cancelled.
+  const finalUpdate = {
     status: finalStatus,
     completedAt,
     duration,
@@ -693,7 +712,14 @@ export async function executePlaybook(
     stepsFailed,
     executionLog: cappedLogForDb,
     outputData: cappedContext,
-  }).where(eq(soarPlaybookExecutions.id, execution.id));
+  };
+  if (finalStatus === "cancelled") {
+    await db.update(soarPlaybookExecutions).set(finalUpdate)
+      .where(eq(soarPlaybookExecutions.id, execution.id));
+  } else {
+    await db.update(soarPlaybookExecutions).set(finalUpdate)
+      .where(and(eq(soarPlaybookExecutions.id, execution.id), ne(soarPlaybookExecutions.status, "cancelled")));
+  }
 
   // Update playbook stats
   await db.execute(sql`

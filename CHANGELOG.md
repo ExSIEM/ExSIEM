@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Fix — SOAR playbook cancellation was cosmetic and self-erasing
+
+Continuing the SOAR execution audit: the `running → cancelled` transition the
+approval endpoint allows was never honoured by the execution engine.
+`executePlaybook` ran its step loop with no awareness of cancellation, so setting
+an execution to `cancelled` did nothing — the loop kept firing every remaining
+step, including containment actions (`block_ip`, `isolate_host`, `run_script`).
+Worse, when the loop finished it unconditionally wrote the terminal status back,
+overwriting `cancelled` with `completed`/`failed` and erasing any record that the
+operator had asked to stop.
+
+The engine now checks the persisted status before each step and halts as soon as
+it sees `cancelled` (marking the run `cancelled`, not `completed`). The final
+status write is guarded so a cancel that lands in the narrow window between the
+last step and the terminal write is not resurrected. Verified end-to-end: a
+cancel issued during step 1 of a three-step playbook halts before step 2 (1/3
+steps run) and the row stays `cancelled`.
+
 ### Security — close a SOAR approval TOCTOU that could double-execute a playbook
 
 Auditing the SOAR playbook execution path surfaced a time-of-check/time-of-use
