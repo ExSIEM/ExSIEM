@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — space-separated stats functions + snake_case field projection
+
+Exercised the ExQL engine end-to-end: all **227** documented examples parse and
+execute cleanly (0 errors), and result-producing queries against seeded data
+return correct filters/aggregations/pipes. Two real correctness defects found
+and fixed:
+
+- **Multi-function `stats` silently dropped aggregations unless comma-separated.**
+  `stats avg(x) max(x) by y` (Splunk-style, space-separated) collapsed to a lone
+  `count` with no error — the whole function list failed the single-function
+  regex and defaulted. The parser now tokenizes the function list on the known
+  stat keywords, so comma- *and* space-separated multi-function stats both route
+  to `multistats`. `stats count avg(threat_score) max(threat_score) by category`
+  now returns `count`, `avg_threat_score`, and `max_threat_score` columns.
+- **`table` / `fields` projected an empty column for snake_case names.** `table
+  user,threat_score,category` returned `threat_score` as `undefined` because the
+  projection looked up the raw name while the row key is the camelCase DB column
+  (`threatScore`). Both pipes now resolve each requested field through
+  `normalizeField` (keeping the user's chosen label), so `threat_score`,
+  `src_ip`, etc. select the right value.
+
+Verified: the previously-broken forms now return correct data, the comma /
+single-function / camelCase forms are unchanged, and all 227 examples still pass.
+
 ### A malformed agent timestamp could drop a whole batch of logs (+ 500s)
 
 Fuzzing the agent log-ingestion endpoint (`POST /api/agents/logs`) with a real

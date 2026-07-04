@@ -1774,15 +1774,25 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           ? parts.slice(byIdx + 1).join("").split(",").map(f => f.trim()).filter(Boolean)
           : [];
         const byFields = rawByFields.map(normalizeField);
-        // Detect multiple comma-separated agg functions → route to multistats
-        const fnsArr = rawFnPart.split(",").map(f => f.trim()).filter(Boolean);
-        if (fnsArr.length > 1) {
-          const fns: Array<{ fn: string; field?: string; as: string }> = [];
-          for (const f of fnsArr) {
-            const m = f.match(/^(\w+)(?:\((\w+)\))?(?:\s+as\s+(\w+))?$/i);
-            if (m) fns.push({ fn: m[1].toLowerCase(), field: m[2] ? normalizeField(m[2]) : undefined, as: m[3] || (m[2] ? `${m[1]}_${m[2]}` : m[1]) });
-          }
-          if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields, rawByFields } });
+        // Detect multiple aggregate functions and route to multistats. Functions
+        // may be separated by commas (documented) OR whitespace (Splunk style,
+        // e.g. "stats count avg(x) max(x)"). Previously only comma-separation was
+        // recognized, so a space-separated list silently collapsed to a lone
+        // count — dropping the user's other aggregations with no error. Tokenize
+        // on the known function keywords so a bare `stats count by field` (one
+        // function) still falls through to the single-aggregation path below.
+        const STAT_FN_RE = /\b(count|sum|avg|mean|min|max|median|mode|stddev|std|variance|range|values|list|first|last|sumsq|dc|distinct|p\d{1,3})\b(?:\s*\(\s*(\w+)\s*\))?(?:\s+as\s+(\w+))?/gi;
+        const fns: Array<{ fn: string; field?: string; as: string }> = [];
+        let fnTok: RegExpExecArray | null;
+        while ((fnTok = STAT_FN_RE.exec(rawFnPart)) !== null) {
+          fns.push({
+            fn: fnTok[1].toLowerCase(),
+            field: fnTok[2] ? normalizeField(fnTok[2]) : undefined,
+            as: fnTok[3] || (fnTok[2] ? `${fnTok[1]}_${fnTok[2]}` : fnTok[1]),
+          });
+        }
+        if (fns.length > 1) {
+          pipes.push({ type: "multistats", args: { fns, byFields, rawByFields } });
           break;
         }
         // Single aggregation function
@@ -4734,16 +4744,23 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // fields (include or exclude)
   for (const pipe of pipes) {
     if (pipe.type === "fields") {
+      // Resolve each requested field against the row via normalizeField so a
+      // user-friendly / snake_case name (e.g. threat_score, src_ip) matches the
+      // camelCase DB key (threatScore, sourceIp). Without this, `fields
+      // threat_score` selected an always-undefined column.
       if (pipe.args.exclude) {
         result = result.map(r => {
           const out = { ...r };
-          for (const f of pipe.args.fields) delete out[f];
+          for (const f of pipe.args.fields) { delete out[f]; delete out[normalizeField(f)]; }
           return out;
         });
       } else {
         result = result.map(r => {
           const out: any = {};
-          for (const f of pipe.args.fields) out[f] = r[f];
+          for (const f of pipe.args.fields) {
+            const nf = normalizeField(f);
+            out[f] = r[f] !== undefined ? r[f] : r[nf];
+          }
           return out;
         });
       }
@@ -4755,7 +4772,12 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   if (tablePipe && tablePipe.args.fields?.length > 0) {
     result = result.map(r => {
       const out: any = {};
-      for (const f of tablePipe.args.fields) out[f] = r[f];
+      // Resolve via normalizeField so `table threat_score` (snake_case) maps to
+      // the camelCase DB key threatScore instead of projecting an empty column.
+      for (const f of tablePipe.args.fields) {
+        const nf = normalizeField(f);
+        out[f] = r[f] !== undefined ? r[f] : r[nf];
+      }
       return out;
     });
   }
