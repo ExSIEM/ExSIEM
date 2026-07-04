@@ -1999,7 +1999,7 @@ export type InsertThreatRule = z.infer<typeof insertThreatRuleSchema>;
 // runs on the manager over ingested events); this table drives the agent's
 // pre-detection engine (source 'pre-detection'). `definition` holds the full
 // JSON rule (see agent/exsiem-predetect.js / server/predetect.ts for the schema).
-export const AGENT_DETECTION_TARGETS = ["process", "log", "connection"] as const;
+export const AGENT_DETECTION_TARGETS = ["process", "log", "connection", "container"] as const;
 export type AgentDetectionTarget = (typeof AGENT_DETECTION_TARGETS)[number];
 
 export const agentDetectionRules = pgTable("agent_detection_rules", {

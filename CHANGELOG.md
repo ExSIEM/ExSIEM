@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.16.0] - 2026-07-04
+
+### Container / Docker runtime monitoring (agent 1.13.0)
+
+The agent monitored processes, files, and network but was blind to
+containers — the primary workload unit on modern hosts. It now watches the
+container runtime. Off by default (`enableContainerMonitor`), read-only.
+
+- **Runtime + enumeration** (`agent/exsiem-container.js`, new): detects
+  `docker` → `podman` → `nerdctl` (usable only when the daemon actually
+  answers a version probe, so a live CLI with a dead daemon is honestly
+  "unavailable"). Enumerates via `ps --format '{{json}}'` + a batched
+  `inspect`, normalizing each container to flat fields (image, name, command,
+  ports, privileged, hostNetwork, hostPid, rootUser, mountsSock, capabilities,
+  state, runtime).
+- **Risky-config detection** (one event per container+risk until it changes):
+  privileged (**error**), host network / host PID (**error**), docker.sock or
+  containerd.sock mounted (**error** — container-escape vector), running as
+  root (**warn**), dangerous capabilities `SYS_ADMIN` (**error**) /
+  `SYS_PTRACE` / `NET_ADMIN` (**warn**).
+- **Lifecycle**: a bounded baseline reports containers started / stopped since
+  the last cycle (first scan seeds silently).
+- **Container detection rules**: the pre-detection engine gains a `container`
+  target (14 fields) with `evalContainer`, so admins write rules like "image
+  from an untrusted registry", `privileged==true`, or `mountsSock==true` in the
+  existing Agent Detection Rules UI. Matches ride the durable spool.
+- `containerMonitorIntervalSecs` (min 30), remote-config pushable, capability
+  `container-monitor`. Tests: `agent-container` (48) + 13 container cases in
+  `agent-predetect` in CI; verified (graceful degradation with the daemon down;
+  full parse/risk/lifecycle/eval logic through fixture `ps`/`inspect` JSON — a
+  privileged + docker.sock + root container fires all three, a hardened one
+  fires nothing).
+- Honest limits: poll-based snapshots; needs a reachable docker/podman/nerdctl
+  CLI (disabled, not partial, without one); strictly read-only.
+
 ## [2.15.0] - 2026-07-03
 
 ### Certificate-pinned agent auth — mTLS defense-in-depth (agent 1.12.0)

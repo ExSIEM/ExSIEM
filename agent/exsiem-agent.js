@@ -32,6 +32,7 @@ const { createActions } = require("./exsiem-actions");
 const { createThreatScan } = require("./exsiem-threatscan");
 const { createPreDetect } = require("./exsiem-predetect");
 const { createNetMon } = require("./exsiem-netmon");
+const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
 const { createSelfProtect } = require("./exsiem-selfprotect");
@@ -41,7 +42,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.12.0";
+const AGENT_VERSION = "1.13.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -197,6 +198,16 @@ function loadConfig() {
     enableNetworkMonitor: getBool("ENABLE_NETWORK_MONITOR", "enableNetworkMonitor", false),
     netMonitorIntervalSecs: Math.max(15, parseInt(get("NET_MONITOR_INTERVAL_SECS", "netMonitorIntervalSecs", "60"), 10) || 60),
     netMonitorIncludeInternal: getBool("NET_MONITOR_INCLUDE_INTERNAL", "netMonitorIncludeInternal", false),
+    // Container / Docker runtime monitoring (see exsiem-container.js). Each cycle
+    // it enumerates running containers from docker/podman/nerdctl, flags risky
+    // configurations (--privileged, host net/pid, docker.sock mounted, root user,
+    // dangerous capabilities), reports start/stop lifecycle changes, and feeds
+    // every container through the pre-detection engine's container-target rules.
+    // OFF BY DEFAULT — same opt-in model as rootcheck/netmon. The interval floors
+    // at 30s so a compromised config can't hot-spin the enumeration. With no
+    // reachable runtime the monitor disables itself honestly (logs once).
+    enableContainerMonitor: getBool("ENABLE_CONTAINER_MONITOR", "enableContainerMonitor", false),
+    containerMonitorIntervalSecs: Math.max(30, parseInt(get("CONTAINER_MONITOR_INTERVAL_SECS", "containerMonitorIntervalSecs", "120"), 10) || 120),
     // Signed agent self-upgrade (see exsiem-selfupdate.js). OFF BY DEFAULT — it
     // replaces the running agent binaries, so it must be explicitly opted in
     // (per-agent, or fleet-wide via a group template). The check interval floors
@@ -269,6 +280,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
   "enableLocalDetection", "localDetectionRules",
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
+  "enableContainerMonitor", "containerMonitorIntervalSecs",
   "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
   "enableSelfProtection", "selfProtectionIntervalSecs",
   "enableMtls",
@@ -1187,6 +1199,37 @@ async function scanNetwork() {
   }
 }
 
+// ── Container / Docker runtime monitoring ─────────────────────────────────────
+// exsiem-container.js enumerates the host's running containers each cycle
+// (docker → podman → nerdctl), flags risky configurations (--privileged, host
+// net/pid namespaces, docker.sock bind-mounts, root user, dangerous caps),
+// reports start/stop lifecycle changes, and feeds EACH container through the
+// pre-detection engine's container-target rules (so an admin rule like
+// privileged==true or an untrusted-image regex fires and rides the durable
+// spool). With no reachable runtime it disables itself honestly. OFF BY DEFAULT.
+const containerMon = createContainerMonitor({
+  log: (m) => console.warn("[container-monitor] " + m),
+  // Only route containers through pre-detection when local detection is on; the
+  // built-in engine holds the compiled container rules alongside process/log/net.
+  evalContainer: (c) => (config.enableLocalDetection ? preDetect.evalContainer(c) : []),
+});
+
+function containerMonIntervalMs() {
+  return Math.max(30, parseInt(config.containerMonitorIntervalSecs, 10) || 120) * 1000;
+}
+
+// One monitoring cycle. Never throws — the module isolates runtime detection,
+// enumeration, and each analysis stage; a failure warns once and yields no events.
+async function scanContainers() {
+  if (!config.enableContainerMonitor) return;
+  try {
+    const result = containerMon.scan();
+    for (const ev of result.events) enqueue(ev);
+  } catch (err) {
+    console.warn("[container-monitor] Scan failed:", err.message);
+  }
+}
+
 // ── Signed agent self-upgrade ─────────────────────────────────────────────────
 // exsiem-selfupdate.js pulls GET /api/agents/version, and when the server
 // advertises a newer semver, downloads the manifest files to a staging dir,
@@ -1303,7 +1346,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js",
   "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js",
   "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js",
-  "exsiem-netmon.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
+  "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js",
   "exsiem-livequery.js",
   "sca-policies/linux-baseline.json",
 ];
@@ -1821,6 +1864,7 @@ async function register() {
     if (config.enableThreatScan) capabilities.push("threat-scan");
     if (config.enableLocalDetection) capabilities.push("local-detection");
     if (config.enableNetworkMonitor) capabilities.push("network-monitor");
+    if (config.enableContainerMonitor) capabilities.push("container-monitor");
     if (config.enableLiveQuery) capabilities.push("live-query");
     if (config.enableAutoUpgrade) capabilities.push("auto-upgrade");
     if (config.enableSelfProtection) capabilities.push("self-protection");
@@ -1975,6 +2019,16 @@ async function pullRemoteConfig() {
       } else if (managedIntervals.has("netmon")) {
         clearInterval(managedIntervals.get("netmon"));
         managedIntervals.delete("netmon");
+      }
+    }
+    // Container monitor: a change to the toggle or interval (dis)arms the poll
+    // loop live, same as the network monitor.
+    if (changedKeys.some((k) => ["enableContainerMonitor", "containerMonitorIntervalSecs"].includes(k))) {
+      if (config.enableContainerMonitor) {
+        setManagedInterval("container", containerMonTick, containerMonIntervalMs());
+      } else if (managedIntervals.has("container")) {
+        clearInterval(managedIntervals.get("container"));
+        managedIntervals.delete("container");
       }
     }
     // Live query: (dis)arm the READ-ONLY on-demand poll loop live.
@@ -2162,6 +2216,16 @@ async function netMonTick() {
   }
 }
 
+async function containerMonTick() {
+  if (shuttingDown || !config.enableContainerMonitor) return;
+  try {
+    await scanContainers();
+    await flushQueue();
+  } catch (err) {
+    stats.lastError = err.message;
+  }
+}
+
 async function selfProtectTick() {
   if (shuttingDown || !config.enableSelfProtection) return;
   try {
@@ -2213,8 +2277,9 @@ async function main() {
   console.log(`  Rootcheck: ${config.enableRootcheck ? `enabled (every ${Math.round(rootcheckIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  ActiveRsp: ${config.enableActiveResponse ? `ENABLED (poll every ${Math.max(10, config.actionPollSecs)}s — privileged commands)` : "disabled"}`);
   console.log(`  ThreatScn: ${config.enableThreatScan ? `enabled (FIM-flagged files; hash + YARA-subset, ${Math.round(config.threatScanMaxBytes / 1024 / 1024)} MB cap)` : "disabled"}`);
-  console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection)` : "disabled"}`);
+  console.log(`  PreDetect: ${config.enableLocalDetection ? `enabled (local detection engine; ${preDetect.summary().ruleCount} rules, ${preDetect.summary().processRuleCount} process / ${preDetect.summary().logRuleCount} log / ${preDetect.summary().connectionRuleCount} connection / ${preDetect.summary().containerRuleCount} container)` : "disabled"}`);
   console.log(`  NetMon   : ${config.enableNetworkMonitor ? `enabled (connection monitor + C2 beaconing, every ${Math.round(netMonIntervalMs() / 1000)}s${config.netMonitorIncludeInternal ? ", incl. internal" : ""})` : "disabled"}`);
+  console.log(`  Container: ${config.enableContainerMonitor ? `enabled (docker/podman/nerdctl risky-config + lifecycle, every ${Math.round(containerMonIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  LiveQry  : ${config.enableLiveQuery ? `enabled (on-demand READ-ONLY queries, poll every ${Math.round(queryPollIntervalMs() / 1000)}s)` : "disabled"}`);
   console.log(`  AutoUpgr : ${config.enableAutoUpgrade ? `ENABLED (signed self-upgrade, check every ${Math.max(300, config.upgradeCheckSecs)}s${config.updateVerifyToken ? ", signature-verified" : ", sha256+TLS"})` : "disabled"}`);
   console.log(`  SelfProt : ${config.enableSelfProtection ? `enabled (runtime+config tamper detection + stop/kill recording, every ${Math.round(selfProtectIntervalMs() / 1000)}s)` : "disabled"}`);
@@ -2332,6 +2397,13 @@ async function main() {
   // registration.
   if (config.enableNetworkMonitor) {
     setManagedInterval("netmon", netMonTick, netMonIntervalMs());
+  }
+
+  // Periodic container / Docker runtime monitor — same opt-in pattern. The first
+  // scan seeds the lifecycle baseline silently (running containers are not
+  // reported as "started"); risky-config flags fire from the first tick.
+  if (config.enableContainerMonitor) {
+    setManagedInterval("container", containerMonTick, containerMonIntervalMs());
   }
 
   // Periodic self-protection / anti-tamper check — same opt-in pattern. The

@@ -76,7 +76,7 @@ const MAX_MATCHED_LEN = 240;              // truncation of the matched string in
 const MAX_WINDOW_SECS = 86400;            // 24h ceiling on a threshold window
 const MAX_THRESHOLD_COUNT = 100000;
 
-const VALID_TARGETS = new Set(["process", "log", "connection"]);
+const VALID_TARGETS = new Set(["process", "log", "connection", "container"]);
 const FIELDS_BY_TARGET = {
   process: new Set(["cmd", "user"]),
   log: new Set(["line", "source"]),
@@ -84,6 +84,12 @@ const FIELDS_BY_TARGET = {
   // arrive as numbers; the matchers stringify, so `equals: "4444"` matches
   // remotePort 4444 and `regex` works on the stringified value.
   connection: new Set(["remoteIp", "remotePort", "localPort", "proto", "direction", "process", "pid", "state"]),
+  // Containers enumerated by exsiem-container.js. privileged/hostNetwork/hostPid/
+  // rootUser/mountsSock arrive as booleans; the matchers stringify, so
+  // `equals: "true"` matches privileged===true. `image` is a regex/substring
+  // target (e.g. an untrusted-registry match). capabilities is the space-joined
+  // added-capability list.
+  container: new Set(["image", "imageId", "name", "containerId", "command", "ports", "privileged", "hostNetwork", "hostPid", "rootUser", "mountsSock", "capabilities", "state", "runtime"]),
 };
 
 // Map a rule `severity` onto the agent log-pipeline levels.
@@ -297,6 +303,7 @@ function createPreDetect(deps = {}) {
       processRuleCount: compiledRules.filter((r) => r.target === "process").length,
       logRuleCount: compiledRules.filter((r) => r.target === "log").length,
       connectionRuleCount: compiledRules.filter((r) => r.target === "connection").length,
+      containerRuleCount: compiledRules.filter((r) => r.target === "container").length,
       thresholdRuleCount: compiledRules.filter((r) => r.threshold).length,
       warnings,
     };
@@ -309,6 +316,7 @@ function createPreDetect(deps = {}) {
       processRuleCount: compiledRules.filter((r) => r.target === "process").length,
       logRuleCount: compiledRules.filter((r) => r.target === "log").length,
       connectionRuleCount: compiledRules.filter((r) => r.target === "connection").length,
+      containerRuleCount: compiledRules.filter((r) => r.target === "container").length,
     };
   }
 
@@ -362,6 +370,8 @@ function createPreDetect(deps = {}) {
       ? `PID ${fields.pid != null ? fields.pid : "?"}`
       : target === "connection"
       ? `${fields.remoteIp || "?"}:${fields.remotePort != null ? fields.remotePort : "?"}`
+      : target === "container"
+      ? `${fields.name || fields.containerId || "container"}`
       : `${fields.source || "log"}`;
     const metadata = {
       ruleId: rule.id,
@@ -385,6 +395,17 @@ function createPreDetect(deps = {}) {
       if (fields.state != null) metadata.state = fields.state;
       if (fields.process != null) metadata.process = fields.process;
       if (fields.pid != null) metadata.pid = fields.pid;
+    } else if (target === "container") {
+      if (fields.containerId != null) metadata.containerId = fields.containerId;
+      if (fields.name != null) metadata.name = fields.name;
+      if (fields.image != null) metadata.image = fields.image;
+      if (fields.privileged != null) metadata.privileged = fields.privileged;
+      if (fields.hostNetwork != null) metadata.hostNetwork = fields.hostNetwork;
+      if (fields.hostPid != null) metadata.hostPid = fields.hostPid;
+      if (fields.mountsSock != null) metadata.mountsSock = fields.mountsSock;
+      if (fields.rootUser != null) metadata.rootUser = fields.rootUser;
+      if (fields.state != null) metadata.state = fields.state;
+      if (fields.runtime != null) metadata.runtime = fields.runtime;
     } else {
       if (fields.source != null) metadata.sourceLog = fields.source;
     }
@@ -394,6 +415,8 @@ function createPreDetect(deps = {}) {
       ? `${label} — ${truncate(fields.cmd, 200)}`
       : target === "connection"
       ? `${label} — ${fields.proto || "?"} ${fields.direction || ""} ${fields.process ? `(${fields.process})` : ""}`.trim()
+      : target === "container"
+      ? `${label} — ${fields.image || "?"}${fields.privileged === "true" ? " [privileged]" : ""}`.trim()
       : `${label} — ${truncate(matchedOn, 200)}`;
     return {
       message: `Pre-detection: ${rule.name} [${label}]${windowInfo ? ` (${windowInfo.count} in ${rule.threshold.windowMs / 1000}s)` : ""}`,
@@ -486,7 +509,43 @@ function createPreDetect(deps = {}) {
     }
   }
 
-  return { load, evalProcess, evalLog, evalConnection, isActive, summary };
+  /**
+   * Evaluate one CONTAINER (from exsiem-container.js). `container`:
+   * { image, imageId, name, containerId, command, ports, privileged,
+   *   hostNetwork, hostPid, rootUser, mountsSock, capabilities, state, runtime }.
+   * Boolean fields (privileged/hostNetwork/hostPid/rootUser/mountsSock) are
+   * stringified so `equals: "true"` matches, mirroring how evalConnection
+   * stringifies its numeric ports/pid. Returns detection events for every
+   * matching container rule.
+   */
+  function evalContainer(container, ctx) {
+    try {
+      if (!container) return [];
+      const bool = (v) => (v === true ? "true" : v === false ? "false" : v);
+      const caps = Array.isArray(container.capabilities) ? container.capabilities.join(" ") : container.capabilities;
+      return evalTarget("container", {
+        image: container.image,
+        imageId: container.imageId,
+        name: container.name,
+        containerId: container.containerId,
+        command: container.command,
+        ports: container.ports,
+        privileged: bool(container.privileged),
+        hostNetwork: bool(container.hostNetwork),
+        hostPid: bool(container.hostPid),
+        rootUser: bool(container.rootUser),
+        mountsSock: bool(container.mountsSock),
+        capabilities: caps,
+        state: container.state,
+        runtime: container.runtime,
+      }, ctx);
+    } catch (e) {
+      logOnce("container-failure", `Pre-detection container eval failure (isolated): ${e && e.message ? e.message : String(e)}`);
+      return [];
+    }
+  }
+
+  return { load, evalProcess, evalLog, evalConnection, evalContainer, isActive, summary };
 }
 
 module.exports = {

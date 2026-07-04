@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.15.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.16.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.15.0) — Certificate-pinned agent auth (agent 1.12.0):** optional
+> **Latest (2.16.0) — Container/Docker runtime monitoring (agent 1.13.0):** the
+> agent now watches the container runtime (docker/podman/nerdctl) — enumerating
+> running containers, flagging risky configs (privileged, host network/PID,
+> docker.sock mounted, running as root, dangerous capabilities), reporting
+> started/stopped lifecycle, and matching containers against detection rules (a
+> new `container` target). Read-only, off by default. See
+> [CHANGELOG.md](CHANGELOG.md#2160---2026-07-04).
+
+> **2.15.0 — Certificate-pinned agent auth (agent 1.12.0):** optional
 > mTLS-style defense-in-depth — an agent can enroll a client certificate, and
 > the server then requires a matching cert fingerprint *in addition to* the
 > Bearer key, so a stolen key alone can't impersonate a pinned agent. Backward
@@ -681,6 +689,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Agent Self-Protection** — Tamper-evident endpoint agent: it hashes its own runtime modules and reports modification/replacement, flags when a monitoring flag is disabled locally, and records stop signals and `kill -9` via the durable spool — so an attacker blinding the agent leaves evidence; a signed self-upgrade re-baselines silently
 - **Live Query** — Ask a live endpoint a one-shot question (processes, connections, file-present-and-hash, find-files, package/service status, kernel modules) and get rows back within a poll interval; signed and TTL-bounded like active response, admin-gated, and read-only by design (a fixed collector allowlist, no arbitrary shell)
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
+- **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
 - **Application-Dependency SCA** — The agent walks dependency lockfiles (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven — no code execution) and the server matches them against OSV per ecosystem, surfacing CVEs in the code deployed on a host, not just its OS packages; Windows hosts get an honest missing-security-updates inventory
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
@@ -2722,6 +2731,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.16.0 (2026-07-04)
+
+**Container / Docker runtime monitoring (agent 1.13.0)**
+- New `exsiem-container.js`: detects docker/podman/nerdctl (daemon-alive probe), enumerates via `ps` + batched `inspect`, normalizes 14 container fields
+- Risk flags (once per container+risk): privileged/hostNet/hostPid/docker.sock-mount = error, root-user/dangerous-caps = warn; lifecycle started/stopped diff
+- Pre-detection engine gains a `container` target so admins write container rules (image regex, `privileged==true`, `mountsSock==true`); matches ride the durable spool
+- Off by default (`enableContainerMonitor`, min 30s); 61-check CI coverage (`agent-container` 48 + 13 predetect cases) + graceful-degradation + fixture verification
 
 ### v2.15.0 (2026-07-03)
 

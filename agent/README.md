@@ -20,6 +20,7 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 - **On-Endpoint Threat Scanning** — when FIM flags a file as added/modified, scans it against server-distributed known-bad hash lists (MD5/SHA-1/SHA-256) and a built-in **YARA-subset** engine (no external `yara` binary). Matches raise a higher-severity `threat-scan`/`malware` event. **Off by default.** See the dedicated section below for the rule schema and honest limits
 - **Local Offline Detection (pre-detection)** — a compiled detection-rule engine that evaluates new processes, tailed log lines, and network connections **on the endpoint**, so high-confidence threats are flagged locally *even when the SIEM manager is unreachable*; the verdicts ride the durable spool and sync on reconnect (unlike a dumb log shipper where every rule runs on the manager). The 11 formerly-hardcoded process patterns ship as built-in rules; server-managed + inline rules add to them. **On by default.** See the dedicated section below for the rule schema and honest limits
 - **Network Connection Monitoring + C2 Detection** — enumerates the host's live connections each cycle and turns three signals into events: **new external connections** (first-seen established connection to a public remote), **possible C2 beaconing** (a destination that re-connects at a roughly regular cadence), and **rule-matched connections** (each connection is evaluated by the pre-detection engine's `connection`-target rules — e.g. `remotePort == 4444`, a bad-CIDR `remoteIp` regex, or `powershell` outbound). **Off by default.** See the dedicated section below for what it catches and its honest limits
+- **Container / Docker Runtime Monitoring** — enumerates the running containers from the local `docker`/`podman`/`nerdctl` CLI each cycle and turns three signals into events: **risky configurations** (`--privileged`, host network / PID namespaces, the docker socket bind-mounted in, root user, dangerous capabilities — each reported once per container), **lifecycle changes** (containers that started or stopped/were removed), and **rule-matched containers** (each container is evaluated by the pre-detection engine's `container`-target rules — e.g. `privileged == true`, `mountsSock == true`, or an untrusted-registry `image` regex). Read-only; disables itself honestly when no runtime is reachable. **Off by default.** See the dedicated section below for what it catches and its honest limits
 - **Agent Self-Protection / Anti-Tamper** — hashes the agent's own runtime files and config into a baseline and **reports tampering**: a swapped runtime `.js` module (HIGH severity), monitoring **disabled locally** in `agent-config.json` (an `enable*` flag flipped `true → false`), a **deliberate stop** (recorded before flush so a kill is captured), and an **unclean prior termination** (a missing clean-exit marker catches `kill -9`). A legitimate signed self-upgrade re-baselines silently (handshake), so a real upgrade never trips the alarm. **Tamper-evident, not tamper-proof** — off by default; recommended **on** behind a protected systemd service. See the dedicated section below
 - **Active Response** — optional, server-commanded privileged actions (block IP, kill process, disable user, isolate/un-isolate host) executed with native OS tooling under strict agent-side guardrails. **Off by default; requires root/Administrator.** See the dedicated section below for the honest trust model
 - **Live Query** — optional, osquery-style on-demand READ-ONLY interrogation: an analyst asks a live endpoint a one-shot question (running processes, live connections, a file + its sha256, an installed package, loaded kernel modules, …) and gets rows back within one poll interval. An allowlist of collectors only — **no arbitrary command execution. Off by default.** See the dedicated section below
@@ -86,6 +87,8 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `ENABLE_NETWORK_MONITOR` | No | `false` | Set `true` to enumerate live connections each cycle and report new external connections, possible C2 beaconing, and rule-matched connections |
 | `NET_MONITOR_INTERVAL_SECS` | No | `60` | Seconds between network-monitor scans (minimum 15) |
 | `NET_MONITOR_INCLUDE_INTERNAL` | No | `false` | Set `true` to also report new connections to RFC1918 / link-local peers (loopback is always skipped) |
+| `ENABLE_CONTAINER_MONITOR` | No | `false` | Set `true` to enumerate running containers each cycle (docker/podman/nerdctl) and report risky configurations, lifecycle changes, and rule-matched containers |
+| `CONTAINER_MONITOR_INTERVAL_SECS` | No | `120` | Seconds between container-monitor scans (minimum 30) |
 | `ENABLE_AUTO_UPGRADE` | No | `false` | Set `true` to let the agent self-upgrade to a newer signed runtime the server advertises (verifies each file's sha256, swaps + restarts with a `.bak` rollback). **Powerful — opt-in.** |
 | `UPGRADE_CHECK_SECS` | No | `3600` | Seconds between signed-version checks (minimum 300) |
 | `UPDATE_VERIFY_TOKEN` | No | — | Optional pre-shared secret (== the server's HMAC signing key) enabling end-to-end manifest **signature** verification; without it the trust is sha256-per-file + TLS |
@@ -205,6 +208,7 @@ The agent is managed from the SIEM, not just by hand-editing
 `threatScanMaxBytes`, `threatHashes`, `threatYaraRules`,
 `enableLocalDetection`, `localDetectionRules`,
 `enableNetworkMonitor`, `netMonitorIntervalSecs`, `netMonitorIncludeInternal`,
+`enableContainerMonitor`, `containerMonitorIntervalSecs`,
 `enableAutoUpgrade`, `upgradeCheckSecs`, `updateVerifyToken`,
 `enableSelfProtection`, `selfProtectionIntervalSecs`, plus the
 SCA/inventory/rootcheck toggles described below. Enabling/disabling active
@@ -720,6 +724,75 @@ fleet-wide from the Configure dialog.
 
 ---
 
+### Container / Docker runtime monitoring
+
+`exsiem-container.js` extends the agent's visibility into the **container
+runtime** that sits alongside its process, file, and network coverage. A
+workload running inside a container — and especially a **dangerously configured**
+one (`--privileged`, `--network=host`, the docker socket bind-mounted straight
+in) — was previously invisible to the host-level collectors. Every
+`containerMonitorIntervalSecs` (default 120s, minimum 30s) it enumerates the
+running containers from the local runtime CLI — no daemon library, no bundled
+binaries — and turns three signals into events. **Off by default**
+(`enableContainerMonitor`); enable per-agent or fleet-wide from the Configure
+dialog.
+
+**Runtime detection.** Prefers `docker`, then `podman`, then `nerdctl` (they
+share a compatible `ps`/`inspect` surface). A runtime is considered usable only
+when its `<rt> version --format '{{.Server.Version}}'` probe returns a server
+version — so a docker CLI whose **daemon is not running** is honestly treated as
+unavailable rather than half-detected. When none is present/reachable the monitor
+logs once and disables itself (zero events).
+
+**Enumeration.** `<rt> ps --format '{{json .}}'` lists running containers; a
+single batched `<rt> inspect <id…>` supplies the security-relevant fields
+(`Config.Cmd`/`User`/`Image`, `HostConfig.Privileged`/`NetworkMode`/`PidMode`/
+`Binds`/`CapAdd`, the `Mounts` array, `State`). The two are merged into flat
+rows; a container that `inspect` can't resolve still enumerates in a degraded
+(config-unknown) form.
+
+**What it catches.**
+
+- **Risky configurations** — a running container with a container-escape /
+  privilege-escalation posture. Each `(container, risk)` pair is reported
+  **once** (a still-running container with an unchanged posture is not re-flagged
+  every cycle; a restart gets a new id and is re-assessed). Emits a
+  `source: "container-monitor"`, `category: "container"` event with
+  `{containerId, name, image, risk, detail}`:
+  - `--privileged` (**error**), `--network=host` (**error**), `--pid=host`
+    (**error**), the runtime socket `docker.sock` bind-mounted in (**error** — the
+    classic container-escape vector),
+  - runs as **root** / UID 0 (**warn**),
+  - a dangerous added capability — `SYS_ADMIN` (**error**), `SYS_PTRACE` /
+    `NET_ADMIN` (**warn**).
+- **Lifecycle changes** — a container that **started** (a running id not seen last
+  cycle) or **stopped / was removed** (a previously-running id now gone), as a
+  level `info` event. The first scan seeds the baseline silently.
+- **Rule-matched containers** — every enumerated container is fed through the
+  pre-detection engine's **`container`-target** rules, so admin-authored detection
+  rules fire and ride the same durable spool. Condition fields: `image`,
+  `imageId`, `name`, `containerId`, `command`, `ports`, `privileged`,
+  `hostNetwork`, `hostPid`, `rootUser`, `mountsSock`, `capabilities`, `state`,
+  `runtime`. Boolean fields stringify, so `{ "field": "privileged", "equals":
+  "true" }` or `{ "field": "mountsSock", "equals": "true" }` match; `image`
+  takes a `regex`/`contains` (e.g. an untrusted-registry match).
+
+**Honest limits.**
+
+- **Poll-based snapshots** — a container that starts *and* stops entirely between
+  two polls is never seen.
+- **Needs a reachable `docker`/`podman`/`nerdctl` CLI.** With no runtime the
+  monitor is disabled, not partial — it does not read the containerd/OCI state
+  directly.
+- **Read-only.** It only ever runs `ps`/`inspect`/`version`; it never starts,
+  stops, execs into, or otherwise mutates a container.
+- Bounded by design: capped container count, capped events per cycle, and bounded
+  lifecycle-baseline + reported-risk state with oldest-first eviction. A scan
+  failure is isolated inside the module, logged once, and never throws into the
+  loop.
+
+---
+
 ### Agent self-protection / anti-tamper
 
 `exsiem-selfprotect.js` closes the "an attacker who lands on the host just blinds
@@ -1027,7 +1100,7 @@ All installers require **Node.js 18+** on the target (the scripts check for it;
 the `.deb` declares it as a dependency). The companion modules
 (`exsiem-sca.js`, `exsiem-inventory.js`, `exsiem-spool.js`,
 `exsiem-rootcheck.js`, `exsiem-whodata.js`, `exsiem-regfim.js`,
-`exsiem-predetect.js`, `exsiem-netmon.js`) are
+`exsiem-predetect.js`, `exsiem-netmon.js`, `exsiem-container.js`) are
 fetched/installed alongside `exsiem-agent.js` automatically. The installer contains the agent's API key — treat it as a
 secret.
 

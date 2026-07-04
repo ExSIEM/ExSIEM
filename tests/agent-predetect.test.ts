@@ -206,6 +206,40 @@ section("Connection target: evalConnection + rule fields");
   assert(eng2.evalConnection({ remoteIp: "8.8.8.8", remotePort: 4444, direction: "outbound", proto: "tcp", process: "nc", pid: 5 }).length === 0, "process-target rule does not fire on evalConnection");
 }
 
+// ── Container target (Docker runtime monitor) ─────────────────────────────────
+section("Container target: evalContainer + rule fields");
+{
+  assert(validateDetectionRule({ id: "k", name: "K", target: "container", match: { any: [{ field: "image", regex: "^attacker/" }] } }).ok, "container rule with image field accepted");
+  assert(validateDetectionRule({ id: "k", name: "K", target: "container", match: { all: [{ field: "privileged", equals: "true" }, { field: "mountsSock", equals: "true" }] } }).ok, "container rule (privileged + mountsSock, all) accepted");
+  assert(!validateDetectionRule({ id: "k", name: "K", target: "container", match: { any: [{ field: "remoteIp", contains: "x" }] } }).ok, "connection field on container target rejected");
+
+  const eng = createPreDetect({});
+  const summary = eng.load({ includeDefaults: false, rules: [
+    { id: "img", name: "Untrusted image", target: "container", severity: "high", match: { any: [{ field: "image", regex: "^attacker/" }] } },
+  ] });
+  assert(summary.containerRuleCount === 1, "load summary reports containerRuleCount");
+
+  eng.load({ includeDefaults: false, rules: [
+    { id: "img", name: "Untrusted image", target: "container", severity: "high", match: { any: [{ field: "image", regex: "^attacker/" }] } },
+    { id: "priv", name: "Privileged", target: "container", severity: "critical", mitre: "T1610", match: { any: [{ field: "privileged", equals: "true" }] } },
+    { id: "sock", name: "Docker sock mounted", target: "container", severity: "critical", match: { any: [{ field: "mountsSock", equals: "true" }] } },
+  ] });
+  const container = { image: "attacker/tool:latest", imageId: "sha256:abc", name: "bad", containerId: "c1", command: "/x", ports: "", privileged: true, hostNetwork: false, hostPid: false, rootUser: true, mountsSock: true, capabilities: ["SYS_ADMIN"], state: "running", runtime: "docker" };
+  const hits = eng.evalContainer(container).map((e: any) => e.metadata.ruleId).sort();
+  assert(hits.includes("img"), "image regex matches the container image");
+  assert(hits.includes("priv"), "privileged===true matches equals 'true' (boolean stringified)");
+  assert(hits.includes("sock"), "mountsSock===true matches equals 'true'");
+  const privHit = eng.evalContainer(container).find((e: any) => e.metadata.ruleId === "priv");
+  assert(privHit.metadata.target === "container" && privHit.metadata.containerId === "c1" && privHit.metadata.image === "attacker/tool:latest", "container event carries target + containerId + image");
+  assert(privHit.metadata.privileged === "true" && privHit.metadata.mountsSock === "true", "container event metadata carries stringified security booleans");
+  // A hardened non-root, non-privileged container fires nothing.
+  assert(eng.evalContainer({ image: "distroless/base", name: "ok", containerId: "c2", privileged: false, hostNetwork: false, hostPid: false, rootUser: false, mountsSock: false, capabilities: [], state: "running", runtime: "docker" }).length === 0, "hardened container matches no container rule");
+  // A process-target rule must not fire on a container eval (targeting isolation).
+  const eng2 = createPreDetect({});
+  eng2.load({ includeDefaults: false, rules: [{ id: "p", name: "p", target: "process", match: { any: [{ field: "cmd", contains: "x" }] } }] });
+  assert(eng2.evalContainer({ image: "x", name: "n", containerId: "c3", privileged: true }).length === 0, "process-target rule does not fire on evalContainer");
+}
+
 // ── Malformed rules rejected, not thrown ──────────────────────────────────────
 section("Malformed rule handling");
 {

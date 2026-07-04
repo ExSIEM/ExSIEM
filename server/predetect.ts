@@ -29,13 +29,17 @@ const MAX_PATTERN_LEN = 8192;
 const MAX_WINDOW_SECS = 86400;
 const MAX_THRESHOLD_COUNT = 100000;
 
-export const VALID_TARGETS = new Set(["process", "log", "connection"]);
+export const VALID_TARGETS = new Set(["process", "log", "connection", "container"]);
 const FIELDS_BY_TARGET: Record<string, Set<string>> = {
   process: new Set(["cmd", "user"]),
   log: new Set(["line", "source"]),
   // Network connections enumerated by exsiem-netmon.js. remotePort/localPort/pid
   // arrive as numbers; the agent matchers stringify them.
   connection: new Set(["remoteIp", "remotePort", "localPort", "proto", "direction", "process", "pid", "state"]),
+  // Containers enumerated by exsiem-container.js. privileged/hostNetwork/hostPid/
+  // rootUser/mountsSock arrive as booleans; the agent matchers stringify them
+  // (e.g. `equals: "true"`). image is a regex/substring target.
+  container: new Set(["image", "imageId", "name", "containerId", "command", "ports", "privileged", "hostNetwork", "hostPid", "rootUser", "mountsSock", "capabilities", "state", "runtime"]),
 };
 
 // severity → agent log level; the keys here are the accepted severity values.
