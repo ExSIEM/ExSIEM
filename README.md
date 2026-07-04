@@ -9,9 +9,16 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.22.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.23.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.22.0) — Credential-theft detection, MITRE T1003 (agent 1.18.0):**
+> **Latest (2.23.0) — Endpoint-agent MITRE ATT&CK coverage map:** a heatmap of
+> which ATT&CK techniques the endpoint agent can surface, computed from the
+> capabilities your agents actually report plus their detection rules — honestly
+> framed ("can surface a signal, not a tuned detection; most capabilities off by
+> default"), with a gaps list telling you what to enable to light up a technique.
+> See [CHANGELOG.md](CHANGELOG.md#2230---2026-07-04).
+
+> **2.22.0 — Credential-theft detection, MITRE T1003 (agent 1.18.0):**
 > the agent now detects OS credential dumping — Windows LSASS access (Sysmon
 > EventID 10 with mimikatz/procdump access masks, benign-accessor whitelisted),
 > SAM/registry dumps, and Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads
@@ -743,6 +750,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Process-Exec Telemetry + Lineage** — A process-execution event stream with parent→child lineage (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) via auditd execve (with a `/proc`-diff fallback), Windows Security 4688 + Sysmon — not just periodic process-list sampling — feeding the detection engine so you can write lineage rules like "Office spawning a shell"; rate-limited and offline-capable
 - **Fleet Health SLA** — The server enforces a heartbeat SLA: an agent that goes silent or reports high cpu/ram/disk flips to `stale`/`degraded` and raises a transition-debounced alert (dead agents don't spam every sweep), with a Fleet Health dashboard, per-tenant SLA policy, and optional auto-quarantine of reachable tamper-flagged agents
 - **Credential-Theft Detection (T1003)** — The agent detects OS credential dumping: Windows LSASS access (Sysmon EventID 10 with mimikatz/procdump access masks, benign accessors whitelisted) and SAM/registry dumps; Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads via auditd plus `/proc/*/mem` cmdline heuristics — each tagged with its precise MITRE T1003 sub-technique
+- **Endpoint-Agent ATT&CK Coverage Map** — A heatmap of which MITRE ATT&CK techniques the endpoint agent can surface, computed from the capabilities your agents actually report plus their detection rules, with a gaps list telling you what to enable to light up a technique — honestly framed as "can surface a signal," not a tuned detection
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
@@ -2786,6 +2794,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.23.0 (2026-07-04)
+
+**Endpoint-agent MITRE ATT&CK coverage map**
+- New `server/agentAttackCoverage.ts`: honest capability→technique map (credential-guard→T1003, process-exec→T1059/T1055, network-monitor→T1071, FIM/registry→T1547/T1543/T1546, rootcheck→T1014, threat-scan→T1027/T1105, container→T1610/T1611); response/posture/operational caps excluded
+- `GET /api/agents/attack-coverage`: a technique is covered iff an active agent reports the enabling capability or an enabled rule carries its MITRE id; per-tactic + overall rollups + remediation gaps; reuses the platform MITRE catalog
+- Fixed a route-shadowing bug (`/attack-coverage` was captured by `/api/agents/:id`); MITRE Coverage page gains a "Detection Rules"/"Endpoint Agent" view switcher with the agent heatmap + honest framing
+- No agent change; 46-check CI suite + live verification (capabilities + a rule lit up the expected techniques)
 
 ### v2.22.0 (2026-07-04)
 

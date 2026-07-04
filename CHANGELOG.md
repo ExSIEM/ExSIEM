@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.23.0] - 2026-07-04
+
+### Endpoint-agent MITRE ATT&CK coverage map
+
+Makes the agent's detection reach visible: a coverage heatmap of which ATT&CK
+techniques the endpoint agent can surface, from the capabilities the fleet's
+agents actually report plus the MITRE tags on their detection rules.
+
+- **Honest capability→technique map** (`server/agentAttackCoverage.ts`, new):
+  curated from what each module actually does — `credential-guard`→T1003/T1555,
+  `process-exec`→T1059/T1055/T1053/T1543/T1036, `network-monitor`→T1071/T1571,
+  FIM/who-data/registry→T1547/T1543/T1546/T1112, `rootcheck`→T1014/T1564/
+  T1548.001, `threat-scan`→T1027/T1105/T1204, `container-monitor`→T1610/T1611.
+  Response/posture/operational capabilities (active-response, SCA, inventory,
+  live-query, mTLS, cloud-metadata…) are honestly excluded from detection
+  coverage. Sub-techniques absent from the platform catalog roll up to their
+  base rather than inflating it.
+- **Computation**: a technique is covered iff ≥1 *active* agent reports the
+  enabling capability OR an *enabled* agent-detection rule carries its MITRE id.
+  `GET /api/agents/attack-coverage` (tenant-scoped, cached) returns per-technique
+  `{covered, source, agentCount}` + per-tactic and overall rollups + a gaps list
+  with remediation. Reuses the platform's `MITRE_FRAMEWORK` catalog for
+  consistent names/tactics.
+- **Fixed** a route-shadowing bug: `/api/agents/attack-coverage` was captured by
+  the `/api/agents/:id` catch-all (404) — now registered before it.
+- **UI**: the MITRE Coverage page gains a "Detection Rules" / "Endpoint Agent"
+  view switcher with the agent heatmap, per-tactic bars, a gaps table, and an
+  honest banner ("can surface a signal, not a tuned detection; most capabilities
+  are off by default — enable one to light up a technique"). The existing
+  manager-rule coverage view is intact.
+- Tests: `agent-attack-coverage-api` (46) in CI; verified live (agents
+  reporting credential-guard/process-exec/network-monitor/fim lit T1003/T1059/
+  T1071/T1547/T1014; a rule with T1110 flipped it to covered). No agent change.
+
 ## [2.22.0] - 2026-07-04
 
 ### Credential-theft / memory-access detection — MITRE T1003 (agent 1.18.0)

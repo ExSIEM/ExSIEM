@@ -54,6 +54,7 @@ import { registerBackupRoutes } from "./backupRoutes";
 import { autoCreateCaseForOffense } from "./caseRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
 import { registerAttackChainRoutes } from "./attackChainRoutes";
+import { registerAgentAttackCoverageRoutes } from "./agentAttackCoverage";
 import { registerDataExportRoutes } from "./dataExportRoutes";
 import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
@@ -3847,6 +3848,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ message: "Failed to fetch queries" });
     }
   });
+
+  // Endpoint-agent ATT&CK coverage map (Wave 9b). MUST be registered before the
+  // /api/agents/:id catch-all below, or "attack-coverage" is matched as an :id
+  // and 404s ("Agent not found").
+  registerAgentAttackCoverageRoutes(app);
 
   app.get("/api/agents/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res, next) => {
     try {

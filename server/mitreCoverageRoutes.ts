@@ -11,18 +11,21 @@ const mitreLog = createChildLogger("mitre-coverage");
 
 // ─── MITRE ATT&CK Framework Inline (all 14 tactics + ~200 techniques) ────────
 
-interface MitreTechnique {
+export interface MitreTechnique {
   id: string;
   name: string;
 }
 
-interface MitreTactic {
+export interface MitreTactic {
   id: string;
   name: string;
   techniques: MitreTechnique[];
 }
 
-const MITRE_FRAMEWORK: MitreTactic[] = [
+// Exported so the endpoint-agent coverage map (server/agentAttackCoverage.ts)
+// reuses the SAME technique catalog — identical ids/names/tactics as the
+// manager-rule coverage view, keeping the two heatmaps consistent.
+export const MITRE_FRAMEWORK: MitreTactic[] = [
   {
     id: "TA0001",
     name: "Initial Access",

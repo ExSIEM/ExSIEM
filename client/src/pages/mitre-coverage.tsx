@@ -23,6 +23,8 @@ import {
   Target,
   Loader2,
   RefreshCw,
+  Info,
+  Cpu,
 } from "lucide-react";
 import { useLocation } from "wouter";
 
@@ -431,9 +433,414 @@ function StrongCoverageTable({ tactics }: { tactics: TacticData[] }) {
   );
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// Endpoint-Agent coverage view (Wave 9b)
+//
+// A DIFFERENT lens from the rule/alert coverage above: which techniques can the
+// endpoint AGENT FLEET surface, given the capabilities agents actually report
+// plus the tenant's enabled agent-detection rules. Honest framing baked in — a
+// green cell means "the agent CAN surface a signal", not "a tuned detection is
+// deployed", and most capabilities are off by default.
+// ═══════════════════════════════════════════════════════════════════════════
+
+interface AgentTechnique {
+  techniqueId: string;
+  name: string;
+  tactic: string;
+  covered: boolean;
+  source: string[];
+  agentCount: number;
+}
+interface AgentTacticCol {
+  id: string;
+  name: string;
+  techniques: AgentTechnique[];
+}
+interface AgentTacticRollup {
+  id: string;
+  name: string;
+  covered: number;
+  total: number;
+  percent: number;
+}
+interface AgentCapabilityMapping {
+  capability: string;
+  kind: "detection" | "response" | "posture" | "meta";
+  description: string;
+  techniques: string[];
+  rationale: string;
+}
+interface AgentCoverageResponse {
+  tactics: AgentTacticCol[];
+  summary: {
+    totalTechniques: number;
+    coveredTechniques: number;
+    coveragePercent: number;
+    activeAgents: number;
+    capabilitiesInFleet: string[];
+    tacticRollup: AgentTacticRollup[];
+  };
+  gaps: {
+    id: string;
+    name: string;
+    tacticId: string;
+    tacticName: string;
+    recommendation: string;
+  }[];
+  capabilityMap: AgentCapabilityMapping[];
+}
+
+function sourceLabel(src: string): string {
+  if (src.startsWith("capability:")) return `Capability: ${src.slice("capability:".length)}`;
+  if (src.startsWith("rule:")) return `Detection rule (${src.slice("rule:".length).slice(0, 8)}…)`;
+  return src;
+}
+
+function AgentTechniqueCell({ tech }: { tech: AgentTechnique }) {
+  const bg = tech.covered ? "#16a34a" : "#334155"; // green covered / slate uncovered
+  const shortName = tech.name.length > 18 ? tech.name.slice(0, 16) + "…" : tech.name;
+  const capSources = tech.source.filter((s) => s.startsWith("capability:"));
+  const ruleSources = tech.source.filter((s) => s.startsWith("rule:"));
+
+  return (
+    <TooltipProvider delayDuration={150}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <div
+            className="flex flex-col justify-center px-1.5 rounded cursor-default hover:opacity-80 transition-opacity select-none"
+            style={{
+              backgroundColor: bg,
+              height: "28px",
+              minWidth: "80px",
+              fontSize: "10px",
+              lineHeight: "12px",
+              color: textColorFor(bg),
+            }}
+          >
+            <span className="font-mono font-bold truncate">{tech.techniqueId}</span>
+            <span className="truncate opacity-90">{shortName}</span>
+          </div>
+        </TooltipTrigger>
+        <TooltipContent side="right" className="max-w-xs z-50 bg-card border border-border shadow-xl">
+          <div className="space-y-1.5 text-sm">
+            <p className="font-semibold text-foreground">{tech.techniqueId} — {tech.name}</p>
+            <p className="text-muted-foreground">
+              Status:{" "}
+              <span style={{ color: bg }}>{tech.covered ? "Can surface" : "No agent coverage"}</span>
+            </p>
+            {tech.covered ? (
+              <>
+                <p className="text-muted-foreground">
+                  Enabling agents: <span className="text-foreground font-medium">{tech.agentCount}</span>
+                </p>
+                <div className="text-muted-foreground">
+                  Covered by:
+                  <ul className="mt-0.5 space-y-0.5">
+                    {capSources.map((s) => (
+                      <li key={s} className="text-foreground">• {sourceLabel(s)}</li>
+                    ))}
+                    {ruleSources.map((s) => (
+                      <li key={s} className="text-foreground">• {sourceLabel(s)}</li>
+                    ))}
+                  </ul>
+                </div>
+              </>
+            ) : (
+              <p className="text-muted-foreground text-xs">
+                No active agent reports an enabling capability and no rule carries this technique.
+              </p>
+            )}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+function AgentHeatmap({ tactics }: { tactics: AgentTacticCol[] }) {
+  const maxTechCount = Math.max(...tactics.map((t) => t.techniques.length));
+  return (
+    <div className="overflow-x-auto">
+      <div className="grid gap-1.5 min-w-max" style={{ gridTemplateColumns: `repeat(${tactics.length}, 90px)` }}>
+        {tactics.map((tactic) => {
+          const covered = tactic.techniques.filter((t) => t.covered).length;
+          const pct = tactic.techniques.length > 0 ? Math.round((covered / tactic.techniques.length) * 100) : 0;
+          return (
+            <div key={tactic.id} className="flex flex-col gap-0.5">
+              <div className="text-center">
+                <p className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400 truncate" title={tactic.name}>{tactic.name}</p>
+                <p className="text-[9px] text-muted-foreground">{tactic.id}</p>
+                <div className="h-1 mt-1 bg-muted rounded-full overflow-hidden">
+                  <div className="h-full rounded-full bg-cyan-500" style={{ width: `${pct}%` }} />
+                </div>
+                <p className="text-[9px] text-muted-foreground mt-0.5">{pct}%</p>
+              </div>
+            </div>
+          );
+        })}
+        {Array.from({ length: maxTechCount }).map((_, rowIdx) =>
+          tactics.map((tactic) => {
+            const tech = tactic.techniques[rowIdx];
+            if (!tech) return <div key={`${tactic.id}-empty-${rowIdx}`} style={{ height: "28px" }} />;
+            return <AgentTechniqueCell key={`${tactic.id}-${tech.techniqueId}`} tech={tech} />;
+          }),
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AgentGapsTable({ gaps }: { gaps: AgentCoverageResponse["gaps"] }) {
+  if (gaps.length === 0) {
+    return (
+      <div className="text-center py-12 text-muted-foreground">
+        <CheckCircle2 className="h-12 w-12 mx-auto mb-3 text-green-500 opacity-60" />
+        <p className="text-lg font-medium">No agent-coverage gaps</p>
+        <p className="text-sm">Every technique is surfaced by a capability or rule</p>
+      </div>
+    );
+  }
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow className="border-border">
+            <TableHead className="text-muted-foreground">Technique</TableHead>
+            <TableHead className="text-muted-foreground">Tactic</TableHead>
+            <TableHead className="text-muted-foreground">How to light it up</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {gaps.slice(0, 60).map((gap) => (
+            <TableRow key={`${gap.tacticId}-${gap.id}`} className="border-border hover:bg-muted/40">
+              <TableCell>
+                <div>
+                  <p className="font-mono text-sm text-cyan-600 dark:text-cyan-400">{gap.id}</p>
+                  <p className="text-xs text-muted-foreground">{gap.name}</p>
+                </div>
+              </TableCell>
+              <TableCell>
+                <p className="text-sm text-muted-foreground">{gap.tacticName}</p>
+                <p className="text-xs text-muted-foreground">{gap.tacticId}</p>
+              </TableCell>
+              <TableCell>
+                <p className="text-xs text-muted-foreground">{gap.recommendation}</p>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function CapabilityLegendTable({ caps, inFleet }: { caps: AgentCapabilityMapping[]; inFleet: string[] }) {
+  const fleet = new Set(inFleet);
+  const kindStyle: Record<string, string> = {
+    detection: "bg-green-500/20 text-green-400 border-green-500/30",
+    response: "bg-blue-500/20 text-blue-400 border-blue-500/30",
+    posture: "bg-yellow-500/20 text-yellow-400 border-yellow-500/30",
+    meta: "bg-gray-500/20 text-muted-foreground border-gray-500/30",
+  };
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow className="border-border">
+            <TableHead className="text-muted-foreground">Capability</TableHead>
+            <TableHead className="text-muted-foreground">Kind</TableHead>
+            <TableHead className="text-muted-foreground">In fleet</TableHead>
+            <TableHead className="text-muted-foreground">Techniques</TableHead>
+            <TableHead className="text-muted-foreground">Why</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {caps.map((c) => (
+            <TableRow key={c.capability} className="border-border hover:bg-muted/40">
+              <TableCell>
+                <p className="font-mono text-sm text-foreground">{c.capability}</p>
+                <p className="text-xs text-muted-foreground">{c.description}</p>
+              </TableCell>
+              <TableCell>
+                <Badge className={`border text-xs ${kindStyle[c.kind]}`}>{c.kind}</Badge>
+              </TableCell>
+              <TableCell>
+                {fleet.has(c.capability) ? (
+                  <CheckCircle2 className="h-4 w-4 text-green-500" />
+                ) : (
+                  <span className="text-xs text-muted-foreground">—</span>
+                )}
+              </TableCell>
+              <TableCell>
+                {c.techniques.length > 0 ? (
+                  <span className="font-mono text-xs text-cyan-600 dark:text-cyan-400">{c.techniques.join(", ")}</span>
+                ) : (
+                  <span className="text-xs text-muted-foreground">none (not a detector)</span>
+                )}
+              </TableCell>
+              <TableCell>
+                <p className="text-xs text-muted-foreground">{c.rationale}</p>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function AgentCoverageView() {
+  const [tab, setTab] = useState<"heatmap" | "gaps" | "capabilities">("heatmap");
+  const { data, isLoading, error, refetch } = useQuery<AgentCoverageResponse>({
+    queryKey: ["/api/agents/attack-coverage"],
+    staleTime: 2 * 60 * 1000,
+  });
+
+  if (isLoading) {
+    return (
+      <div className="py-16 text-center">
+        <Loader2 className="h-8 w-8 animate-spin text-cyan-500 mx-auto mb-3" />
+        <p className="text-muted-foreground">Building endpoint-agent coverage map…</p>
+      </div>
+    );
+  }
+  if (error || !data) {
+    return (
+      <div className="py-16 text-center">
+        <XCircle className="h-8 w-8 text-red-500 mx-auto mb-3" />
+        <p className="text-muted-foreground">Failed to load agent coverage</p>
+        <Button onClick={() => refetch()} variant="outline" className="mt-4 border-border">
+          <RefreshCw className="h-4 w-4 mr-2" /> Retry
+        </Button>
+      </div>
+    );
+  }
+
+  const s = data.summary;
+  const gapCount = s.totalTechniques - s.coveredTechniques;
+
+  return (
+    <div className="space-y-6">
+      {/* Honest framing banner */}
+      <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 px-4 py-3 text-xs text-muted-foreground flex gap-2 items-start">
+        <Info className="h-4 w-4 text-cyan-500 shrink-0 mt-0.5" />
+        <p>
+          Detection coverage by <span className="text-foreground font-medium">endpoint-agent capabilities + rules</span>.
+          A green cell means the agent <span className="text-foreground font-medium">can surface a signal</span> for that
+          technique — not proof of a tuned, low-false-positive detection. Most agent capabilities are{" "}
+          <span className="text-foreground font-medium">off by default</span>; a cell only lights up when ≥1 active agent
+          actually reports the enabling capability, or an enabled agent-detection rule carries the technique. Enabling a
+          currently-off capability (or adding a rule) is what lights up a technique.
+        </p>
+      </div>
+
+      {/* Summary cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard title="Techniques Surfaced" value={`${s.coveredTechniques}/${s.totalTechniques}`} subtitle={`${s.coveragePercent}% of ATT&CK cells`} icon={Target} color="text-green-400" />
+        <SummaryCard title="Coverage" value={`${s.coveragePercent}%`} subtitle="By capabilities + rules" icon={Shield} color="text-cyan-400" />
+        <SummaryCard title="Active Agents" value={s.activeAgents} subtitle={`${s.capabilitiesInFleet.length} detection caps in fleet`} icon={CheckCircle2} color="text-muted-foreground" />
+        <SummaryCard title="Uncovered" value={gapCount} subtitle="No capability or rule" icon={XCircle} color="text-red-400" />
+      </div>
+
+      {/* Per-tactic bars */}
+      <Card className="bg-card border-border">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base text-foreground">Coverage by tactic</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-6 gap-y-3">
+            {s.tacticRollup.map((t) => (
+              <div key={t.id}>
+                <div className="flex justify-between text-xs mb-1">
+                  <span className="text-muted-foreground truncate" title={t.name}>{t.name}</span>
+                  <span className="text-foreground font-medium">{t.covered}/{t.total}</span>
+                </div>
+                <div className="h-2 bg-muted rounded-full overflow-hidden">
+                  <div className="h-full rounded-full bg-cyan-500" style={{ width: `${t.percent}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
+        <div className="flex items-center justify-between">
+          <TabsList className="bg-muted border-border">
+            <TabsTrigger value="heatmap" className="data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400">
+              <Shield className="h-4 w-4 mr-2" /> Agent Heatmap
+            </TabsTrigger>
+            <TabsTrigger value="gaps" className="data-[state=active]:bg-red-500/20 data-[state=active]:text-red-400">
+              <AlertTriangle className="h-4 w-4 mr-2" /> Gaps
+            </TabsTrigger>
+            <TabsTrigger value="capabilities" className="data-[state=active]:bg-green-500/20 data-[state=active]:text-green-400">
+              <Target className="h-4 w-4 mr-2" /> Capability Map
+            </TabsTrigger>
+          </TabsList>
+          {tab === "heatmap" && (
+            <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+              <div className="flex items-center gap-1.5"><div className="w-4 h-3 rounded-sm" style={{ backgroundColor: "#16a34a" }} /><span>Can surface (capability/rule)</span></div>
+              <div className="flex items-center gap-1.5"><div className="w-4 h-3 rounded-sm" style={{ backgroundColor: "#334155" }} /><span>No agent coverage</span></div>
+            </div>
+          )}
+        </div>
+
+        <TabsContent value="heatmap" className="mt-4">
+          <Card className="bg-card border-border">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base text-foreground">Endpoint-Agent ATT&CK Matrix</CardTitle>
+              <p className="text-xs text-muted-foreground">
+                Hover a cell to see which capability or rule surfaces it and how many agents. Scroll horizontally for all tactics.
+              </p>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-y-auto max-h-[70vh]">
+                <AgentHeatmap tactics={data.tactics} />
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="gaps" className="mt-4">
+          <Card className="bg-card border-border">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base text-foreground flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400" />
+                Techniques no agent capability or rule covers
+              </CardTitle>
+              <p className="text-xs text-muted-foreground">
+                Each row suggests how to light it up — enable an off-by-default capability on an agent, or add a rule.
+              </p>
+            </CardHeader>
+            <CardContent>
+              <AgentGapsTable gaps={data.gaps} />
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="capabilities" className="mt-4">
+          <Card className="bg-card border-border">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base text-foreground">Capability → technique map</CardTitle>
+              <p className="text-xs text-muted-foreground">
+                What each agent module surfaces, honestly. Response / posture / meta capabilities are documented but
+                contribute no technique coverage.
+              </p>
+            </CardHeader>
+            <CardContent>
+              <CapabilityLegendTable caps={data.capabilityMap} inFleet={s.capabilitiesInFleet} />
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function MitreCoverage() {
+  const [view, setView] = useState<"rules" | "agent">("rules");
   const [activeTab, setActiveTab] = useState<"heatmap" | "gaps" | "strong">("heatmap");
 
   const {
@@ -461,7 +868,7 @@ export default function MitreCoverage() {
   const gapCount = summary ? summary.totalTechniques - summary.coveredTechniques : 0;
   const criticalGapCount = gapsData?.gaps?.filter((g) => g.kevPriority >= 8).length ?? 0;
 
-  if (isLoading) {
+  if (view === "rules" && isLoading) {
     return (
       <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
         <div className="text-center">
@@ -472,7 +879,7 @@ export default function MitreCoverage() {
     );
   }
 
-  if (error) {
+  if (view === "rules" && error) {
     return (
       <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
         <div className="text-center">
@@ -494,28 +901,50 @@ export default function MitreCoverage() {
           icon={Shield}
           showRefresh={true}
         >
-          <div className="flex items-center gap-3">
-            <div className="text-right">
-              <p className="text-xs text-muted-foreground">Coverage Score</p>
-              <p className="text-lg font-bold text-cyan-600 dark:text-cyan-400">
-                {summary?.coveragePercent ?? 0}%{" "}
-                <span className="text-sm text-muted-foreground font-normal">
-                  ({summary?.coveredTechniques ?? 0}/{summary?.totalTechniques ?? 0} techniques)
-                </span>
-              </p>
+          {view === "rules" && (
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <p className="text-xs text-muted-foreground">Coverage Score</p>
+                <p className="text-lg font-bold text-cyan-600 dark:text-cyan-400">
+                  {summary?.coveragePercent ?? 0}%{" "}
+                  <span className="text-sm text-muted-foreground font-normal">
+                    ({summary?.coveredTechniques ?? 0}/{summary?.totalTechniques ?? 0} techniques)
+                  </span>
+                </p>
+              </div>
+              <Button
+                onClick={handleExport}
+                variant="outline"
+                className="border-border hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400"
+              >
+                <Download className="h-4 w-4 mr-2" />
+                Export CSV
+              </Button>
             </div>
-            <Button
-              onClick={handleExport}
-              variant="outline"
-              className="border-border hover:border-cyan-500 hover:text-cyan-600 dark:hover:text-cyan-400"
-            >
-              <Download className="h-4 w-4 mr-2" />
-              Export CSV
-            </Button>
-          </div>
+          )}
         </SIEMNavigation>
 
         <div className="px-6 py-6 space-y-6">
+          {/* View switcher: manager detection-rule coverage vs endpoint-agent coverage */}
+          <div className="inline-flex rounded-lg border border-border bg-muted p-1">
+            <button
+              onClick={() => setView("rules")}
+              className={`px-4 py-1.5 text-sm rounded-md transition-colors flex items-center gap-2 ${view === "rules" ? "bg-cyan-500/20 text-cyan-400 font-medium" : "text-muted-foreground hover:text-foreground"}`}
+            >
+              <Shield className="h-4 w-4" /> Detection Rules
+            </button>
+            <button
+              onClick={() => setView("agent")}
+              className={`px-4 py-1.5 text-sm rounded-md transition-colors flex items-center gap-2 ${view === "agent" ? "bg-cyan-500/20 text-cyan-400 font-medium" : "text-muted-foreground hover:text-foreground"}`}
+            >
+              <Cpu className="h-4 w-4" /> Endpoint Agent
+            </button>
+          </div>
+
+          {view === "agent" && <AgentCoverageView />}
+
+          {view === "rules" && (
+          <>
           {/* Summary cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <SummaryCard
@@ -661,6 +1090,8 @@ export default function MitreCoverage() {
               </Card>
             </TabsContent>
           </Tabs>
+          </>
+          )}
         </div>
       </div>
     </RoleGuard>
