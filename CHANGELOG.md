@@ -2,6 +2,59 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.31.0] - 2026-07-04
+
+### Kernel-module / driver-load monitoring (agent 1.23.0)
+
+Adds coverage of the rootkit / BYOVD (bring-your-own-vulnerable-driver) vector —
+a loaded malicious or vulnerable kernel module/driver — which the existing
+rootcheck module explicitly does NOT cover (it does hidden-process / hidden-port
+/ SUID cross-view detection, "no kernel modules"). A dedicated poll-driven
+capability, mapped to MITRE T1547.006, off by default.
+
+- **New agent module** (`agent/exsiem-kmod.js`, zero dependencies): a
+  `createKmod({...})` collector modeled on the fwmon/usbmon pattern —
+  poll-driven (`start()` → `"kmod-poll"`), silent baseline, then a `kernel` event
+  only on change; rate-limited; read-only; does **not** feed pre-detection. Each
+  loaded module/driver is normalized to a stable-id record so re-polls don't
+  churn.
+- **Sources + MITRE.** Linux: `/proc/modules` (name/size/refcount/used-by/state)
+  plus a per-new-module best-effort read of `/sys/module/<name>/taint` — a taint
+  containing `E`/`P` (unsigned) or `O` (out-of-tree) marks the module
+  `signed:false` / `tainted:true`. Windows: `driverquery /v /fo csv`, keeping
+  Kernel + File-System driver types (`Get-CimInstance Win32_SystemDriver` noted
+  as a documented fallback). macOS: `kextstat -l`. Every **new load** emits
+  `T1547.006` (Boot or Logon Autostart Execution: Kernel Modules and Extensions);
+  an **unsigned / out-of-tree / tainted** new load escalates `warning` → **error**
+  and exposes T1014 (Rootkit) + T1068 (privilege escalation) via
+  `metadata.techniques` + `rootkitTechniqueId`. An **unload** emits `info`.
+- **Config.** `enableKernelMonitor` (default `false`) and `kernelMonPollSecs`
+  (default 120, floor 30) added to the agent config, `updateAgentConfigSchema`
+  (server-validated), and `REMOTE_CONFIG_KEYS`. A `kernel-monitor` capability is
+  reported at registration, added to the self-protection runtime-hash set, and
+  shipped by the installer (`RUNTIME_JS`).
+- **ATT&CK coverage + auto-alerting.** A `kernel-monitor` (`detection`) entry
+  added to `server/agentAttackCoverage.ts` (T1547 base — the .006 sub is absent
+  from the platform catalog and rolls up — plus T1014 and T1068, both present).
+  The Wave-12 bridge treats the `kernel` category as promotable — a kernel event
+  auto-promotes to an `intrusion` alert (and thence SOAR).
+- **Tests.** `tests/agent-kmod.test.ts` (164 assertions): pure parsers
+  (`/proc/modules`, taint, `driverquery` CSV, `kextstat`), the taint-escalation
+  path, per-platform load/unload lifecycle, rate limiting, a "no pre-detection"
+  guard, and resilience. Verified live end-to-end (baseline silent → an
+  out-of-tree/unsigned module loaded surfaced as a **T1547.006 error** with
+  `signed:false`, `tainted:true`, rootkit T1014; a legit in-tree module surfaced
+  as a plain warning).
+
+### Honest limitations
+
+- The Windows and macOS collectors are exercised against fixtures, not a live OS,
+  and Windows unsigned-driver detection is shallow (`driverquery` CSV carries no
+  signature/taint), so Windows loads emit as `warning` — the error escalation is
+  Linux-only, driven by `/sys/module/<name>/taint`. If taint is unreadable,
+  `signed`/`tainted` stay `null` and the load is a plain `warning`. A module
+  loaded **and** unloaded within one poll interval is missed.
+
 ## [2.30.0] - 2026-07-04
 
 ### Host firewall change monitoring (agent 1.22.0)

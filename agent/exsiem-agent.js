@@ -45,12 +45,13 @@ const { createPersist } = require("./exsiem-persist");
 const { createIdentity } = require("./exsiem-identity");
 const { createUsbMon } = require("./exsiem-usbmon");
 const { createFwMon } = require("./exsiem-fwmon");
+const { createKmod } = require("./exsiem-kmod");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.22.0";
+const AGENT_VERSION = "1.23.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -213,6 +214,20 @@ function loadConfig() {
     // config can't hot-spin it.
     enableFirewallMonitor: getBool("ENABLE_FIREWALL_MONITOR", "enableFirewallMonitor", false),
     fwMonPollSecs: Math.max(30, parseInt(get("FIREWALL_MON_POLL_SECS", "fwMonPollSecs", "120"), 10) || 120),
+    // Loaded kernel-module / driver monitoring (MITRE T1547.006 Boot or Logon
+    // Autostart Execution: Kernel Modules and Extensions; T1014 Rootkit; T1068
+    // Exploitation for Privilege Escalation; see exsiem-kmod.js). Enumerates the
+    // loaded ring-0 module surface every poll and reports against a FIM-style
+    // baseline: a module/driver newly LOADED (warning, escalated to error when it
+    // is unsigned / out-of-tree / tainted — the rootkit / BYOVD shape) or UNLOADED
+    // (info). Sources: Linux /proc/modules (+ /sys/module/<name>/taint); Windows
+    // driverquery /v /fo csv (kernel-type drivers); macOS kextstat (best-effort).
+    // A loaded module is not a process, so — like the USB / firewall monitors — it
+    // does NOT feed pre-detection. Read-only enumeration, poll-driven. OFF BY
+    // DEFAULT — opt-in. kernelMonPollSecs floors at 30s so a config can't hot-spin
+    // it.
+    enableKernelMonitor: getBool("ENABLE_KERNEL_MONITOR", "enableKernelMonitor", false),
+    kernelMonPollSecs: Math.max(30, parseInt(get("KERNEL_MON_POLL_SECS", "kernelMonPollSecs", "120"), 10) || 120),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -384,6 +399,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableIdentity", "identityPollSecs",
   "enableUsbMonitor", "usbMonPollSecs",
   "enableFirewallMonitor", "fwMonPollSecs",
+  "enableKernelMonitor", "kernelMonPollSecs",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1441,6 +1457,62 @@ async function fwMonTick() {
   try { fwMon.poll(); } catch (err) { stats.lastError = `fwmon: ${err.message}`; }
 }
 
+// ── Loaded kernel-module / driver monitoring (MITRE T1547.006 / T1014 / T1068) ─
+// exsiem-kmod.js enumerates the loaded ring-0 module surface (Linux /proc/modules
+// + /sys/module/<name>/taint; Windows driverquery kernel-type drivers; macOS
+// kextstat), baselines it on the first poll, and thereafter emits a source:'kernel'
+// event when a module/driver is LOADED (warning, escalated to error + tagged T1014
+// when unsigned / out-of-tree / tainted — the rootkit / BYOVD shape) or UNLOADED
+// (info), all mapped to T1547.006. A loaded module is not a process/connection, so
+// — like the USB / firewall monitors — it does NOT feed pre-detection. Read-only
+// enumeration; ALWAYS poll-driven, so the agent drives it on a managed interval.
+// OFF BY DEFAULT.
+const kmod = createKmod({
+  platform: PLATFORM,
+  pollSecs: config.kernelMonPollSecs,
+  log: (m) => console.warn("[kernel-monitor] " + m),
+  emit: (ev) => enqueue(ev),
+});
+let kmodStarted = false;
+
+function kmodPollMs() {
+  return Math.max(30, parseInt(config.kernelMonPollSecs, 10) || 120) * 1000;
+}
+
+// Bring the kernel monitor in line with the current config — called at startup and
+// whenever a remote push touches enableKernelMonitor/kernelMonPollSecs. Kernel
+// monitoring is always poll-driven, so when enabled we always arm the managed
+// interval; idempotent start/stop otherwise.
+function syncKmod() {
+  try {
+    if (config.enableKernelMonitor) {
+      if (!kmodStarted) {
+        const src = kmod.start();
+        kmodStarted = true;
+        console.log(`[kernel-monitor] Started (source: ${src})`);
+      }
+      setManagedInterval("kmod", kmodTick, kmodPollMs());
+    } else {
+      if (managedIntervals.has("kmod")) {
+        clearInterval(managedIntervals.get("kmod"));
+        managedIntervals.delete("kmod");
+      }
+      if (kmodStarted) {
+        try { kmod.stop(); } catch {}
+        kmodStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[kernel-monitor] sync failed (continuing):", e.message);
+  }
+}
+
+// One enumeration + diff cycle. Never throws into the interval.
+async function kmodTick() {
+  if (shuttingDown || !config.enableKernelMonitor) return;
+  try { kmod.poll(); } catch (err) { stats.lastError = `kmod: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -1955,6 +2027,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-identity.js",
   "exsiem-usbmon.js",
   "exsiem-fwmon.js",
+  "exsiem-kmod.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2471,6 +2544,7 @@ async function register() {
     if (config.enableIdentity) capabilities.push("identity");
     if (config.enableUsbMonitor) capabilities.push("usb-monitor");
     if (config.enableFirewallMonitor) capabilities.push("firewall-monitor");
+    if (config.enableKernelMonitor) capabilities.push("kernel-monitor");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2638,6 +2712,10 @@ async function pullRemoteConfig() {
     }
     if (changedKeys.some((k) => ["enableFirewallMonitor", "fwMonPollSecs"].includes(k))) {
       syncFwMon();
+    }
+    // Kernel monitor: a change to the toggle or poll interval (dis)arms it live.
+    if (changedKeys.some((k) => ["enableKernelMonitor", "kernelMonPollSecs"].includes(k))) {
+      syncKmod();
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -2984,6 +3062,7 @@ async function main() {
   syncIdentity();
   syncUsbMon();
   syncFwMon();
+  syncKmod();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);

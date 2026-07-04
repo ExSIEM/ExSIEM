@@ -159,6 +159,24 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Baseline+diff over the host firewall posture: turning the firewall OFF (error) or opening an inbound ALLOW rule (warning) is a classic defense-evasion / backdoor-exposure move — Impair Defenses: Disable or Modify System Firewall (T1562.004, folded up into the T1562 base). Backends: Linux ufw (Status: active/inactive + ALLOW rules) / iptables (INPUT policy + ACCEPT --dport rules) / firewalld; Windows netsh advfirewall (per-profile State ON/OFF + inbound allow rules); macOS socketfilterfw + pfctl (best-effort). Reports DISABLED/RE-ENABLED and rule ADDED/REMOVED against a baseline — the firewall-posture dimension no other capability covers.",
   },
   {
+    capability: "kernel-monitor",
+    kind: "detection",
+    description: "Loaded kernel-module / driver-load monitoring (exsiem-kmod.js)",
+    // Enumerates the loaded ring-0 module surface (Linux /proc/modules +
+    // /sys/module/<name>/taint; Windows driverquery kernel-type drivers; macOS
+    // kextstat) and reports against a FIM-style baseline: a module/driver newly
+    // LOADED (escalated to error when unsigned / out-of-tree / tainted — the
+    // rootkit / BYOVD shape) or UNLOADED. Loading a kernel module/driver is Boot
+    // or Logon Autostart Execution: Kernel Modules and Extensions (T1547.006 —
+    // absent from the platform catalog, so it rolls up to the covered T1547 base,
+    // same honesty convention as persistence's autoruns subs); an unsigned /
+    // tainted load is the Rootkit (T1014) / BYOVD Exploitation for Privilege
+    // Escalation (T1068) shape — both ids ARE in the catalog so both are claimed.
+    techniques: ["T1547", "T1014", "T1068"],
+    rationale:
+      "Baseline+diff over the loaded kernel-module / driver surface: a newly-loaded ring-0 module is Boot or Logon Autostart Execution: Kernel Modules and Extensions (T1547.006, folded up into the covered T1547 base), and when it is unsigned / out-of-tree / tainted it is the Rootkit (T1014) / BYOVD Exploitation for Privilege Escalation (T1068) shape and is escalated to an error. Sources: Linux /proc/modules (+ /sys/module/<name>/taint for the E/O/P unsigned/out-of-tree flags); Windows driverquery /v /fo csv (kernel-type drivers); macOS kextstat (best-effort). Reports LOADED (warning/error) / UNLOADED (info) against a baseline — the kernel-module / rootkit / BYOVD dimension the /proc-based rootcheck explicitly does not cover.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

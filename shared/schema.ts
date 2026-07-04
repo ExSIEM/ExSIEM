@@ -2037,6 +2037,12 @@ export const updateAgentConfigSchema = z.object({
   // opt-in per agent. fwMonPollSecs drives the diff poll, floors 30s.
   enableFirewallMonitor: z.boolean().optional(),
   fwMonPollSecs: z.number().int().min(30).max(604800).optional(),
+  // Loaded kernel-module / driver monitoring (Linux /proc/modules + taint; Windows
+  // driverquery kernel drivers; macOS kextstat). MITRE T1547.006 / T1014 / T1068.
+  // OFF BY DEFAULT — opt-in per agent. kernelMonPollSecs drives the diff poll,
+  // floors 30s.
+  enableKernelMonitor: z.boolean().optional(),
+  kernelMonPollSecs: z.number().int().min(30).max(604800).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),
