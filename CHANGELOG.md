@@ -768,6 +768,28 @@ deployed on a host, and adds an honest Windows patch-gap inventory.
   app dependencies / missing Windows updates) and an ecosystem badge per
   finding.
 
+### Performance — lazy-load the Uppy uploader (assets page −90% JS)
+
+A full-app UI audit (Playwright over all 84 routes against the production build)
+came back clean — **0** pages with crashes, blank renders, uncaught exceptions,
+console errors, or failed API calls, and DOM-content-loaded times of ~107 ms
+median / 241 ms max. The one clear win was bundle weight: `ObjectUploader`
+statically imported the entire Uppy stack (core + react + aws-s3 + dashboard
+CSS) and even constructed the Uppy instance on mount, so every render of the
+assets page shipped ~180 kB of uploader code that is only needed when a user
+actually clicks "Import CSV".
+
+The Uppy machinery moved to a separate `UppyDashboard` module loaded via
+`React.lazy`, mounted only on first open. Result (gzipped):
+
+- **assets page chunk: 76.5 kB → 6.3 kB** (−90%).
+- Uppy is now its own `UppyDashboard` chunk (~71 kB JS + 10.5 kB CSS) fetched
+  on demand — not on page load.
+
+Verified live: the assets page renders with no Uppy chunk on the wire; clicking
+"Import CSV" fetches the chunk (200) and opens the uploader modal, with zero
+console errors.
+
 ### Hardening — hostile query params 500'd many list/export endpoints
 
 A query-param fuzz (bad/huge/negative `limit`/`offset`, malformed `startDate`/
