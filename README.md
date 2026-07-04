@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.20.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.21.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.20.0) — Process-exec telemetry + lineage (agent 1.16.0):** the
+> **Latest (2.21.0) — Fleet health SLA + auto-quarantine (agent 1.17.0):** the
+> server now enforces a heartbeat SLA — an agent that goes silent (crashed,
+> killed, or disabled by an attacker) or reports high cpu/ram/disk flips to
+> `stale`/`degraded` and raises a transition-debounced alert (dead agents don't
+> spam), with a Fleet Health page + SLA policy editor and optional
+> auto-quarantine of reachable tamper-flagged agents. Verified live. See
+> [CHANGELOG.md](CHANGELOG.md#2210---2026-07-04).
+
+> **2.20.0 — Process-exec telemetry + lineage (agent 1.16.0):** the
 > agent now emits a process-*execution* stream with parent→child lineage
 > (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) — Linux via auditd
 > execve (with a `/proc`-diff fallback), Windows via Security 4688 + Sysmon —
@@ -725,6 +733,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Edge Log Pipeline** — A server-pushed pipeline runs on the agent before events ship: drop noise, sample high-volume sources (deterministic), redact secrets/PII (AWS keys, JWTs, emails, `password=`), and enrich with tags — cutting SIEM cost and bandwidth at the source; fail-open so a bad rule never drops data, and the agent's own health/audit events always bypass
 - **Cloud Metadata Enrichment** — The agent detects its cloud (AWS/GCP/Azure via IMDS) and stamps instance identity — instance id, region, account/project, IAM role name (never credential keys) — onto every event and inventory so alerts are cloud-attributable, and flags the IMDSv1-enabled SSRF-to-credentials misconfig; fast-fails on non-cloud hosts
 - **Process-Exec Telemetry + Lineage** — A process-execution event stream with parent→child lineage (`ppid`, `parentName`, `exe`, `cmdline`, `cwd`, `user`) via auditd execve (with a `/proc`-diff fallback), Windows Security 4688 + Sysmon — not just periodic process-list sampling — feeding the detection engine so you can write lineage rules like "Office spawning a shell"; rate-limited and offline-capable
+- **Fleet Health SLA** — The server enforces a heartbeat SLA: an agent that goes silent or reports high cpu/ram/disk flips to `stale`/`degraded` and raises a transition-debounced alert (dead agents don't spam every sweep), with a Fleet Health dashboard, per-tenant SLA policy, and optional auto-quarantine of reachable tamper-flagged agents
 - **Certificate-Pinned Agent Auth** — Optional mTLS-style defense-in-depth: an agent enrolls a client certificate and the server requires a matching cert fingerprint in addition to the Bearer key, so a stolen key alone can't impersonate a pinned agent; backward compatible with Bearer-only agents
 - **Container Runtime Monitoring** — The agent watches docker/podman/nerdctl: enumerates running containers, flags risky configs (privileged, host network/PID, docker.sock mounted, root user, dangerous capabilities), reports started/stopped lifecycle, and matches containers against detection rules (a `container` rule target) — read-only, off by default
 - **Agent-Based CVE Detection** — Package inventory from agents is automatically correlated against the OSV.dev vulnerability feed (Ubuntu, Debian, Alpine, Rocky, Alma, openSUSE): CVE IDs, CVSS scores, fixed-in versions, and active→resolved lifecycle tracking
@@ -2768,6 +2777,14 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v2.21.0 (2026-07-04)
+
+**Fleet health SLA + stale-agent detection + auto-quarantine (agent 1.17.0)**
+- Heartbeat stamps `lastHeartbeatAt` + derives healthy/degraded from cpu/ram/disk vs a per-tenant policy; a 60s sweep marks silent agents `stale`
+- Transition-debounced alerts through the normal pipeline (healthy→stale = high, →degraded = medium, recovery = info) — a dead agent alerts once, not every sweep
+- Optional auto-quarantine (default off) isolates a still-reachable tamper-flagged agent via active response; silent agents get detect+alert+status (can't command a dead agent — documented honestly)
+- New `agent_health_policies` table + agent health columns (`npm run db:push`); `GET /api/fleet/health` + policy routes + Fleet Health page; agent now reports cpu/ram/disk in heartbeat; 44-check CI suite + live verification
 
 ### v2.20.0 (2026-07-04)
 

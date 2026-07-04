@@ -88,8 +88,9 @@ import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
-import { updateAgentConfigSchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
+import { updateAgentConfigSchema, updateAgentHealthPolicySchema, THREAT_RULE_KINDS, AGENT_DETECTION_TARGETS } from '@shared/schema';
 import { computeActionSignature, verifyActionSignature, validateAction } from './activeResponse';
+import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, sweepAgentHealth, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
 import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
@@ -4187,6 +4188,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
+
+      // ── Fleet health SLA (Wave 8b) ────────────────────────────────────────
+      // Stamp the dedicated heartbeat clock and derive healthy|degraded from the
+      // reported resource metrics vs the tenant policy thresholds. Cheap: one
+      // policy read (falls back to defaults) + one agent update. The staleness
+      // side is handled out-of-band by the periodic sweepAgentHealth().
+      try {
+        const now = new Date();
+        const metrics = normalizeHealthMetrics(req.body ?? {});
+        const policy = resolveHealthPolicy(await storage.getAgentHealthPolicy((agent as any).tenantId).catch(() => undefined));
+        const prevAlerted = ((agent as any).lastHealth?.alertedState as HealthStatus) || undefined;
+        const lastHealth = buildLastHealth(metrics, policy, now, prevAlerted);
+        await storage.updateAgent(agent.id, {
+          lastHeartbeatAt: now,
+          healthStatus: lastHealth.derivedStatus,
+          lastHealth,
+        } as any);
+      } catch (hErr: any) {
+        // Never let health bookkeeping fail a heartbeat.
+        routeLog.warn(`heartbeat health derivation failed for agent ${agent.id}: ${hErr?.message ?? String(hErr)}`);
+      }
+
       await storage.recordAgentActivity({
         agentId: agent.id,
         activityType: "heartbeat",
@@ -10125,6 +10148,89 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error deleting IOC: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete IOC" });
+    }
+  });
+
+  // ── Fleet health SLA (Wave 8b) ───────────────────────────────────────────
+  // Server-side heartbeat SLA + stale/degraded detection. Admin + tenant-scoped.
+  //   GET  /api/fleet/health         — rollup: counts by health + per-agent view.
+  //   GET  /api/fleet/health-policy  — this tenant's SLA policy (defaults if none).
+  //   PUT  /api/fleet/health-policy  — upsert this tenant's SLA policy.
+  // Stale/degraded findings ALSO surface as normal alerts via the health sweep.
+  app.get("/api/fleet/health", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const now = new Date();
+      const policy = resolveHealthPolicy(await storage.getAgentHealthPolicy(tenantId).catch(() => undefined));
+      const agents = await storage.getAgents(tenantId);
+
+      const counts: Record<string, number> = { healthy: 0, degraded: 0, stale: 0, unknown: 0 };
+      const rows = agents.map((a: any) => {
+        // Live status: reflect staleness even between 60s sweeps.
+        const status = a.status === "active" ? computeDesiredStatus(a, policy, now) : "unknown";
+        if (counts[status] === undefined) counts[status] = 0;
+        counts[status]++;
+        const lh = (a.lastHealth as any) || {};
+        return {
+          id: a.id,
+          name: a.name,
+          hostname: a.hostname,
+          status: a.status,
+          healthStatus: status,
+          storedHealthStatus: a.healthStatus,
+          lastHeartbeatAt: a.lastHeartbeatAt,
+          lastSeen: a.lastSeen,
+          version: a.agentVersion ?? lh.version ?? null,
+          capabilities: (a.config as any)?.capabilities ?? null,
+          health: {
+            cpuPercent: lh.cpuPercent ?? null,
+            ramPercent: lh.ramPercent ?? null,
+            diskPercent: lh.diskPercent ?? null,
+            queueDepth: lh.queueDepth ?? null,
+            degradedReasons: lh.degradedReasons ?? [],
+            reportedAt: lh.reportedAt ?? null,
+          },
+        };
+      });
+
+      res.json({
+        policy,
+        counts: { ...counts, total: agents.length },
+        agents: rows.sort((x, y) => {
+          const rank: Record<string, number> = { stale: 0, degraded: 1, unknown: 2, healthy: 3 };
+          return (rank[x.healthStatus] ?? 9) - (rank[y.healthStatus] ?? 9);
+        }),
+      });
+    } catch (error: any) {
+      routeLog.error(`GET /api/fleet/health failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to load fleet health" });
+    }
+  });
+
+  app.get("/api/fleet/health-policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getAgentHealthPolicy(tenantId).catch(() => undefined);
+      // Return the effective policy (persisted, or defaults) plus whether a row exists.
+      res.json({ configured: !!existing, policy: resolveHealthPolicy(existing), defaults: DEFAULT_HEALTH_POLICY });
+    } catch (error: any) {
+      routeLog.error(`GET /api/fleet/health-policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to load health policy" });
+    }
+  });
+
+  app.put("/api/fleet/health-policy", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const parsed = updateAgentHealthPolicySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+      }
+      const updated = await storage.upsertAgentHealthPolicy(tenantId, parsed.data as any);
+      res.json({ configured: true, policy: resolveHealthPolicy(updated) });
+    } catch (error: any) {
+      routeLog.error(`PUT /api/fleet/health-policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to update health policy" });
     }
   });
 

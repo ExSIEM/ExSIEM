@@ -1681,6 +1681,30 @@ export const agents = pgTable("agents", {
   status: text("status").notNull().default("active"), // active, inactive, revoked, suspended
   lastSeen: timestamp("last_seen"),
   lastIpAddress: text("last_ip_address"),
+
+  // ── Fleet health SLA (Wave 8b) ──────────────────────────────────────────────
+  // Server-side heartbeat SLA + health monitoring. The agent already heartbeats;
+  // the SERVER watches for an agent that goes silent (crashed/killed/network-cut/
+  // attacker-disabled) or reports degraded resource health. All nullable/additive
+  // — requires `npm run db:push` (or the equivalent ALTER) to add these columns.
+  //
+  // lastHeartbeatAt: set to now() on every POST /api/agents/heartbeat. Distinct
+  //   from lastSeen (which any authenticated agent call bumps); this is the
+  //   dedicated heartbeat clock the staleness sweep compares against.
+  lastHeartbeatAt: timestamp("last_heartbeat_at"),
+  // healthStatus: derived, never client-set directly.
+  //   'healthy'  — heartbeating within SLA, resource metrics under thresholds.
+  //   'degraded' — heartbeating, but a reported metric (cpu/ram/disk) is over the
+  //                tenant policy threshold, or the agent flagged itself unhealthy.
+  //   'stale'    — missed its heartbeat window (now - lastHeartbeatAt >
+  //                staleAfterSecs). The agent is silent: crashed, killed, network
+  //                partition, or deliberately disabled.
+  //   'unknown'  — never heartbeated since this column was added / just registered.
+  healthStatus: text("health_status").default("unknown"),
+  // lastHealth: last reported metrics + derived flags, e.g.
+  //   { cpuPercent, ramPercent, diskPercent, queueDepth, version, reportedAt,
+  //     healthy: boolean, degradedReasons: string[] }.
+  lastHealth: jsonb("last_health"),
   certificateFingerprint: text("certificate_fingerprint"), // For mTLS
   // Auth mode for this agent. 'api_key' (default) = Bearer only. 'mtls' = a
   // client cert is pinned (certificateFingerprint) and enforced in addition to
@@ -1740,6 +1764,58 @@ export const insertAgentGroupSchema = createInsertSchema(agentGroups).omit({
 
 export type AgentGroup = typeof agentGroups.$inferSelect;
 export type InsertAgentGroup = z.infer<typeof insertAgentGroupSchema>;
+
+// ── Agent health policy (fleet health SLA, Wave 8b) ────────────────────────────
+// One row per tenant (upserted). Defines the heartbeat SLA + resource-health
+// thresholds the server-side health sweep (server/agentHealth.ts) uses to flag
+// agents stale/degraded and raise alerts through the normal alert pipeline.
+//
+// autoQuarantineOnTamper (DEFAULT OFF, heavily caveated): when enabled, an agent
+// that is STILL REACHABLE (heartbeating within SLA) AND has a recent tamper event
+// gets an isolate_host active-response action auto-enqueued. This CANNOT quarantine
+// a SILENT agent — a dead/killed agent can't receive or execute the command, so
+// silent-agent handling is strictly detect + alert + status-change. Auto-quarantine
+// only makes sense for a reporting-but-flagged agent (tamper detected / health
+// degraded), never for one that has already gone dark. Requires `npm run db:push`.
+export const agentHealthPolicies = pgTable("agent_health_policies", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  // Missed-heartbeat window before an agent is marked 'stale' (default 5 min).
+  staleAfterSecs: integer("stale_after_secs").notNull().default(300),
+  // Resource thresholds — a reported metric at/over its threshold marks the agent
+  // 'degraded'. 0-100 percentages.
+  degradedCpuPct: integer("degraded_cpu_pct").notNull().default(90),
+  degradedRamPct: integer("degraded_ram_pct").notNull().default(90),
+  degradedDiskPct: integer("degraded_disk_pct").notNull().default(90),
+  // DEFAULT OFF — see table comment. Auto-isolate a REACHABLE, tamper-flagged agent.
+  autoQuarantineOnTamper: boolean("auto_quarantine_on_tamper").notNull().default(false),
+  // Master switch for the whole SLA on this tenant.
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  uniqueIndex("agent_health_policies_tenant_unique").on(table.tenantId),
+]);
+
+export const insertAgentHealthPolicySchema = createInsertSchema(agentHealthPolicies).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+// Editable subset — what PUT /api/fleet/health-policy accepts (tenantId comes
+// from the request scope, never the body).
+export const updateAgentHealthPolicySchema = z.object({
+  staleAfterSecs: z.number().int().min(30).max(86400).optional(),
+  degradedCpuPct: z.number().int().min(1).max(100).optional(),
+  degradedRamPct: z.number().int().min(1).max(100).optional(),
+  degradedDiskPct: z.number().int().min(1).max(100).optional(),
+  autoQuarantineOnTamper: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+}).strict();
+
+export type AgentHealthPolicy = typeof agentHealthPolicies.$inferSelect;
+export type InsertAgentHealthPolicy = z.infer<typeof insertAgentHealthPolicySchema>;
 
 // Agent activity and health monitoring
 export const agentActivity = pgTable("agent_activity", {

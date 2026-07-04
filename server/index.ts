@@ -46,6 +46,7 @@ import { storage } from "./storage";
 import * as schema from "../shared/schema";
 import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
+import { sweepAgentHealth } from "./agentHealth";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
 import { scheduleAssetRiskScoring } from "./assetRiskEngine";
@@ -498,6 +499,12 @@ async function startServer(): Promise<void> {
           // Same cadence for stale live queries (pending/sent past TTL) so a
           // long-offline endpoint never answers a stale question.
           storage.expireStaleAgentQueries().catch(() => {});
+          // Fleet health SLA (Wave 8b): flag agents that missed their heartbeat
+          // window as 'stale' and raise transition-debounced alerts through the
+          // normal alert pipeline. Degraded-from-heartbeat + optional
+          // auto-quarantine of reachable, tamper-flagged agents also run here.
+          sweepAgentHealth({ storage: storage as any, log: (m, meta) => startLog.info(`[fleet-health] ${m}`, meta) })
+            .catch((e: any) => startLog.error(`[fleet-health] sweep failed: ${e?.message ?? String(e)}`));
         };
         sweep();
         setInterval(sweep, 60_000).unref();

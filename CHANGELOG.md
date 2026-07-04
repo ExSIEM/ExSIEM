@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.21.0] - 2026-07-04
+
+### Fleet health SLA + stale-agent detection + auto-quarantine (agent 1.17.0)
+
+Nothing watched for an agent going silent (crashed, killed, network-cut, or an
+attacker who disabled it) or reporting unhealthy. The server now enforces a
+heartbeat SLA and surfaces fleet health.
+
+- **Two health signals**: each heartbeat stamps `lastHeartbeatAt`, derives
+  `healthy`/`degraded` from reported cpu/ram/disk vs the tenant policy, and
+  stores `lastHealth`; a `sweepAgentHealth()` on the existing ~60s sweep marks
+  an agent `stale` when `now - lastHeartbeatAt > staleAfterSecs`.
+- **Transition-debounced alerting**: findings flow through the normal alert
+  pipeline and fire only on state transitions (healthy→stale = high, →degraded
+  = medium, recovery = info), tracked via a marker — a permanently-dead agent
+  is alerted once, not every sweep (verified live across cycles).
+- **Optional auto-quarantine** (default OFF, `autoQuarantineOnTamper`): a
+  *silent* agent can't execute a command, so silent handling is
+  detect+alert+status only; auto-quarantine (`isolate_host` via active response)
+  targets a still-reachable, tamper-flagged agent only, latched against
+  re-enqueue. Documented candidly.
+- **Policy** (`agent_health_policies`, one per tenant): `staleAfterSecs` (300),
+  degraded cpu/ram/disk thresholds (90%), `autoQuarantineOnTamper` (false).
+  Agents table gains `last_heartbeat_at`, `health_status`, `last_health`.
+  **Run `npm run db:push` on upgrade.**
+- **Routes**: `GET /api/fleet/health` (rollup + per-agent status),
+  `GET`/`PUT /api/fleet/health-policy`. New admin **Fleet Health** page
+  (summary cards, health table, SLA policy editor with an auto-quarantine
+  warning).
+- The agent now reports cpu/ram/disk in its heartbeat (reusing existing
+  collectors) so degraded detection is real end-to-end; agents without metrics
+  still get staleness monitoring. Tests: `agent-health-api` (44) in CI;
+  verified live (high-cpu heartbeat → degraded; backdated heartbeat → stale
+  with exactly one alert; rollup correct).
+
 ## [2.20.0] - 2026-07-04
 
 ### Process-exec telemetry + process-tree lineage (agent 1.16.0)

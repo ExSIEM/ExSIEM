@@ -96,6 +96,8 @@ import {
   agents,
   agentGroups,
   type AgentGroup, type InsertAgentGroup,
+  agentHealthPolicies,
+  type AgentHealthPolicy, type InsertAgentHealthPolicy,
   agentActivity,
   agentActions,
   agentQueries,
@@ -268,6 +270,11 @@ export interface IStorage {
   updateNotificationChannel(id: string, channel: Partial<NotificationChannel>): Promise<NotificationChannel>;
   deleteNotificationChannel(id: string, tenantId?: string): Promise<void>;
 
+  // Alert operations (security alerts — created by detection/correlation and the
+  // fleet-health sweep so findings flow through the normal triage pipeline).
+  createAlert(alert: InsertAlert): Promise<Alert>;
+  getAlerts(tenantId?: string, limit?: number): Promise<Alert[]>;
+
   // Alert rule operations
   createAlertRule(rule: InsertAlertRule): Promise<AlertRule>;
   getAlertRules(tenantId?: string): Promise<AlertRule[]>;
@@ -385,6 +392,12 @@ export interface IStorage {
   // (fingerprint null, authMethod back to 'api_key' — revert to Bearer-only).
   setAgentCertPin(id: string, fingerprint: string | null, authMethod: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
+
+  // Fleet health SLA (Wave 8b) — cross-tenant list for the health sweep + the
+  // per-tenant SLA policy (one row per tenant, upserted).
+  listAllAgents(): Promise<Agent[]>;
+  getAgentHealthPolicy(tenantId: string): Promise<AgentHealthPolicy | undefined>;
+  upsertAgentHealthPolicy(tenantId: string, updates: Partial<InsertAgentHealthPolicy>): Promise<AgentHealthPolicy>;
 
   // Agent groups (fleet ergonomics — shared config templates)
   getAgentGroups(tenantId: string): Promise<AgentGroup[]>;
@@ -1250,6 +1263,19 @@ export class DatabaseStorage implements IStorage {
       ? and(eq(notificationChannels.id, id), eq(notificationChannels.tenantId, tenantId))
       : eq(notificationChannels.id, id);
     await db.delete(notificationChannels).where(whereClause);
+  }
+
+  async createAlert(alert: InsertAlert): Promise<Alert> {
+    const [result] = await db.insert(alerts).values(alert as any).returning();
+    return result;
+  }
+
+  async getAlerts(tenantId?: string, limit: number = 200): Promise<Alert[]> {
+    const q = db.select().from(alerts);
+    const rows = tenantId
+      ? await q.where(eq(alerts.tenantId, tenantId)).orderBy(desc(alerts.createdAt)).limit(limit)
+      : await q.orderBy(desc(alerts.createdAt)).limit(limit);
+    return rows;
   }
 
   async createAlertRule(rule: InsertAlertRule): Promise<AlertRule> {
@@ -2412,6 +2438,33 @@ export class DatabaseStorage implements IStorage {
   // Agent Management - Real database implementations
   async getAgents(tenantId: string): Promise<Agent[]> {
     return await db.select().from(agents).where(eq(agents.tenantId, tenantId)).limit(1000);
+  }
+
+  // Cross-tenant agent list for the fleet-health sweep (server/agentHealth.ts).
+  async listAllAgents(): Promise<Agent[]> {
+    return await db.select().from(agents).limit(10000);
+  }
+
+  async getAgentHealthPolicy(tenantId: string): Promise<AgentHealthPolicy | undefined> {
+    const [row] = await db.select().from(agentHealthPolicies)
+      .where(eq(agentHealthPolicies.tenantId, tenantId));
+    return row;
+  }
+
+  // One policy per tenant — upsert on the unique tenantId index.
+  async upsertAgentHealthPolicy(tenantId: string, updates: Partial<InsertAgentHealthPolicy>): Promise<AgentHealthPolicy> {
+    const existing = await this.getAgentHealthPolicy(tenantId);
+    if (existing) {
+      const [row] = await db.update(agentHealthPolicies)
+        .set({ ...updates, tenantId, updatedAt: new Date() } as any)
+        .where(eq(agentHealthPolicies.tenantId, tenantId))
+        .returning();
+      return row;
+    }
+    const [row] = await db.insert(agentHealthPolicies)
+      .values({ ...updates, tenantId } as any)
+      .returning();
+    return row;
   }
 
   async createAgent(agent: InsertAgent): Promise<Agent> {
@@ -4630,6 +4683,67 @@ export class MemStorage implements IStorage {
       return allAgents.filter(agent => agent.tenantId === tenantId);
     }
     return allAgents;
+  }
+
+  async listAllAgents(): Promise<Agent[]> {
+    this.agents = this.agents || new Map();
+    return Array.from(this.agents.values());
+  }
+
+  // ── Fleet health policy (Wave 8b) — one row per tenant ──────────────────────
+  agentHealthPolicies: Map<string, any> = new Map();
+
+  async getAgentHealthPolicy(tenantId: string): Promise<AgentHealthPolicy | undefined> {
+    return this.agentHealthPolicies.get(tenantId);
+  }
+
+  async upsertAgentHealthPolicy(tenantId: string, updates: Partial<InsertAgentHealthPolicy>): Promise<AgentHealthPolicy> {
+    const now = new Date();
+    const existing = this.agentHealthPolicies.get(tenantId);
+    const row = {
+      id: existing?.id ?? randomUUID(),
+      tenantId,
+      staleAfterSecs: 300,
+      degradedCpuPct: 90,
+      degradedRamPct: 90,
+      degradedDiskPct: 90,
+      autoQuarantineOnTamper: false,
+      enabled: true,
+      ...(existing ?? {}),
+      ...updates,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    } as any;
+    this.agentHealthPolicies.set(tenantId, row);
+    return row;
+  }
+
+  // ── Alerts (in-memory) — used by the fleet-health sweep + tests ─────────────
+  alertsStore: Map<string, any> = new Map();
+  private alertSeq = 0;
+
+  async createAlert(alert: InsertAlert): Promise<Alert> {
+    const now = new Date();
+    const row = {
+      id: randomUUID(),
+      alertNumber: ++this.alertSeq,
+      status: "new",
+      duplicateCount: 1,
+      ...alert,
+      createdAt: now,
+      updatedAt: now,
+      firstSeenAt: now,
+      lastSeenAt: now,
+    } as any;
+    this.alertsStore.set(row.id, row);
+    return row;
+  }
+
+  async getAlerts(tenantId?: string, limit: number = 200): Promise<Alert[]> {
+    let rows = Array.from(this.alertsStore.values());
+    if (tenantId) rows = rows.filter((a) => a.tenantId === tenantId);
+    rows.sort((a, b) => (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0));
+    return rows.slice(0, limit);
   }
 
   async getAgentById(id: string): Promise<Agent | undefined> {

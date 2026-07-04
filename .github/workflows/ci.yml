@@ -88,6 +88,8 @@ jobs:
         run: npx tsx tests/agent-selfprotect.test.ts
       - name: Agent groups + version manifest server (CRUD, assign, resolved config-pull, RBAC, signature roundtrip)
         run: npx tsx tests/agent-groups-api.test.ts
+      - name: Fleet health SLA server (heartbeat-derived health, stale-agent sweep + debounced alerts, recovery/degraded transitions, policy CRUD, rollup, auto-quarantine scope, RBAC/tenant isolation)
+        run: npx tsx tests/agent-health-api.test.ts
       - name: Agent mTLS (client-cert load/generate, fingerprint compute, graceful degradation, https/header selection)
         run: npx tsx tests/agent-mtls.test.ts
       - name: Agent mTLS server (fingerprint normalize/validate/PEM, peer-cert vs trusted-proxy-header priority, pin verdict matrix, enroll/unpin lifecycle, TOFU gate, RBAC)

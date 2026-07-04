@@ -45,7 +45,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.16.0";
+const AGENT_VERSION = "1.17.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -2144,6 +2144,18 @@ async function sendHeartbeat() {
         queueDepth: logQueue.length,
         totalSent: stats.totalSent,
         uptime: Math.round(process.uptime()),
+        // Fleet health SLA (Wave 8b): report cheap resource metrics so the server
+        // can derive healthy/degraded against the tenant thresholds. Best-effort —
+        // any collector error yields an empty health object (staleness still works).
+        health: (() => {
+          try {
+            return {
+              cpuPercent: getCpuPercent(),
+              ramPercent: getRamPercent(),
+              diskPercent: getDiskPercent(),
+            };
+          } catch { return {}; }
+        })(),
         cloudMetadata: (config.enableCloudMetadata && cloudMeta.isActive()) ? cloudMeta.getContext() : undefined,
       },
     );

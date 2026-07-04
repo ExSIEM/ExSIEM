@@ -33,6 +33,7 @@ const Vulnerabilities     = lazy(() => import("@/pages/vulnerabilities"));
 const Agents              = lazy(() => import("@/pages/agents"));
 const AgentGroups         = lazy(() => import("@/pages/agent-groups"));
 const FleetQuery          = lazy(() => import("@/pages/fleet-query"));
+const FleetHealth         = lazy(() => import("@/pages/fleet-health"));
 const Roles               = lazy(() => import("@/pages/roles"));
 const Notifications       = lazy(() => import("@/pages/notifications"));
 const NetworkHierarchy    = lazy(() => import("@/pages/network-hierarchy"));
@@ -203,6 +204,7 @@ function Router() {
       <Route path="/agents" component={Agents} />
       <Route path="/agent-groups" component={AgentGroups} />
       <Route path="/fleet-query" component={FleetQuery} />
+      <Route path="/fleet-health" component={FleetHealth} />
       <Route path="/roles" component={Roles} />
       <Route path="/notifications" component={Notifications} />
       <Route path="/network-hierarchy" component={NetworkHierarchy} />
