@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Security — AI analyst could run another tenant's playbook (and broke the audit trail)
+
+The AI analyst's `run_playbook` tool called `executePlaybook(playbookId, …)`
+with two defects. First, no tenant check: `executePlaybook` loads the playbook
+by ID alone, and the ID reaches the tool from the LLM — ultimately from user
+prompt context — so a crafted or leaked playbook ID from another tenant would
+execute that tenant's playbook (its containment actions run against the victim
+tenant's data). The tool now verifies the playbook belongs to the investigating
+tenant before executing. Second, it passed the *tenant ID* as `triggeredBy`,
+which is a foreign key to `users.id` — corrupting the execution audit trail (or
+failing the insert outright). It now passes the acting user ID, or null.
+
 ### Fix — SOAR playbook cancellation was cosmetic and self-erasing
 
 Continuing the SOAR execution audit: the `running → cancelled` transition the

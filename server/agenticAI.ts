@@ -25,6 +25,7 @@ import {
   securityLogs, offenses, offenseNotes, offenseActivities,
   iocEntries, networkAssets, alerts,
   uebaUserProfiles, uebaAnomalies, correlationRules,
+  soarPlaybooks,
 } from "@shared/schema";
 import { eq, and, desc, sql, ilike, gte, or } from "drizzle-orm";
 import { extractIOCs, matchMitrePatterns, MITRE_TACTICS } from "./mitreAttackLibrary";
@@ -322,7 +323,16 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now();
     try {
-      const exec = await executePlaybook(String(params.playbookId), ctx.tenantId, "ai-analyst");
+      // Tenant isolation: the playbook ID comes from the LLM (ultimately from user
+      // prompt context), so verify it belongs to this tenant before executing —
+      // executePlaybook itself loads by ID with no tenant check.
+      const [pb] = await db.select({ id: soarPlaybooks.id, tenantId: soarPlaybooks.tenantId })
+        .from(soarPlaybooks).where(eq(soarPlaybooks.id, String(params.playbookId)));
+      if (!pb || pb.tenantId !== ctx.tenantId) {
+        return { actionName: "run_playbook", success: false, duration: Date.now() - t0, summary: "Playbook not found in this tenant", data: null };
+      }
+      // triggeredBy is an FK to users.id — pass the acting user (or null), not the tenant ID
+      const exec = await executePlaybook(String(params.playbookId), ctx.userId ?? null, "ai-analyst");
       return { actionName: "run_playbook", success: true, duration: Date.now() - t0, summary: `Playbook executed`, data: exec };
     } catch (err: any) {
     log.error(`Unhandled error: ${err?.message ?? String(err)}`, { stack: err?.stack });
