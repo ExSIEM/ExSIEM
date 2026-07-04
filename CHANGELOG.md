@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — 27 endpoint-agent hunt examples (library now 304)
+
+Added hunt queries for the newest endpoint-agent detections and telemetry, which
+had no coverage, plus fills for the thinnest categories. A new **Endpoint Agent**
+category covers removable-media / USB (`category:device`, T1091), kernel-module /
+driver loads (`category:kernel`, T1215 / BYOVD), host-firewall disable/flush,
+persistence mechanisms, process-tree lineage (`rex parent=…`), FIM changes to
+sensitive paths, failed SCA compliance checks, asset-inventory snapshots,
+cryptominer indicators, and fleet-health (`agents | where status != active`).
+Also filled OSQuery, Audit, Application, Cross-Source Join, and CDN, and added
+enabled-rule / severity content-coverage and an ATT&CK-technique `rex` hunt.
+Fixed a duplicate `cdn`/`CDN` category (casing). Each validated end-to-end; all
+**304** documented examples parse and execute.
+
 ## [2.31.0] - 2026-07-04
 
 ### Kernel-module / driver-load monitoring (agent 1.23.0)
