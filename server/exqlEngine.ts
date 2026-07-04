@@ -5143,7 +5143,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   if (multistatsPipe) {
     const fns: Array<{ fn: string; field?: string; as: string }> = multistatsPipe.args.fns ?? [];
     const byFields: string[] = multistatsPipe.args.byFields ?? [];
-    const groupMap = new Map<string, { keys: Record<string, any>; vals: Record<string, number[]> }>();
+    const groupMap = new Map<string, { keys: Record<string, any>; vals: Record<string, any[]> }>();
     for (const r of result) {
       const key = (byFields ?? []).map(f => String(r[f] ?? "")).join("|");
       if (!groupMap.has(key)) {
@@ -5152,9 +5152,14 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         groupMap.set(key, { keys, vals: {} });
       }
       const grp = groupMap.get(key)!;
-      for (const { fn, field, as: alias } of fns) {
+      for (const { field, as: alias } of fns) {
         if (!grp.vals[alias]) grp.vals[alias] = [];
-        grp.vals[alias].push(field ? (Number(r[field]) || 0) : 1);
+        // Store the RAW value (not Number-coerced). String aggregations
+        // (values/list/first/last/mode) and distinct need the original value;
+        // numeric functions coerce per-fn below. Previously every value was
+        // forced through Number() here, so distinct(sourceIp) collapsed all IPs
+        // to 0 and first/last/values/list silently returned a count.
+        grp.vals[alias].push(field ? r[field] : 1);
       }
     }
     result = [];
@@ -5162,32 +5167,53 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const row: any = { ...keys };
       for (const { fn, field, as: alias } of fns) {
         const arr = vals[alias] ?? [];
-        const sorted = fn.startsWith("p") || fn === "median" ? [...arr].sort((a, b) => a - b) : arr;
+        // Numeric view preserves the pre-existing Number(v)||0 semantics so
+        // sum/avg/min/max/percentile/stddev results are unchanged.
+        const nums = arr.map((v: any) => Number(v) || 0);
+        const sorted = fn.startsWith("p") || fn === "median" ? [...nums].sort((a, b) => a - b) : nums;
         switch (fn) {
           case "count":   row[alias] = arr.length; break;
-          case "sum":     row[alias] = arr.reduce((a, b) => a + b, 0); break;
-          case "avg": case "mean": row[alias] = arr.length ? parseFloat((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(4)) : 0; break;
-          case "min":     row[alias] = arr.length ? arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
-          case "max":     row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) : 0; break;
+          case "sum":     row[alias] = nums.reduce((a: number, b: number) => a + b, 0); break;
+          case "sumsq":   row[alias] = nums.reduce((a: number, b: number) => a + b * b, 0); break;
+          case "avg": case "mean": row[alias] = nums.length ? parseFloat((nums.reduce((a: number, b: number) => a + b, 0) / nums.length).toFixed(4)) : 0; break;
+          case "min":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a < b ? a : b, Infinity) : 0; break;
+          case "max":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a > b ? a : b, -Infinity) : 0; break;
           case "p50": case "median": row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.50)] : 0; break;
           case "p75":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.75)] : 0; break;
           case "p90":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.90)] : 0; break;
           case "p95":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0; break;
           case "p99":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.99)] : 0; break;
-          case "dc": case "distinct": row[alias] = new Set(arr).size; break;
+          case "dc": case "distinct": row[alias] = new Set(arr.filter((v: any) => v != null).map((v: any) => String(v))).size; break;
           case "stddev": case "std": {
-            if (!arr.length) { row[alias] = 0; break; }
-            const mean = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
-            row[alias] = parseFloat(Math.sqrt(arr.reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / arr.length).toFixed(4));
+            if (!nums.length) { row[alias] = 0; break; }
+            const mean = nums.reduce((a: number, b: number) => a + b, 0) / nums.length;
+            row[alias] = parseFloat(Math.sqrt(nums.reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / nums.length).toFixed(4));
             break;
           }
           case "variance": {
-            if (!arr.length) { row[alias] = 0; break; }
-            const mean2 = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
-            row[alias] = parseFloat((arr.reduce((a: number, b: number) => a + (b - mean2) ** 2, 0) / arr.length).toFixed(4));
+            if (!nums.length) { row[alias] = 0; break; }
+            const mean2 = nums.reduce((a: number, b: number) => a + b, 0) / nums.length;
+            row[alias] = parseFloat((nums.reduce((a: number, b: number) => a + (b - mean2) ** 2, 0) / nums.length).toFixed(4));
             break;
           }
-          case "range":   row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) - arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
+          case "range":   row[alias] = nums.length ? nums.reduce((a: number, b: number) => a > b ? a : b, -Infinity) - nums.reduce((a: number, b: number) => a < b ? a : b, Infinity) : 0; break;
+          case "values":  row[alias] = [...new Set(arr.filter((v: any) => v != null).map((v: any) => String(v)))].join(", "); break;
+          case "list":    row[alias] = arr.filter((v: any) => v != null).map((v: any) => String(v)).join(", "); break;
+          case "first":   row[alias] = arr.length ? arr[0] : null; break;
+          case "last":    row[alias] = arr.length ? arr[arr.length - 1] : null; break;
+          case "mode": {
+            const freq = new Map<string, number>();
+            let best: any = null, bestN = -1;
+            for (const v of arr) {
+              if (v == null) continue;
+              const k = String(v);
+              const n = (freq.get(k) ?? 0) + 1;
+              freq.set(k, n);
+              if (n > bestN) { bestN = n; best = v; }
+            }
+            row[alias] = best;
+            break;
+          }
           default:        row[alias] = arr.length;
         }
       }

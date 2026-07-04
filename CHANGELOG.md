@@ -26,6 +26,22 @@ and fixed:
 Verified: the previously-broken forms now return correct data, the comma /
 single-function / camelCase forms are unchanged, and all 227 examples still pass.
 
+### ExQL — multi-stat `values`/`list`/`first`/`last`/`mode`/`distinct` returned counts
+
+The in-memory `multistats` executor (used whenever a `stats` clause has more than
+one function) `Number()`-coerced every value as it collected it, so any
+non-numeric aggregation silently returned a **count** instead of its real value:
+`values(category)`/`list()` returned a number, `first(sourceIp)`/`last(sourceIp)`
+returned a count (breaking the documented `stats first(sourceIp) as first_ip,
+last(sourceIp) as last_ip by user` example), `mode()` was unimplemented, and
+`distinct(sourceIp)` collapsed every IP to `0` (always ≈1). The executor now
+retains raw values, computes numeric functions over a `Number(v)||0` view
+(identical results to before — no numeric regression), and implements
+`values`/`list`/`first`/`last`/`mode`/`sumsq` plus a correct string `distinct`.
+Verified: `values(category)` → `"dns, authentication, endpoint"`,
+`first(sourceIp)` → a real IP, `distinct(sourceIp)` → the true count, while
+`avg`/`max`/percentile outputs are byte-for-byte unchanged.
+
 ### A malformed agent timestamp could drop a whole batch of logs (+ 500s)
 
 Fuzzing the agent log-ingestion endpoint (`POST /api/agents/logs`) with a real
