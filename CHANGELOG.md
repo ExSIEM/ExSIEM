@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Detection rule-tester 500'd on malformed conditions
+
+The rule-builder's "test match" endpoint (`POST
+/api/siem/detection-rules/test-match`) crashed with a 500 when a condition in the
+array was `null`/not an object (`cond.field` on `null` threw) or carried a
+non-string `field` (`field.replace(...)` on a number threw) — both outside the
+per-condition `try/catch`. Conditions arrive as raw JSON from the builder, so an
+odd value shouldn't fault the tester. `field`/`operator`/`value` are now coerced
+to strings and non-object entries are treated as empty. Verified with a fuzz set
+(null conditions, numeric fields, object values, huge lines, ReDoS regex,
+unknown operators): **0 of 20** now 500.
+
 ### Security — federated-search config was writable by read-only viewers
 
 A role sweep with a purpose-built `viewer` account found the federated-search
