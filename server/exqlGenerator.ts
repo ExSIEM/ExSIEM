@@ -159,11 +159,40 @@ export async function clearLearnedQueries(tenantId: string): Promise<number> {
   } catch (e: any) { log.warn(`clearLearnedQueries failed: ${e?.message ?? String(e)}`); return 0; }
 }
 
+// Round-robin a few-shot set that spans ALL example categories instead of the
+// first N (which are all one category). Breadth is what teaches the model the
+// full grammar; over-sampling one category over-fits it to a single query shape.
+function _diverseExamples(all: any[], cap: number): any[] {
+  const byCat = new Map<string, any[]>();
+  for (const e of all) {
+    if (!byCat.has(e.category)) byCat.set(e.category, []);
+    byCat.get(e.category)!.push(e);
+  }
+  const cats = [...byCat.keys()];
+  const out: any[] = [];
+  for (let round = 0; out.length < cap && round < 4; round++) {
+    for (const c of cats) {
+      const ex = byCat.get(c)![round];
+      if (ex) out.push(ex);
+      if (out.length >= cap) break;
+    }
+  }
+  return out;
+}
+
 function _buildSystemPrompt(learned: Learned[]): string {
-  const examples = (EXQL_SYNTAX_HELP.examples as any[]).slice(0, 30)
+  const H = EXQL_SYNTAX_HELP as any;
+  // Diverse few-shot across every category (see _diverseExamples).
+  const examples = _diverseExamples(H.examples as any[], 44)
     .map((e) => `# ${e.description}\n${e.query}`).join("\n");
-  const ops = ((EXQL_SYNTAX_HELP as any).operators as any[] ?? [])
-    .map((o) => o.op ?? o.operator ?? o).filter(Boolean).join(", ");
+  // Ground the model in the FULL grammar, pulled live from the syntax help so the
+  // prompt stays in sync as pipes/functions/shortcuts are added to the engine.
+  const ops = (H.operators ?? []).map((o: any) => o.op ?? o.operator ?? o).filter(Boolean).join(", ");
+  const pipes = (H.pipes ?? []).map((p: any) => p.name).filter(Boolean).join(", ");
+  const fns = (H.statsFunctions ?? []).map((s: any) => s.fn).filter(Boolean).join(", ");
+  const shortcuts = (H.shortcuts ?? []).map((s: any) => s.shortcut)
+    .filter((x: any) => typeof x === "string" && /^[a-z0-9_]+:\S/i.test(x)).slice(0, 34).join(", ");
+  const sources = (H.sources ?? []).map((s: any) => s.source).filter(Boolean).slice(0, 38).join(", ");
   const learnedBlock = learned.length
     ? "\n\nLearned from this organization's past searches (prefer these patterns):\n" +
       learned.map((l) => `# ${l.natural_query}\n${l.exql}`).join("\n")
@@ -171,19 +200,30 @@ function _buildSystemPrompt(learned: Learned[]): string {
   return `You translate a security analyst's natural-language request into ONE valid ExQL query.
 
 ExQL is a pipe language: <source> [filters] [last <N><unit>] | <command> | <command> ...
-Sources: logs (default), alerts, offenses, iocs, assets, users, agents, blade:anomalies (UEBA behavioral anomalies), blade:profiles (UEBA entity risk profiles).
-Operators: ${ops}
-Commands: where <field> <op> <value>; count by <field>; stats <fn>(<field>) by <group>; sort <field> [asc|desc]; head/tail/limit N; top N <field>; rare N <field>; dedup <field>; table f1,f2; fields f1 f2; eval new=expr; rename a as b; timechart span=1h count; timeline.
-Aggregation fns: count, avg, sum, min, max, stddev, distinct, p95.
-Field shortcuts: port:22, net:10.0.0.0/8, cve:CVE-2024, hash:<sha>, user:<name>, hostname:<h>, process:<p>.
-Time: last 1h | last 24h | last 7d | last 30d.
+The query STARTS with a source (or filters on the default "logs" source), an optional
+time window, then zero or more pipe commands chained with "|".
+
+Sources: ${sources}.
+  (Most are virtual — they map to logs with a category/protocol filter. Use "logs" if unsure.)
+Pipe commands: ${pipes}.
+Operators (for where / filters): ${ops}.
+Aggregation functions (used as stats <fn>(<field>) [as name] by <group>): ${fns}.
+Field shortcuts (compact filters, combine with AND/OR): ${shortcuts}.
+Time windows: last 1h | last 24h | last 7d | last 30d | today | yesterday | this week | between 2024-01-01 and 2024-02-01.
+
+Guidance:
+- Prefer a field shortcut when one fits (port:22, user:svc_*, ip:1.2.3.4, severity:critical, action:block, cve:CVE-2024-...).
+- Aggregate with "count by <field>" for a single grouped count, or "stats <fn>(<field>) [as name] by <field>" for richer metrics; multiple functions may be comma- or space-separated.
+- Rank with "top N <field>" (most frequent) or "rare N <field>" (least frequent).
+- "eval new = expr" computes fields (if/case/len/lower/round/…); "timechart span=1h count [by field]" makes a time histogram; "rex \"(?P<name>pattern)\" from message" extracts fields.
+- Chain refinements: filter → aggregate → sort → head. End broad hunts with "| head N".
 
 Rules:
 - Output ONLY the ExQL query on a single line. No prose, no markdown, no backticks.
-- Use only the documented sources, commands, operators, and fields.
-- Always include a time window unless the user gives one.
+- Use only the documented sources, commands, operators, functions, and field shortcuts.
+- Always include a time window unless the user names one.
 
-Examples:
+Examples (diverse — one per detection category):
 ${examples}${learnedBlock}`;
 }
 
@@ -262,12 +302,22 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
 export function looksLikeExQL(query: string): boolean {
   const q = query.trim();
   if (!q) return false;
-  if (q.includes("|")) return true;
+  // Strong, unambiguous ExQL structure — always run these directly.
+  if (q.includes("|")) return true;                             // has a pipe
+  if (/\bstats\s+\w+\s*\(/i.test(q)) return true;               // stats avg(field)
+  if (/\b\w+\s*(=|!=|>=|<=|>|<)\s*\S/.test(q)) return true;     // field op value
+  if (/\b(port|net|cidr|cve|hash|asn|process|hostname|user|ip|src|dst|severity|category|action|domain|proto|host|file|cmd|url|status|method|mitre|technique|tactic):\S/i.test(q)) return true; // field:value shortcut
+  if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
+  if (/^(logs?|alerts?|offenses?|iocs?|assets?|users?|agents?|rules?|playbooks?|tenants?|anomalies|profiles|firewall|ssh|dns|auth|web|proxy|endpoint|edr|cloud|vpn|database|waf|dlp|vuln|container|windows|sysmon|linux|netflow|iam|audit|api|osquery)\b/i.test(q)) return true; // starts with a source
+
+  // Weak signals — a bare time window or agg keyword. These also appear in plain
+  // natural language ("average X over the last 7d"), so only treat the query as
+  // ExQL when it does NOT read as an NL request. The heuristic/LLM translator
+  // maps NL intent (average/unique/most-common/per/how-many) to the right
+  // sources, shortcuts, and aggregations, which running it verbatim would miss.
+  const nlRequest = /\b(show|give|find|display|list\s+all|how\s+many|number\s+of|average|mean|median|sum\s+of|total\s+of|most\s+(common|frequent)|least\s+(common|frequent)|rarest|uncommon|unusual|unique|distinct|per\s+\w+|which|what|who|whom)\b/i.test(q);
+  if (nlRequest) return false;
   if (/\blast\s+\d+\s*(s|m|h|d|w|min|hour|day|week)/i.test(q)) return true;
   if (/\b(where|count by|stats|sort|dedup|top \d|rare \d|timechart|timeline)\b/i.test(q)) return true;
-  if (/\b\w+\s*(=|!=|>=|<=|>|<)\s*\S/.test(q)) return true;
-  if (/\b(port|net|cidr|cve|hash|asn|process|hostname|user):\S/i.test(q)) return true;
-  if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
-  if (/^(logs?|alerts?|offenses?|iocs?|assets?|users?|agents?|anomalies|profiles|firewall|ssh|dns|auth|web|endpoint|api)\b/i.test(q)) return true;
   return false;
 }
