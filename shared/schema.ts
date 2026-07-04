@@ -2027,6 +2027,11 @@ export const updateAgentConfigSchema = z.object({
   // DEFAULT — opt-in per agent. identityPollSecs drives the diff poll, floors 30s.
   enableIdentity: z.boolean().optional(),
   identityPollSecs: z.number().int().min(30).max(604800).optional(),
+  // Removable-media / USB storage monitoring (Linux /sys/block + /proc/mounts;
+  // Windows removable logical disks via Get-CimInstance; macOS /Volumes). OFF BY
+  // DEFAULT — opt-in per agent. usbMonPollSecs drives the diff poll, floors 15s.
+  enableUsbMonitor: z.boolean().optional(),
+  usbMonPollSecs: z.number().int().min(15).max(604800).optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),

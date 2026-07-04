@@ -37,6 +37,7 @@ const dlog = createChildLogger("agent-detection-alerts");
  */
 export const AGENT_DETECTION_CATEGORIES = new Set([
   "persistence",
+  "device",
   "identity",
   "credential-access",
   "container",
@@ -109,6 +110,8 @@ function mapAgentCategoryToAlertCategory(agentCategory: string): AlertCategory {
     case "process":
     case "detection":
       return "intrusion";
+    case "device":
+      return "policy_violation";
     default:
       return "other";
   }
@@ -146,6 +149,8 @@ function humanizeCategory(agentCategory: string): string {
       return "Persistence mechanism";
     case "identity":
       return "Identity / account anomaly";
+    case "device":
+      return "Removable media / USB device";
     case "container":
       return "Container runtime anomaly";
     case "network":

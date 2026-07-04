@@ -127,6 +127,23 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       "Change-detection over the account/identity surfaces: new/removed local accounts (T1136/.001), UID→0 and dormant-account-enabled privilege escalation (T1078.003), privileged-group membership + SSH authorized_keys + Windows group/password changes (T1098; SSH-keys sub rolls up), and sudoers NOPASSWD grants (T1548/.003); Windows Security-log 4720/4722/4724/4728/4732 account changes + 4672 admin logon (T1078). Reports NEW/CHANGED/REMOVED against a baseline; sub-techniques absent from the platform catalog roll up to their covered base.",
   },
   {
+    capability: "usb-monitor",
+    kind: "detection",
+    description: "Removable-media / USB storage device monitoring (exsiem-usbmon.js)",
+    // Baselines the removable-storage surfaces (Linux /sys/block removable
+    // devices + /proc/mounts; Windows removable logical disks via Get-CimInstance;
+    // macOS /Volumes + diskutil) and reports ATTACHED/REMOVED devices. Real
+    // techniques this surfaces: attaching a removable-storage device is the
+    // Replication Through Removable Media vector (T1091) and a Hardware Addition
+    // (T1200); the mounted medium then enables Data from Removable Media (T1025)
+    // and exfiltration over the physical/USB medium (T1052; the USB sub T1052.001
+    // isn't in the platform catalog, so it rolls up to the T1052 base — same
+    // honesty convention as identity's T1098.004 rollup).
+    techniques: ["T1091", "T1200", "T1025", "T1052"],
+    rationale:
+      "Baseline+diff over the removable-storage surfaces: a newly-attached USB thumb drive / external disk is Replication Through Removable Media (T1091) and a Hardware Addition (T1200); once mounted it enables Data from Removable Media (T1025) and Exfiltration Over Physical Medium / USB (T1052; the USB sub T1052.001 is absent from the platform catalog and rolls up to its covered T1052 base). Reports ATTACHED (warning) / REMOVED (info) devices per platform against a FIM-style baseline — an insider-threat / DLP / malware-via-USB dimension no other capability covers.",
+  },
+  {
     capability: "process-exec",
     kind: "detection",
     description: "Process-execution telemetry + parent→child lineage (exsiem-proctree.js)",

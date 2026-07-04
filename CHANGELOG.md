@@ -2,7 +2,58 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
-### A malformed agent timestamp could drop a whole batch of logs (+ 500s)
+## [2.29.0] - 2026-07-04
+
+### Removable-media / USB device monitoring (agent 1.21.0)
+
+Adds a detection dimension ExSIEM completely lacked: physical / removable-media
+activity — the vector for insider data exfiltration, malware delivery, and
+unauthorized hardware. A dedicated poll-driven capability that baselines and
+change-detects removable/USB storage, mapped to MITRE, off by default.
+
+- **New agent module** (`agent/exsiem-usbmon.js`, zero dependencies): a
+  `createUsbMon({...})` collector modeled on the persist/identity pattern —
+  poll-driven (`start()` → `"usb-poll"`), silent baseline on the first poll,
+  then a `device` event only on change; rate-limited with a periodic drop
+  summary; read-only enumeration; all impurity injectable. A device is either
+  present or not, so there is no "changed" class and a stable id (serial /
+  volume-serial first) prevents re-poll churn. It does **not** feed the
+  pre-detection engine — a storage device is not a process/connection.
+- **Sources + MITRE.** Linux: `/sys/block/<dev>/removable == 1`, with
+  vendor/model/serial from `device/*`, size from `size` (sectors×512), and
+  mountpoint/fs cross-referenced from `/proc/mounts`. Windows:
+  `Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2'` (the modern CIM path
+  — **not** the deprecated `wmic`, which recent Windows 11 builds remove).
+  macOS: `/Volumes` entries (boot volume excluded) enriched via `diskutil info`.
+  A newly-attached device emits a **warning** mapped to **T1091** (Replication
+  Through Removable Media); a removal emits **info**. The technique map also
+  exposes T1200 (Hardware Additions), T1025 (Data from Removable Media), and
+  T1052.001 (Exfiltration over USB).
+- **Config.** `enableUsbMonitor` (default `false`) and `usbMonPollSecs` (default
+  60, floor 15) added to the agent config, `updateAgentConfigSchema`
+  (server-validated), and `REMOTE_CONFIG_KEYS` for live central toggling. A
+  `usb-monitor` capability is reported at registration, added to the
+  self-protection runtime-hash set, and shipped by the installer (`RUNTIME_JS`).
+- **ATT&CK coverage + auto-alerting.** A `usb-monitor` (`detection`) entry added
+  to `server/agentAttackCoverage.ts` (T1091/T1200/T1025/T1052). The Wave-12
+  bridge now treats the `device` category as promotable — a new-device event
+  auto-promotes to a `policy_violation` alert (and thence SOAR) with its T1091
+  technique.
+- **Tests.** `tests/agent-usbmon.test.ts` (124 assertions): pure parsers
+  (`/proc/mounts`, Win logical-disk CSV, `diskutil info`), added/removed diff
+  with stable-id no-churn, the full baseline→diff lifecycle, per-platform
+  enumeration with injected fixtures, rate limiting, a "no pre-detection
+  dependency" guard, and resilience. Verified live end-to-end (baseline silent →
+  a plugged-in SanDisk stick surfaced as a `usb`/`device` **warning** mapped to
+  **T1091**, with vendor/model/serial captured).
+
+### Honest limitations
+
+- The Windows and macOS collectors are exercised against CSV/`diskutil`
+  fixtures, not a live OS. A device inserted **and** removed within a single poll
+  interval is missed (baseline+diff only observes state at poll boundaries).
+
+### Hardening: a malformed agent timestamp could drop a whole batch of logs (+ 500s)
 
 Fuzzing the agent log-ingestion endpoint (`POST /api/agents/logs`) with a real
 agent token surfaced two related defects, both from trusting agent-supplied

@@ -43,12 +43,13 @@ const { createProcTree } = require("./exsiem-proctree");
 const { createCredGuard } = require("./exsiem-credguard");
 const { createPersist } = require("./exsiem-persist");
 const { createIdentity } = require("./exsiem-identity");
+const { createUsbMon } = require("./exsiem-usbmon");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.20.0";
+const AGENT_VERSION = "1.21.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -185,6 +186,19 @@ function loadConfig() {
     // identityPollSecs floors at 30s so a config can't hot-spin it.
     enableIdentity: getBool("ENABLE_IDENTITY", "enableIdentity", false),
     identityPollSecs: Math.max(30, parseInt(get("IDENTITY_POLL_SECS", "identityPollSecs", "300"), 10) || 300),
+    // Removable-media / USB storage monitoring (MITRE T1091 Replication Through
+    // Removable Media / T1200 Hardware Additions / T1025 Data from Removable
+    // Media / T1052.001 Exfiltration over USB; see exsiem-usbmon.js). Enumerates
+    // the removable-storage surfaces every poll and reports ATTACHED (warning) or
+    // REMOVED (info) devices against a FIM-style baseline: Linux /sys/block
+    // removable devices cross-referenced with /proc/mounts; Windows removable
+    // logical disks via Get-CimInstance (DriveType=2); macOS /Volumes + diskutil.
+    // Each device maps to a MITRE technique (T1091 default). This is an insider-
+    // threat / DLP / malware-via-USB dimension no other module covers. Read-only
+    // enumeration, poll-driven. OFF BY DEFAULT — opt-in. usbMonPollSecs floors at
+    // 15s so a config can't hot-spin it.
+    enableUsbMonitor: getBool("ENABLE_USB_MONITOR", "enableUsbMonitor", false),
+    usbMonPollSecs: Math.max(15, parseInt(get("USB_MON_POLL_SECS", "usbMonPollSecs", "60"), 10) || 60),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -354,6 +368,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableCredentialGuard", "credGuardPollSecs", "credSignatures", "credLsassWhitelist",
   "enablePersistence", "persistPollSecs",
   "enableIdentity", "identityPollSecs",
+  "enableUsbMonitor", "usbMonPollSecs",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1299,6 +1314,62 @@ async function identityTick() {
   try { identity.poll(); } catch (err) { stats.lastError = `identity: ${err.message}`; }
 }
 
+// ── Removable-media / USB storage monitoring (MITRE T1091/T1200/T1025/ ─────────
+// T1052.001) ──────────────────────────────────────────────────────────────────
+// exsiem-usbmon.js enumerates the removable-storage devices (Linux /sys/block
+// removable devices + /proc/mounts; Windows removable logical disks via
+// Get-CimInstance; macOS /Volumes + diskutil), baselines them on the first poll,
+// and thereafter emits a source:'usb' event for every ATTACHED (warning) or
+// REMOVED (info) device, each mapped to a MITRE technique (T1091 default). A USB
+// storage device is not a process/connection, so — unlike identity/persist — it
+// does NOT feed pre-detection. Read-only enumeration; ALWAYS poll-driven, so the
+// agent drives it on a managed interval. OFF BY DEFAULT.
+const usbMon = createUsbMon({
+  platform: PLATFORM,
+  pollSecs: config.usbMonPollSecs,
+  log: (m) => console.warn("[usb-monitor] " + m),
+  emit: (ev) => enqueue(ev),
+});
+let usbMonStarted = false;
+
+function usbMonPollMs() {
+  return Math.max(15, parseInt(config.usbMonPollSecs, 10) || 60) * 1000;
+}
+
+// Bring the USB monitor in line with the current config — called at startup and
+// whenever a remote push touches enableUsbMonitor/usbMonPollSecs. USB monitoring
+// is always poll-driven, so when enabled we always arm the managed interval;
+// idempotent start/stop otherwise.
+function syncUsbMon() {
+  try {
+    if (config.enableUsbMonitor) {
+      if (!usbMonStarted) {
+        const src = usbMon.start();
+        usbMonStarted = true;
+        console.log(`[usb-monitor] Started (source: ${src})`);
+      }
+      setManagedInterval("usbmon", usbMonTick, usbMonPollMs());
+    } else {
+      if (managedIntervals.has("usbmon")) {
+        clearInterval(managedIntervals.get("usbmon"));
+        managedIntervals.delete("usbmon");
+      }
+      if (usbMonStarted) {
+        try { usbMon.stop(); } catch {}
+        usbMonStarted = false;
+      }
+    }
+  } catch (e) {
+    console.warn("[usb-monitor] sync failed (continuing):", e.message);
+  }
+}
+
+// One enumeration + diff cycle. Never throws into the interval.
+async function usbMonTick() {
+  if (shuttingDown || !config.enableUsbMonitor) return;
+  try { usbMon.poll(); } catch (err) { stats.lastError = `usbmon: ${err.message}`; }
+}
+
 // ── File Integrity Monitoring (FIM) ──────────────────────────────────────────
 // Hash-based change tracking for a fixed list of high-value files. The first
 // scan only establishes the baseline (no events); later scans diff against it
@@ -1811,6 +1882,7 @@ const SELFPROTECT_RUNTIME_FILES = [
   "exsiem-livequery.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js",
   "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js",
   "exsiem-identity.js",
+  "exsiem-usbmon.js",
   "sca-policies/linux-baseline.json",
 ];
 
@@ -2325,6 +2397,7 @@ async function register() {
     if (config.enableCredentialGuard) capabilities.push("credential-guard");
     if (config.enablePersistence) capabilities.push("persistence");
     if (config.enableIdentity) capabilities.push("identity");
+    if (config.enableUsbMonitor) capabilities.push("usb-monitor");
     if (config.enableSyslog) capabilities.push("syslog-forward");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
@@ -2485,6 +2558,10 @@ async function pullRemoteConfig() {
     // Identity: a change to the toggle or poll interval (dis)arms the monitor live.
     if (changedKeys.some((k) => ["enableIdentity", "identityPollSecs"].includes(k))) {
       syncIdentity();
+    }
+    // USB monitor: a change to the toggle or poll interval (dis)arms the monitor live.
+    if (changedKeys.some((k) => ["enableUsbMonitor", "usbMonPollSecs"].includes(k))) {
+      syncUsbMon();
     }
     if (changedKeys.some((k) => ["enableWhodata", "enableFim", "fimPaths"].includes(k))) {
       syncWhodata();
@@ -2829,6 +2906,7 @@ async function main() {
   syncCredGuard();
   syncPersist();
   syncIdentity();
+  syncUsbMon();
 
   console.log(`ExSIEM Endpoint Agent v${AGENT_VERSION}`);
   console.log(`  Platform : ${PLATFORM}`);
