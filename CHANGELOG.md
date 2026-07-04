@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### ExQL — cloud-provider + compliance query packs (library now 352)
+
+Added 24 validated hunts across eight new categories. **Cloud**: AWS (no-MFA
+console logins, IAM privilege grants, CloudTrail tampering, access-denied bursts,
+public S3), Azure/Entra (risky sign-ins, role/app-consent grants, conditional-
+access changes), GCP (IAM/service-account-key changes, public buckets), and
+Microsoft 365 (mailbox-forwarding/inbox-rule BEC, anonymous SharePoint links,
+multi-IP sign-ins). **Compliance**: PCI (privileged-access trail, PAN patterns,
+audit-log tampering), HIPAA (PHI DB access, ePHI DLP), SOC 2 (MFA-less accounts,
+deprovisioning trail, change management), and GDPR (bulk personal-data exports,
+Art.17 erasure). Each validated end-to-end against the live engine; all **352**
+documented examples parse and execute.
+
 ## [2.32.0] - 2026-07-04
 
 ### DNS monitoring — DGA / tunneling / exfil / C2 detection (agent 1.24.0)
