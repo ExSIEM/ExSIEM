@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.27.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.28.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.27.0) — Endpoint detection-rule content pack:** the agent's
+> **Latest (2.28.0) — Windows installer hardened for every popular edition:**
+> the PowerShell installer now works cleanly on **Windows 10 / 11 and Server
+> 2016 / 2019 / 2022 / 2025**. Fixes three real cross-edition bugs: it forces
+> **TLS 1.2** before downloading (Server 2016 / older Win10 PowerShell 5.1
+> default to TLS 1.0/1.1 and can't reach a modern HTTPS server), adds
+> `-UseBasicParsing` (Server Core / freshly-imaged hosts), and disables the
+> scheduled task's **default 72-hour execution limit** — which would otherwise
+> make Windows kill the long-running agent after three days — while keeping it
+> alive on laptop battery and adding a Node 18+ version check. The agent itself
+> already uses only universally-available Windows tooling (`net`, `reg`,
+> `wevtutil`, `sc`, `schtasks`, `Get-HotFix`), so all capabilities run on every
+> supported edition. See [CHANGELOG.md](CHANGELOG.md#2280---2026-07-04).
+
+> **2.27.0 — Endpoint detection-rule content pack:** the agent's
 > pre-detection engine now ships with **42 curated, MITRE-mapped rules** seeded
 > per-tenant across all four targets — process/lineage (Office→shell, LSASS
 > comsvcs dump, LOLBins, ransomware shadow-deletion, sudoers/SSH-key/UID-0

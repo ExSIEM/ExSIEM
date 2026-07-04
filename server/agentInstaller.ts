@@ -204,31 +204,63 @@ function buildWindowsPs1(opts: InstallerOpts): GeneratedInstaller {
   const url = sanitizeBaseUrl(opts.baseUrl);
   const body = `# ExSIEM endpoint agent installer (Windows) for "${psDq(opts.agentName)}"
 # Run in an elevated PowerShell:  powershell -ExecutionPolicy Bypass -File exsiem-agent-install-windows.ps1
+# Supported: Windows 10 / 11 and Windows Server 2016 / 2019 / 2022 / 2025
+# (Windows PowerShell 5.1+; the ScheduledTasks module ships with all of these).
 $ErrorActionPreference = "Stop"
+
+# Windows Server 2016 and older Windows 10 builds run PowerShell 5.1, whose
+# .NET default negotiates only TLS 1.0/1.1 — so Invoke-WebRequest to a modern
+# HTTPS server (TLS 1.2+) fails outright. Force TLS 1.2 (and 1.3 where the
+# runtime supports it) before any download. Uses the numeric protocol values so
+# it never throws on a runtime missing a named enum member.
+try {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 -bor 12288
+} catch {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+}
 
 $ExsiemUrl = "${psDq(url)}"
 $ExsiemApiKey = "${psDq(opts.apiKey)}"
 $InstallDir = "C:\\ExSIEM-Agent"
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+$node = Get-Command node -ErrorAction SilentlyContinue
+if (-not $node) {
   Write-Error "Node.js 18+ is required but was not found. Install from https://nodejs.org and re-run."
   exit 1
 }
+# Reject a too-old Node (the agent targets Node 18+). Parse "vXX.Y.Z".
+try {
+  $nodeVer = (& node -v) -replace '[^0-9.]',''
+  $nodeMajor = [int]($nodeVer.Split('.')[0])
+  if ($nodeMajor -lt 18) {
+    Write-Error "Node.js 18+ is required but found v$nodeVer. Upgrade from https://nodejs.org and re-run."
+    exit 1
+  }
+} catch { }
 
 New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies" | Out-Null
+# -UseBasicParsing: required on Server Core / freshly-imaged hosts where the IE
+# engine Invoke-WebRequest otherwise depends on has never been initialized (it
+# is the default and harmless on Windows 10/11 and Server 2019+).
 foreach ($f in ${JSON.stringify(RUNTIME_JS)}) {
-  Invoke-WebRequest -Uri "$ExsiemUrl/downloads/agent/$f" -OutFile "$InstallDir\\$f"
+  Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/$f" -OutFile "$InstallDir\\$f"
 }
-try { Invoke-WebRequest -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY}" -OutFile "$InstallDir\\sca-policies\\linux-baseline.json" } catch {}
+try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY}" -OutFile "$InstallDir\\sca-policies\\linux-baseline.json" } catch {}
 
 $config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey } | ConvertTo-Json
 Set-Content -Path "$InstallDir\\agent-config.json" -Value $config -Encoding UTF8
 
-$nodePath = (Get-Command node).Source
+$nodePath = $node.Source
 $action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+# Robustness for a long-lived agent across every Windows edition:
+#  - ExecutionTimeLimit 0  → disable the DEFAULT 72-hour limit, which would
+#    otherwise make Windows STOP the agent after 3 days of uptime.
+#  - AllowStartIfOnBatteries / DontStopIfGoingOnBatteries → keep it running on
+#    Windows 10/11 laptops (default task settings kill tasks on battery).
+#  - RestartCount/Interval → auto-recover from a crash without a reboot.
+$settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName "ExSIEM Agent" -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName "ExSIEM Agent"
 Write-Host "ExSIEM agent installed and started (scheduled task 'ExSIEM Agent')."

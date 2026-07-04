@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.28.0] - 2026-07-04
+
+### Windows installer hardened for every popular edition
+
+Makes the endpoint agent install and run reliably on all the Windows versions
+customers actually deploy — **Windows 10, Windows 11, and Windows Server 2016,
+2019, 2022, and 2025** — by fixing real cross-edition defects in the PowerShell
+installer (`server/agentInstaller.ts`).
+
+- **TLS 1.2 forced before any download.** Windows Server 2016 and older Windows
+  10 builds run Windows PowerShell 5.1, whose .NET default negotiates only TLS
+  1.0/1.1 — so `Invoke-WebRequest` to a modern HTTPS server (TLS 1.2+) failed
+  outright and the agent never downloaded. The installer now sets
+  `[Net.ServicePointManager]::SecurityProtocol` to include TLS 1.2 (and 1.3 where
+  available) using numeric protocol values so it can't throw on a runtime missing
+  a named enum member.
+- **`-UseBasicParsing` on every download** so `Invoke-WebRequest` works on Server
+  Core and freshly-imaged hosts where the IE engine it otherwise depends on has
+  never been initialized.
+- **Scheduled task no longer self-terminates.** A scheduled task's *default*
+  72-hour execution-time limit would make Windows STOP the long-running agent
+  after three days of uptime; it is now disabled (`-ExecutionTimeLimit
+  ([TimeSpan]::Zero)`). Added `-AllowStartIfOnBatteries` /
+  `-DontStopIfGoingOnBatteries` so the agent keeps running on Windows 10/11
+  laptops, and `-MultipleInstances IgnoreNew` for clean restarts. Crash recovery
+  (`RestartCount`/`RestartInterval`) is retained.
+- **Node 18+ version check** (not just a presence check) with a clear upgrade
+  message, and an explicit supported-edition banner in the script header.
+- **Agent runtime already edition-agnostic** — verified that every Windows
+  collector uses universally-available tooling (`net user`/`net localgroup`,
+  `reg query`, `wevtutil`, `sc query`, `schtasks`, `Get-HotFix`,
+  `[Environment]::OSVersion`, the Windows Update COM API) rather than any
+  PowerShell-5.1-only cmdlet, and each is wrapped in a graceful fallback — so all
+  22 capability modules run on every supported edition.
+- **Tests.** `tests/agent-installer.test.ts` (47 assertions) generates the
+  Windows installer and asserts the TLS-1.2 / `-UseBasicParsing` / no-72h-limit /
+  battery-safe / Node-version-check invariants, the supported-edition banner, and
+  that all runtime modules (incl. the new identity/persistence ones) are shipped,
+  plus cross-OS sanity for the linux/macos/docker/debian generators.
+- **Doc accuracy.** The capabilities image previously listed an "rpm" installer
+  that does not exist; corrected to the real set (`.deb` · shell · PowerShell ·
+  macOS · Docker) and annotated with the supported Windows editions.
+
 ## [2.27.0] - 2026-07-04
 
 ### Endpoint detection-rule content pack
