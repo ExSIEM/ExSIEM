@@ -674,18 +674,21 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
     const baseline = profile?.baselines.outboundConnsPerHour;
     if (!baseline || baseline.count < 10) continue;
 
-    // Scale to per-window rate
-    const scaledBaseline = { ...baseline, mean: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) };
-    const z = zScore(connCount, scaledBaseline);
+    // Scale the observed count up to the per-hour baseline scale (mean AND
+    // stddev are per-hour). Scaling only the baseline mean down while leaving
+    // stddev per-hour inflated the z denominator and silently understated the
+    // score, missing real spikes.
+    const scaledConnCount = connCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledConnCount, baseline);
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "connection_spike", mitreTactic: "Discovery",
         mitreTechniqueId: "T1135", mitreTechniqueName: "Network Share Discovery",
         severity: severityFromZScore(z),
-        description: `${srcIp} generated ${connCount} connections in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(scaledBaseline.mean)})`,
+        description: `${srcIp} generated ${connCount} connections in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))})`,
         baselineDeviation: z,
-        evidence: { connections: connCount, baseline: scaledBaseline.mean },
+        evidence: { connections: connCount, baseline: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
@@ -911,8 +914,10 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
     if (!baseline || baseline.count < 10) continue;
 
     const eventCount = eventCountBySource.get(srcIp) ?? 0;
-    const scaledBaseline = { ...baseline, mean: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) };
-    const z = zScore(eventCount, scaledBaseline);
+    // Scale the observed count up to the per-hour baseline scale (see
+    // detectConnectionSpike) so mean and stddev share one scale.
+    const scaledEventCount = eventCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledEventCount, baseline);
 
     if (z >= CONFIG.HIGH_SEVERITY_ZSCORE) {
       anomalies.push({
@@ -920,9 +925,9 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
         detectorName: "unusual_outbound_volume", mitreTactic: "Exfiltration",
         mitreTechniqueId: "T1048", mitreTechniqueName: "Exfiltration Over Alternative Protocol",
         severity: severityFromZScore(z),
-        description: `${srcIp} generated abnormal outbound activity (${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(scaledBaseline.mean)})`,
+        description: `${srcIp} generated abnormal outbound activity (${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))})`,
         baselineDeviation: z,
-        evidence: { eventCount, dataVolumeProxy: volume, baseline: scaledBaseline.mean },
+        evidence: { eventCount, dataVolumeProxy: volume, baseline: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
@@ -1326,7 +1331,9 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
   for (const [user, fileCount] of byUser) {
     const profile = profileCache.get(`user:${tenantId}:${user}`);
     const baseline = profile?.baselines.fileAccessPerHour;
-    if (!baseline || baseline.count < 7) continue;
+    // Gate at <10 to match zScore's minimum-sample requirement; a <7 gate left
+    // counts 7–9 running the detector but zScore always returned 0 (dead zone).
+    if (!baseline || baseline.count < 10) continue;
     const z = zScore(fileCount, baseline);
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && fileCount > 50) {
       anomalies.push({
@@ -1438,6 +1445,10 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
     for (const tenant of allTenants) {
       const tenantId = tenant.id;
+      // Per-tenant count for the Phase-6 broadcast. Using the cumulative
+      // totalAnomalies would push tenant A's count to tenant B (wrong count +
+      // minor cross-tenant leak) on a full multi-tenant cycle.
+      let tenantAnomalies = 0;
 
       // Phase 1: Build/update baselines. ONE column-projected fetch shared
       // across the user / endpoint / network builders — replaces three
@@ -1446,13 +1457,18 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       // per row) so the wire bytes shrink ~10–50×; the planner still uses
       // the (tenant_id, timestamp) composite index.
       const baselineWindowStart = new Date(Date.now() - CONFIG.BASELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-      const baselineLogs = await db.select(BLADE_COLS).from(securityLogs)
+      // Take the MOST RECENT 50k logs in the window (DESC + limit), then flip
+      // back to ascending for downstream use. Ordering ASC + limit returned the
+      // OLDEST 50k, so any tenant exceeding 50k logs in the window baselined
+      // only its earliest slice — baselines froze to the window's start and
+      // never saw recent behavior. DESC caps the query on the newest rows.
+      const baselineLogs = ((await db.select(BLADE_COLS).from(securityLogs)
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, baselineWindowStart),
         ))
-        .orderBy(securityLogs.timestamp)
-        .limit(50000) as unknown as BladeLog[];
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(50000)) as unknown as BladeLog[]).reverse();
 
       await buildUserProfiles(tenantId, baselineLogs);
       await buildEndpointProfiles(tenantId, baselineLogs);
@@ -1638,6 +1654,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           if (anomalyRows.length > 0) {
             await db.insert(uebaAnomalies).values(anomalyRows as any[]);
             totalAnomalies += anomalyRows.length;
+            tenantAnomalies += anomalyRows.length;
           }
           if (alertRows.length > 0) {
             await db.insert(alerts).values(alertRows as any[]).catch((alertErr: any) =>
@@ -1694,13 +1711,14 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           SELECT DISTINCT user_profile_id FROM ueba_anomalies
           WHERE detected_at >= NOW() - INTERVAL '10 minutes'
           AND user_profile_id IS NOT NULL
+          AND tenant_id = ${tenantId}
         )
       `);
 
-      // Phase 6: WebSocket push
-      if (totalAnomalies > 0) {
+      // Phase 6: WebSocket push — this tenant's own count only
+      if (tenantAnomalies > 0) {
         wsManager.broadcastToTenant(tenantId, "ueba_anomalies", {
-          count: totalAnomalies, detectors: DETECTORS.length, timestamp: new Date().toISOString(),
+          count: tenantAnomalies, detectors: DETECTORS.length, timestamp: new Date().toISOString(),
         });
       }
     }

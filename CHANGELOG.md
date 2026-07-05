@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Fix — UEBA/BLADE baselines were built from stale data and understated spikes
+
+An audit of the behavioral-anomaly engine surfaced several defects that quietly
+degraded detection quality:
+
+- **Baselines froze to the oldest data (high).** The baseline fetch ordered logs
+  ascending and capped at 50k rows, so any tenant exceeding 50k logs in the
+  14-day window baselined only its *earliest* slice — as the window slid, the
+  "oldest 50k" barely advanced and baselines never saw recent behavior. Now
+  fetches the most recent 50k (`ORDER BY timestamp DESC` + limit) and flips back
+  to ascending for downstream use.
+- **Connection-spike and outbound-volume detectors understated z-scores.** They
+  scaled the baseline *mean* down to the 10-minute window but left *stddev* at
+  per-hour scale, inflating the z denominator and missing real spikes (e.g. a
+  3× connection burst scored 2.0, under the 2.5 threshold). Both now scale the
+  observed count up to the per-hour baseline scale — consistent with the DNS
+  detector — so mean and stddev share one scale.
+- **Cross-tenant anomaly count in the live push (low-med).** The WebSocket
+  broadcast sent a counter accumulated across all tenants in the cycle, so each
+  tenant saw a count that included others'. Now broadcasts the tenant's own
+  count only.
+- **`mass_file_access` dead zone (low).** It gated at `count < 7` but `zScore`
+  requires `count >= 10`, so baselines with 7–9 samples ran the detector to a
+  guaranteed z of 0. Gate aligned to `< 10`.
+- Scoped the risk-score decay subquery to the tenant (defense-in-depth; it was
+  already safe because profile IDs are globally unique).
+
+Not yet addressed and flagged for a focused follow-up: a write race where the
+anomaly INSERT and risk-score UPDATE run after the dedup advisory lock is
+released (can double-count on concurrent manual + scheduled runs), and the
+`anomaly_count_30_days` counter never decaying.
+
 ### Fix — scheduled reports ran but delivered nothing retrievable
 
 The report scheduler's cron handler generated a report buffer, logged its byte
