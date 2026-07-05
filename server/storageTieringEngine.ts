@@ -268,11 +268,36 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       uncompressedBytes = ndjson.length;
 
       if (coldBucket) {
-        // writeToBucket compresses to gzip internally when writing locally;
-        // for the byte count we use the NDJSON length so the gzip path is
-        // consistent with existing telemetry.
-        await writeToBucket(coldBucket, objectKey, Buffer.from(ndjson));
-        fileSizeBytes = ndjson.length;
+        // Encrypt when the bucket requires it — this branch previously wrote
+        // NDJSON in PLAINTEXT even with encryptionEnabled=true (the Parquet
+        // branch encrypted, this one didn't), silently defeating
+        // encryption-at-rest for the default ndjson format. We encrypt the exact
+        // bytes the plaintext path would persist so the reader (decrypt → same
+        // bytes) is unchanged.
+        let blob = Buffer.from(ndjson);
+        if (shouldEncrypt) {
+          const { encryptColdBlob } = await import("./coldTierEncryption");
+          const enc = encryptColdBlob(blob);
+          blob = enc.ciphertext;
+          encryptionAlgorithm = enc.algorithm;
+          encryptionIv = enc.iv.toString("hex");
+          encryptionAuthTag = enc.authTag.toString("hex");
+        }
+        await writeToBucket(coldBucket, objectKey, blob);
+        fileSizeBytes = blob.length;
+      } else if (shouldEncrypt) {
+        // Local fallback: the unencrypted path stores gzip(ndjson) and the
+        // reader gunzips, so encrypt the gzipped bytes (reader: decrypt → gunzip).
+        const { gzipSync } = await import("zlib");
+        const { encryptColdBlob } = await import("./coldTierEncryption");
+        const enc = encryptColdBlob(gzipSync(Buffer.from(ndjson)));
+        encryptionAlgorithm = enc.algorithm;
+        encryptionIv = enc.iv.toString("hex");
+        encryptionAuthTag = enc.authTag.toString("hex");
+        const finalPath = path.join(COLD_EXPORT_DIR, objectKey);
+        await fs.mkdir(path.dirname(finalPath), { recursive: true });
+        await fs.writeFile(finalPath, enc.ciphertext);
+        fileSizeBytes = enc.ciphertext.length;
       } else {
         await writeToLocalColdStorage(tenantId, objectKey, ndjson);
         fileSizeBytes = ndjson.length;
@@ -550,11 +575,17 @@ async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPol
 
   const effective = policy ?? defaultPolicy;
   if (effective) {
+    // Clamp to positive: a negative hot/warm/cold value is truthy, so a bare
+    // `x || default` would let it through → cutoff in the FUTURE → tier/export
+    // EVERYTHING immediately. Non-positive/NaN → default. frozen keeps 0
+    // (= unlimited) as a valid value but rejects negatives.
+    const pos = (v: any, def: number) => { const n = Number(v); return Number.isFinite(n) && n >= 1 ? n : def; };
+    const nonNeg = (v: any, def: number) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : def; };
     return {
-      hotRetentionHours: (effective as any).hotRetentionHours || DEFAULT_CONFIG.hotRetentionHours,
-      warmRetentionDays: (effective as any).warmRetentionDays || DEFAULT_CONFIG.warmRetentionDays,
-      coldRetentionDays: (effective as any).coldRetentionDays || DEFAULT_CONFIG.coldRetentionDays,
-      frozenRetentionDays: (effective as any).frozenRetentionDays ?? DEFAULT_CONFIG.frozenRetentionDays,
+      hotRetentionHours: pos((effective as any).hotRetentionHours, DEFAULT_CONFIG.hotRetentionHours),
+      warmRetentionDays: pos((effective as any).warmRetentionDays, DEFAULT_CONFIG.warmRetentionDays),
+      coldRetentionDays: pos((effective as any).coldRetentionDays, DEFAULT_CONFIG.coldRetentionDays),
+      frozenRetentionDays: nonNeg((effective as any).frozenRetentionDays, DEFAULT_CONFIG.frozenRetentionDays),
     };
   }
 

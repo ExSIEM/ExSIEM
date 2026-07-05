@@ -55,7 +55,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.3";
+const AGENT_VERSION = "1.29.4";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -2141,6 +2141,9 @@ const netMon = createNetMon({
   // Only route connections through pre-detection when local detection is on; the
   // built-in engine holds the compiled connection rules alongside process/log.
   evalConnection: (conn) => (config.enableLocalDetection ? preDetect.evalConnection(conn) : []),
+  // Don't flag the agent's own regular heartbeat to the SIEM as C2 beaconing.
+  // Resolved asynchronously after startup, so pass a thunk (evaluated per scan).
+  suppressRemoteIps: () => (siemServerIp ? [siemServerIp] : []),
 });
 
 function netMonIntervalMs() {

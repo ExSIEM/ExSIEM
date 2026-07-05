@@ -13824,11 +13824,21 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
       }
-      
-      const policy = await storage.createRetentionPolicy({ 
-        ...validation.data, 
-        tenantId: validation.data.isDefault ? null : tenantId, 
-        createdBy: userId 
+
+      // isDefault creates a platform-wide (tenantId=null) policy that governs
+      // EVERY tenant lacking its own. Only a superadmin may set it — otherwise a
+      // per-tenant admin (requireAdmin allows tenant admins) could inject a
+      // global default (e.g. logRetentionDays:1) and prematurely delete other
+      // tenants' data. Non-superadmins get a tenant-scoped policy regardless.
+      const wantsDefault = validation.data.isDefault === true;
+      if (wantsDefault && !(req as any).isSuperAdmin) {
+        return res.status(403).json({ message: "Only a superadmin may create a platform-wide default retention policy" });
+      }
+
+      const policy = await storage.createRetentionPolicy({
+        ...validation.data,
+        tenantId: wantsDefault ? null : tenantId,
+        createdBy: userId
       });
       
       await auditLog({
@@ -13857,7 +13867,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
       }
-      
+
+      // Same guard as create: only a superadmin may flip a policy to the
+      // platform-wide default (the tiering/retention engines fall back to any
+      // isDefault=true row across ALL tenants).
+      if (validation.data.isDefault === true && !(req as any).isSuperAdmin) {
+        return res.status(403).json({ message: "Only a superadmin may mark a retention policy as the platform default" });
+      }
+
       // Atomic update with tenant check - prevents TOCTOU race conditions
       const updated = await storage.updateRetentionPolicyWithTenantCheck(req.params.id, tenantId, validation.data);
       if (!updated) {

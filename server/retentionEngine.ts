@@ -41,10 +41,14 @@ interface ResolvedRetention {
 // tenant's configured policy (logs deleted at 90d even when set to 365, a
 // compliance hazard). Read the real columns the schema actually defines.
 function resolveRetention(policy: any): ResolvedRetention {
+  // Clamp to >= 1 day. A negative value is truthy, so a bare `Number(x) || def`
+  // let `-5` through → cutoff lands in the FUTURE → `timestamp < cutoff` matches
+  // every row → total per-tenant data loss every cycle. Non-positive/NaN → default.
+  const posDays = (v: any, def: number) => { const n = Number(v); return Number.isFinite(n) && n >= 1 ? n : def; };
   return {
-    logDays: Number(policy?.logRetentionDays) || 90,
-    alertDays: Number(policy?.alertRetentionDays) || 180,
-    aiInsightDays: Number(policy?.aiInsightRetentionDays) || 365,
+    logDays: posDays(policy?.logRetentionDays, 90),
+    alertDays: posDays(policy?.alertRetentionDays, 180),
+    aiInsightDays: posDays(policy?.aiInsightRetentionDays, 365),
   };
 }
 

@@ -264,7 +264,11 @@ function createProcTree(options = {}) {
   const evalProcess = typeof options.evalProcess === "function" ? options.evalProcess : () => [];
 
   const deps = {
-    exec: options.exec || ((cmd) => execSync(cmd, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] })),
+    // maxBuffer 16MB: wevtutil pulling a batch of Sysmon events with large
+    // CommandLine fields can exceed Node's 1MB default, and without this
+    // execSync throws ENOBUFS — the whole batch (and its detections) is dropped
+    // for that poll. Matches netmon/persist/identity.
+    exec: options.exec || ((cmd) => execSync(cmd, { encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })),
     readFile: options.readFile || ((p) => fs.readFileSync(p, "utf8")),
     readFileBuf: options.readFileBuf || ((p) => fs.readFileSync(p)),
     readdir: options.readdir || ((p) => fs.readdirSync(p)),

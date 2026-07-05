@@ -2,6 +2,80 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.45.0] - 2026-07-05
+
+### Fix — retention data-loss/encryption, SOAR & agent injection, agent detection loss
+
+Sixth adversarial review pass (retention/tiering/cold-storage, SOAR execution,
+agent netmon/proctree/credguard/persist/identity). Two HIGH data/security defects
+plus a batch of MED injection / detection-loss / false-positive fixes. Agent
+runtime → 1.29.4.
+
+**Server — retention / tiering (HIGH data-at-rest + data-loss)**
+
+- **Cold-tier NDJSON written in plaintext despite encryptionEnabled**
+  (`server/storageTieringEngine.ts`, HIGH). `encryptColdBlob` was only called on
+  the Parquet path; the NDJSON branch — the *default* format
+  (`storageFormat='ndjson'`, `encryptionEnabled=true` by default) — wrote logs to
+  cold storage unencrypted while stamping the ref `isEncrypted=false`, a silent
+  encryption-at-rest bypass. Both the bucket and local-fallback NDJSON writes now
+  encrypt (the exact bytes each path persists, so the generic decrypt-on-read is
+  unchanged).
+- **Tenant admin could set a platform-wide default retention policy**
+  (`server/routes.ts`, HIGH). `POST`/`PATCH /api/retention-policies` are gated by
+  `requireAdmin` (which allows per-tenant admins); `isDefault:true` creates a
+  `tenantId=null` policy the engines apply to *every* tenant lacking their own, so
+  a tenant-A admin could inject e.g. `logRetentionDays:1` and delete other
+  tenants' data. Setting/flipping `isDefault` now requires superadmin.
+- **Negative retention/tier values meant "delete/tier everything"**
+  (`server/retentionEngine.ts`, `storageTieringEngine.ts`, MED). A negative
+  `logRetentionDays`/`hotRetentionHours`/… is truthy, so `x || default` let it
+  through → cutoff in the future → every row matched → total per-tenant loss each
+  cycle. Values are now clamped to ≥1 (frozen keeps 0 = unlimited).
+- **Cold reader env-var mismatch** (`server/coldTierQuery.ts`, MED). The writer
+  honored `COLD_STORAGE_PATH` but the reader only checked `COLD_EXPORT_DIR`, so a
+  custom `COLD_STORAGE_PATH` made locally-tiered files unqueryable. Precedence
+  aligned.
+
+**Server — SOAR (MED)**
+
+- **run_script argument/flag injection** (`server/soarEngine.ts`). Script args
+  (interpolable from attacker-influenced `{{triggerData.*}}`) were "sanitized" by
+  stripping shell metachars — but `execFile` uses no shell, and a leading `-` was
+  never stripped, so a value like `--output=/etc/cron.d/x` was parsed as a *flag*
+  by the target script. Leading-dash args are now rejected and `--` is prepended.
+
+**Agent (endpoint)**
+
+- **Registry command injection in persistence scan** (`agent/exsiem-persist.js`,
+  MED). Service/IFEO subkey names parsed from `reg query` output were interpolated
+  into a second `reg query "…\<sub>"` shell string; a subkey named `x" & calc &"`
+  would execute. Subkey names with cmd metacharacters are now rejected.
+- **Detection loss: proctree/credguard execs lacked maxBuffer**
+  (`agent/exsiem-proctree.js`, `agent/exsiem-credguard.js`, MED). A Sysmon batch
+  with large CommandLine/CallTrace fields exceeded Node's 1 MB default → `ENOBUFS`
+  → the whole batch of exec/credential-access detections was silently dropped.
+  Both now use a 16 MB buffer (matching the other modules).
+- **Beaconing false positive on the agent's own SIEM heartbeat**
+  (`agent/exsiem-netmon.js`, MED). The C2-beacon detector had no destination
+  allowlist, so the agent's regular poll to the SIEM was flagged as beaconing to
+  the SIEM. The resolved SIEM IP is now suppressed from beacon/new-conn detection.
+- **LSASS-access alert storm on third-party EDR/AV** (`agent/exsiem-credguard.js`,
+  MED). The benign-LSASS-reader whitelist only covered Microsoft/Defender, so any
+  host running CrowdStrike/SentinelOne/Carbon Black/etc. re-fired T1003.001 every
+  poll. Broadened the default whitelist to common EDR/AV agents.
+- **credguard signature ReDoS + process_vm_readv self-guard**
+  (`agent/exsiem-credguard.js`, LOW). Server-pushed credential signatures are now
+  rejected if they contain catastrophic-backtracking constructs before being run
+  against command lines; a process reading its *own* memory via `process_vm_readv`
+  no longer fires (mirrors the existing ptrace self-check).
+
+Also: added `server/types/adm-zip.d.ts` so tsc is green (the merged MaxMind work
+imports adm-zip without @types). Deferred (noted): retention doesn't yet purge
+cold/frozen objects past logRetentionDays, and orphaned files on tier-move/purge —
+both storage-lifecycle items tracked separately. Green: tsc, smoke (13,882), agent
+netmon/persist(92)/proctree/credguard(110)/actions suites.
+
 ## [2.44.0] - 2026-07-05
 
 ### Fix — domain/URL IOCs are now matched against logs (were silently ignored)

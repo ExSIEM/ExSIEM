@@ -255,6 +255,15 @@ function compileSignatures(list) {
     if (!pattern || pattern.length === 0 || pattern.length > MAX_SIG_PATTERN_LEN) { warnings.push(`signature '${id}': bad pattern`); continue; }
     if (!sub) { warnings.push(`signature '${id}': sub must be a T#### / T####.### id`); continue; }
     if (seen.has(id)) { warnings.push(`signature '${id}': duplicate id skipped`); continue; }
+    // Reject catastrophic-backtracking patterns before compiling. A server-pushed
+    // signature runs .test() against attacker-influenced command lines every poll
+    // with no execution timeout, so a nested-quantifier pattern like `(a+)+$` or
+    // `(.*a){20}` would hang the agent's poll loop. Mirrors the server-side
+    // gate-rule ReDoS guard (nested quantifier / quantifier-after-quantifier).
+    if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(pattern) || /[+*]\s*[+*]/.test(pattern)) {
+      warnings.push(`signature '${id}': rejected — pattern risks catastrophic backtracking`);
+      continue;
+    }
     let re;
     try { re = new RegExp(pattern, "i"); }
     catch (e) { warnings.push(`signature '${id}': invalid regex — ${e.message}`); continue; }
@@ -266,11 +275,28 @@ function compileSignatures(list) {
 
 // Default benign LSASS accessors (case-insensitive basenames). Merged with
 // config.credLsassWhitelist. VM_READ from any of these is treated as noise;
-// VM_READ from anything else fires.
+// VM_READ from anything else fires. Includes common third-party EDR/AV agents,
+// which routinely open LSASS with PROCESS_VM_READ — without them, any host
+// running a non-Microsoft security product gets a recurring T1003.001 alert
+// storm. Operators should still add their specific product via
+// config.credLsassWhitelist; this list only suppresses the well-known ones.
 const DEFAULT_LSASS_WHITELIST = [
+  // Windows / Defender
   "wininit.exe", "csrss.exe", "services.exe", "lsass.exe", "svchost.exe",
   "taskmgr.exe", "MsMpEng.exe", "MsSense.exe", "SenseNdr.exe", "SenseCncProxy.exe",
-  "wmiprvse.exe", "System",
+  "NisSrv.exe", "SecurityHealthService.exe", "wmiprvse.exe", "System",
+  // Common third-party EDR/AV (routine legitimate LSASS readers)
+  "CSFalconService.exe",                 // CrowdStrike Falcon
+  "SentinelAgent.exe", "SentinelStaticEngine.exe", "SentinelServiceHost.exe", // SentinelOne
+  "cb.exe", "RepMgr.exe", "RepUtils.exe", "RepUx.exe", // Carbon Black
+  "CylanceSvc.exe",                      // Cylance
+  "elastic-endpoint.exe", "elastic-agent.exe", // Elastic
+  "xagt.exe",                            // FireEye/Trellix Endpoint
+  "ekrn.exe", "egui.exe",                // ESET
+  "SophosED.exe", "SophosFS.exe", "SophosHealth.exe", // Sophos
+  "ccSvcHst.exe",                        // Symantec/Broadcom
+  "avp.exe", "kavfs.exe",                // Kaspersky
+  "mcshield.exe", "MfeAVSvc.exe",        // McAfee/Trellix
 ];
 
 // ── Factory ───────────────────────────────────────────────────────────────────
@@ -302,7 +328,11 @@ function createCredGuard(options = {}) {
   const evalProcess = typeof options.evalProcess === "function" ? options.evalProcess : () => [];
 
   const deps = {
-    exec: options.exec || ((cmd) => execSync(cmd, { encoding: "utf8", timeout: 6000, stdio: ["ignore", "pipe", "pipe"] })),
+    // maxBuffer 16MB: wevtutil pulling Sysmon-10 events with large CallTrace/
+    // Hashes fields can exceed Node's 1MB default → execSync throws ENOBUFS and
+    // the whole batch of credential-access detections is dropped for that poll —
+    // exactly when they matter. Matches netmon/persist/identity.
+    exec: options.exec || ((cmd) => execSync(cmd, { encoding: "utf8", timeout: 6000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })),
     readFile: options.readFile || ((p) => fs.readFileSync(p, "utf8")),
     readFileBuf: options.readFileBuf || ((p) => fs.readFileSync(p)),
     readdir: options.readdir || ((p) => fs.readdirSync(p)),
@@ -642,6 +672,7 @@ function createCredGuard(options = {}) {
       }
       if (scName === "process_vm_readv") {
         const targetPid = parseInt(g.syscall.a0, 16);
+        if (Number.isFinite(targetPid) && targetPid === base.pid) return; // self-read is not credential theft (mirror ptrace guard)
         emitFinding({
           ...base,
           subTechnique: "T1003.007",

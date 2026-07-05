@@ -27,7 +27,12 @@ import { createChildLogger } from "./logger";
 
 const clog = createChildLogger("cold-tier-query");
 
-const COLD_EXPORT_DIR = process.env.COLD_EXPORT_DIR || "/var/lib/exsiem/cold";
+// Precedence MUST match the writer (storageTieringEngine COLD_EXPORT_DIR):
+// COLD_STORAGE_PATH first. If an operator sets COLD_STORAGE_PATH but not
+// COLD_EXPORT_DIR, a reader that only checked COLD_EXPORT_DIR looked in the wrong
+// directory and silently skipped every locally-tiered file (cold data
+// unqueryable). Keep the two in lockstep.
+const COLD_EXPORT_DIR = process.env.COLD_STORAGE_PATH || process.env.COLD_EXPORT_DIR || "/var/lib/exsiem/cold";
 
 export interface ColdSearchInput {
   tenantId: string;

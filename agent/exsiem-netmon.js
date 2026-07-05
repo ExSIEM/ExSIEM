@@ -398,6 +398,16 @@ function createNetMon(options = {}) {
   const maxBeaconTimestamps = options.maxBeaconTimestamps > 0 ? options.maxBeaconTimestamps : DEFAULT_MAX_BEACON_TIMESTAMPS;
   const maxNewPerCycle = options.maxNewPerCycle > 0 ? options.maxNewPerCycle : DEFAULT_MAX_NEW_PER_CYCLE;
   const maxRuleEventsPerCycle = options.maxRuleEventsPerCycle > 0 ? options.maxRuleEventsPerCycle : DEFAULT_MAX_RULE_EVENTS_PER_CYCLE;
+  // Destinations to exclude from beacon/new-conn detection (the SIEM/manager
+  // endpoint the agent itself polls, plus any operator allowlist). Prevents the
+  // agent from flagging its own regular heartbeat to the SIEM as C2 beaconing.
+  // May be an array or a function returning one — the agent resolves the SIEM IP
+  // asynchronously AFTER this module is constructed, so it's evaluated per scan.
+  const suppressRemoteIpsOpt = options.suppressRemoteIps;
+  const resolveSuppressIps = () => new Set(
+    (typeof suppressRemoteIpsOpt === "function" ? suppressRemoteIpsOpt() : (Array.isArray(suppressRemoteIpsOpt) ? suppressRemoteIpsOpt : []))
+      .map((s) => String(s)).filter(Boolean)
+  );
   const beaconOpts = {
     minObservations: options.minBeaconObservations || DEFAULT_MIN_BEACON_OBSERVATIONS,
     cvThreshold: options.beaconCvThreshold != null ? options.beaconCvThreshold : DEFAULT_BEACON_CV_THRESHOLD,
@@ -580,6 +590,7 @@ function createNetMon(options = {}) {
   function scan(opts = {}) {
     const started = now();
     const includeInternal = !!opts.includeInternal;
+    const suppressRemoteIps = resolveSuppressIps();
     let errors = 0;
 
     let rows;
@@ -612,6 +623,12 @@ function createNetMon(options = {}) {
       } catch (e) { errors++; warnOnce("eval-connection", e); }
 
       if (r.direction !== "outbound") continue;
+
+      // Suppress the SIEM/manager endpoint (and any operator-allowlisted dest):
+      // the agent's own per-poll connection to the SIEM is a textbook regular
+      // cadence and would otherwise be flagged as "possible C2 beaconing" to the
+      // SIEM itself. suppressRemoteIps is passed by the agent (resolved SIEM IPs).
+      if (r.remoteIp && suppressRemoteIps.has(r.remoteIp)) continue;
 
       // Beacon presence (per process→dest), tracked regardless of scope so an
       // internal C2 can still be caught by cadence.

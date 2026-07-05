@@ -302,11 +302,18 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const { promisify } = await import("util");
         const execFileAsync = promisify(execFile);
         const scriptsDir = process.env.SOAR_SCRIPTS_DIR || "/opt/exsiem/scripts";
-        const args = (config.args || []) as string[];
-        // Validate each argument to prevent injection
-        const safeArgs = args.map((a: string) => String(a).replace(/[;&|`$(){}[\]]/g, ""));
+        // args may contain {{triggerData.*}} expansions from attacker-influenced
+        // event/alert fields. execFile never invokes a shell, so the old
+        // metachar-strip defended against the wrong threat and let a leading `-`
+        // through — argument/flag injection (e.g. a value "--output=/etc/cron.d/x"
+        // parsed as a flag by the target script). Reject leading-dash args and
+        // prepend `--` so a conforming script treats everything after as operands.
+        const args = (config.args || []).map((a: any) => String(a));
+        if (args.some((a: string) => a.startsWith("-"))) {
+          throw new Error("run_script arguments may not start with '-' (argument-injection guard)");
+        }
         try {
-          const { stdout, stderr } = await execFileAsync(`${scriptsDir}/${scriptName}.sh`, safeArgs, {
+          const { stdout, stderr } = await execFileAsync(`${scriptsDir}/${scriptName}.sh`, ["--", ...args], {
             timeout: Math.min((config.timeoutSeconds || 30) * 1000, 300_000),
             maxBuffer: 1024 * 1024,
             env: { ...process.env, SOAR_EXEC_ID: context.executionId || "" },
