@@ -160,6 +160,11 @@ function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, s
         checks.push((_log, lc) => (lc[field] ?? "").includes(cLower));
     }
   }
+  // A rule with zero conditions must never match: the generic loop below
+  // vacuously returns true, so an enabled rule whose conditions array is
+  // empty (bad import, partial save) would otherwise fire on EVERY log —
+  // an instant alert/offense storm at ingest rate.
+  if (checks.length === 0) return () => false;
   if (checks.length === 1) return checks[0];
   if (checks.length === 2) { const a = checks[0], b = checks[1]; return (log, lc) => a(log, lc) && b(log, lc); }
   if (checks.length === 3) { const a = checks[0], b = checks[1], c = checks[2]; return (log, lc) => a(log, lc) && b(log, lc) && c(log, lc); }
@@ -344,7 +349,11 @@ async function refreshCorrelationRules(): Promise<void> {
           field: c.field || "message",
           operator: c.operator || "contains",
           value: c.value || "",
-          regex: c.operator === "regex" ? safeRegex(c.value) : undefined,
+          // Compile for BOTH regex operators. not_regex previously got
+          // regex: undefined, so its compiled check `!(rx?.test(..) ?? false)`
+          // was always true — the exclusion never excluded anything and rules
+          // using not_regex to suppress known-good matches fired on them anyway.
+          regex: (c.operator === "regex" || c.operator === "not_regex") ? safeRegex(c.value) : undefined,
         })),
         timeWindowMs: (rule.timeWindowMinutes || 5) * 60 * 1000,
         threshold: ruleLogic.threshold || 1,
