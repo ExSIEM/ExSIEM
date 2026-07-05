@@ -1,11 +1,11 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, and macOS with Node.js 18+.
+Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
 
 ## Features
 
 - **System Metrics** — CPU, RAM, disk, process count every 30 seconds
-- **Auth Log Monitoring** — Tails `/var/log/auth.log` (Linux), `/var/log/system.log` (macOS), Windows Security Event Log (4624/4625)
+- **Auth Log Monitoring** — Tails `/var/log/auth.log` (Linux), `/var/log/system.log` (macOS), the configured syslog/auth paths (AIX), Windows Security Event Log (4624/4625)
 - **Syslog Forwarding** — Optional UDP :514 listener, forwards to ExSIEM
 - **Custom Log Files** — Tail any files you specify; rotation-aware
 - **Process Monitor** — Detects suspicious new processes (encoded PowerShell, reverse shells, etc.)

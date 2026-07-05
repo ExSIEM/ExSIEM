@@ -2,7 +2,7 @@
 /**
  * ExSIEM Endpoint Agent v1.1.0
  *
- * Lightweight Node.js agent for Windows, Linux, and macOS.
+ * Lightweight Node.js agent for Windows, Linux, macOS, and AIX.
  * Collects system metrics, watches log files, forwards syslog,
  * monitors processes, tracks file integrity (FIM), and ships
  * everything to ExSIEM.
@@ -55,7 +55,7 @@ const dns = require("dns");
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
 const AGENT_VERSION = "1.26.0";
-const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
+const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // ── Config ────────────────────────────────────────────────────────────────────
 function loadConfig() {
@@ -894,6 +894,12 @@ function watchAuthLogs() {
     authLogPaths.push("/var/log/auth.log", "/var/log/secure");
   } else if (PLATFORM === "darwin") {
     authLogPaths.push("/var/log/system.log");
+  } else if (PLATFORM === "aix") {
+    // AIX ships no default auth-log file — syslogd routing is configured per
+    // /etc/syslog.conf, so tail the paths auth/authpriv is most commonly sent
+    // to. The binary sources (errpt via /var/adm/ras/errlog and the
+    // failedlogin database) are shipped through syslog forwarding instead.
+    authLogPaths.push("/var/log/syslog", "/var/log/auth.log", "/var/log/messages", "/var/log/secure");
   } else if (PLATFORM === "win32") {
     // Windows: use wmic to get security events
     startWindowsEventWatcher();
