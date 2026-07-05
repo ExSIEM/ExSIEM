@@ -274,7 +274,14 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const field = config.field || "severity";
         const operator = config.operator || "equals";
         const value = config.value;
-        const actual = context.triggerData?.[field] || context[field];
+        // Pick triggerData[field] whenever the key is PRESENT — even when its
+        // value is falsy (0, false, ""). The old `|| context[field]` discarded
+        // those, so conditions like `enabled equals false` or `count equals 0`
+        // silently fell through to context[field] (usually undefined) and never
+        // matched, misrouting playbook branches on numeric/boolean fields.
+        const actual = (context.triggerData != null && field in context.triggerData)
+          ? context.triggerData[field]
+          : context[field];
         let match = false;
         switch (operator) {
           case "equals": match = actual === value; break;
