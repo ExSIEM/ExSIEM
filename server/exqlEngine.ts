@@ -6100,6 +6100,25 @@ function applyWhereOr(pipes: Pipe[], table: any, conditions: any[]): void {
   }
 }
 
+// Numeric comparison against a text/JSONB expression whose value may be
+// non-numeric. A bare `expr::numeric` throws a Postgres cast error the instant
+// any matched row holds non-numeric text (common in heterogeneous JSONB
+// payloads), aborting the whole query → the hunt silently returns nothing. This
+// guards the cast: rows whose value isn't a plain number yield NULL (unmatched),
+// and a non-numeric literal makes the comparison impossible → match nothing.
+function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any {
+  const num = Number(value);
+  if (value === "" || value === null || value === undefined || !Number.isFinite(num)) return sql`1=0`;
+  const guarded = sql`(CASE WHEN (${expr}) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${expr})::numeric END)`;
+  switch (op) {
+    case ">":  return sql`${guarded} > ${num}`;
+    case "<":  return sql`${guarded} < ${num}`;
+    case ">=": return sql`${guarded} >= ${num}`;
+    case "<=": return sql`${guarded} <= ${num}`;
+  }
+  return sql`1=0`;
+}
+
 function buildCondition(table: any, filter: Filter): any {
   // mitreTechnique is not a DB column — search in message field
   if (filter.field === "mitreTechnique") {
@@ -6125,10 +6144,10 @@ function buildCondition(table: any, filter: Filter): any {
       case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
-      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
-      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
-      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
-      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case ">":           return numericCompare(jsonExpr, ">", filter.value);
+      case "<":           return numericCompare(jsonExpr, "<", filter.value);
+      case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
+      case "<=":          return numericCompare(jsonExpr, "<=", filter.value);
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
@@ -6158,10 +6177,10 @@ function buildCondition(table: any, filter: Filter): any {
       case "startswith":  return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":
       case "endswith":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
-      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
-      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
-      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
-      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case ">":           return numericCompare(jsonExpr, ">", filter.value);
+      case "<":           return numericCompare(jsonExpr, "<", filter.value);
+      case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
+      case "<=":          return numericCompare(jsonExpr, "<=", filter.value);
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
@@ -6278,7 +6297,10 @@ function buildCondition(table: any, filter: Filter): any {
       return sql`${col} ~* ${filter.value}`;
     }
     case "not_regex": {
-      if (!safeRegex(filter.value)) return sql`1=1`;
+      // Fail CLOSED (match nothing), like the positive `regex` case. Failing open
+      // (1=1) silently voids an analyst's exclusion filter when the pattern is
+      // rejected by the ReDoS guard, returning the full result set.
+      if (!safeRegex(filter.value)) return sql`1=0`;
       return sql`NOT (${col} ~* ${filter.value})`;
     }
     case "in": {

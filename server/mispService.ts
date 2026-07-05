@@ -97,7 +97,11 @@ export class MispService {
   }
 
   private async validateUrl(): Promise<void> {
-    if (!(await isAllowedMispUrl(this.config.url))) {
+    // isPublicFetchUrlSafe resolves the hostname and re-checks every A/AAAA
+    // record, closing the DNS-rebinding hole the lexical isAllowedMispUrl leaves
+    // open (a public name resolving to 169.254.169.254 / an internal IP). The
+    // lexical check stays as a cheap first gate.
+    if (!isAllowedMispUrl(this.config.url) || !(await isPublicFetchUrlSafe(this.config.url))) {
       throw new Error(`MISP URL is not allowed: ${this.config.url}`);
     }
   }
@@ -115,6 +119,7 @@ export class MispService {
           'Accept': 'application/json',
           'Content-Type': 'application/json'
         },
+        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
         signal: AbortSignal.timeout(15_000),
       });
 
@@ -168,6 +173,7 @@ export class MispService {
           enforce_warninglist: params.enforce_warninglist !== undefined ? params.enforce_warninglist : true,
           includeEventTags: true
         }),
+        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
         signal: AbortSignal.timeout(30_000),
       });
 
@@ -208,6 +214,7 @@ export class MispService {
           published: params.published !== undefined ? params.published : true,
           metadata: true
         }),
+        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
         signal: AbortSignal.timeout(30_000),
       });
 
@@ -228,7 +235,7 @@ export class MispService {
    */
   async getEvent(eventId: string): Promise<MispEvent | null> {
     try {
-      this.validateUrl();
+      await this.validateUrl();
       // MISP event IDs are always integers; validate to prevent path traversal
       if (!/^\d+$/.test(eventId)) throw new Error(`Invalid MISP event ID: ${eventId}`);
       const response = await fetch(`${this.config.url}/events/view/${encodeURIComponent(eventId)}`, {
@@ -238,6 +245,7 @@ export class MispService {
           'Accept': 'application/json',
           'Content-Type': 'application/json'
         },
+        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
         signal: AbortSignal.timeout(30_000),
       });
 
@@ -271,6 +279,7 @@ export class MispService {
           eventid: eventId,
           includeEventTags: true
         }),
+        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
         signal: AbortSignal.timeout(30_000),
       });
 
@@ -389,6 +398,7 @@ export class MispService {
           to_ids: true,
           published: true
         }),
+        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
         signal: AbortSignal.timeout(30_000),
       });
 

@@ -55,7 +55,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.2";
+const AGENT_VERSION = "1.29.3";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -407,6 +407,19 @@ function loadConfig() {
     enableMtls: getBool("ENABLE_MTLS", "enableMtls", false),
     clientCertPath: get("CLIENT_CERT_PATH", "clientCertPath", path.join(process.cwd(), "agent-client-cert.pem")),
     clientKeyPath: get("CLIENT_KEY_PATH", "clientKeyPath", path.join(process.cwd(), "agent-client-key.pem")),
+    // Server-identity verification for the agent→SIEM HTTPS channel. Historically
+    // the agent set rejectUnauthorized:false ("accept any cert") to support
+    // self-signed enterprise SIEMs — but that lets a network MITM impersonate the
+    // SIEM, steal the Bearer key, and push arbitrary active-response actions.
+    //   - serverCaPath: PEM CA/chain to trust (enables full verification).
+    //   - serverFingerprint: sha256 hex of the server's leaf cert to pin (works
+    //     with self-signed certs WITHOUT trusting any CA — recommended default).
+    //   - tlsVerify: force verification against the system CA store.
+    // If none are set the agent keeps the legacy accept-any behavior but logs a
+    // prominent one-time warning so the insecure posture is never silent.
+    serverCaPath: get("SERVER_CA_PATH", "serverCaPath", null),
+    serverFingerprint: get("SERVER_FINGERPRINT", "serverFingerprint", null),
+    tlsVerify: getBool("TLS_VERIFY", "tlsVerify", false),
     // Cloud metadata / IMDS enrichment (see exsiem-cloudmeta.js). When on, the
     // agent probes the link-local Instance Metadata Service (AWS → GCP → Azure,
     // first responder wins), collects instance identity ONCE, stamps it onto
@@ -537,6 +550,59 @@ function pickModule(url) {
   return url.startsWith("https://") ? https : http;
 }
 
+let _tlsInsecureWarned = false;
+function normalizeFingerprint(fp) {
+  return String(fp || "").replace(/^sha256:/i, "").replace(/:/g, "").trim().toLowerCase();
+}
+
+// Apply server-identity verification to an https request options object based on
+// config. Precedence: CA file → system-CA verify → fingerprint pin → (legacy,
+// warned) accept-any. Returns the pin (hex) to enforce on secureConnect, or null.
+function applyServerTls(options) {
+  if (config.serverCaPath) {
+    try {
+      options.ca = fs.readFileSync(config.serverCaPath);
+      options.rejectUnauthorized = true;
+    } catch (e) {
+      // Fail closed: an operator asked for CA verification but the CA is
+      // unreadable — do NOT silently downgrade to accept-any.
+      console.error(`[tls] serverCaPath unreadable (${config.serverCaPath}): ${e.message} — enforcing verification anyway`);
+      options.rejectUnauthorized = true;
+    }
+    return null;
+  }
+  if (config.tlsVerify) { options.rejectUnauthorized = true; return null; }
+  if (config.serverFingerprint) {
+    // Pin the leaf cert fingerprint — verifies server identity even for a
+    // self-signed cert, without trusting any CA. rejectUnauthorized stays false
+    // (self-signed), but the secureConnect handler tears down the socket unless
+    // the presented cert matches the pin.
+    options.rejectUnauthorized = false;
+    return normalizeFingerprint(config.serverFingerprint);
+  }
+  options.rejectUnauthorized = false;
+  if (!_tlsInsecureWarned) {
+    _tlsInsecureWarned = true;
+    console.warn(`[tls] SECURITY: server certificate verification is DISABLED for ${config.url} — no serverCaPath / serverFingerprint / tlsVerify configured. The agent will trust ANY TLS certificate, letting a network attacker impersonate the SIEM, capture the API key, and push active-response actions. Set serverFingerprint (recommended) or serverCaPath to close this.`);
+  }
+  return null;
+}
+
+// Enforce a leaf-cert fingerprint pin on a request's TLS socket. No-op if pin is null.
+function enforceFingerprintPin(req, pin) {
+  if (!pin) return;
+  req.on("socket", (socket) => {
+    if (typeof socket.getPeerCertificate !== "function") return; // plain http
+    socket.on("secureConnect", () => {
+      const cert = socket.getPeerCertificate();
+      const got = normalizeFingerprint(cert && cert.fingerprint256);
+      if (got !== pin) {
+        req.destroy(new Error(`server certificate fingerprint mismatch (pin failed): got ${got || "none"}`));
+      }
+    });
+  });
+}
+
 function doRequest(url, method, body, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
@@ -555,8 +621,10 @@ function doRequest(url, method, body, timeoutMs = 10000) {
         ...(config.tenantId ? { "X-Tenant-Id": config.tenantId } : {}),
       },
       timeout: timeoutMs,
-      rejectUnauthorized: false, // Allow self-signed certs in enterprise environments
     };
+    // Server-identity verification (CA / fingerprint pin / system-CA), replacing
+    // the old unconditional accept-any. Pin is enforced on secureConnect below.
+    const _serverPin = parsed.protocol === "https:" ? applyServerTls(options) : null;
 
     // mTLS-style pinned auth: present the client cert on HTTPS requests (so a
     // requestCert HTTPS server / client-cert-verifying proxy sees the peer
@@ -584,6 +652,7 @@ function doRequest(url, method, body, timeoutMs = 10000) {
         }
       });
     });
+    enforceFingerprintPin(req, _serverPin);
 
     req.on("timeout", () => {
       req.destroy();
@@ -2221,8 +2290,8 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
         "X-Agent-Hostname": config.hostname,
       },
       timeout: timeoutMs,
-      rejectUnauthorized: false,
     };
+    const _serverPin = parsed.protocol === "https:" ? applyServerTls(options) : null;
     const mod = pickModule(url);
     const req = mod.request(options, (res) => {
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -2241,6 +2310,7 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
         } catch (e) { reject(e); }
       });
     });
+    enforceFingerprintPin(req, _serverPin);
     req.on("timeout", () => { req.destroy(); reject(new Error("Download timeout")); });
     req.on("error", reject);
     req.end();
@@ -2331,7 +2401,24 @@ const selfProtect = createSelfProtect({
   configPath: SELFPROTECT_CONFIG_PATH,
   hashFile, // REUSE FIM's sha256 helper
   log: (m) => console.warn("[self-protect] " + m),
-  isUpgradeInProgress: () => { try { return fs.existsSync(UPGRADE_MARKER_PATH); } catch { return false; } },
+  // The upgrade handshake suppresses tamper alerts, so a bare existsSync() let an
+  // attacker `touch agent-upgrade.marker` to silence self-protection while editing
+  // the runtime. Require the marker to be the JSON the self-updater actually
+  // writes ({toVersion, ts, ...}) AND to be recent: an upgrade completes in
+  // seconds, so only a marker written within the last 15 min suppresses alerts.
+  // This also auto-expires a stale marker from a crashed upgrade (which otherwise
+  // disabled tamper detection permanently).
+  isUpgradeInProgress: () => {
+    try {
+      const raw = fs.readFileSync(UPGRADE_MARKER_PATH, "utf8");
+      const m = JSON.parse(raw);
+      if (!m || typeof m.toVersion !== "string" || !m.ts) return false;
+      const tsMs = new Date(m.ts).getTime();
+      if (!Number.isFinite(tsMs)) return false;
+      const ageMs = Date.now() - tsMs;
+      return ageMs >= -5 * 60 * 1000 && ageMs <= 15 * 60 * 1000; // recent, allow small clock skew
+    } catch { return false; }
+  },
   serviceManaged: () => !!process.env.INVOCATION_ID || process.env.EXSIEM_SERVICE_MANAGED === "1",
 });
 

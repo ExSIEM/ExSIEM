@@ -80,11 +80,16 @@ function isLoopbackIp(ip) {
 }
 
 // Sane username/process-name charset — no whitespace, no shell metacharacters.
-// The agent never interpolates these into a shell anyway (see runOne), but a
-// malformed name is refused early.
+// These names ARE interpolated into command strings run via a shell
+// (buildLinux/buildWindows → execSync in defaultExec), so this regex is the
+// primary barrier against command injection: it excludes ; | & ` ( ) < > $( )
+// {} space and newline. It intentionally permits `\` and `$` for Windows
+// DOMAIN\user / MACHINE$ accounts (neither can inject without the excluded
+// `(`/backtick/`{`). A leading `-` is refused so the value can't be parsed as a
+// flag by the target tool (argument injection, e.g. username "--help").
 const NAME_RE = /^[A-Za-z0-9._\-\\$@]+$/;
 function isSafeName(n) {
-  return typeof n === "string" && n.length > 0 && n.length <= 256 && NAME_RE.test(n);
+  return typeof n === "string" && n.length > 0 && n.length <= 256 && n[0] !== "-" && NAME_RE.test(n);
 }
 
 /**
@@ -168,6 +173,18 @@ function createActions(options = {}) {
   const log = options.log || ((m) => console.warn(m));
   const selfPid = options.selfPid || process.pid;
   const agentUser = (options.agentUser || safeUser()).toLowerCase();
+  // Process names that a name-based kill (`pkill -x` / `taskkill /IM`) would
+  // match to the agent itself. The agent runs as `node exsiem-agent.js`, so its
+  // comm is the interpreter ("node"/"node.exe"), NOT "exsiem" — a kill_process
+  // with processName:"node" would otherwise pass the "exsiem" guard and take out
+  // the agent (and every other Node process). Refuse the interpreter and script
+  // basenames; PID-targeted kills of a specific hostile process are still
+  // allowed (and guarded against selfPid).
+  const selfProcNames = new Set(
+    [options.selfProcName, path.basename(process.execPath || ""), path.basename(process.argv[1] || "")]
+      .filter(Boolean)
+      .map((s) => String(s).toLowerCase())
+  );
   const siemPort = Number(options.siemServerPort) > 0 ? Number(options.siemServerPort) : 443;
   const snapshotPath = options.snapshotPath
     || path.join(process.cwd(), platform === "win32" ? "agent-isolation-snapshot.wfw" : "agent-isolation-snapshot.rules");
@@ -213,8 +230,10 @@ function createActions(options = {}) {
         }
         if (p.processName !== undefined) {
           const n = String(p.processName).toLowerCase();
-          if (n.includes("exsiem-agent") || n === "exsiem" ) {
-            return { ok: false, reason: "refusing to kill the agent's own process" };
+          const nBase = n.replace(/\.exe$/, "");
+          if (n.includes("exsiem-agent") || n === "exsiem" ||
+              selfProcNames.has(n) || selfProcNames.has(nBase) || selfProcNames.has(nBase + ".exe")) {
+            return { ok: false, reason: "refusing to kill the agent's own process/interpreter" };
           }
         }
         return { ok: true };

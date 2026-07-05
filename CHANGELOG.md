@@ -2,6 +2,83 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.43.0] - 2026-07-05
+
+### Fix — agent MITM/self-DoS hardening, MISP SSRF, exQL correctness
+
+A fifth adversarial review pass (agent active-response/self-protection, threat-intel/
+MISP feeds, exQL search engine, file-upload/download surface) found one HIGH agent
+defect and several MED issues. The file-upload/download surface reviewed clean.
+Agent runtime → 1.29.3.
+
+**Agent (endpoint)**
+
+- **Server identity was never verified — a network MITM could take over active
+  response** (`agent/exsiem-agent.js`, HIGH). The agent's request paths hard-coded
+  `rejectUnauthorized: false` ("accept any cert for self-signed enterprise SIEMs"),
+  and mTLS only presents the *client* cert — nothing pinned the *server*. A MITM on
+  the route to the SIEM could present any certificate, capture the `Bearer` API key,
+  and answer `/actions/pending` with arbitrary commands (`isolate_host`,
+  `kill_process`, `disable_user`, …), which flow straight into the active-response
+  runner. Fixed by adding real server verification: `serverCaPath` (CA/chain →
+  full verification), `serverFingerprint` (leaf-cert SHA-256 pin — verifies a
+  self-signed SIEM *without* trusting a CA, recommended), and `tlsVerify` (system
+  CA). When none is configured the agent keeps the legacy accept-any behavior but
+  logs a prominent one-time security warning, and a misconfigured `serverCaPath`
+  fails closed instead of silently downgrading.
+- **`kill_process` by name could kill the agent itself** (`agent/exsiem-actions.js`,
+  MED). The self-kill guard only refused names containing `exsiem`, but the agent
+  runs as `node exsiem-agent.js` — so `processName:"node"` passed the guard and
+  `pkill -9 -x node` would take out the agent (and every Node process). The guard
+  now also refuses the interpreter/script basenames (`node`/`node.exe`, argv[1]);
+  PID-targeted kills of a specific hostile process are still allowed.
+- **Argument injection via a leading dash in a name** (`agent/exsiem-actions.js`,
+  MED). `isSafeName` permitted values starting with `-`, so a server-supplied
+  `username`/`processName` like `--help`/`-rf` was parsed as a *flag* by the target
+  tool (`usermod --help`, `pkill -x -<flag>`). Now refused. The misleading "never a
+  shell" comment was corrected — these names ARE interpolated into shell command
+  strings, so the charset regex is the primary injection barrier.
+- **Anti-tamper bypass via a forgeable upgrade marker** (`agent/exsiem-agent.js`,
+  MED). `isUpgradeInProgress()` returned true for a bare `existsSync()` of
+  `agent-upgrade.marker`, and during an "upgrade" self-protection silently
+  re-baselines instead of alerting — so an attacker could `touch` the marker to
+  silence tamper detection while editing the runtime. It now requires the marker to
+  be the JSON the self-updater actually writes (`{toVersion, ts, …}`) AND to be
+  recent (≤15 min), which also fixes a reliability bug where a stale marker from a
+  crashed upgrade disabled tamper detection permanently.
+
+**Server**
+
+- **SSRF in MISP threat-intel fetches** (`server/mispService.ts`, HIGH+MED). `getEvent`
+  called `validateUrl()` without `await`, so its SSRF check never ran (the sole
+  method missing it) — a tenant-configured MISP `url` of `http://169.254.169.254`
+  was fetched unchecked. Additionally the URL guard was lexical-only (no DNS
+  resolution → DNS-rebinding bypass) and every fetch followed redirects. Fixed by
+  awaiting the check, upgrading `validateUrl` to the DNS-resolving
+  `isPublicFetchUrlSafe`, and adding `redirect:"error"` to all six fetches.
+- **exQL numeric comparisons over JSONB silently returned nothing**
+  (`server/exqlEngine.ts`, MED). `np./rp.` numeric operators (`>`,`<`,`>=`,`<=`)
+  cast the JSONB value unconditionally to `::numeric`, so one non-numeric row (common
+  in heterogeneous payloads) aborted the whole query with a cast error — a hunt like
+  `where np.event.duration > 1000` returned an error/empty instead of results. Now
+  routed through a guarded `CASE WHEN … ~ '^-?[0-9]+(\.[0-9]+)?$'` cast (non-numeric
+  values are unmatched, not fatal); verified against a live DB.
+- **exQL `not_regex` failed open** (`server/exqlEngine.ts`, LOW/MED). When the ReDoS
+  guard rejected a pattern, `not_regex` returned `1=1` (match everything), silently
+  voiding an analyst's exclusion. Now fails closed (`1=0`), matching the positive
+  `regex` case.
+
+Deferred with rationale: domain/URL-typed IOCs are loaded but never matched against
+log host/DNS fields (a real detection-coverage gap, but a feature-sized change needing
+its own field-extraction + normalization design — tracked separately); the exQL
+in-memory `eventstats` fetch pool (200k) is a documented correctness/UX tradeoff, not
+tightened here; scalar `between` on a text column left as-is to avoid regressing the
+common numeric-column path.
+
+New regression tests: leading-dash arg injection refused, `node` interpreter self-kill
+refused, Windows `MACHINE$`/`DOMAIN\user` still allowed. Green: tsc, smoke (13,882),
+agent action/live-query/log-pipe/DNS/mTLS/self-protect/self-update suites, exQL suites.
+
 ## [2.42.1] - 2026-07-05
 
 ### Fix — correlation detection gap, AI tenant-isolation, and auth hardening
