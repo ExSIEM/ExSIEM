@@ -64,6 +64,17 @@ const EMPTY_STATUS: SyncStatus = {
 let _tableReady = false;
 let _syncing = false;
 
+// Consumers (ipReputationEngine, alertEnrichmentPipeline) register a callback
+// to drop their per-IP geo caches when a sync lands new data — otherwise a
+// negative cache entry from a lookup made before the first sync would keep
+// returning "not found" for up to the cache TTL. Kept as a registry so this
+// module never imports its consumers (avoids an import cycle).
+const _onSyncComplete: Array<() => void> = [];
+export function onSyncComplete(cb: () => void): void { _onSyncComplete.push(cb); }
+function fireSyncComplete(): void {
+  for (const cb of _onSyncComplete) { try { cb(); } catch { /* best-effort */ } }
+}
+
 // ── Table bootstrap (runtime, so it works without a drizzle-kit migration) ───
 export async function ensureGeoipTable(): Promise<void> {
   if (_tableReady) return;
@@ -254,6 +265,8 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
       state: "success", lastSyncAt: new Date().toISOString(), networkCount: count,
       editionId: cfg.editionId, durationMs: Date.now() - started, error: null,
     });
+    invalidateAvailability();
+    fireSyncComplete(); // let enrichment engines drop stale (incl. negative) geo cache
     log.info(`MaxMind sync complete: ${count} networks (${cfg.editionId}) in ${Date.now() - started}ms`);
     return status;
   } catch (err: any) {

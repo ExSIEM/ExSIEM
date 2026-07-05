@@ -32,6 +32,10 @@ setInterval(() => {
     if (now - v.ts > 3_600_000) geoCache.delete(k);
   }
 }, 10 * 60 * 1000).unref();
+// Drop cached geo (incl. negative entries) on a MaxMind sync so newly-synced
+// networks resolve immediately rather than after the cache TTL.
+maxmind.onSyncComplete(() => geoCache.clear());
+
 async function geoLookup(ip: string): Promise<any | null> {
   if (!ip || ip === "N/A" || isPrivateIp(ip)) return null;
   const cached = geoCache.get(ip);

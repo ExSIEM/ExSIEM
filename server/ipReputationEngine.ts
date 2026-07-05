@@ -75,6 +75,11 @@ const GEO_CACHE_MAX = 10_000;
 const geoCache = new Map<string, { data: GeoData | null; ts: number }>();
 const GEO_CACHE_TTL_MS = 3_600_000;
 
+// Drop cached geo (including negative "not found" entries) whenever a MaxMind
+// sync lands new data, so freshly-synced networks resolve immediately instead
+// of waiting out the cache TTL.
+maxmind.onSyncComplete(() => geoCache.clear());
+
 // Validate IPv4/IPv6 format before embedding in a URL path
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 const IPV6_RE = /^[0-9a-fA-F:]+$/;
