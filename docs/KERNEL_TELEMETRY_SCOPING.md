@@ -10,6 +10,35 @@ waves deliberately break the agent's defining constraint — *zero external
 dependencies, pure Node.js* — and that is a decision to make consciously, not by
 accident.
 
+## Live end-to-end verification (whole pipeline, real server + real binary)
+
+The full **distribution → provision → verify → spawn** pipeline was exercised
+against a running stack (real PostgreSQL + the ExSIEM server) with the actual
+compiled eBPF sidecar staged in `agent-addons/dist/`:
+
+1. **Signed manifest** — `GET /api/agents/addons` (Bearer-auth'd) returned the
+   staged sidecar with its **real sha256** and an HMAC signature.
+2. **Download route** — `GET /downloads/agent-addons/<name>` served the exact
+   bytes (sha256 matched); a non-whitelisted name → **404**, a traversal attempt
+   → **400**.
+3. **Auto-provisioner** (`exsiem-ktelfetch.js`, real HTTP) — downloaded, verified
+   the sha256, `chmod +x`, and atomically installed the binary; a second run was
+   **idempotent** (`current`, no re-download); corrupting the on-disk binary was
+   **detected and re-provisioned** from the verified good copy (fail-closed).
+4. **Consumer** (`exsiem-ktelemetry.js`) — verified the sha256 pin **before
+   spawn**, launched the provisioned sidecar, and **real kernel-telemetry events
+   flowed** into the agent; a **wrong pin refused to spawn** (`ktel-disabled(
+   hash-mismatch)`).
+5. **Operator console** — the Agents → Configure "Kernel Telemetry" section was
+   headless-Chromium-driven (render + reactive enable/disable of the manual
+   path/sha256 fields) and a `PATCH /api/agents/:id/config` round-trip persisted
+   the new keys. Screenshot: [kernel-telemetry-config-ui.png](kernel-telemetry-config-ui.png).
+
+Unit coverage backs each stage: `tests/agent-ktelemetry.test.ts` (211),
+`tests/agent-ktelfetch.test.ts` (44), `tests/agent-addons.test.ts` (21), plus the
+Go decode suites for both sidecars — all green alongside `tsc` and the 13,882-check
+smoke suite.
+
 ---
 
 ## 1. The gap we are closing
