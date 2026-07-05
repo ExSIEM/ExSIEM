@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.44.0] - 2026-07-05
+
+### Fix — domain/URL IOCs are now matched against logs (were silently ignored)
+
+- **Domain-typed threat indicators never fired an alert** (`server/realtimePipeline.ts`,
+  MED — detection coverage). The realtime IOC-matching pass loaded both `IP` and
+  `Domain` IOCs into its cache but only ever looked up `sourceIp`/`destinationIp`,
+  so any imported malicious *domain* (MISP, abuse.ch, CSV — these feeds are
+  domain-heavy) produced zero detections when it appeared in DNS/proxy/HTTP logs.
+  Added `extractLogDomains()`, which pulls host/domain candidates from each log's
+  message + application field, un-defangs common obfuscations (`evil[.]com`,
+  `hxxp://`) so a defanged mention still matches the clean IOC value, and looks
+  each up against the cache. Both IP and domain matches now flow through a shared
+  `fireIocAlert()` (same 5-minute fingerprint dedup). Guards keep it cheap and
+  safe: domain extraction only runs when the cache actually holds domain IOCs
+  (tracked at refresh time), the message scan is capped (2 KB, ≤12 candidates),
+  IPv4 literals are excluded, and the extractor is linear (ReDoS-verified — an
+  adversarial 6 KB token + 5 000 labels parses in <1 ms). Only exact matches
+  against the known-bad cache fire, so extra candidates are inert. New test:
+  `tests/ioc-domain-match.test.ts` (10 assertions covering extraction, defang,
+  IPv4 exclusion, bounds, and ReDoS safety).
+
+This closes the gap deferred in 2.43.0. Green: tsc, smoke (13,882),
+ioc-domain-match (10).
+
 ## [2.43.0] - 2026-07-05
 
 ### Fix — agent MITM/self-DoS hardening, MISP SSRF, exQL correctness

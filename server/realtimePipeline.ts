@@ -205,12 +205,72 @@ let iocCacheByTenant: Map<string, Map<string, CachedIOC>> = new Map();
 let iocCacheGlobal: Map<string, CachedIOC> = new Map(); // tenantId === '' rows (shared/global IOCs)
 let iocCacheSize = 0;
 let iocCacheRefreshed = 0;
+let iocCacheHasDomains = false; // any Domain-typed IOC loaded? gates domain extraction cost
 const IOC_CACHE_TTL = 5 * 60_000;
 
 function lookupIoc(tenantId: string, val: string): CachedIOC | undefined {
   if (!val) return undefined;
   const t = iocCacheByTenant.get(tenantId);
   return t?.get(val) ?? iocCacheGlobal.get(val);
+}
+
+// Domain/host candidates for IOC matching. Domain-typed IOCs are loaded into the
+// cache but were never matched (only sourceIp/destinationIp were), so imported
+// malicious domains never fired. This pulls host/domain tokens out of a log's
+// message + application field, un-defanging common obfuscations (evil[.]com,
+// hxxp://) so a defanged mention still matches the clean IOC value. Bounded
+// (message capped to 2 KB, ≤12 candidates) to keep the hot path cheap; only
+// exact matches against the known-bad cache fire, so extra candidates are inert.
+const DOMAIN_RE = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b/gi;
+const MAX_DOMAIN_CANDIDATES = 12;
+export function extractLogDomains(log: any): string[] {
+  const out = new Set<string>();
+  const push = (raw: any) => {
+    if (out.size >= MAX_DOMAIN_CANDIDATES || !raw || typeof raw !== "string") return;
+    const d = raw.toLowerCase().replace(/\.$/, "").replace(/:\d+$/, "");
+    if (d.length >= 4 && d.length <= 253 && d.includes(".") && !/^\d+(\.\d+){3}$/.test(d)) out.add(d);
+  };
+  push((log as any).application);
+  const msg = String(log.message || "").slice(0, 2048)
+    .replace(/\[\.\]|\(\.\)|\{\.\}/g, ".").replace(/\bhxxp/gi, "http");
+  DOMAIN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null, n = 0;
+  while (n < MAX_DOMAIN_CANDIDATES && (m = DOMAIN_RE.exec(msg)) !== null) { push(m[1]); n++; }
+  return Array.from(out);
+}
+
+// Raise a deduped IOC-match alert. Shared by IP and Domain matching. The
+// fingerprint dedup buckets on the LOG's timestamp (not processing time) so the
+// streaming and batch paths (or two workers) can't straddle a window boundary
+// and defeat the ON CONFLICT dedup.
+function fireIocAlert(log: any, tenantId: string, hitValue: string, kind: "IP" | "Domain", matchedIoc: CachedIOC): void {
+  pipelineStats.correlationMatches++;
+  const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
+  const iocBucket = Math.floor(iocTs / (5 * 60_000));
+  const iocFingerprint = createHash("sha256")
+    .update(`${tenantId}:ioc:${hitValue}:${iocBucket}`)
+    .digest("hex").slice(0, 32);
+  db.execute(sql`
+    INSERT INTO alerts (
+      tenant_id, title, description,
+      severity, status, category, threat_score,
+      fingerprint, duplicate_count
+    ) VALUES (
+      ${tenantId},
+      ${"IOC Match: " + hitValue},
+      ${kind + " " + hitValue + " matched a known threat indicator. " + (matchedIoc.description || "") + " Seen in log from " + ((log as any).source || "unknown") + " (" + (log.message?.substring(0, 120) || "") + ")."},
+      ${matchedIoc.severity || "high"},
+      ${"new"},
+      ${"intrusion"},
+      ${8.0},
+      ${iocFingerprint},
+      1
+    )
+    ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
+    DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
+  `)
+    .then(() => { pipelineStats.alertsCreated++; })
+    .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
 }
 
 async function refreshIocCache(): Promise<void> {
@@ -228,9 +288,11 @@ async function refreshIocCache(): Promise<void> {
     // a partially-built map.
     const byTenant = new Map<string, Map<string, CachedIOC>>();
     const global = new Map<string, CachedIOC>();
+    let hasDomains = false;
     for (const r of rows as any[]) {
       const v = (r.value || "").toLowerCase();
       if (!v) continue;
+      if (r.type === "Domain") hasDomains = true;
       const entry: CachedIOC = {
         value: v,
         severity: (r.threatLevel as string) || "medium",
@@ -248,6 +310,7 @@ async function refreshIocCache(): Promise<void> {
     iocCacheByTenant = byTenant;
     iocCacheGlobal = global;
     iocCacheSize = rows.length;
+    iocCacheHasDomains = hasDomains;
     iocCacheRefreshed = Date.now();
   } catch (err: any) {
     plog.warn(`IOC cache refresh failed — will retry in 60s: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -743,47 +806,23 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
     }
   }
 
-  // ── 1b. IOC matching — check sourceIp/destinationIp against IOC cache ──
-  // O(1) lookup per IP per log via the Map<tenant, Map<value, ioc>> index.
+  // ── 1b. IOC matching — check sourceIp/destinationIp AND host/domain against the
+  // IOC cache. O(1) lookup per candidate via the Map<tenant, Map<value, ioc>> index.
   if (iocCacheSize > 0) {
     for (const log of batch) {
       const tenantId = log.tenantId || "";
       const srcIp  = ((log as any).sourceIp      || "").toLowerCase();
       const dstIp  = ((log as any).destinationIp || "").toLowerCase();
-      const matchedIoc = lookupIoc(tenantId, srcIp) || lookupIoc(tenantId, dstIp);
-      if (matchedIoc) {
-        const hitIp = srcIp === matchedIoc.value ? srcIp : dstIp;
-        pipelineStats.correlationMatches++;
-        // Fingerprint dedup: one IOC alert per IP per 5-minute window per tenant.
-        // Bucket from the LOG's timestamp, not processing time — otherwise the
-        // streaming and batch paths (or two workers) processing the same event
-        // can straddle a window boundary and defeat the ON CONFLICT dedup.
-        const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
-        const iocBucket = Math.floor(iocTs / (5 * 60_000));
-        const iocFingerprint = createHash("sha256")
-          .update(`${tenantId}:ioc:${hitIp}:${iocBucket}`)
-          .digest("hex").slice(0, 32);
-        db.execute(sql`
-          INSERT INTO alerts (
-            tenant_id, title, description,
-            severity, status, category, threat_score,
-            fingerprint, duplicate_count
-          ) VALUES (
-            ${tenantId},
-            ${"IOC Match: " + hitIp},
-            ${"IP " + hitIp + " matched a known threat indicator. " + (matchedIoc.description || "") + " Seen in log from " + ((log as any).source || "unknown") + " (" + (log.message?.substring(0, 120) || "") + ")."},
-            ${matchedIoc.severity || "high"},
-            ${"new"},
-            ${"intrusion"},
-            ${8.0},
-            ${iocFingerprint},
-            1
-          )
-          ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
-          DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
-        `)
-          .then(() => { pipelineStats.alertsCreated++; })
-          .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
+      const ipIoc = lookupIoc(tenantId, srcIp) || lookupIoc(tenantId, dstIp);
+      if (ipIoc) {
+        fireIocAlert(log, tenantId, srcIp === ipIoc.value ? srcIp : dstIp, "IP", ipIoc);
+      }
+      // Domain IOC matching (only when the cache actually holds domains).
+      if (iocCacheHasDomains) {
+        for (const dom of extractLogDomains(log)) {
+          const domIoc = lookupIoc(tenantId, dom);
+          if (domIoc) { fireIocAlert(log, tenantId, dom, "Domain", domIoc); break; }
+        }
       }
     }
   }
