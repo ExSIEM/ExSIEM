@@ -199,6 +199,43 @@ function buildBaseline(values: number[]): Baseline {
   return { mean, stddev, count: n, min, max, p95 };
 }
 
+// Circular ("clock") baseline for hour-of-day values. A linear buildBaseline is
+// wrong for time-of-day: a user who logs in at 23:00 and 01:00 has a linear mean
+// of ~12:00 (noon — the opposite of the truth) and a huge stddev, so a normal
+// login flags as anomalous. Compute the mean/stddev on the 24-hour circle via
+// vector averaging. Returned mean is in [0,24); stddev is angular deviation
+// expressed in hours. Same shape as buildBaseline so downstream consumers work.
+function buildCircularHourBaseline(hours: number[]): Baseline {
+  const n = hours.length;
+  if (n === 0) return { mean: 0, stddev: 0, count: 0, min: 0, max: 0, p95: 0 };
+  const TWO_PI = Math.PI * 2;
+  const toRad = TWO_PI / 24;
+  let sumSin = 0, sumCos = 0, min = hours[0], max = hours[0];
+  for (const h of hours) {
+    const a = h * toRad;
+    sumSin += Math.sin(a);
+    sumCos += Math.cos(a);
+    if (h < min) min = h;
+    if (h > max) max = h;
+  }
+  const meanSin = sumSin / n, meanCos = sumCos / n;
+  let meanAngle = Math.atan2(meanSin, meanCos);
+  if (meanAngle < 0) meanAngle += TWO_PI;
+  const meanHour = meanAngle / toRad;
+  // R = mean resultant length in [0,1]; 1 = perfectly clustered, 0 = uniform.
+  const R = Math.min(1, Math.sqrt(meanSin * meanSin + meanCos * meanCos));
+  // Circular stddev (radians) = sqrt(-2 ln R), converted to hours; floored so a
+  // tight cluster still has a usable, non-zero denominator (matches buildBaseline).
+  const stddevHours = R > 0 ? Math.sqrt(-2 * Math.log(R)) / toRad : 12;
+  return { mean: meanHour, stddev: stddevHours || 0.001, count: n, min, max, p95: 0 };
+}
+
+// Shortest distance between two hours on the 24-hour clock (0..12).
+function circularHourDistance(a: number, b: number): number {
+  const raw = Math.abs(a - b) % 24;
+  return Math.min(raw, 24 - raw);
+}
+
 function zScore(value: number, baseline: Baseline): number {
   if (baseline.count < 10 || baseline.stddev <= 0 || !isFinite(baseline.stddev)) return 0;
   const z = Math.abs(value - baseline.mean) / baseline.stddev;
@@ -306,7 +343,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     const loginHours = userLogs
       .filter(l => l.category === "authentication" || l.action === "login")
       .map(l => new Date(l.timestamp).getHours());
-    if (loginHours.length > 5) existing.baselines.loginHour = buildBaseline(loginHours);
+    if (loginHours.length > 5) existing.baselines.loginHour = buildCircularHourBaseline(loginHours);
 
     // Events per hour
     const hourBuckets = new Map<number, number>();
@@ -382,9 +419,12 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     existing.lastUpdated = new Date();
     profileCacheSet(profileKey, existing);
 
+    // Wrap onto the 24-hour clock — the circular mean±stddev can run below 0 or
+    // past 23, which must not be persisted as a negative/overflowed hour.
+    const wrapHour = (h: number) => ((Math.round(h) % 24) + 24) % 24;
     const normalHours = loginHours.length > 5
-      ? { start: Math.floor(existing.baselines.loginHour.mean - existing.baselines.loginHour.stddev),
-          end: Math.ceil(existing.baselines.loginHour.mean + existing.baselines.loginHour.stddev) }
+      ? { start: wrapHour(existing.baselines.loginHour.mean - existing.baselines.loginHour.stddev),
+          end: wrapHour(existing.baselines.loginHour.mean + existing.baselines.loginHour.stddev) }
       : null;
 
     pending.push({
@@ -674,18 +714,21 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
     const baseline = profile?.baselines.outboundConnsPerHour;
     if (!baseline || baseline.count < 10) continue;
 
-    // Scale to per-window rate
-    const scaledBaseline = { ...baseline, mean: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) };
-    const z = zScore(connCount, scaledBaseline);
+    // Scale the observed count up to the per-hour baseline scale (mean AND
+    // stddev are per-hour). Scaling only the baseline mean down while leaving
+    // stddev per-hour inflated the z denominator and silently understated the
+    // score, missing real spikes.
+    const scaledConnCount = connCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledConnCount, baseline);
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "connection_spike", mitreTactic: "Discovery",
         mitreTechniqueId: "T1135", mitreTechniqueName: "Network Share Discovery",
         severity: severityFromZScore(z),
-        description: `${srcIp} generated ${connCount} connections in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(scaledBaseline.mean)})`,
+        description: `${srcIp} generated ${connCount} connections in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))})`,
         baselineDeviation: z,
-        evidence: { connections: connCount, baseline: scaledBaseline.mean },
+        evidence: { connections: connCount, baseline: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
@@ -911,8 +954,10 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
     if (!baseline || baseline.count < 10) continue;
 
     const eventCount = eventCountBySource.get(srcIp) ?? 0;
-    const scaledBaseline = { ...baseline, mean: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) };
-    const z = zScore(eventCount, scaledBaseline);
+    // Scale the observed count up to the per-hour baseline scale (see
+    // detectConnectionSpike) so mean and stddev share one scale.
+    const scaledEventCount = eventCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledEventCount, baseline);
 
     if (z >= CONFIG.HIGH_SEVERITY_ZSCORE) {
       anomalies.push({
@@ -920,9 +965,9 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
         detectorName: "unusual_outbound_volume", mitreTactic: "Exfiltration",
         mitreTechniqueId: "T1048", mitreTechniqueName: "Exfiltration Over Alternative Protocol",
         severity: severityFromZScore(z),
-        description: `${srcIp} generated abnormal outbound activity (${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(scaledBaseline.mean)})`,
+        description: `${srcIp} generated abnormal outbound activity (${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))})`,
         baselineDeviation: z,
-        evidence: { eventCount, dataVolumeProxy: volume, baseline: scaledBaseline.mean },
+        evidence: { eventCount, dataVolumeProxy: volume, baseline: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
@@ -1172,7 +1217,12 @@ function detectUnusualLoginHours(tenantId: string, logs: any[]): DetectedAnomaly
     if (!baseline || baseline.count < 20) continue;
 
     const hour = new Date(l.timestamp).getHours();
-    const z = zScore(hour, baseline);
+    // Circular z: distance on the 24-hour clock (not linear subtraction) over
+    // the circular stddev. A 23:00 login against a midnight baseline is 1h away,
+    // not 23h — linear scoring produced ~23σ false positives for night-shift and
+    // around-midnight users.
+    if (baseline.stddev <= 0 || !isFinite(baseline.stddev)) continue;
+    const z = circularHourDistance(hour, baseline.mean) / baseline.stddev;
 
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
       anomalies.push({
@@ -1326,7 +1376,9 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
   for (const [user, fileCount] of byUser) {
     const profile = profileCache.get(`user:${tenantId}:${user}`);
     const baseline = profile?.baselines.fileAccessPerHour;
-    if (!baseline || baseline.count < 7) continue;
+    // Gate at <10 to match zScore's minimum-sample requirement; a <7 gate left
+    // counts 7–9 running the detector but zScore always returned 0 (dead zone).
+    if (!baseline || baseline.count < 10) continue;
     const z = zScore(fileCount, baseline);
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && fileCount > 50) {
       anomalies.push({
@@ -1438,6 +1490,10 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
     for (const tenant of allTenants) {
       const tenantId = tenant.id;
+      // Per-tenant count for the Phase-6 broadcast. Using the cumulative
+      // totalAnomalies would push tenant A's count to tenant B (wrong count +
+      // minor cross-tenant leak) on a full multi-tenant cycle.
+      let tenantAnomalies = 0;
 
       // Phase 1: Build/update baselines. ONE column-projected fetch shared
       // across the user / endpoint / network builders — replaces three
@@ -1446,13 +1502,18 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       // per row) so the wire bytes shrink ~10–50×; the planner still uses
       // the (tenant_id, timestamp) composite index.
       const baselineWindowStart = new Date(Date.now() - CONFIG.BASELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-      const baselineLogs = await db.select(BLADE_COLS).from(securityLogs)
+      // Take the MOST RECENT 50k logs in the window (DESC + limit), then flip
+      // back to ascending for downstream use. Ordering ASC + limit returned the
+      // OLDEST 50k, so any tenant exceeding 50k logs in the window baselined
+      // only its earliest slice — baselines froze to the window's start and
+      // never saw recent behavior. DESC caps the query on the newest rows.
+      const baselineLogs = ((await db.select(BLADE_COLS).from(securityLogs)
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, baselineWindowStart),
         ))
-        .orderBy(securityLogs.timestamp)
-        .limit(50000) as unknown as BladeLog[];
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(50000)) as unknown as BladeLog[]).reverse();
 
       await buildUserProfiles(tenantId, baselineLogs);
       await buildEndpointProfiles(tenantId, baselineLogs);
@@ -1557,11 +1618,12 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             dupSet = new Set(recentAnomalies.map((r: any) => `${r.username}:${r.type}`));
           });
 
-          // Step 4d: Build and filter anomaly rows, accumulate risk deltas
+          // Step 4d: Build and filter anomaly rows. The dupSet read above is a
+          // PRE-filter (cheap, avoids wasting AI triage on likely dupes); the
+          // AUTHORITATIVE dedup happens under the lock in step 4e together with
+          // the insert, so a concurrent run can't slip a duplicate in between.
           const anomalyRows: any[] = [];
-          const alertRows: any[] = [];
-          const escalate: Array<{ anomaly: any; row: any }> = [];
-          const riskDeltas = new Map<string, { profileId: string; delta: number; profile: typeof existingProfiles[0] }>();
+          const escalate: Array<{ anomaly: any; row: any; alertRow: any }> = [];
 
           for (const anomaly of toWrite) {
             const profile = profileMap.get(anomaly.entityId);
@@ -1594,26 +1656,20 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             anomalyRows.push(arow);
 
             if (anomaly.severity === "critical" || anomaly.severity === "high") {
-              escalate.push({ anomaly, row: arow });
-              alertRows.push({
-                tenantId,
-                title: `BLADE: ${anomaly.detectorName.replace(/_/g, " ")}`,
-                description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
-                severity: anomaly.severity,
-                status: "new",
-                category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion"),
-                sourceLogIds: anomaly.relatedLogIds || [],
-                mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
+              escalate.push({
+                anomaly,
+                row: arow,
+                alertRow: {
+                  tenantId,
+                  title: `BLADE: ${anomaly.detectorName.replace(/_/g, " ")}`,
+                  description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
+                  severity: anomaly.severity,
+                  status: "new",
+                  category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion"),
+                  sourceLogIds: anomaly.relatedLogIds || [],
+                  mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
+                },
               });
-            }
-
-            // Accumulate risk delta per profile
-            const contrib = riskContribution(anomaly.severity);
-            const existing = riskDeltas.get(profile.id);
-            if (existing) {
-              existing.delta += contrib;
-            } else {
-              riskDeltas.set(profile.id, { profileId: profile.id, delta: contrib, profile });
             }
           }
 
@@ -1634,45 +1690,92 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           }));
           const triageByAnomaly = new Map<any, any>(triagePairs.map((p, i) => [p.anomaly, triageResults[i]]));
 
-          // Step 4e: Batch insert anomalies and alerts (2 queries)
-          if (anomalyRows.length > 0) {
-            await db.insert(uebaAnomalies).values(anomalyRows as any[]);
-            totalAnomalies += anomalyRows.length;
-          }
-          if (alertRows.length > 0) {
-            await db.insert(alerts).values(alertRows as any[]).catch((alertErr: any) =>
+          // Step 4e: AUTHORITATIVE dedup + anomaly insert + risk update, all under
+          // ONE advisory lock so a concurrent run (manual /ueba/analyze racing the
+          // scheduler) can't double-insert anomalies or double-count risk. The
+          // previous code built the dupSet under a lock but committed/released it
+          // BEFORE inserting, leaving the read→insert gap open. AI triage stays
+          // OUTSIDE the lock (it does network I/O) — only the DB writes are locked.
+          // Dedup key is (userProfileId, anomalyType): profile resolution above is
+          // deterministic (oldest wins), so the id is stable per entity.
+          const survivedKeys = new Set<string>();
+          let insertedRows: any[] = [];
+          await db.transaction(async (tx: any) => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
+
+            const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
+            const profileIds = [...new Set(anomalyRows.map(r => r.userProfileId))];
+            const committed = profileIds.length > 0
+              ? await tx.select({ pid: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType })
+                  .from(uebaAnomalies)
+                  .where(and(
+                    eq(uebaAnomalies.tenantId, tenantId),
+                    inArray(uebaAnomalies.userProfileId, profileIds),
+                    gte(uebaAnomalies.detectedAt as any, cycleStart),
+                  ))
+              : [];
+            const committedKeys = new Set(committed.map((r: any) => `${r.pid}:${r.type}`));
+
+            insertedRows = anomalyRows.filter((r) => {
+              const k = `${r.userProfileId}:${r.anomalyType}`;
+              if (committedKeys.has(k) || survivedKeys.has(k)) return false;
+              survivedKeys.add(k);
+              return true;
+            });
+
+            if (insertedRows.length === 0) return;
+
+            await tx.insert(uebaAnomalies).values(insertedRows as any[]);
+
+            // Risk deltas from the rows that actually survived dedup, so the
+            // increment matches what was inserted. Atomic SQL arithmetic reads
+            // the live column at write time (no stale read-modify-write).
+            const deltas = new Map<string, number>();
+            for (const r of insertedRows) {
+              deltas.set(r.userProfileId, (deltas.get(r.userProfileId) ?? 0) + (r.riskContribution ?? 0));
+            }
+            for (const [profileId, delta] of deltas) {
+              await tx.execute(sql`
+                UPDATE ueba_user_profiles SET
+                  risk_score = LEAST(100, COALESCE(risk_score, 0) + ${delta}),
+                  risk_level = CASE
+                    WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 80 THEN 'critical'
+                    WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 60 THEN 'high'
+                    WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 30 THEN 'medium'
+                    ELSE 'low'
+                  END,
+                  last_anomaly_at = NOW(),
+                  -- True rolling 30-day count from the anomaly table (the newly
+                  -- inserted rows are already committed in this txn). The old
+                  -- COALESCE(...)+1 only ever grew, so despite its name it was a
+                  -- monotonic lifetime counter that never dropped aged-out events.
+                  anomaly_count_30_days = (
+                    SELECT COUNT(*)::int FROM ueba_anomalies
+                    WHERE user_profile_id = ${profileId}
+                      AND detected_at >= NOW() - INTERVAL '30 days'
+                  ),
+                  updated_at = NOW()
+                WHERE id = ${profileId} AND tenant_id = ${tenantId}
+              `);
+            }
+          });
+
+          totalAnomalies += insertedRows.length;
+          tenantAnomalies += insertedRows.length;
+
+          // Step 4f: Alerts + offenses only for anomalies that actually survived
+          // dedup (a raced-out duplicate must not spawn a phantom alert/offense).
+          const survivingEscalate = escalate.filter(
+            ({ row }) => survivedKeys.has(`${row.userProfileId}:${row.anomalyType}`),
+          );
+          if (survivingEscalate.length > 0) {
+            await db.insert(alerts).values(survivingEscalate.map(e => e.alertRow) as any[]).catch((alertErr: any) =>
               log.warn(`Failed to batch-insert BLADE alerts: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack })
             );
+            for (const { anomaly } of survivingEscalate) {
+              await createBladeOffense(anomaly, triageByAnomaly.get(anomaly) ?? null, tenantId);
+            }
           }
-
-          // Step 4e-bis: Create offenses (with AI narrative) for high/critical
-          // anomalies so BLADE produces offenses, not just alerts.
-          for (const { anomaly } of escalate) {
-            await createBladeOffense(anomaly, triageByAnomaly.get(anomaly) ?? null, tenantId);
-          }
-
-          // Step 4f: Apply risk score updates in parallel using atomic SQL arithmetic.
-          // Using SET risk_score = LEAST(100, COALESCE(risk_score, 0) + delta) avoids
-          // the non-atomic read-modify-write race: TypeScript would compute a stale
-          // value from the pre-advisory-lock SELECT; concurrent writers would both
-          // base their writes on the same stale riskScore and last-write-wins loses
-          // one delta. The SQL expression reads the live column value at write time.
-          await Promise.all([...riskDeltas.values()].map(({ profileId, delta }) => {
-            return db.execute(sql`
-              UPDATE ueba_user_profiles SET
-                risk_score = LEAST(100, COALESCE(risk_score, 0) + ${delta}),
-                risk_level = CASE
-                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 80 THEN 'critical'
-                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 60 THEN 'high'
-                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 30 THEN 'medium'
-                  ELSE 'low'
-                END,
-                last_anomaly_at = NOW(),
-                anomaly_count_30_days = COALESCE(anomaly_count_30_days, 0) + 1,
-                updated_at = NOW()
-              WHERE id = ${profileId} AND tenant_id = ${tenantId}
-            `);
-          }));
         } catch (err: any) {
           log.error(`Failed to write UEBA anomalies batch: ${err?.message ?? String(err)}`, { stack: err?.stack });
         }
@@ -1694,13 +1797,14 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           SELECT DISTINCT user_profile_id FROM ueba_anomalies
           WHERE detected_at >= NOW() - INTERVAL '10 minutes'
           AND user_profile_id IS NOT NULL
+          AND tenant_id = ${tenantId}
         )
       `);
 
-      // Phase 6: WebSocket push
-      if (totalAnomalies > 0) {
+      // Phase 6: WebSocket push — this tenant's own count only
+      if (tenantAnomalies > 0) {
         wsManager.broadcastToTenant(tenantId, "ueba_anomalies", {
-          count: totalAnomalies, detectors: DETECTORS.length, timestamp: new Date().toISOString(),
+          count: tenantAnomalies, detectors: DETECTORS.length, timestamp: new Date().toISOString(),
         });
       }
     }

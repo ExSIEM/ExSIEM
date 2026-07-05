@@ -52,6 +52,7 @@ import {
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
+import { OffenseKillChain } from "@/components/OffenseKillChain";
 
 interface Offense {
   id: string;
@@ -1495,11 +1496,20 @@ export default function OffensesPage() {
                       <GitBranch className="h-4 w-4" />
                       Chain
                     </TabsTrigger>
+                    <TabsTrigger value="kill-chain" className="flex items-center gap-2">
+                      <Target className="h-4 w-4" />
+                      Kill Chain
+                    </TabsTrigger>
                   </TabsList>
 
                   {/* UNIFIED TIMELINE — the single pane of glass */}
                   <TabsContent value="timeline" className="space-y-4">
                     <UnifiedTimeline offenseId={selectedOffense.id} />
+                  </TabsContent>
+
+                  {/* LIVE KILL CHAIN — full MITRE progression incl. endpoint data */}
+                  <TabsContent value="kill-chain" className="space-y-4">
+                    <OffenseKillChain offenseId={selectedOffense.id} />
                   </TabsContent>
 
                   <TabsContent value="overview" className="space-y-6">

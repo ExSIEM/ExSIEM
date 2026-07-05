@@ -10,8 +10,47 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { generateReport } from "./reportGenerator";
+import { storage } from "./storage";
 
 const log = createChildLogger("report-scheduler");
+
+// Persist a scheduled run as a retrievable artifact in the `reports` table so it
+// shows up in the Reports UI and is downloadable via /api/reports/:id/download.
+// Without this the generated buffer was discarded and a "scheduled report" left
+// nothing an analyst could retrieve. Returns the download URL, or null on failure
+// (non-fatal — the run is still logged).
+async function persistReportArtifact(sched: any, periodDays: number, generatedBy: string): Promise<string | null> {
+  try {
+    const now = new Date();
+    const start = new Date(now.getTime() - periodDays * 24 * 60 * 60 * 1000);
+    // PDF download isn't implemented (route 501s), so fall back to csv.
+    const fmt = ["csv", "json"].includes(String(sched.format || "").toLowerCase())
+      ? String(sched.format).toLowerCase()
+      : "csv";
+    const report = await storage.createReport({
+      title: sched.name || "Scheduled Report",
+      type: sched.report_type || "summary",
+      dateRange: `${start.toISOString()} to ${now.toISOString()}`,
+      format: fmt,
+      downloadUrl: "",
+      tenantId: sched.tenant_id,
+      userId: null,
+    } as any);
+    const url = `/api/reports/${(report as any).id}/download.${fmt}`;
+    // Backfill the real download URL now that the row has an ID.
+    await db.execute(sql`UPDATE reports SET download_url = ${url} WHERE id = ${(report as any).id}`);
+    const recipients: string[] = Array.isArray(sched.recipients) ? sched.recipients : [];
+    log.info("Scheduled report artifact persisted", {
+      reportId: (report as any).id,
+      generatedBy,
+      recipients: recipients.length,
+    });
+    return url;
+  } catch (err: any) {
+    log.error(`Failed to persist report artifact (schedule=${sched.id}): ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return null;
+  }
+}
 
 // ── Schema ────────────────────────────────────────────────────────────────────
 
@@ -99,24 +138,28 @@ export function scheduleReport(sched: any): void {
     async () => {
       log.info("Running scheduled report", { id, name: sched.name });
       try {
-        // Resolve the tenant name for the PDF header
+        // Resolve the tenant name for the report header
         const tenantRow = await db.execute(
           sql`SELECT name FROM tenants WHERE id = ${sched.tenant_id} LIMIT 1`
         );
         const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? sched.tenant_id;
+        const periodDays = sched.report_type === "weekly" ? 7 : 30;
 
         const pdfBuffer = await generateReport({
           tenantId:   sched.tenant_id,
           tenantName,
-          periodDays: sched.report_type === "weekly" ? 7 : 30,
+          periodDays,
           generatedBy: `scheduler:${sched.name}`,
         });
+
+        // Persist a retrievable artifact so the run actually delivers something.
+        const downloadUrl = await persistReportArtifact(sched, periodDays, `scheduler:${sched.name}`);
 
         await db.execute(
           sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${sched.tenant_id}`
         );
 
-        log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length });
+        log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
       } catch (err: any) {
         log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
       }
@@ -161,20 +204,23 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
       sql`SELECT name FROM tenants WHERE id = ${tenantId} LIMIT 1`
     );
     const tenantName = ((tenantRow as any).rows ?? tenantRow)[0]?.name ?? tenantId;
+    const periodDays = sched.report_type === "weekly" ? 7 : 30;
 
     const pdfBuffer = await generateReport({
       tenantId,
       tenantName,
-      periodDays: sched.report_type === "weekly" ? 7 : 30,
+      periodDays,
       generatedBy: `on-demand:${sched.name}`,
     });
+
+    const downloadUrl = await persistReportArtifact(sched, periodDays, `on-demand:${sched.name}`);
 
     await db.execute(
       sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${tenantId}`
     );
 
-    log.info("On-demand report completed", { id, name: sched.name, bytes: pdfBuffer.length });
-    return { success: true, message: "Report executed successfully" };
+    log.info("On-demand report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
+    return { success: true, message: "Report executed successfully", ...(downloadUrl ? { downloadUrl } : {}) } as any;
   } catch (err: any) {
     log.error(`On-demand report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
     return { success: false, message: "Report execution failed. See server logs for details." };

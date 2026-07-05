@@ -193,6 +193,91 @@ NDJSON contract, add-on model, and pure-JS agent core.
   line; decode unit tests extended (`main_test.go`) for exit/ptrace/setuid.
 - **Live-verified** on a real kernel: exec/connect/exit captured and flowed
   end-to-end; ptrace/setuid attach where the host exposes the syscalls group.
+### Fix — UEBA login-hour anomalies used linear clock math; 30-day counter never decayed
+
+Two remaining items from the UEBA audit:
+
+- **`unusual_login_hours` used linear hour arithmetic (false positives for
+  night-shift users).** Login hour was baselined and z-scored as a plain 0–23
+  value, so a user who normally works around midnight got a linear mean of ~noon
+  and a huge stddev — a perfectly normal 23:00 login scored ~23σ and fired. Hour
+  baselines are now computed with circular ("clock") statistics — mean and
+  stddev via vector averaging on the 24-hour circle — and the detector scores the
+  *circular* distance between the login hour and the baseline mean. Verified: for
+  an around-midnight baseline the circular mean is 23.9h (not the linear 8.3h),
+  a 23:00 login scores 0.86σ and a 01:00 login 1.05σ (both normal), while a 13:00
+  login scores 10.4σ (fires); a 9am-baseline user correctly flags a 03:00 login.
+  The persisted `normalHours` window is also wrapped onto 0–23 so it can no
+  longer store a negative start hour.
+- **`anomaly_count_30_days` never decayed.** It was incremented `+1` per cycle
+  and never reduced, so despite its name it was a monotonic lifetime counter that
+  overstated recent activity forever. It now recomputes the true rolling count
+  from the anomaly table (`COUNT(*) WHERE detected_at >= NOW() - INTERVAL '30
+  days'`) on each write, so aged-out events drop off.
+
+### Fix — UEBA anomaly write race (double-counted anomalies and risk scores)
+
+Closed the concurrency race flagged in the previous UEBA round. The dedup set
+was built under a per-tenant advisory lock, but the lock was released before the
+anomaly INSERT and risk-score UPDATE ran — so two runs for the same tenant (a
+manual `POST /api/ueba/analyze` racing the 5-minute scheduler) both saw an empty
+dedup set and both inserted the same anomalies and applied the same risk-score
+increment. The authoritative dedup, anomaly insert, and risk update now all run
+inside a single advisory-locked transaction (dedup keyed on the stable
+`userProfileId`), while the slow AI-triage step stays outside the lock so no
+network I/O is held under it. Alerts and offenses are created only for anomalies
+that actually survived dedup, so a raced-out duplicate no longer spawns a phantom
+alert or offense. Verified with two concurrent `runUebaAnalysis` calls against a
+seeded connection-spike: exactly one anomaly row is written (the second run
+dedups to zero) and the risk score is incremented once — the pre-fix code wrote
+two.
+
+### Fix — UEBA/BLADE baselines were built from stale data and understated spikes
+
+An audit of the behavioral-anomaly engine surfaced several defects that quietly
+degraded detection quality:
+
+- **Baselines froze to the oldest data (high).** The baseline fetch ordered logs
+  ascending and capped at 50k rows, so any tenant exceeding 50k logs in the
+  14-day window baselined only its *earliest* slice — as the window slid, the
+  "oldest 50k" barely advanced and baselines never saw recent behavior. Now
+  fetches the most recent 50k (`ORDER BY timestamp DESC` + limit) and flips back
+  to ascending for downstream use.
+- **Connection-spike and outbound-volume detectors understated z-scores.** They
+  scaled the baseline *mean* down to the 10-minute window but left *stddev* at
+  per-hour scale, inflating the z denominator and missing real spikes (e.g. a
+  3× connection burst scored 2.0, under the 2.5 threshold). Both now scale the
+  observed count up to the per-hour baseline scale — consistent with the DNS
+  detector — so mean and stddev share one scale.
+- **Cross-tenant anomaly count in the live push (low-med).** The WebSocket
+  broadcast sent a counter accumulated across all tenants in the cycle, so each
+  tenant saw a count that included others'. Now broadcasts the tenant's own
+  count only.
+- **`mass_file_access` dead zone (low).** It gated at `count < 7` but `zScore`
+  requires `count >= 10`, so baselines with 7–9 samples ran the detector to a
+  guaranteed z of 0. Gate aligned to `< 10`.
+- Scoped the risk-score decay subquery to the tenant (defense-in-depth; it was
+  already safe because profile IDs are globally unique).
+
+Not yet addressed and flagged for a focused follow-up: a write race where the
+anomaly INSERT and risk-score UPDATE run after the dedup advisory lock is
+released (can double-count on concurrent manual + scheduled runs), and the
+`anomaly_count_30_days` counter never decaying.
+
+### Fix — scheduled reports ran but delivered nothing retrievable
+
+The report scheduler's cron handler generated a report buffer, logged its byte
+count, updated `last_run_at`, and then **discarded the buffer** — the run left
+nothing an analyst could open, and the `recipients` list was ignored entirely.
+A "Scheduled Report Delivery" module that delivered nothing. Both the cron path
+and the on-demand `runReportNow` now persist each run as a real artifact in the
+`reports` table (reusing `storage.createReport`), so it appears in the Reports
+UI and is downloadable through the existing `/api/reports/:id/download` route,
+with the covered date window recorded and the intended recipient count logged.
+Verified end-to-end: running a scheduled report now creates a tenant-scoped,
+downloadable report row (`/api/reports/:id/download.csv`); cross-tenant
+`runReportNow` still returns "not found". (Scheduler init remains correctly
+leader-gated to worker ≤ 1, so no duplicate runs across cluster workers.)
 
 ## [2.35.0] - 2026-07-04
 
@@ -303,6 +388,26 @@ kernel prevention remain a **documented, gated future phase**
 Honest limitation: this is the **consumer half only** — no real sidecar ships yet;
 enabling one is the point at which the agent is no longer strictly "zero external
 binaries" (the Node core stays pure-JS). Tested with an injected mock `spawn`.
+
+### Feature — live MITRE ATT&CK kill chain on the Offenses page
+
+Added a "Kill Chain" tab to the live offense detail view that renders the full
+14-phase MITRE ATT&CK progression for an offense, built from its related alerts
+(including endpoint-agent-promoted detections) and mapped security logs. Each
+phase shows how many events landed in it and the worst severity, click a phase
+to see its events, and a per-endpoint breakdown shows how deep each host has
+advanced through the chain — so an analyst can see at a glance that, say,
+`web-01` reached Execution→Persistence→Credential Access while `db-02` is at
+Lateral Movement.
+
+New endpoint `GET /api/offenses/:id/kill-chain` (tenant-scoped, same
+`assertTenantAccess` guard as the timeline route) aggregates tactics from
+structured technique IDs (`mitreTechniqueIds`) with a category fallback, via a
+shared `server/lib/killChain.ts` module. The panel polls every 15s so the chain
+fills in live as new detections arrive. Verified end-to-end against a seeded
+multi-stage, two-endpoint offense: 5/14 phases observed, deepest stage
+Exfiltration, correct per-endpoint tactic sets, and unauthenticated requests
+get 401.
 
 ### Security — DNS-rebinding SSRF closed in every notification/export send
 

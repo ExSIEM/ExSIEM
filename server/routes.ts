@@ -74,7 +74,8 @@ import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { startAssetDiscovery } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
-import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable } from '@shared/schema';
+import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
+import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
 import { seedDemoData } from './demoSeeder';
@@ -8479,6 +8480,163 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`GET /api/offenses/:offenseId/timeline failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch timeline" });
+    }
+  });
+
+  // ── Kill Chain — full MITRE ATT&CK progression for an offense ─────────────
+  // Aggregates the offense's related alerts (including endpoint-agent-promoted
+  // detections) and mapped security logs into the 14-phase kill chain, with a
+  // per-endpoint breakdown so analysts can see how deep each host is in the
+  // attack. Consumed live by the Offenses page (polled + WS-invalidated).
+  app.get("/api/offenses/:offenseId/kill-chain", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+
+      const [relatedAlerts, mappedLogs] = await Promise.all([
+        db.select().from(alertsTable)
+          .where(eq(alertsTable.offenseId, offenseId))
+          .orderBy(desc(alertsTable.createdAt))
+          .limit(500),
+        db.select({
+          id: securityLogs.id,
+          timestamp: securityLogs.timestamp,
+          source: securityLogs.source,
+          category: securityLogs.category,
+          message: securityLogs.message,
+          sourceIp: securityLogs.sourceIp,
+          user: securityLogs.user,
+          level: securityLogs.level,
+          sourceAgentId: securityLogs.sourceAgentId,
+        })
+          .from(logOffenseMapping)
+          .innerJoin(securityLogs, eq(logOffenseMapping.logId, securityLogs.id))
+          .where(eq(logOffenseMapping.offenseId, offenseId))
+          .orderBy(desc(securityLogs.timestamp))
+          .limit(500),
+      ]);
+
+      const sevRank: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, informational: 0 };
+      const maxSev = (a: string | null, b: string | null) =>
+        (sevRank[b || ""] ?? 0) > (sevRank[a || ""] ?? 0) ? (b || a) : (a || b);
+
+      interface KcEvent {
+        id: string;
+        type: "alert" | "log";
+        title: string;
+        severity: string;
+        timestamp: string | null;
+        techniqueIds: string[];
+        endpoint: string | null;
+        sourceIp?: string | null;
+      }
+
+      // Endpoint label for an agent-promoted alert is embedded in the
+      // description ("…, host <label>: <message>") — extract it.
+      const hostFromDescription = (desc: string | null): string | null => {
+        const m = /,\s*host\s+([^:]{1,120}):/.exec(desc || "");
+        return m ? m[1].trim() : null;
+      };
+
+      type PhaseAcc = { count: number; maxSeverity: string | null; events: KcEvent[]; firstSeen: string | null; lastSeen: string | null };
+      const phaseAcc = new Map<string, PhaseAcc>();
+      const endpointAcc = new Map<string, { tactics: Set<string>; count: number; maxSeverity: string | null }>();
+      let unmappedEvents = 0;
+
+      const addToPhase = (tacticIds: string[], ev: KcEvent) => {
+        if (tacticIds.length === 0) { unmappedEvents++; return; }
+        for (const tid of tacticIds) {
+          const acc = phaseAcc.get(tid) ?? { count: 0, maxSeverity: null, events: [], firstSeen: null, lastSeen: null };
+          acc.count++;
+          acc.maxSeverity = maxSev(acc.maxSeverity, ev.severity);
+          if (acc.events.length < 10) acc.events.push(ev);
+          if (ev.timestamp) {
+            if (!acc.firstSeen || ev.timestamp < acc.firstSeen) acc.firstSeen = ev.timestamp;
+            if (!acc.lastSeen || ev.timestamp > acc.lastSeen) acc.lastSeen = ev.timestamp;
+          }
+          phaseAcc.set(tid, acc);
+        }
+        if (ev.endpoint) {
+          const eAcc = endpointAcc.get(ev.endpoint) ?? { tactics: new Set<string>(), count: 0, maxSeverity: null };
+          for (const tid of tacticIds) eAcc.tactics.add(tid);
+          eAcc.count++;
+          eAcc.maxSeverity = maxSev(eAcc.maxSeverity, ev.severity);
+          endpointAcc.set(ev.endpoint, eAcc);
+        }
+      };
+
+      for (const a of relatedAlerts as any[]) {
+        const tacticIds = new Set<string>(tacticsForTechniques(a.mitreTechniqueIds));
+        const fromCategory = tacticForCategory(a.category);
+        if (tacticIds.size === 0 && fromCategory) tacticIds.add(fromCategory);
+        addToPhase([...tacticIds], {
+          id: a.id,
+          type: "alert",
+          title: a.title || "Alert",
+          severity: a.severity || "medium",
+          timestamp: a.createdAt ? new Date(a.createdAt).toISOString() : null,
+          techniqueIds: a.mitreTechniqueIds || [],
+          endpoint: hostFromDescription(a.description),
+        });
+      }
+
+      for (const l of mappedLogs as any[]) {
+        const tacticId = tacticForCategory(l.category);
+        addToPhase(tacticId ? [tacticId] : [], {
+          id: l.id,
+          type: "log",
+          title: `${l.source}: ${String(l.message || "").substring(0, 140)}`,
+          severity: l.level === "error" ? "high" : "medium",
+          timestamp: l.timestamp ? new Date(l.timestamp).toISOString() : null,
+          techniqueIds: [],
+          endpoint: l.sourceAgentId ? (l.source || null) : null,
+          sourceIp: l.sourceIp,
+        });
+      }
+
+      const phases = TACTIC_META.map((t) => {
+        const acc = phaseAcc.get(t.id);
+        return {
+          tacticId: t.id,
+          name: t.name,
+          order: t.order,
+          observed: !!acc,
+          count: acc?.count ?? 0,
+          maxSeverity: acc?.maxSeverity ?? null,
+          firstSeen: acc?.firstSeen ?? null,
+          lastSeen: acc?.lastSeen ?? null,
+          events: acc?.events ?? [],
+        };
+      });
+
+      const observed = phases.filter(p => p.observed);
+      const deepest = observed.length ? observed[observed.length - 1] : null;
+      res.json({
+        offenseId,
+        phases,
+        progression: {
+          observedTactics: observed.length,
+          totalTactics: TACTIC_META.length,
+          deepestOrder: deepest?.order ?? 0,
+          deepestTactic: deepest?.name ?? null,
+          coveragePercent: Math.round((observed.length / TACTIC_META.length) * 100),
+        },
+        endpoints: [...endpointAcc.entries()]
+          .map(([name, e]) => ({
+            name,
+            tactics: [...e.tactics].sort((x, y) => (tacticMeta(x)?.order ?? 99) - (tacticMeta(y)?.order ?? 99)),
+            count: e.count,
+            maxSeverity: e.maxSeverity,
+          }))
+          .sort((x, y) => y.tactics.length - x.tactics.length)
+          .slice(0, 50),
+        totals: { alerts: relatedAlerts.length, logs: mappedLogs.length, unmappedEvents },
+      });
+    } catch (error: any) {
+      routeLog.error(`GET /api/offenses/:offenseId/kill-chain failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to build kill chain" });
     }
   });
 
