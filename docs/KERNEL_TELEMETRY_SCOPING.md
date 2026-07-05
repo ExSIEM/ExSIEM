@@ -1,6 +1,6 @@
 # Kernel-Level Telemetry — Scoping (Linux eBPF + Windows)
 
-**Status: Linux eBPF add-on BUILT & live-verified (`agent-addons/ebpf-linux/` v0.3.0 — 6 tracepoints: exec/connect/exit/kill/ptrace/setuid, platform 2.37.0) + the agent-side consumer (`exsiem-ktelemetry.js`, agent 1.27.0). Both off by default. Windows ETW + inline-prevention phases below remain proposal / not yet built.** This document scopes two future capabilities
+**Status: Linux eBPF add-on BUILT & live-verified (`agent-addons/ebpf-linux/` v0.3.0 — 6 tracepoints: exec/connect/exit/kill/ptrace/setuid) + Windows ETW add-on BUILT (`agent-addons/etw-windows/` v0.1.0 — Kernel-Process + Kernel-Network; cross-compiled + unit-tested, live ETW capture validated on Windows) + the agent-side consumer (`exsiem-ktelemetry.js`, agent 1.27.0), platform 2.38.0. All off by default. Inline-prevention (LSM-BPF / signed driver) phases below remain proposal / not yet built.** This document scopes two future capabilities
 that would move the ExSIEM agent from *userland poll-and-tail* toward *kernel-level
 real-time telemetry* — the single biggest architectural gap between our lean agent
 and kernel-EDR products (CrowdStrike, SentinelOne, Defender for Endpoint).
@@ -124,6 +124,23 @@ Recommend shipping observation first, prevention as a later, separately-gated st
 ---
 
 ## 3. Wave K-2 — Windows kernel-level telemetry
+
+> **✅ ETW consumer BUILT (`agent-addons/etw-windows/`, v0.1.0).** A real Go ETW
+> sidecar (built on `github.com/0xrawsec/golang-etw`) that subscribes to
+> `Microsoft-Windows-Kernel-Process` (process start/stop) and
+> `Microsoft-Windows-Kernel-Network` (outbound TCP connect) and emits the
+> **identical KTEL NDJSON contract** the Linux eBPF sidecar produces — so the
+> agent's `exsiem-ktelemetry.js` consumer ingests it with no platform-specific
+> code (only `source:"etw"` vs `"ebpf"`). The KTEL mapping is OS-independent and
+> **unit-tested on any host**; the ETW field-extraction is `//go:build windows`
+> and **cross-compiles cleanly** to a real `PE32+` binary (verified via
+> `GOOS=windows go build` in CI). **Live ETW capture is validated out-of-band on
+> a Windows host** (this repo's CI is Linux-only); the event-ID/field mapping is
+> defensive (multiple candidate keys) for that reason. Chose **Go over .NET-AOT**
+> (below) to keep a single sidecar toolchain with the Linux eBPF add-on and
+> cross-compile Windows binaries from Linux CI. Off by default; best-effort
+> per-provider enable. Remaining: more providers (File/Registry/Image-Load/TI)
+> and the optional signed-driver inline-prevention phase.
 
 Windows has **no eBPF-equivalent in-box** (eBPF-for-Windows exists but isn't
 deployable broadly yet). The pragmatic path is **ETW-first, driver-later**.

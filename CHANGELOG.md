@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.38.0] - 2026-07-05
+
+### Windows ETW kernel-telemetry add-on (`agent-addons/etw-windows/`, v0.1.0)
+
+The kernel-EDR sensor goes **cross-platform**. A new Windows add-on brings the
+same real-time, kernel-level telemetry to Windows via **ETW** (Event Tracing for
+Windows) — no kernel driver, no injection — emitting the *identical* KTEL wire
+contract as the Linux eBPF sidecar so the agent consumer is unchanged.
+
+- **New Go ETW sidecar** (built on `github.com/0xrawsec/golang-etw`, GPLv2). It
+  opens a real-time ETW session and subscribes to two kernel providers:
+  - `Microsoft-Windows-Kernel-Process` → `exec` (process start, with image +
+    command line + ppid, T1059) and `exit` (process stop; completes exec→exit
+    lineage).
+  - `Microsoft-Windows-Kernel-Network` → `connect` (outbound TCP connect,
+    IPv4/IPv6, T1071).
+  Events are written to stdout as the **KTEL NDJSON contract** — the same shape
+  the Linux sidecar produces, differing only in `source` (`"etw"` vs `"ebpf"`) —
+  so `exsiem-ktelemetry.js` ingests them with **zero platform-specific code**.
+- **Portable-mapping / Windows-consumer split.** The KTEL event mapping
+  (`ktel.go`) is OS-independent and **unit-tested on any build host**; the ETW
+  field-extraction (`etw_windows.go`) is `//go:build windows`. That means
+  `go test` verifies the mapping everywhere and `GOOS=windows go build` verifies
+  the ETW path compiles — validated in this change as a real `PE32+` x86-64
+  binary. Live ETW capture is validated out-of-band on a Windows host (CI here is
+  Linux-only); the ETW event-ID/field mapping is defensive (multiple candidate
+  property keys) for that reason.
+- **Best-effort per-provider enable** (mirrors the Linux per-probe attach): one
+  provider failing does not disable the other. Requires Administrator (kernel ETW
+  needs elevation); exits non-zero with an honest reason otherwise so the agent
+  degrades to polling. Read-only observation — a signed minifilter/WFP driver for
+  inline prevention is a separate, later, gated phase.
+- Chose **Go over the originally-scoped .NET-AOT** to keep a single sidecar
+  toolchain with the Linux eBPF add-on and cross-compile Windows binaries from
+  Linux CI. Platform → 2.38.0 (add-on only; agent runtime and server unchanged).
+
 ## [2.37.0] - 2026-07-05
 
 ### eBPF add-on gains kernel-level tamper visibility (`signal_generate`, v0.3.0)
