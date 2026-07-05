@@ -55,6 +55,10 @@ interface AgentConfig {
   enableAutoUpgrade?: boolean;
   upgradeCheckSecs?: number;
   queueMaxDiskMb?: number;
+  enableKernelTelemetry?: boolean;
+  kernelTelemetryAutoProvision?: boolean;
+  kernelTelemetrySidecarPath?: string;
+  kernelTelemetrySidecarSha256?: string;
   reported?: {
     capabilities?: string[];
     nodeVersion?: string;
@@ -129,6 +133,8 @@ export default function AgentsPage() {
     enableLiveQuery: boolean; queryPollSecs: string;
     enableAutoUpgrade: boolean; upgradeCheckSecs: string;
     queueMaxDiskMb: string;
+    enableKernelTelemetry: boolean; kernelTelemetryAutoProvision: boolean;
+    kernelTelemetrySidecarPath: string; kernelTelemetrySidecarSha256: string;
   } | null>(null);
   const [liveQueryAgent, setLiveQueryAgent] = useState<Agent | null>(null);
   const [liveQueryForm, setLiveQueryForm] = useState<{
@@ -186,6 +192,10 @@ export default function AgentsPage() {
       enableAutoUpgrade: cfg.enableAutoUpgrade ?? false,
       upgradeCheckSecs: String(cfg.upgradeCheckSecs ?? 3600),
       queueMaxDiskMb: String(cfg.queueMaxDiskMb ?? 50),
+      enableKernelTelemetry: cfg.enableKernelTelemetry ?? false,
+      kernelTelemetryAutoProvision: cfg.kernelTelemetryAutoProvision ?? false,
+      kernelTelemetrySidecarPath: String(cfg.kernelTelemetrySidecarPath ?? ""),
+      kernelTelemetrySidecarSha256: String(cfg.kernelTelemetrySidecarSha256 ?? ""),
     });
   };
 
@@ -429,6 +439,12 @@ export default function AgentsPage() {
         upgradeCheckSecs: Math.min(604800, Math.max(300, parseInt(configForm.upgradeCheckSecs, 10) || 3600)),
         // 0 is meaningful here (disables disk spooling), so only fall back on NaN
         queueMaxDiskMb: Number.isNaN(parseInt(configForm.queueMaxDiskMb, 10)) ? 50 : parseInt(configForm.queueMaxDiskMb, 10),
+        enableKernelTelemetry: configForm.enableKernelTelemetry,
+        kernelTelemetryAutoProvision: configForm.kernelTelemetryAutoProvision,
+        // Trim; empty string clears the manual override (relevant only when
+        // auto-provision is off).
+        kernelTelemetrySidecarPath: configForm.kernelTelemetrySidecarPath.trim(),
+        kernelTelemetrySidecarSha256: configForm.kernelTelemetrySidecarSha256.trim().toLowerCase(),
       },
     });
   };
@@ -886,6 +902,56 @@ export default function AgentsPage() {
                       value={configForm.upgradeCheckSecs}
                       onChange={(e) => setConfigForm({ ...configForm, upgradeCheckSecs: e.target.value })}
                       disabled={!configForm.enableAutoUpgrade}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t">
+                  <h4 className="text-sm font-semibold">Kernel Telemetry — eBPF (Linux) / ETW (Windows)</h4>
+                  <p className="text-xs text-muted-foreground">
+                    Real-time, kernel-level process / network / credential-access telemetry from an optional
+                    native sidecar — the event-driven visibility of a kernel-EDR sensor, with no between-poll
+                    gaps. Off by default; the pure-JS agent degrades to userland polling without it. The agent
+                    verifies the sidecar binary's sha256 before executing it.
+                  </p>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.enableKernelTelemetry}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, enableKernelTelemetry: v })}
+                    />
+                    <Label>Enable kernel telemetry on this agent</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <Switch
+                      checked={configForm.kernelTelemetryAutoProvision}
+                      onCheckedChange={(v) => setConfigForm({ ...configForm, kernelTelemetryAutoProvision: v })}
+                      disabled={!configForm.enableKernelTelemetry}
+                    />
+                    <Label>
+                      Auto-provision the sidecar (zero-touch): download the signed binary matching this host's
+                      OS/arch, verify its hash, and enable it
+                    </Label>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">
+                      Sidecar path (manual override — leave blank when auto-provisioning)
+                    </Label>
+                    <Input
+                      value={configForm.kernelTelemetrySidecarPath}
+                      onChange={(e) => setConfigForm({ ...configForm, kernelTelemetrySidecarPath: e.target.value })}
+                      disabled={!configForm.enableKernelTelemetry || configForm.kernelTelemetryAutoProvision}
+                      placeholder="/opt/exsiem-agent/exsiem-ktel-ebpf"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-muted-foreground">
+                      Pinned sidecar sha256 (verify-before-spawn; leave blank when auto-provisioning)
+                    </Label>
+                    <Input
+                      value={configForm.kernelTelemetrySidecarSha256}
+                      onChange={(e) => setConfigForm({ ...configForm, kernelTelemetrySidecarSha256: e.target.value })}
+                      disabled={!configForm.enableKernelTelemetry || configForm.kernelTelemetryAutoProvision}
+                      placeholder="64-hex sha256 from GET /api/agents/addons"
                     />
                   </div>
                 </div>

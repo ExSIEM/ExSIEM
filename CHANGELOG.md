@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.41.0] - 2026-07-05
+
+### Kernel telemetry in the operator console (Agents → Configure)
+
+Surface the kernel-EDR stack in the UI so an admin can turn it on and provision
+sensors without touching env vars or config files.
+
+- **New "Kernel Telemetry (eBPF / ETW)" section** in the Agents → Configure dialog
+  (`client/src/pages/agents.tsx`): a switch to enable kernel telemetry per agent,
+  a switch for **zero-touch auto-provisioning** (download + verify the signed
+  sidecar matching this host's OS/arch), and — for the manual path — a sidecar
+  path field + a pinned sha256 field (both disabled while auto-provision is on).
+  Wired through the existing config form → `PATCH /api/agents/:id/config` → the
+  agent's next heartbeat, exactly like every other capability toggle.
+- **Schema** (`shared/schema.ts`): `updateAgentConfigSchema` gains
+  `kernelTelemetryAutoProvision` (bool) and `kernelTelemetrySidecarSha256`
+  (hex string). Without these, Zod would have silently stripped the new keys and
+  the toggles wouldn't have persisted — so this makes the UI controls real.
+- Platform → 2.41.0 (UI + schema; agent runtime unchanged at 1.29.0). Verified:
+  tsc clean + full production `vite build` clean.
+
 ## [2.40.0] - 2026-07-05
 
 ### Turnkey sidecar auto-provisioning + packaging-drift fix

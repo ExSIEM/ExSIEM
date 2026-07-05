@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.40.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.41.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.40.0) — Turnkey sidecar auto-provisioning (zero-touch sensor):**
+> **Latest (2.41.0) — Kernel telemetry in the operator console:** the whole
+> kernel-EDR stack is now controllable from the **Agents → Configure** dialog. A
+> new *Kernel Telemetry (eBPF / ETW)* section lets an admin enable kernel
+> telemetry per agent, flip on **zero-touch auto-provisioning** (download +
+> verify the signed sidecar matching the host's OS/arch), or supply a manual
+> sidecar path + pinned sha256 — pushed centrally and applied on the agent's next
+> heartbeat. The config is validated server-side (`updateAgentConfigSchema` gains
+> `kernelTelemetryAutoProvision` + `kernelTelemetrySidecarSha256`), so the toggles
+> actually persist and reach the agent. No agent-runtime change (1.29.0).
+
+> **2.40.0 — Turnkey sidecar auto-provisioning (zero-touch sensor):**
 > the kernel-EDR sidecar now deploys itself. With `kernelTelemetryAutoProvision`
 > on, the agent fetches the **signed add-ons manifest**, selects the artifact
 > matching this host's **os + arch**, downloads it, **verifies its sha256**, and

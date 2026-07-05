@@ -2067,6 +2067,10 @@ export const updateAgentConfigSchema = z.object({
   enableKernelTelemetry: z.boolean().optional(),
   kernelTelemetrySidecarPath: z.string().max(512).optional().nullable(),
   kernelTelemetryEvents: z.array(z.string().max(40)).max(64).optional(),
+  // Verify-before-spawn pin (hex sha256 from the signed add-ons manifest) and
+  // zero-touch auto-provisioning of the matching os/arch sidecar (Wave K-4/K-5).
+  kernelTelemetrySidecarSha256: z.string().max(128).optional().nullable(),
+  kernelTelemetryAutoProvision: z.boolean().optional(),
   enableSca: z.boolean().optional(),
   scaIntervalSecs: z.number().int().min(300).max(604800).optional(),
   scaPolicies: z.array(z.string()).max(50).optional(),
