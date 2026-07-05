@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.41.1] - 2026-07-05
+
+### Fix — kernel-telemetry anti-tamper bypass on restart + provisioning race
+
+Two real defects found in an adversarial review of the kernel-telemetry stack
+(agent runtime → 1.29.1):
+
+- **Verify-before-spawn was a one-time check — the pin was bypassed on every
+  restart** (`agent/exsiem-ktelemetry.js`). The sha256 integrity gate ran only in
+  `start()`. Restarts go `onChildExit → scheduleRestart → spawnChild()`, and
+  `spawnChild()` re-executed the sidecar path with **no** hash re-check. An
+  attacker who could write to the install dir could overwrite the binary and kill
+  the sidecar; the restart would then run the **tampered** binary with the
+  agent's privileges — defeating the entire anti-tamper control after the first
+  spawn. Fixed by extracting the check into `verifyBinaryOrRefuse()` and calling
+  it at the top of **every** `spawnChild()`; on mismatch it fails closed and does
+  **not** reschedule (so a tampered binary can't busy-loop). New regression test:
+  a swap-after-first-spawn is refused on restart, doesn't busy-loop, and a clean
+  restart still respawns (kernel-telemetry suite now 218 asserts).
+- **No single-flight guard on async provisioning** (`agent/exsiem-agent.js`).
+  `syncKTelemetry()` is invoked unawaited from startup and from every remote-config
+  apply, so two provisioning passes could overlap and race on the provisioner's
+  shared `<sidecar>.part` staging file (one run's download deleted/renamed out
+  from under another), spuriously failing auto-provisioning. Fixed by memoizing
+  the in-flight `provisionKTelemetry()` promise so concurrent callers share one
+  `ensure()` run.
+
+Both were caught by review, fixed, and re-verified live end-to-end against a
+running server (provision → verified spawn → events flow → tampered binary
+refused). Full suite green: tsc, smoke (13,882), ktelemetry (218), ktelfetch
+(44), addons (21). Server-side + Go-sidecar review found no issues.
+
 ## [2.41.0] - 2026-07-05
 
 ### Kernel telemetry in the operator console (Agents → Configure)

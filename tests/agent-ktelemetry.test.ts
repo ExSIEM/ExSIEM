@@ -379,6 +379,37 @@ section("Integrity gate — verify sidecar sha256 before spawn");
   assertEq(none.kt.summary().integrityPinned, false, "no-pin: summary reports not pinned");
 }
 
+// ── Integrity gate is re-checked on EVERY restart (tamper AFTER first spawn) ─────
+section("Integrity gate — re-verify on restart (not a one-time check)");
+{
+  const GOOD = "a".repeat(64);
+  const hashState = { v: GOOD };
+  const h = makeKtel({ expectedSha256: GOOD, computeSha256: () => hashState.v });
+  assertEq(h.kt.start(), "ktel-active", "restart-tamper: initial spawn OK");
+  assertEq(h.spawnArgs.length, 1, "restart-tamper: spawned once");
+
+  // The on-disk binary is swapped after the first spawn, then the sidecar exits
+  // (attacker kill / crash) — the restart path must re-verify and refuse.
+  hashState.v = "b".repeat(64);
+  h.children[0].emit("exit", 0, null); // → onChildExit → scheduleRestart (backoff timer)
+  h.fireTimers();                      // fire backoff → spawnChild re-verifies
+
+  assertEq(h.spawnArgs.length, 1, "restart-tamper: REFUSED to re-spawn tampered binary (no 2nd spawn)");
+  assertEq(h.kt.summary().source, "ktel-disabled(hash-mismatch)", "restart-tamper: source flipped to hash-mismatch on restart");
+  assertEq(h.kt.isActive(), false, "restart-tamper: not active after refusing tampered restart");
+  // And it must NOT busy-loop: no further restart timers were scheduled.
+  h.fireTimers();
+  assertEq(h.spawnArgs.length, 1, "restart-tamper: does not busy-loop respawning the tampered binary");
+
+  // Control: a legit restart (hash still good) DOES respawn.
+  const h2State = { v: GOOD };
+  const h2 = makeKtel({ expectedSha256: GOOD, computeSha256: () => h2State.v });
+  h2.kt.start();
+  h2.children[0].emit("exit", 0, null);
+  h2.fireTimers();
+  assertEq(h2.spawnArgs.length, 2, "restart-clean: re-spawns when the binary is still verified");
+}
+
 // ── Streaming: spawn + NDJSON ingest ────────────────────────────────────────────
 section("Streaming — spawn + NDJSON ingest");
 {

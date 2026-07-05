@@ -55,7 +55,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.0";
+const AGENT_VERSION = "1.29.1";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -1744,26 +1744,38 @@ const sidecarProvisioner = createSidecarProvisioner({
 // Provision (if enabled) the sidecar before starting, wiring the verified path +
 // pin into config so the consumer's verify-before-spawn gate has the right hash.
 // Never throws; on any failure it leaves config as-is and the consumer degrades.
-async function provisionKTelemetry() {
-  if (!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision)) return;
-  try {
-    const r = await sidecarProvisioner.ensure();
-    if (r && (r.status === "installed" || r.status === "current") && r.path) {
-      const changed = config.kernelTelemetrySidecarPath !== r.path || config.kernelTelemetrySidecarSha256 !== r.sha256;
-      config.kernelTelemetrySidecarPath = r.path;
-      config.kernelTelemetrySidecarSha256 = r.sha256;
-      if (changed) {
-        // Rebuild + restart so the consumer picks up the new path/pin.
-        if (kTelemetryStarted) { try { kTelemetry.stop(); } catch {} kTelemetryStarted = false; }
-        kTelemetry = buildKTelemetry();
-        console.log(`[kernel-telemetry] auto-provisioned sidecar (${r.status}): ${r.name} v${r.version}`);
+//
+// SINGLE-FLIGHT: syncKTelemetry() is invoked UNAWAITED from startup and from
+// every remote-config apply, so two provisioning passes could otherwise overlap
+// and race on the provisioner's shared `<sidecar>.part` staging file (one run's
+// download deleted/renamed out from under another). We memoize the in-flight
+// promise so concurrent callers share a single ensure() run; the next call after
+// it settles starts fresh.
+let provisionInFlight = null;
+function provisionKTelemetry() {
+  if (provisionInFlight) return provisionInFlight;
+  provisionInFlight = (async () => {
+    if (!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision)) return;
+    try {
+      const r = await sidecarProvisioner.ensure();
+      if (r && (r.status === "installed" || r.status === "current") && r.path) {
+        const changed = config.kernelTelemetrySidecarPath !== r.path || config.kernelTelemetrySidecarSha256 !== r.sha256;
+        config.kernelTelemetrySidecarPath = r.path;
+        config.kernelTelemetrySidecarSha256 = r.sha256;
+        if (changed) {
+          // Rebuild + restart so the consumer picks up the new path/pin.
+          if (kTelemetryStarted) { try { kTelemetry.stop(); } catch {} kTelemetryStarted = false; }
+          kTelemetry = buildKTelemetry();
+          console.log(`[kernel-telemetry] auto-provisioned sidecar (${r.status}): ${r.name} v${r.version}`);
+        }
+      } else if (r && r.status !== "current" && r.status !== "disabled") {
+        console.log(`[kernel-telemetry] auto-provision: ${r.status}${r.reason ? " (" + r.reason + ")" : ""}`);
       }
-    } else if (r && r.status !== "current" && r.status !== "disabled") {
-      console.log(`[kernel-telemetry] auto-provision: ${r.status}${r.reason ? " (" + r.reason + ")" : ""}`);
+    } catch (e) {
+      console.warn("[kernel-telemetry] auto-provision failed (continuing):", e.message);
     }
-  } catch (e) {
-    console.warn("[kernel-telemetry] auto-provision failed (continuing):", e.message);
-  }
+  })().finally(() => { provisionInFlight = null; });
+  return provisionInFlight;
 }
 
 // Bring kernel telemetry in line with the current config — called at startup and

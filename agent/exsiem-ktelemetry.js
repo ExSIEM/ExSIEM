@@ -636,8 +636,44 @@ function createKTelemetry(options = {}) {
     scheduleRestart(`code=${code == null ? "?" : code} signal=${signal == null ? "?" : signal}`);
   }
 
+  // Verify the sidecar binary before EVERY (re)spawn: it must still exist and,
+  // when a pin is configured, its bytes must still match. Returns true to
+  // proceed, or false after setting `source` to the fail-closed reason. Called
+  // by both start() and every restart via spawnChild(), so a binary that is
+  // swapped/corrupted AFTER the first successful spawn can never be re-executed
+  // on the restart path (the integrity gate is not a one-time check).
+  function verifyBinaryOrRefuse() {
+    if (!sidecarPath || !existsSync(sidecarPath)) {
+      source = "ktel-disabled(no-sidecar)";
+      return false;
+    }
+    if (!expectedSha256) return true;
+    let actual = null;
+    try {
+      actual = String(computeSha256(sidecarPath)).toLowerCase();
+    } catch (e) {
+      source = "ktel-disabled(hash-error)";
+      log(`kernel-telemetry sidecar hash check failed to read ${sidecarPath} (${e && e.message ? e.message : e}) — refusing to spawn; staying on polling`);
+      return false;
+    }
+    if (actual !== expectedSha256) {
+      source = "ktel-disabled(hash-mismatch)";
+      log(`kernel-telemetry sidecar SHA256 mismatch (expected ${expectedSha256.slice(0, 12)}…, got ${actual.slice(0, 12)}…) — refusing to spawn (possible tamper/corruption); staying on polling`);
+      return false;
+    }
+    return true;
+  }
+
   function spawnChild() {
     if (stopped) return;
+    // Re-verify integrity on EVERY (re)spawn. A restart (crash / SIGKILL by an
+    // attacker who has just swapped the binary) must NOT execute a tampered
+    // binary. On failure, HALT — do not scheduleRestart, or a tampered binary
+    // would busy-loop; the source stays disabled until a fresh start()/config
+    // re-arms it (e.g. after the provisioner re-downloads the verified copy).
+    if (!verifyBinaryOrRefuse()) {
+      return;
+    }
     let c;
     try {
       c = spawn(sidecarPath, sidecarArgs, { stdio: ["ignore", "pipe", "pipe"] });
@@ -679,34 +715,26 @@ function createKTelemetry(options = {}) {
   function start() {
     stopped = false;
     try {
-      if (!sidecarPath || !existsSync(sidecarPath)) {
-        source = "ktel-disabled(no-sidecar)";
-        log("kernel-telemetry sidecar not configured/present — staying on userland polling; see docs/KERNEL_TELEMETRY_SCOPING.md");
+      // Integrity gate (existence + pinned sha256) — the SAME check every restart
+      // runs. Fail CLOSED: on no-sidecar / hash-mismatch / hash-error, degrade to
+      // userland polling and never spawn.
+      if (!verifyBinaryOrRefuse()) {
+        if (source === "ktel-disabled(no-sidecar)") {
+          log("kernel-telemetry sidecar not configured/present — staying on userland polling; see docs/KERNEL_TELEMETRY_SCOPING.md");
+        }
         return source;
       }
-      // Integrity gate: refuse to execute a sidecar whose bytes don't match the
-      // pinned sha256 from the signed server manifest. Fail CLOSED (degrade to
-      // polling) — a tampered/corrupt native binary must never be spawned.
       if (expectedSha256) {
-        let actual = null;
-        try {
-          actual = String(computeSha256(sidecarPath)).toLowerCase();
-        } catch (e) {
-          source = "ktel-disabled(hash-error)";
-          log(`kernel-telemetry sidecar hash check failed to read ${sidecarPath} (${e && e.message ? e.message : e}) — refusing to spawn; staying on polling`);
-          return source;
-        }
-        if (actual !== expectedSha256) {
-          source = "ktel-disabled(hash-mismatch)";
-          log(`kernel-telemetry sidecar SHA256 mismatch (expected ${expectedSha256.slice(0, 12)}…, got ${actual.slice(0, 12)}…) — refusing to spawn (possible tamper/corruption); staying on polling`);
-          return source;
-        }
         log("kernel-telemetry sidecar integrity verified (sha256 pinned) — proceeding");
       }
       source = "ktel-active";
       restartCount = 0;
       spawnChild();
-      log(`kernel-telemetry sidecar started (${sidecarPath}) — consuming NDJSON kernel event stream`);
+      // spawnChild re-verifies; if the binary vanished/changed between the check
+      // above and the spawn, it will have flipped `source` to a disabled reason.
+      if (source === "ktel-active") {
+        log(`kernel-telemetry sidecar started (${sidecarPath}) — consuming NDJSON kernel event stream`);
+      }
       return source;
     } catch (e) {
       warnOnce("start", e);
