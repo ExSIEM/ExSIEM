@@ -302,8 +302,12 @@ export function gateLogSync(
       return { action: 'drop', reason: `low-score:${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false };
     }
 
-    // Dedup
-    if (checkDedup(entry.parsedMessage, entry.score)) {
+    // Dedup — MUST pass tenantId (the LRU is process-global; a tenant-agnostic
+    // key lets one tenant's identical log text suppress another tenant's genuine
+    // event within the TTL window). The main gateLog() path already does this;
+    // this precomputed worker fast-path was dropping the arg, reintroducing the
+    // cross-tenant data-loss / detection-evasion the key design guards against.
+    if (checkDedup(entry.parsedMessage, entry.score, tenantId)) {
       gateStats.droppedDuplicate++;
       return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
     }
