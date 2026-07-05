@@ -112,6 +112,26 @@ Honest limitation: this is the **consumer half only** — no real sidecar ships 
 enabling one is the point at which the agent is no longer strictly "zero external
 binaries" (the Node core stays pure-JS). Tested with an injected mock `spawn`.
 
+### Feature — live MITRE ATT&CK kill chain on the Offenses page
+
+Added a "Kill Chain" tab to the live offense detail view that renders the full
+14-phase MITRE ATT&CK progression for an offense, built from its related alerts
+(including endpoint-agent-promoted detections) and mapped security logs. Each
+phase shows how many events landed in it and the worst severity, click a phase
+to see its events, and a per-endpoint breakdown shows how deep each host has
+advanced through the chain — so an analyst can see at a glance that, say,
+`web-01` reached Execution→Persistence→Credential Access while `db-02` is at
+Lateral Movement.
+
+New endpoint `GET /api/offenses/:id/kill-chain` (tenant-scoped, same
+`assertTenantAccess` guard as the timeline route) aggregates tactics from
+structured technique IDs (`mitreTechniqueIds`) with a category fallback, via a
+shared `server/lib/killChain.ts` module. The panel polls every 15s so the chain
+fills in live as new detections arrive. Verified end-to-end against a seeded
+multi-stage, two-endpoint offense: 5/14 phases observed, deepest stage
+Exfiltration, correct per-endpoint tactic sets, and unauthenticated requests
+get 401.
+
 ### Security — DNS-rebinding SSRF closed in every notification/export send
 
 An audit of the notification integration layer found that all outbound connector
