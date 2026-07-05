@@ -1,0 +1,187 @@
+name: Agent Add-ons (kernel-telemetry sidecars)
+
+# Builds, tests, and (on release) signs the optional native kernel-telemetry
+# sidecars:
+#   * agent-addons/ebpf-linux  — Go + cilium/ebpf, real eBPF object (clang)
+#   * agent-addons/etw-windows — Go ETW consumer (cross-compiled from Linux)
+#
+# On push/PR that touches the add-ons (or this workflow) it builds + unit-tests
+# both across CPU arch. On a published GitHub Release (or manual dispatch) it
+# additionally produces per-os/arch release binaries, a SHA256SUMS file, a signed
+# addons manifest, and a keyless cosign signature — then uploads them to the
+# release for the server-side signed-distribution path to serve.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "agent-addons/**"
+      - ".github/workflows/agent-addons.yml"
+  pull_request:
+    paths:
+      - "agent-addons/**"
+      - ".github/workflows/agent-addons.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.24"
+
+jobs:
+  # ── Linux eBPF sidecar: compile the BPF object (clang) + Go build/test ──────
+  ebpf-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: agent-addons/ebpf-linux/go.sum
+      - name: Install clang + libbpf headers
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libbpf-dev
+      - name: Compile eBPF object
+        working-directory: agent-addons/ebpf-linux
+        run: make bpf
+      - name: Unit tests (pure decode)
+        working-directory: agent-addons/ebpf-linux
+        run: go test ./...
+      - name: Build sidecar (${{ matrix.goarch }})
+        working-directory: agent-addons/ebpf-linux
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath -ldflags="-s -w" -o exsiem-ktel-ebpf-linux-${{ matrix.goarch }} .
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: exsiem-ktel-ebpf-linux-${{ matrix.goarch }}
+          path: agent-addons/ebpf-linux/exsiem-ktel-ebpf-linux-${{ matrix.goarch }}
+          if-no-files-found: error
+
+  # ── Windows ETW sidecar: portable unit tests + cross-compile from Linux ─────
+  etw-windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: agent-addons/etw-windows/go.sum
+      - name: Unit tests (portable KTEL mapping)
+        working-directory: agent-addons/etw-windows
+        run: go test ./...
+      - name: Vet the Windows build (compile-check ETW path)
+        working-directory: agent-addons/etw-windows
+        env:
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
+        run: go vet ./...
+      - name: Cross-compile sidecar (windows/${{ matrix.goarch }})
+        working-directory: agent-addons/etw-windows
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath -ldflags="-s -w" -o exsiem-ktel-etw-windows-${{ matrix.goarch }}.exe .
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: exsiem-ktel-etw-windows-${{ matrix.goarch }}
+          path: agent-addons/etw-windows/exsiem-ktel-etw-windows-${{ matrix.goarch }}.exe
+          if-no-files-found: error
+
+  # ── Package + checksum + keyless-sign, then attach to the release ───────────
+  package-and-sign:
+    needs: [ebpf-linux, etw-windows]
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # upload release assets
+      id-token: write # cosign keyless (OIDC) signing
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all built sidecars
+        uses: actions/download-artifact@v4
+        with:
+          path: staging
+      - name: Flatten + checksum
+        id: pkg
+        run: |
+          mkdir -p dist
+          find staging -type f \( -name 'exsiem-ktel-*' \) -exec cp {} dist/ \;
+          cd dist
+          sha256sum exsiem-ktel-* > SHA256SUMS
+          echo "--- artifacts ---"; ls -la; echo "--- SHA256SUMS ---"; cat SHA256SUMS
+      - name: Build signed-distribution manifest
+        working-directory: dist
+        run: |
+          VERSION="$(node -p "require('../package.json').version" 2>/dev/null || echo unknown)"
+          {
+            echo '{'
+            echo "  \"platformVersion\": \"${VERSION}\","
+            echo "  \"generated\": \"${GITHUB_SHA}\","
+            echo '  "addons": ['
+            first=1
+            for f in exsiem-ktel-*; do
+              [ "$f" = "SHA256SUMS" ] && continue
+              case "$f" in *.json) continue;; esac
+              sha=$(sha256sum "$f" | awk '{print $1}')
+              size=$(stat -c%s "$f")
+              os=linux; case "$f" in *windows*) os=windows;; esac
+              arch=amd64; case "$f" in *arm64*) arch=arm64;; esac
+              [ $first -eq 0 ] && echo ','
+              first=0
+              printf '    {"name": "%s", "os": "%s", "arch": "%s", "sha256": "%s", "size": %s}' "$f" "$os" "$arch" "$sha" "$size"
+            done
+            echo ''
+            echo '  ]'
+            echo '}'
+          } > addons-manifest.json
+          cat addons-manifest.json
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+      - name: Keyless-sign the checksums + manifest
+        working-directory: dist
+        run: |
+          # Keyless (Fulcio/Rekor) signatures — verifiable with the workflow's
+          # OIDC identity; no long-lived key material to manage.
+          cosign sign-blob --yes SHA256SUMS \
+            --output-signature SHA256SUMS.sig --output-certificate SHA256SUMS.pem
+          cosign sign-blob --yes addons-manifest.json \
+            --output-signature addons-manifest.json.sig --output-certificate addons-manifest.json.pem
+          echo "signed:"; ls -la *.sig *.pem
+      - name: Attach assets to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          gh release upload "${{ github.event.release.tag_name }}" \
+            exsiem-ktel-* SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem \
+            addons-manifest.json addons-manifest.json.sig addons-manifest.json.pem \
+            --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Upload bundle as workflow artifact (dispatch / audit)
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-addons-signed-bundle
+          path: dist/
+          if-no-files-found: error
