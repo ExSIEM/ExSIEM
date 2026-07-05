@@ -142,16 +142,14 @@ async function fetchGeoIp(ip: string): Promise<GeoData | null> {
 }
 
 function isPrivateIp(ip: string): boolean {
+  // IPv6 loopback / link-local / unique-local (fc00::/7)
+  if (ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true;
   return ip.startsWith('10.') || ip.startsWith('192.168.') ||
-    ip.startsWith('172.16.') || ip.startsWith('172.17.') ||
-    ip.startsWith('172.18.') || ip.startsWith('172.19.') ||
-    ip.startsWith('172.20.') || ip.startsWith('172.21.') ||
-    ip.startsWith('172.22.') || ip.startsWith('172.23.') ||
-    ip.startsWith('172.24.') || ip.startsWith('172.25.') ||
-    ip.startsWith('172.26.') || ip.startsWith('172.27.') ||
-    ip.startsWith('172.28.') || ip.startsWith('172.29.') ||
-    ip.startsWith('172.30.') || ip.startsWith('172.31.') ||
-    ip === '127.0.0.1' || ip === '::1' || ip.startsWith('fe80:');
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||   // 172.16.0.0/12
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || // CGNAT 100.64.0.0/10
+    ip.startsWith('169.254.') ||   // link-local
+    ip.startsWith('127.') ||       // loopback /8 (was 127.0.0.1 only)
+    ip === '0.0.0.0' || ip === '255.255.255.255';
 }
 
 export async function getIpReputation(ip: string, tenantId: string): Promise<IpReputationScore> {
