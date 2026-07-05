@@ -16195,7 +16195,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId}`),
       ]);
       let geo: any = null;
-      try {
+      // Prefer the locally-synced MaxMind DB; fall back to ip-api.com.
+      if (await maxmind.isDbGeoAvailable().catch(() => false)) {
+        const m = await maxmind.lookup(ip).catch(() => null);
+        if (m && (m.countryCode || m.city)) {
+          geo = { country: m.countryName, countryCode: m.countryCode, city: m.city, lat: m.latitude, lon: m.longitude, source: "maxmind" };
+        }
+      }
+      if (!geo) try {
         const gr = await fetch(`https://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
         if (gr.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
       } catch { /* geo unavailable */ }
