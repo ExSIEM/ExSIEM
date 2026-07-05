@@ -3591,7 +3591,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   groups.set(key, arr);
                 }
                 rows = [...groups.entries()].map(([k, g]) => {
-                  const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+                  const vals = fnField ? g.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
                   let aggVal: number;
                   switch (fn) {
                     case "avg":  aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
@@ -3606,7 +3606,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
                 }).sort((a, b) => b[aggLabel] - a[aggLabel]);
               } else {
-                const allVals = fnField ? rows.map(r => Number(r[fnField] ?? 0)) : [];
+                const allVals = fnField ? rows.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
                 let aggVal: number;
                 switch (fn) {
                   case "avg":  aggVal = allVals.length ? allVals.reduce((a, b) => a + b, 0) / allVals.length : 0; break;
@@ -3645,7 +3645,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             }
             const isRareSort = aggPipe.type === "rare";
             rows = [...groups.entries()].map(([k, g]) => {
-              const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+              const vals = fnField ? g.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
               let aggVal: number;
               switch (fn) {
                 case "avg": aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
@@ -4606,7 +4606,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     const { fn = "count", fnField, byFields, rawByFields, fnAlias, totalOnly } = inMemStatsPipe.args;
     const aggLabel = fnAlias || (fnField ? `${fn}_${fnField}` : "count");
     const computeAgg = (rows: any[]): number => {
-      const vals = rows.map(r => Number(r[fnField] ?? 0));
+      const vals = rows.map(r => Number(r[fnField])).filter(Number.isFinite);
       switch (fn) {
         case "sum":      return vals.reduce((a, b) => a + b, 0);
         case "avg":      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
