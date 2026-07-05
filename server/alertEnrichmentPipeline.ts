@@ -14,6 +14,7 @@ import { db } from "./db";
 import { sql, eq, and, desc } from "drizzle-orm";
 import { alerts, iocEntries, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
+import * as maxmind from "./maxmindService";
 
 const log = createChildLogger("alert-enrichment");
 
@@ -35,6 +36,18 @@ async function geoLookup(ip: string): Promise<any | null> {
   if (!ip || ip === "N/A" || isPrivateIp(ip)) return null;
   const cached = geoCache.get(ip);
   if (cached && Date.now() - cached.ts < 3_600_000) return cached.data;
+  // Prefer the locally-synced MaxMind DB (no external call, no rate limit).
+  if (await maxmind.isDbGeoAvailable().catch(() => false)) {
+    const m = await maxmind.lookup(ip).catch(() => null);
+    if (m && (m.countryCode || m.city)) {
+      const data = {
+        country: m.countryName, countryCode: m.countryCode,
+        city: m.city, isp: null, org: null, lat: m.latitude, lon: m.longitude,
+      };
+      geoCache.set(ip, { data, ts: Date.now() });
+      return data;
+    }
+  }
   try {
     const resp = await fetch(
       `https://ip-api.com/json/${ip}?fields=status,country,countryCode,city,isp,org,lat,lon`,

@@ -129,6 +129,7 @@ import { existsSync, readFileSync } from 'fs';
 import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
+import * as maxmind from './maxmindService';
 import { applySecurityMiddleware } from './securityHardening';
 import { syslogDropStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
@@ -1634,6 +1635,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   await ensureAgentsUniqueConstraint();
   ensureExqlLearningTable().catch(() => {}); // AI-ExQL active-learning store
   ensureBladeAITable().catch(() => {});      // BLADE AI triage / feedback store
+  maxmind.ensureGeoipTable().catch(() => {}); // MaxMind GeoIP networks table
   await ensureIocUniqueConstraint();
 
   // Health check routes (before any middleware)
@@ -16244,7 +16246,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId}`),
       ]);
       let geo: any = null;
-      try {
+      // Prefer the locally-synced MaxMind DB; fall back to ip-api.com.
+      if (await maxmind.isDbGeoAvailable().catch(() => false)) {
+        const m = await maxmind.lookup(ip).catch(() => null);
+        if (m && (m.countryCode || m.city)) {
+          geo = { country: m.countryName, countryCode: m.countryCode, city: m.city, lat: m.latitude, lon: m.longitude, source: "maxmind" };
+        }
+      }
+      if (!geo) try {
         const gr = await fetch(`https://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
         if (gr.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
       } catch { /* geo unavailable */ }
@@ -16658,6 +16667,63 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── EDR / Cloud Pull Integrations ──────────────────────────────────────────
+
+  // ── MaxMind GeoIP: link license + sync GeoLite2 into the DB ────────────────
+  // Admin-gated. The license key is write-only from the UI's perspective —
+  // reads return hasLicense, never the key itself.
+  app.get("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+    try {
+      res.json(await maxmind.getConfig());
+    } catch (error: any) {
+      routeLog.error(`GET /api/geoip/maxmind failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to load MaxMind config" });
+    }
+  });
+
+  app.put("/api/geoip/maxmind", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      const { accountId, licenseKey, editionId, enabled } = req.body ?? {};
+      const cfg = await maxmind.saveConfig({ accountId, licenseKey, editionId, enabled });
+      maxmind.invalidateAvailability();
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "maxmind_config_saved", editionId: cfg.editionId, enabled: cfg.enabled, hasLicense: cfg.hasLicense,
+      }, req);
+      res.json(cfg);
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message ?? "Failed to save MaxMind config" });
+    }
+  });
+
+  app.post("/api/geoip/maxmind/test", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
+    try {
+      res.json(await maxmind.testLicense());
+    } catch (error: any) {
+      res.status(500).json({ ok: false, message: error?.message ?? "Test failed" });
+    }
+  });
+
+  app.post("/api/geoip/maxmind/sync", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      // Optional local-file source for air-gapped installs / offline load.
+      const fromFile = typeof req.body?.fromFile === "string" ? req.body.fromFile : undefined;
+      const status = await maxmind.sync({ fromFile });
+      maxmind.invalidateAvailability();
+      auditLog(SecurityEvents.CONFIG_CHANGED, { action: "maxmind_sync", state: status.state, networkCount: status.networkCount }, req);
+      res.status(status.state === "error" ? 502 : 200).json(status);
+    } catch (error: any) {
+      res.status(409).json({ message: error?.message ?? "Sync failed" });
+    }
+  });
+
+  app.get("/api/geoip/maxmind/lookup/:ip", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      const row = await maxmind.lookup(req.params.ip);
+      if (!row) return res.status(404).json({ message: "No GeoIP match in the local database for that IP" });
+      res.json(row);
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message ?? "Lookup failed" });
+    }
+  });
 
     // GET /api/edr-collectors — list all collectors for tenant
     app.get("/api/edr-collectors", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {

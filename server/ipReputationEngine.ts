@@ -7,6 +7,7 @@ import { db } from './db';
 import { sql, eq, and } from 'drizzle-orm';
 import { iocEntries, securityLogs, alerts } from '@shared/schema';
 import { createChildLogger } from './logger';
+import * as maxmind from './maxmindService';
 
 const log = createChildLogger('ip-reputation');
 
@@ -90,6 +91,23 @@ async function fetchGeoIp(ip: string): Promise<GeoData | null> {
   // Evict oldest entry if at capacity
   if (geoCache.size >= GEO_CACHE_MAX) {
     geoCache.delete(geoCache.keys().next().value!);
+  }
+
+  // Prefer the locally-synced MaxMind database when it's enabled + populated:
+  // no per-lookup network call, no ip-api.com rate limit, and it works offline.
+  if (await maxmind.isDbGeoAvailable().catch(() => false)) {
+    const m = await maxmind.lookup(ip).catch(() => null);
+    if (m && (m.countryCode || m.city)) {
+      const geo: GeoData = {
+        country: m.countryName || m.countryCode || '',
+        countryCode: m.countryCode || '',
+        city: m.city || undefined,
+        lat: m.latitude ?? undefined,
+        lon: m.longitude ?? undefined,
+      };
+      geoCache.set(ip, { data: geo, ts: Date.now() });
+      return geo;
+    }
   }
 
   try {
