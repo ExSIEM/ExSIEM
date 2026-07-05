@@ -199,6 +199,43 @@ function buildBaseline(values: number[]): Baseline {
   return { mean, stddev, count: n, min, max, p95 };
 }
 
+// Circular ("clock") baseline for hour-of-day values. A linear buildBaseline is
+// wrong for time-of-day: a user who logs in at 23:00 and 01:00 has a linear mean
+// of ~12:00 (noon — the opposite of the truth) and a huge stddev, so a normal
+// login flags as anomalous. Compute the mean/stddev on the 24-hour circle via
+// vector averaging. Returned mean is in [0,24); stddev is angular deviation
+// expressed in hours. Same shape as buildBaseline so downstream consumers work.
+function buildCircularHourBaseline(hours: number[]): Baseline {
+  const n = hours.length;
+  if (n === 0) return { mean: 0, stddev: 0, count: 0, min: 0, max: 0, p95: 0 };
+  const TWO_PI = Math.PI * 2;
+  const toRad = TWO_PI / 24;
+  let sumSin = 0, sumCos = 0, min = hours[0], max = hours[0];
+  for (const h of hours) {
+    const a = h * toRad;
+    sumSin += Math.sin(a);
+    sumCos += Math.cos(a);
+    if (h < min) min = h;
+    if (h > max) max = h;
+  }
+  const meanSin = sumSin / n, meanCos = sumCos / n;
+  let meanAngle = Math.atan2(meanSin, meanCos);
+  if (meanAngle < 0) meanAngle += TWO_PI;
+  const meanHour = meanAngle / toRad;
+  // R = mean resultant length in [0,1]; 1 = perfectly clustered, 0 = uniform.
+  const R = Math.min(1, Math.sqrt(meanSin * meanSin + meanCos * meanCos));
+  // Circular stddev (radians) = sqrt(-2 ln R), converted to hours; floored so a
+  // tight cluster still has a usable, non-zero denominator (matches buildBaseline).
+  const stddevHours = R > 0 ? Math.sqrt(-2 * Math.log(R)) / toRad : 12;
+  return { mean: meanHour, stddev: stddevHours || 0.001, count: n, min, max, p95: 0 };
+}
+
+// Shortest distance between two hours on the 24-hour clock (0..12).
+function circularHourDistance(a: number, b: number): number {
+  const raw = Math.abs(a - b) % 24;
+  return Math.min(raw, 24 - raw);
+}
+
 function zScore(value: number, baseline: Baseline): number {
   if (baseline.count < 10 || baseline.stddev <= 0 || !isFinite(baseline.stddev)) return 0;
   const z = Math.abs(value - baseline.mean) / baseline.stddev;
@@ -306,7 +343,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     const loginHours = userLogs
       .filter(l => l.category === "authentication" || l.action === "login")
       .map(l => new Date(l.timestamp).getHours());
-    if (loginHours.length > 5) existing.baselines.loginHour = buildBaseline(loginHours);
+    if (loginHours.length > 5) existing.baselines.loginHour = buildCircularHourBaseline(loginHours);
 
     // Events per hour
     const hourBuckets = new Map<number, number>();
@@ -382,9 +419,12 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     existing.lastUpdated = new Date();
     profileCacheSet(profileKey, existing);
 
+    // Wrap onto the 24-hour clock — the circular mean±stddev can run below 0 or
+    // past 23, which must not be persisted as a negative/overflowed hour.
+    const wrapHour = (h: number) => ((Math.round(h) % 24) + 24) % 24;
     const normalHours = loginHours.length > 5
-      ? { start: Math.floor(existing.baselines.loginHour.mean - existing.baselines.loginHour.stddev),
-          end: Math.ceil(existing.baselines.loginHour.mean + existing.baselines.loginHour.stddev) }
+      ? { start: wrapHour(existing.baselines.loginHour.mean - existing.baselines.loginHour.stddev),
+          end: wrapHour(existing.baselines.loginHour.mean + existing.baselines.loginHour.stddev) }
       : null;
 
     pending.push({
@@ -1177,7 +1217,12 @@ function detectUnusualLoginHours(tenantId: string, logs: any[]): DetectedAnomaly
     if (!baseline || baseline.count < 20) continue;
 
     const hour = new Date(l.timestamp).getHours();
-    const z = zScore(hour, baseline);
+    // Circular z: distance on the 24-hour clock (not linear subtraction) over
+    // the circular stddev. A 23:00 login against a midnight baseline is 1h away,
+    // not 23h — linear scoring produced ~23σ false positives for night-shift and
+    // around-midnight users.
+    if (baseline.stddev <= 0 || !isFinite(baseline.stddev)) continue;
+    const z = circularHourDistance(hour, baseline.mean) / baseline.stddev;
 
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
       anomalies.push({
@@ -1700,7 +1745,15 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
                     ELSE 'low'
                   END,
                   last_anomaly_at = NOW(),
-                  anomaly_count_30_days = COALESCE(anomaly_count_30_days, 0) + 1,
+                  -- True rolling 30-day count from the anomaly table (the newly
+                  -- inserted rows are already committed in this txn). The old
+                  -- COALESCE(...)+1 only ever grew, so despite its name it was a
+                  -- monotonic lifetime counter that never dropped aged-out events.
+                  anomaly_count_30_days = (
+                    SELECT COUNT(*)::int FROM ueba_anomalies
+                    WHERE user_profile_id = ${profileId}
+                      AND detected_at >= NOW() - INTERVAL '30 days'
+                  ),
                   updated_at = NOW()
                 WHERE id = ${profileId} AND tenant_id = ${tenantId}
               `);

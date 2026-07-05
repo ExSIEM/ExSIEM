@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Fix — UEBA login-hour anomalies used linear clock math; 30-day counter never decayed
+
+Two remaining items from the UEBA audit:
+
+- **`unusual_login_hours` used linear hour arithmetic (false positives for
+  night-shift users).** Login hour was baselined and z-scored as a plain 0–23
+  value, so a user who normally works around midnight got a linear mean of ~noon
+  and a huge stddev — a perfectly normal 23:00 login scored ~23σ and fired. Hour
+  baselines are now computed with circular ("clock") statistics — mean and
+  stddev via vector averaging on the 24-hour circle — and the detector scores the
+  *circular* distance between the login hour and the baseline mean. Verified: for
+  an around-midnight baseline the circular mean is 23.9h (not the linear 8.3h),
+  a 23:00 login scores 0.86σ and a 01:00 login 1.05σ (both normal), while a 13:00
+  login scores 10.4σ (fires); a 9am-baseline user correctly flags a 03:00 login.
+  The persisted `normalHours` window is also wrapped onto 0–23 so it can no
+  longer store a negative start hour.
+- **`anomaly_count_30_days` never decayed.** It was incremented `+1` per cycle
+  and never reduced, so despite its name it was a monotonic lifetime counter that
+  overstated recent activity forever. It now recomputes the true rolling count
+  from the anomaly table (`COUNT(*) WHERE detected_at >= NOW() - INTERVAL '30
+  days'`) on each write, so aged-out events drop off.
+
 ### Fix — UEBA anomaly write race (double-counted anomalies and risk scores)
 
 Closed the concurrency race flagged in the previous UEBA round. The dedup set
