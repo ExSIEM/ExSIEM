@@ -16239,7 +16239,13 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const { ip } = req.params;
-      if (!ip || !/^[\d.]{7,15}$/.test(ip)) return res.status(400).json({ error: "Invalid IP" });
+      // Accept IPv4 and IPv6. Charset is restricted to hex/dot/colon and length
+      // capped, so the value is safe in the parameterized SQL, the inet cast,
+      // and the ip-api fallback URL. (Was IPv4-only, which 400'd every IPv6
+      // address even though every downstream step — incl. MaxMind — supports it.)
+      const isV4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip || "");
+      const isV6 = !!ip && ip.includes(":") && /^[0-9a-fA-F:]{2,45}$/.test(ip);
+      if (!ip || ip.length > 45 || (!isV4 && !isV6)) return res.status(400).json({ error: "Invalid IP" });
       const [iocHits, recentLogs, alertHits] = await Promise.all([
         db.execute(sql`SELECT value, threat_level as severity, tags, last_seen FROM ioc_entries WHERE tenant_id = ${tenantId} AND value = ${ip} LIMIT 1`),
         db.execute(sql`SELECT timestamp, level, category, message, source FROM security_logs WHERE tenant_id = ${tenantId} AND (source_ip = ${ip} OR destination_ip = ${ip}) ORDER BY timestamp DESC LIMIT 10`),
