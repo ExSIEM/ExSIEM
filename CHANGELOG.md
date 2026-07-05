@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Fix — scheduled reports ran but delivered nothing retrievable
+
+The report scheduler's cron handler generated a report buffer, logged its byte
+count, updated `last_run_at`, and then **discarded the buffer** — the run left
+nothing an analyst could open, and the `recipients` list was ignored entirely.
+A "Scheduled Report Delivery" module that delivered nothing. Both the cron path
+and the on-demand `runReportNow` now persist each run as a real artifact in the
+`reports` table (reusing `storage.createReport`), so it appears in the Reports
+UI and is downloadable through the existing `/api/reports/:id/download` route,
+with the covered date window recorded and the intended recipient count logged.
+Verified end-to-end: running a scheduled report now creates a tenant-scoped,
+downloadable report row (`/api/reports/:id/download.csv`); cross-tenant
+`runReportNow` still returns "not found". (Scheduler init remains correctly
+leader-gated to worker ≤ 1, so no duplicate runs across cluster workers.)
+
 ## [2.35.0] - 2026-07-04
 
 ### Real Linux eBPF kernel-telemetry add-on (`agent-addons/ebpf-linux/`)
